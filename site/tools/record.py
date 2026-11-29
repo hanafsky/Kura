@@ -310,10 +310,7 @@ CHAPTERS = [
 
 def check_clean(frame, home):
     """No frame may show a path from the machine that made it."""
-    text = "".join(r[1] for row in frame for r in row)
-    for bad in ["/private/", "/tmp/", "/var/folders/", str(home), str(Path.home()) + "/"]:
-        if bad in text:
-            raise SystemExit(f"a frame shows {bad!r}:\n{text}")
+    capture.assert_clean("\n".join("".join(r[1] for r in row) for row in frame), home)
 
 
 def record_chapter(kura, home, ch, styles, dump):
@@ -323,6 +320,7 @@ def record_chapter(kura, home, ch, styles, dump):
         t.pump(1.5)
         t.settle()
         frames = [snapshot(t.screen, styles)]
+        check_clean(frames[0], home)
         steps = []
         prev = frames[0]
         if dump:

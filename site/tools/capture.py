@@ -259,6 +259,13 @@ class Term:
             os.waitpid(self.pid, 0)
 
 
+def assert_clean(text, home):
+    """Stop if a screen shows a path from the machine that made it."""
+    for bad in ["/private/", "/tmp/", "/var/folders/", str(home), str(Path.home()) + "/"]:
+        if bad in text:
+            raise SystemExit(f"a screen shows {bad!r}:\n{text}")
+
+
 def color(c, default):
     c = ansi_name(c)
     if c == "default":
@@ -371,6 +378,7 @@ def main():
                 if args.dump:
                     print(f"--- {name}")
                     print("\n".join(t.screen.display))
+                assert_clean("\n".join(t.screen.display), home)
                 (OUT / name).write_text(to_svg(t.screen, title))
             finally:
                 t.close()
