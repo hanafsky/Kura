@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {#- Landing page.
 
-    1. The gate: the front of a closed kura (storehouse). Scrolling opens its
-       doors and kura's own screen comes forward out of the dark inside
+    1. The gate: the front of a closed kura (storehouse). Scrolling first
+       slides the wooden bar (kannuki) out of its brackets, then opens the
+       doors, and kura's own screen comes forward out of the dark inside
        (static/lp.css, static/lp.js). Without JavaScript, or with reduced
-       motion, the doors are drawn open and nothing moves.
+       motion, the doors are drawn open, the bar out, and nothing moves.
     2. The demo: real kura sessions recorded by site/tools/record.py, played
        back by static/player.js with the keys shown. The chapters and their
        keys are written out here from the same JSON, so they can be read
@@ -33,15 +34,17 @@
       </figure>
       <div class="gate-doors" aria-hidden="true">
         <div class="door door-l">
-          <div class="door-face"><span class="door-kanji">蔵</span><span class="door-ring"></span></div>
+          <div class="door-face"><span class="door-kanji">蔵</span><span class="door-ring"></span><span class="door-hold"></span></div>
           <div class="door-edge"></div>
           <div class="door-back"></div>
         </div>
         <div class="door door-r">
-          <div class="door-face"><span class="door-kanji">蔵</span><span class="door-ring"></span></div>
+          <div class="door-face"><span class="door-kanji">蔵</span><span class="door-ring"></span><span class="door-hold"></span></div>
           <div class="door-edge"></div>
           <div class="door-back"></div>
         </div>
+        <div class="kannuki"></div>
+        <div class="kannuki-holds"><span class="hold-l"></span><span class="hold-r"></span></div>
       </div>
       <p class="gate-hint" aria-hidden="true">{{ section.extra.scroll_hint }} <span>↓</span></p>
     </div>
