@@ -241,6 +241,17 @@ pub fn display_path(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
+/// The agents column of a worktree row: the first agent's name, and how
+/// many more there are (`claude +6`), so a long list does not run off the
+/// row. Empty without agents.
+pub fn agents_label(agents: &[String]) -> String {
+    match agents {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, rest @ ..] => format!("{first} +{}", rest.len()),
+    }
+}
+
 impl App {
     /// Read the worktrees (and their agents) of the active pane's
     /// repository. `None` (after reporting why) if there are none.
@@ -375,6 +386,24 @@ prunable gitdir file points to non-existent location
         assert_eq!(list[1].path, PathBuf::from("/r/a"));
         assert_eq!(list[1].checkout(), "a");
         assert!(parse_porcelain("").is_empty());
+    }
+
+    #[test]
+    fn agents_label_names_the_first_and_counts_the_rest() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(agents_label(&[]), "");
+        assert_eq!(agents_label(&names(&["Claude Code"])), "Claude Code");
+        assert_eq!(agents_label(&names(&["a", "b"])), "a +1");
+        let many = names(&[
+            "claude-wsl-setup",
+            "claude",
+            "claude",
+            "claude",
+            "claude",
+            "claude",
+            "opencode",
+        ]);
+        assert_eq!(agents_label(&many), "claude-wsl-setup +6");
     }
 
     #[test]

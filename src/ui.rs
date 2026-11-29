@@ -518,7 +518,7 @@ fn draw_worktrees(
             }
             if !wt.agents.is_empty() {
                 spans.push(Span::styled(
-                    format!("  {}", wt.agents.join(", ")),
+                    format!("  {}", crate::worktrees::agents_label(&wt.agents)),
                     Style::default().fg(Color::Magenta),
                 ));
             }
