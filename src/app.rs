@@ -337,6 +337,9 @@ pub struct App {
     /// Log of the files the coding agent changed (`A`); `None` if no
     /// location could be worked out.
     pub agent_log: Option<PathBuf>,
+    /// Home directory, for showing paths in titles as `~/...`; see
+    /// [`crate::home::home_dirs`].
+    pub homes: Vec<PathBuf>,
 }
 
 impl App {
@@ -371,6 +374,7 @@ impl App {
             viewer_size: None,
             ade: crate::ade::Ade::None,
             agent_log: crate::agent_changes::log_path_from_env(),
+            homes: crate::home::home_dirs_from_env(),
         })
     }
 

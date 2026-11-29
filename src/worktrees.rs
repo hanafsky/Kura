@@ -232,15 +232,6 @@ fn git_worktrees(dir: &Path) -> Result<Vec<Worktree>, String> {
     Ok(parse_porcelain(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// `path` with the home directory shown as `~`.
-pub fn display_path(path: &Path, home: Option<&Path>) -> String {
-    match home.and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
-}
-
 /// The agents column of a worktree row: the first agent's name, and how
 /// many more there are (`claude +6`), so a long list does not run off the
 /// row. Empty without agents.
@@ -483,18 +474,6 @@ prunable gitdir file points to non-existent location
             ]
         );
         assert!(hc_agents(&json!({}), "t9").is_empty());
-    }
-
-    #[test]
-    fn display_path_shortens_home() {
-        let home = Path::new("/home/u");
-        assert_eq!(
-            display_path(Path::new("/home/u/wt/a"), Some(home)),
-            "~/wt/a"
-        );
-        assert_eq!(display_path(Path::new("/home/u"), Some(home)), "~");
-        assert_eq!(display_path(Path::new("/srv/a"), Some(home)), "/srv/a");
-        assert_eq!(display_path(Path::new("/home/u2"), Some(home)), "/home/u2");
     }
 
     fn git(dir: &Path, args: &[&str]) {

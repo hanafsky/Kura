@@ -88,7 +88,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let pane = if left_active { &app.left } else { &app.right };
-                draw_pane(f, pane_area, pane, true, app.session_start);
+                draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
                 app.preview.draw(f, preview_area);
             }
             // Agent changes (`A`) replace the active pane.
@@ -100,7 +100,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 };
                 let other = if left_active { &app.right } else { &app.left };
                 draw_changes(f, list_area, app, items, *selected);
-                draw_pane(f, pane_area, other, false, app.session_start);
+                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
             // Worktrees (`W`) replace the active pane.
             Mode::Worktrees { items, selected } => {
@@ -111,7 +111,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 };
                 let other = if left_active { &app.right } else { &app.left };
                 draw_worktrees(f, list_area, app, items, *selected);
-                draw_pane(f, pane_area, other, false, app.session_start);
+                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
             // Text preview (`P`) of the entry under the cursor.
             _ if app.text_preview.is_some() => {
@@ -121,7 +121,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let pane = if left_active { &app.left } else { &app.right };
-                draw_pane(f, pane_area, pane, true, app.session_start);
+                draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
                 if app.pane_preview_shows_media() {
                     draw_media_preview(f, preview_area, app);
                 } else if let Some(preview) = &app.text_preview {
@@ -129,8 +129,22 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 }
             }
             _ => {
-                draw_pane(f, panes[0], &app.left, left_active, app.session_start);
-                draw_pane(f, panes[1], &app.right, !left_active, app.session_start);
+                draw_pane(
+                    f,
+                    panes[0],
+                    &app.left,
+                    left_active,
+                    app.session_start,
+                    &app.homes,
+                );
+                draw_pane(
+                    f,
+                    panes[1],
+                    &app.right,
+                    !left_active,
+                    app.session_start,
+                    &app.homes,
+                );
             }
         }
     }
@@ -329,9 +343,16 @@ fn recency_style(recency: Option<Recency>) -> Style {
     }
 }
 
-fn draw_pane(f: &mut Frame, area: Rect, pane: &Pane, active: bool, session_start: SystemTime) {
+fn draw_pane(
+    f: &mut Frame,
+    area: Rect,
+    pane: &Pane,
+    active: bool,
+    session_start: SystemTime,
+    homes: &[PathBuf],
+) {
     let now = SystemTime::now();
-    let mut title = format!(" {} ", pane.current_dir.display());
+    let mut title = format!(" {} ", crate::home::tilde_path(&pane.current_dir, homes));
     if pane.git_filter_active() {
         title.push_str("[changed only] ");
     }
@@ -417,7 +438,10 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            format!(" Agent changes: {} ", app.launch_dir.display()),
+            format!(
+                " Agent changes: {} ",
+                crate::home::tilde_path(&app.launch_dir, &app.homes)
+            ),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
@@ -478,7 +502,6 @@ fn draw_worktrees(
     selected: usize,
 ) {
     let current = app.current_worktree(items);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
@@ -507,7 +530,7 @@ fn draw_worktrees(
                     Style::default().fg(Color::Green),
                 ),
                 Span::styled(
-                    crate::worktrees::display_path(&wt.path, home.as_deref()),
+                    crate::home::tilde_path(&wt.path, &app.homes),
                     Style::default().fg(Color::Blue),
                 ),
             ];
@@ -670,7 +693,7 @@ mod tests {
         let mut pane = Pane::new(tmp.path().to_path_buf()).unwrap();
         let title = |pane: &Pane| {
             let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
-            term.draw(|f| draw_pane(f, f.area(), pane, true, SystemTime::now()))
+            term.draw(|f| draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]))
                 .unwrap();
             let buf = term.backend().buffer();
             (0..200).map(|x| buf[(x, 0)].symbol()).collect::<String>()
@@ -684,6 +707,31 @@ mod tests {
             title(&pane).contains("[no ignored]"),
             pane.ignore_filter_active()
         );
+    }
+
+    #[test]
+    fn pane_title_shows_the_home_directory_as_tilde() {
+        // The home as given (on macOS `/var/...`, a symlink to
+        // `/private/var/...`) while the pane is at the canonical path.
+        let home = tempfile::tempdir().unwrap();
+        let real = home.path().canonicalize().unwrap();
+        let dir = real.join("storehouse");
+        std::fs::create_dir(&dir).unwrap();
+        let homes = crate::home::home_dirs(Some(home.path().as_os_str()));
+        let title = |pane: &Pane| {
+            let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
+            term.draw(|f| draw_pane(f, f.area(), pane, true, SystemTime::now(), &homes))
+                .unwrap();
+            let buf = term.backend().buffer();
+            (0..200).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+        };
+        let mut pane = Pane::new(dir).unwrap();
+        assert!(title(&pane).contains(" ~/storehouse "));
+        assert!(!title(&pane).contains(&*real.to_string_lossy()));
+        // The pane itself keeps the absolute path.
+        assert!(pane.current_dir.is_absolute());
+        pane.change_dir(real.clone()).unwrap();
+        assert!(title(&pane).contains(" ~ "));
     }
 
     /// Every row of the screen.
