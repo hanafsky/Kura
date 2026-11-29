@@ -7,8 +7,10 @@
  * stage sticks to the viewport, and the keyframes below are driven by the
  * scroll: by a CSS view timeline where the browser has one (`gate-sda`), or
  * by lp.js setting each animation's currentTime (`gate-js`). Only transform
- * and opacity move. Without `gate-on` (no JavaScript, reduced motion) the
- * same stage is drawn once with the doors open and kura in the doorway.
+ * and opacity move. First the wooden bar (kannuki) slides out of its
+ * brackets, then the doors open. Without `gate-on` (no JavaScript, reduced
+ * motion) the same stage is drawn once with the bar out, the doors open and
+ * kura in the doorway.
  *
  * The outside stays light and the inside dark in both themes: the plaster
  * is only dimmed in dark mode, and the inside is near black always.
@@ -197,16 +199,22 @@
     inset 0 0 0 calc(var(--ow) * 0.026) #2f2a24,
     inset 0 0 0 calc(var(--ow) * 0.034) #0b0a09;
 }
-/* iron straps with rivets */
+/* iron straps with rivets, one per door: each stops short of the meeting
+   edge at an iron end plate, so the two never read as one bar */
 .door-face::before, .door-face::after {
-  content: ""; position: absolute; left: 0; right: 0; height: 7%;
+  --pw: calc(var(--ow) * 0.06); /* the end plate */
+  content: ""; position: absolute; height: 9%;
   background:
-    radial-gradient(circle, var(--g-iron-hi) 0 18%, transparent 24%) 0 50% / calc(var(--ow) * 0.075) 100% repeat-x,
-    linear-gradient(180deg, #5a554e, var(--g-iron) 45%, #2c2925);
-  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.5);
+    radial-gradient(circle, var(--g-iron-hi) 0 15%, #23201c 21%, transparent 27%) var(--end) / var(--pw) 100% no-repeat,
+    linear-gradient(180deg, #6a655d, var(--g-iron) 50%, #23201c) var(--end) / var(--pw) 100% no-repeat,
+    radial-gradient(circle, var(--g-iron-hi) 0 18%, transparent 24%) var(--start) 50% / calc(var(--ow) * 0.075) 78% repeat-x,
+    linear-gradient(180deg, #5a554e, var(--g-iron) 45%, #2c2925) 0 50% / 100% 78% no-repeat;
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.5));
 }
-.door-face::before { top: 14%; }
-.door-face::after { bottom: 14%; }
+.door-l .door-face::before, .door-l .door-face::after { --start: 0; --end: 100% 0; left: 0; right: calc(var(--ow) * 0.05); }
+.door-r .door-face::before, .door-r .door-face::after { --start: 100%; --end: 0 0; right: 0; left: calc(var(--ow) * 0.05); }
+.door-face::before { top: 13%; }
+.door-face::after { bottom: 13%; }
 .door-kanji {
   position: absolute; top: 50%; margin-top: -0.55em;
   font: 700 calc(var(--ow) * 0.5)/1.1 "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP", serif;
@@ -223,6 +231,45 @@
 }
 .door-l .door-ring { right: 8%; }
 .door-r .door-ring { left: 8%; }
+/* the brackets (kasugai) the bar runs through: an iron plate on the door
+   and a loop over the bar. The loop is drawn twice: here, on the door, and
+   in .kannuki-holds above the bar, flat, exactly over this one. */
+.door-hold {
+  position: absolute; top: calc(var(--ow) * 0.282); width: calc(var(--ow) * 0.07); height: calc(var(--ow) * 0.111);
+  background:
+    radial-gradient(circle, var(--g-iron-hi) 0 30%, transparent 42%) 50% 0 / calc(var(--ow) * 0.02) calc(var(--ow) * 0.02) no-repeat,
+    radial-gradient(circle, var(--g-iron-hi) 0 30%, transparent 42%) 50% 100% / calc(var(--ow) * 0.02) calc(var(--ow) * 0.02) no-repeat,
+    linear-gradient(180deg, #4f4a43, #2a2722);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+.door-l .door-hold { right: calc(var(--ow) * 0.091); }
+.door-r .door-hold { left: calc(var(--ow) * 0.091); }
+.door-hold::after, .kannuki-holds span {
+  content: ""; position: absolute; width: calc(var(--ow) * 0.032); height: calc(var(--ow) * 0.095);
+  background: linear-gradient(90deg, #2c2925, var(--g-iron-hi) 40%, var(--g-iron) 60%, #1f1c19);
+  border-radius: calc(var(--ow) * 0.006);
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.55);
+}
+.door-hold::after { left: calc(var(--ow) * 0.019); top: calc(var(--ow) * 0.008); }
+
+/* the bar (kannuki): a heavy squared timber across both doors */
+.kannuki, .kannuki-holds { display: none; }
+.kannuki {
+  position: absolute; z-index: 1;
+  left: calc(50% - var(--ow) * 0.25); top: calc(var(--ow) * 0.3);
+  width: calc(var(--ow) * 0.5); height: calc(var(--ow) * 0.075);
+  background:
+    linear-gradient(90deg, #3a2a1c, transparent 4%, transparent 96%, #3a2a1c),
+    repeating-linear-gradient(180deg, transparent 0 3px, rgba(60, 38, 20, 0.22) 3px 4px, transparent 4px 7px),
+    linear-gradient(180deg, #b48a5e, #8d6640 45%, #5c4029);
+  border-radius: 2px;
+  box-shadow: 0 3px 4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 235, 200, 0.25);
+}
+.kannuki-holds { position: absolute; z-index: 2; inset: 0; }
+.kannuki-holds span { top: calc(var(--ow) * 0.29); }
+.kannuki-holds .hold-l { left: calc(50% - var(--ow) * 0.142); }
+.kannuki-holds .hold-r { left: calc(50% + var(--ow) * 0.11); }
+
 .door-edge {
   position: absolute; top: 0; height: 100%; width: var(--t);
   background: linear-gradient(90deg, #0c0b0a, #26221d);
@@ -245,9 +292,9 @@
 
 /* ── the gate, moving ───────────────────────────────────────────── */
 
-html.gate-on .gate { height: 420vh; }
+html.gate-on .gate { height: 460vh; }
 html.gate-on .gate-stage { position: sticky; top: 0; }
-html.gate-on .gate-hint { display: block; }
+html.gate-on .gate-hint, html.gate-on .kannuki, html.gate-on .kannuki-holds { display: block; }
 html.gate-on .gate-tui {
   width: var(--tw);
   left: calc(50% - var(--tw) / 2);
@@ -265,58 +312,72 @@ html.gate-on .gate-tui { animation: gate-tui 1000ms linear both; }
 html.gate-on .gate-wall { animation: gate-push 1000ms linear both; }
 html.gate-on .gate-doors { animation: gate-push-doors 1000ms linear both; }
 html.gate-on .gate-hint { animation: gate-hint 1000ms linear both; }
+html.gate-on .kannuki { animation: gate-kannuki 1000ms linear both; will-change: transform; }
+html.gate-on .kannuki-holds { animation: gate-kannuki-holds 1000ms linear both; }
 
 /* (the timeline comes after the shorthands, which would reset it) */
 html.gate-sda .gate { view-timeline: --gate block; }
 html.gate-sda .door, html.gate-sda .kura-glow, html.gate-sda .gate-tui,
-html.gate-sda .gate-wall, html.gate-sda .gate-doors, html.gate-sda .gate-hint {
+html.gate-sda .gate-wall, html.gate-sda .gate-doors, html.gate-sda .gate-hint,
+html.gate-sda .kannuki, html.gate-sda .kannuki-holds {
   animation-duration: auto;
   animation-timeline: --gate;
   animation-range: contain 0% contain 100%;
 }
 html.gate-js .door, html.gate-js .kura-glow, html.gate-js .gate-tui,
-html.gate-js .gate-wall, html.gate-js .gate-doors, html.gate-js .gate-hint {
+html.gate-js .gate-wall, html.gate-js .gate-doors, html.gate-js .gate-hint,
+html.gate-js .kannuki, html.gate-js .kannuki-holds {
   animation-play-state: paused;
 }
 
-/* Progress through the gate: 0–4 % still; 4–46 % the doors open, slowly
-   at first, as heavy doors do; the inside lights up and kura's screen
-   appears in the doorway; the open doors fade (44–54 %); 50–92 % the screen
-   comes forward to fill the view while the front of the storehouse goes by
-   and into the dark. */
+/* Progress through the gate: 0–2 % still; 2–11 % the bar slides out of
+   its brackets to the right and off the screen (the loops over it then hand
+   over to their copies on the doors); 12–50 % the doors open, slowly at
+   first, as heavy doors do; the inside lights up and kura's screen appears
+   in the doorway; the open doors fade (49–58 %); 54–93 % the screen comes
+   forward to fill the view while the front of the storehouse goes by and
+   into the dark. */
+@keyframes gate-kannuki {
+  0%, 2% { transform: translateX(0); animation-timing-function: cubic-bezier(0.55, 0, 0.75, 0.7); }
+  11%, 100% { transform: translateX(calc(50vw + var(--ow) * 0.3)); }
+}
+@keyframes gate-kannuki-holds {
+  0%, 11.5% { opacity: 1; }
+  11.6%, 100% { opacity: 0; }
+}
 @keyframes gate-door-l {
-  0%, 4% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
-  13% { transform: rotateY(-16deg); animation-timing-function: cubic-bezier(0.2, 0.3, 0.3, 1); }
-  46%, 100% { transform: rotateY(-168deg); }
+  0%, 12% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
+  20% { transform: rotateY(-16deg); animation-timing-function: cubic-bezier(0.2, 0.3, 0.3, 1); }
+  50%, 100% { transform: rotateY(-168deg); }
 }
 @keyframes gate-door-r {
-  0%, 4% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
-  13% { transform: rotateY(16deg); animation-timing-function: cubic-bezier(0.2, 0.3, 0.3, 1); }
-  46%, 100% { transform: rotateY(168deg); }
+  0%, 12% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
+  20% { transform: rotateY(16deg); animation-timing-function: cubic-bezier(0.2, 0.3, 0.3, 1); }
+  50%, 100% { transform: rotateY(168deg); }
 }
 @keyframes gate-glow {
-  0%, 5% { opacity: 0; }
-  30%, 100% { opacity: 1; }
+  0%, 13% { opacity: 0; }
+  36%, 100% { opacity: 1; }
 }
 @keyframes gate-tui {
-  0%, 9% { opacity: 0; transform: translateY(var(--dy)) scale(calc(var(--s0) * 0.82)); }
-  30% { opacity: 1; }
-  50% { transform: translateY(var(--dy)) scale(var(--s0)); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
-  92%, 100% { opacity: 1; transform: translateY(0) scale(1); }
+  0%, 17% { opacity: 0; transform: translateY(var(--dy)) scale(calc(var(--s0) * 0.82)); }
+  36% { opacity: 1; }
+  54% { transform: translateY(var(--dy)) scale(var(--s0)); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
+  93%, 100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes gate-push {
-  0%, 42% { opacity: 1; transform: scale(1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4); }
-  88%, 100% { opacity: 0; transform: scale(2.8); }
+  0%, 47% { opacity: 1; transform: scale(1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4); }
+  89%, 100% { opacity: 0; transform: scale(2.8); }
 }
 /* the open doors stand in front of kura's screen: gone before it grows */
 @keyframes gate-push-doors {
-  0%, 44% { opacity: 1; transform: scale(1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4); }
-  54% { opacity: 0; }
-  88%, 100% { opacity: 0; transform: scale(2.8); }
+  0%, 49% { opacity: 1; transform: scale(1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4); }
+  58% { opacity: 0; }
+  89%, 100% { opacity: 0; transform: scale(2.8); }
 }
 @keyframes gate-hint {
   0% { opacity: 1; }
-  5%, 100% { opacity: 0; }
+  4%, 100% { opacity: 0; }
 }
 
 /* ── inside: the demo ───────────────────────────────────────────── */
@@ -502,6 +563,6 @@ html.gate-js .gate-wall, html.gate-js .gate-doors, html.gate-js .gate-hint {
 }
 
 @media print {
-  .gate-doors, .demo-player, .gate-hint { display: none; }
+  .gate-doors, .kannuki, .kannuki-holds, .demo-player, .gate-hint { display: none; }
   .gate { height: auto; }
 }
