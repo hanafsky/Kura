@@ -156,13 +156,14 @@ pub fn run(plan: &Plan) -> Outcome {
     }
 }
 
-/// Title of the diff viewer.
-pub fn title(plan: &Plan) -> String {
+/// Title of the diff viewer, with the home directory (`homes`) shown as `~`.
+pub fn title(plan: &Plan, homes: &[PathBuf]) -> String {
+    let show = |p: &Path| crate::home::tilde_path(p, homes);
     match plan {
         Plan::Files { left, right } => {
-            format!("diff: {} <-> {}", left.display(), right.display())
+            format!("diff: {} <-> {}", show(left), show(right))
         }
-        Plan::Head(path) => format!("git diff HEAD: {}", path.display()),
+        Plan::Head(path) => format!("git diff HEAD: {}", show(path)),
         Plan::Reason(r) => r.to_string(),
     }
 }
@@ -226,6 +227,20 @@ mod tests {
         assert_eq!(
             plan(&file("/r/a", false), &file("/l/a", true), false),
             files
+        );
+    }
+
+    #[test]
+    fn title_shows_the_home_directory_as_tilde() {
+        let homes = [PathBuf::from("/home/u")];
+        let files = Plan::Files {
+            left: "/home/u/a".into(),
+            right: "/srv/a".into(),
+        };
+        assert_eq!(title(&files, &homes), "diff: ~/a <-> /srv/a");
+        assert_eq!(
+            title(&Plan::Head("/home/u/r/b".into()), &homes),
+            "git diff HEAD: ~/r/b"
         );
     }
 

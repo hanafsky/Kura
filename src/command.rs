@@ -587,7 +587,7 @@ impl App {
         match diff::run(&plan) {
             diff::Outcome::Diff(content) => {
                 self.mode = Mode::Viewer {
-                    doc: TextDoc::diff(diff::title(&plan), &content),
+                    doc: TextDoc::diff(diff::title(&plan, &self.homes), &content),
                     offset: 0,
                     at_end: false,
                     diff: true,

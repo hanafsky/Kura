@@ -11,6 +11,7 @@ mod editor;
 mod fs_utils;
 mod git;
 mod graphics;
+mod home;
 mod input;
 mod input_source;
 mod ipc;
