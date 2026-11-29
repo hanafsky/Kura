@@ -1640,6 +1640,33 @@ mod tests {
         }
 
         #[test]
+        fn confirm_always_asks_even_for_the_only_agent() {
+            let tmp = abcd();
+            let fake = FakeHerdr::with_agents(json!([agent("w1:p2", tmp.path())]));
+            let mut app = app_in(tmp.path());
+            let mut env = fake.env();
+            env.send_confirm_always = true;
+            app.ade = Ade::Herdr(env.clone());
+            let _ = app.apply(Command::CopyAtPaths);
+            assert!(matches!(
+                &app.mode,
+                Mode::SendTarget { targets, selected: 0, .. } if targets.len() == 1
+            ));
+            assert!(sent_texts(&fake).is_empty());
+            let _ = app.apply(Command::Back);
+            assert!(matches!(app.mode, Mode::Filer));
+            assert!(sent_texts(&fake).is_empty());
+
+            let _ = app.apply(Command::CopyAtPaths);
+            let _ = app.apply(Command::SendConfirm);
+            assert!(matches!(app.mode, Mode::Filer));
+            assert_eq!(
+                sent_texts(&fake),
+                [json!({"pane_id": "w1:p2", "text": "@a "})]
+            );
+        }
+
+        #[test]
         fn target_dialog_cancel_sends_nothing() {
             let tmp = abcd();
             let fake = FakeHerdr::with_agents(json!([
@@ -1700,6 +1727,7 @@ mod tests {
                 pane_id: None,
                 workspace_id: None,
                 tab_id: None,
+                send_confirm_always: false,
             });
             let _ = app.apply(Command::CopyAtPaths);
             let msg = app.message.as_ref().unwrap();

@@ -642,6 +642,7 @@ prunable gitdir file points to non-existent location
             pane_id: None,
             workspace_id: None,
             tab_id: None,
+            send_confirm_always: false,
         });
         let _ = app.apply(Cmd::ToggleWorktrees);
         assert!(matches!(&app.mode, Mode::Worktrees { items, .. } if items.len() == 2));

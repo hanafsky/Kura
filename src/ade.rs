@@ -50,6 +50,9 @@ pub struct HerdrEnv {
     pub workspace_id: Option<String>,
     /// `HERDR_TAB_ID`: agents in this tab are listed first.
     pub tab_id: Option<String>,
+    /// `KURA_SEND_CONFIRM=always`: ask for the target even when there is
+    /// only one.
+    pub send_confirm_always: bool,
 }
 
 /// The environment variables that decide [`Ade`].
@@ -61,6 +64,7 @@ pub struct AdeVars {
     pub herdr_workspace_id: Option<String>,
     pub herdr_tab_id: Option<String>,
     pub hc_terminal_id: Option<String>,
+    pub send_confirm: Option<String>,
 }
 
 impl AdeVars {
@@ -73,6 +77,7 @@ impl AdeVars {
             herdr_workspace_id: var("HERDR_WORKSPACE_ID"),
             herdr_tab_id: var("HERDR_TAB_ID"),
             hc_terminal_id: var("HC_TERMINAL_ID"),
+            send_confirm: var("KURA_SEND_CONFIRM"),
         }
     }
 }
@@ -96,6 +101,7 @@ pub fn detect(vars: &AdeVars) -> Ade {
                 pane_id: set(&vars.herdr_pane_id),
                 workspace_id: set(&vars.herdr_workspace_id),
                 tab_id: set(&vars.herdr_tab_id),
+                send_confirm_always: send_confirm_always(vars.send_confirm.as_deref()),
             });
         }
     }
@@ -103,6 +109,19 @@ pub fn detect(vars: &AdeVars) -> Ade {
         return Ade::HerdrCore { terminal_id };
     }
     Ade::None
+}
+
+/// `KURA_SEND_CONFIRM`: only `always` (surrounding blanks aside) turns the
+/// confirmation on; unset or any other value keeps the default.
+pub fn send_confirm_always(value: Option<&str>) -> bool {
+    value.map(str::trim) == Some("always")
+}
+
+/// Whether `Y` asks for the target in a dialog: always with several
+/// targets, and with one only when `KURA_SEND_CONFIRM=always`. Without a
+/// target there is nothing to ask (`Y` falls back to the clipboard).
+pub fn opens_target_dialog(targets: usize, confirm_always: bool) -> bool {
+    targets > 1 || (targets == 1 && confirm_always)
 }
 
 impl Ade {
@@ -309,25 +328,23 @@ pub fn send_at_paths(app: &mut App) {
         }
     };
     let mut targets = send_targets(agents, &env);
-    match targets.len() {
-        0 => {
-            if clipboard::copy_paths(app, &paths) {
-                app.notify_info(format!(
-                    "No agent pane found; copied {} path(s)",
-                    paths.len()
-                ));
-            }
+    if opens_target_dialog(targets.len(), env.send_confirm_always) {
+        let back = Box::new(std::mem::replace(&mut app.mode, Mode::Filer));
+        app.mode = Mode::SendTarget {
+            targets,
+            selected: 0,
+            paths,
+            back,
+        };
+    } else if targets.is_empty() {
+        if clipboard::copy_paths(app, &paths) {
+            app.notify_info(format!(
+                "No agent pane found; copied {} path(s)",
+                paths.len()
+            ));
         }
-        1 => send_to(app, &env, &targets.remove(0), &paths),
-        _ => {
-            let back = Box::new(std::mem::replace(&mut app.mode, Mode::Filer));
-            app.mode = Mode::SendTarget {
-                targets,
-                selected: 0,
-                paths,
-                back,
-            }
-        }
+    } else {
+        send_to(app, &env, &targets.remove(0), &paths);
     }
 }
 
@@ -387,6 +404,7 @@ pub mod tests {
             herdr_workspace_id: get("HERDR_WORKSPACE_ID"),
             herdr_tab_id: get("HERDR_TAB_ID"),
             hc_terminal_id: get("HC_TERMINAL_ID"),
+            send_confirm: get("KURA_SEND_CONFIRM"),
         }
     }
 
@@ -406,8 +424,37 @@ pub mod tests {
                 pane_id: Some("w1:p1".into()),
                 workspace_id: Some("w1".into()),
                 tab_id: Some("w1:t1".into()),
+                send_confirm_always: false,
             })
         );
+    }
+
+    #[test]
+    fn send_confirm_always_needs_the_value_always() {
+        assert!(send_confirm_always(Some("always")));
+        assert!(send_confirm_always(Some(" always\n")));
+        for other in [None, Some(""), Some("never"), Some("1"), Some("yes")] {
+            assert!(!send_confirm_always(other), "{other:?}");
+        }
+        let env = |pairs: &[(&str, &str)]| match detect(&vars(pairs)) {
+            Ade::Herdr(env) => env.send_confirm_always,
+            other => panic!("{other:?}"),
+        };
+        let herdr = [("HERDR_ENV", "1"), ("HERDR_SOCKET_PATH", "/s")];
+        assert!(!env(&herdr));
+        assert!(env(&[herdr[0], herdr[1], ("KURA_SEND_CONFIRM", "always")]));
+        assert!(!env(&[herdr[0], herdr[1], ("KURA_SEND_CONFIRM", "once")]));
+    }
+
+    #[test]
+    fn target_dialog_opens_for_several_or_when_always() {
+        assert!(!opens_target_dialog(0, false));
+        assert!(!opens_target_dialog(1, false));
+        assert!(opens_target_dialog(2, false));
+        // No target: the clipboard fallback, never an empty dialog.
+        assert!(!opens_target_dialog(0, true));
+        assert!(opens_target_dialog(1, true));
+        assert!(opens_target_dialog(3, true));
     }
 
     #[test]
@@ -469,6 +516,7 @@ pub mod tests {
             pane_id: Some("w1:p1".into()),
             workspace_id: Some("w1".into()),
             tab_id: Some("w1:t2".into()),
+            send_confirm_always: false,
         }
     }
 
@@ -495,6 +543,7 @@ pub mod tests {
             pane_id: None,
             workspace_id: None,
             tab_id: None,
+            send_confirm_always: false,
         };
         let agents = vec![agent("w1:p1", "w1:t1", None), agent("w2:p1", "w2:t1", None)];
         assert_eq!(send_targets(agents, &env).len(), 2);
@@ -597,6 +646,7 @@ pub mod tests {
                 pane_id: Some("w1:p1".into()),
                 workspace_id: Some("w1".into()),
                 tab_id: Some("w1:t1".into()),
+                send_confirm_always: false,
             }
         }
     }
