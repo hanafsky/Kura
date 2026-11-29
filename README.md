@@ -266,7 +266,7 @@ It provides two actions:
 | `kura.open` | in a split to the right of the focused pane |
 | `kura.open-popup` | in a popup (90% of the terminal) over the layout |
 
-Bind them in `~/.config/herdr/config.toml`, for example to `prefix+f`:
+Bind them in `~/.config/herdr/config.toml`, for example to `prefix+f`. Other plugins' examples use the same keys (herdr-file-viewer suggests `prefix+f` too), so check the `[[keys.command]]` entries already in your config first and pick free keys:
 
 ```toml
 [[keys.command]]
