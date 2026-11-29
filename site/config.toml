@@ -1,8 +1,8 @@
-# Zola site for https://hanafsky.github.io/Kura/
+# Zola site for https://hanafsky.com/Kura/
 # Build:  zola build   (run in site/; output in site/public)
 # Check:  zola check
 
-base_url = "https://hanafsky.github.io/Kura"
+base_url = "https://hanafsky.com/Kura"
 title = "kura"
 description = "A two-pane terminal file manager, built to sit beside your coding agents."
 default_language = "en"

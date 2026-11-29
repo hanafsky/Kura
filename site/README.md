@@ -1,6 +1,6 @@
 # kura site
 
-The source of <https://hanafsky.github.io/Kura/>, built with [Zola](https://www.getzola.org/) 0.23 (Tera 2).
+The source of <https://hanafsky.com/Kura/>, built with [Zola](https://www.getzola.org/) 0.23 (Tera 2).
 `.github/workflows/pages.yml` builds and checks it on pull requests and deploys it from `main`.
 
 ```sh
