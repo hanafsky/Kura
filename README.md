@@ -226,7 +226,7 @@ The directories shown in the two panes are watched, and the listing updates by i
 }
 ```
 
-- The log is `$XDG_STATE_HOME/kura/agent-changes.log`, by default `~/.local/state/kura/agent-changes.log`. It is one file for all projects, kept outside the project so that it does not show up as an untracked file. Set `KURA_AGENT_LOG` to use another file; the hook and kura must see the same value.
+- The log is `$XDG_STATE_HOME/kura/agent-changes.log`, by default `~/.local/state/kura/agent-changes.log`. It is one file for all projects, kept outside the project so that it does not show up as an untracked file. Set `KURA_AGENT_LOG` to use another file; the hook and kura must see the same value. Every agent with the hook adds to the same log, so when an agent must be kept apart (for example one that runs on an in-house LLM only), give it and the kura you use with it their own `KURA_AGENT_LOG`; otherwise the paths it touched stay in the shared log for everyone else to read.
 - kura lists only the files under the directory it was started in, newest first and each once. Only the last 1 MiB of the log is read; delete the file to start over.
 - While the list is open, the log is watched (unless `KURA_WATCH=off`; press `R` then), so new edits show up by themselves. Files changed in the last 10 seconds and since kura started are highlighted like in the file list.
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
