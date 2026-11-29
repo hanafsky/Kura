@@ -16,7 +16,7 @@ kura は `WSL_DISTRO_NAME` か `/proc/sys/kernel/osrelease` から WSL を判定
 export KURA_WATCH=poll   # 1 秒ごとに読み直す
 ```
 
-または `KURA_WATCH=off` で監視を止め、`R` で読み直します。Linux 側のファイルシステム（WSL のホーム）では既定のままで動きます。
+または `KURA_WATCH=off` で監視を止め、`R` で読み直します。
 
 ## ゴミ箱
 
@@ -37,6 +37,6 @@ export KURA_WATCH=poll   # 1 秒ごとに読み直す
 - `kura` はサーバの `PATH` に入っている必要があります（見つからないと、プラグインが `kura is not on the herdr server's PATH` と知らせます）。
 - `KURA_WATCH=poll` などの環境変数は、herdr のサーバを起動した環境に入れておく必要があります。サーバが動き出してから対話シェルで設定しても、kura のペインには届きません。
 
-## Windows 側のツールと `A` のフック
+## `A` のフック
 
-`A` のための Claude Code のフックには `jq` と POSIX シェルが必要です。WSL の中では `sudo apt install jq` で、Windows 側の Claude Code なら `winget install jqlang.jq` で入れます。フックと kura が同じログファイル（`KURA_AGENT_LOG`）を書き・読みしている必要があります。
+`A` のための Claude Code のフックには `jq` と POSIX シェルが必要です（WSL の中では `sudo apt install jq`、Windows では `winget install jqlang.jq`）。フックと kura が同じログファイル（`KURA_AGENT_LOG`）を書き・読みしている必要があり、`A` に出るのは kura を起動したディレクトリの下にあるファイルだけです。

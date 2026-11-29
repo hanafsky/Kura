@@ -38,7 +38,7 @@ kura は問題を画面下のステータスラインで知らせます。よく
 
 **herdr で `Y` が思わぬところに入る、またはどこにも入らない。** kura が送るのは、自分と同じワークスペースのエージェントです。`KURA_SEND_CONFIRM=always` にすれば必ず先に尋ねます。`Send failed: …` には herdr のエラーが出ます。
 
-**`A` で `No agent changes logged yet` と出る。** Claude Code のフックが入っていないか、別の場所に書いています。フック（[エージェント用ターミナルとの連携](@/docs/agents.ja.md#ezientogabian-geng-sitahuairu)）と、フックと kura が同じ `KURA_AGENT_LOG` を見ていることを確かめてください。`Cannot find the agent log: set KURA_AGENT_LOG` は、既定の場所を決められなかった（`HOME` がない）という意味です。
+**`A` で `No agent changes logged yet` と出る。** Claude Code のフックが入っていないか、別の場所に書いています。フック（[エージェント用ターミナルとの連携](@/docs/agents.ja.md#ezientogabian-geng-sitahuairu)）と、フックと kura が同じ `KURA_AGENT_LOG` を見ていることを確かめてください。`Cannot find the agent log: set KURA_AGENT_LOG` は、既定の場所を決められなかった（`HOME` も `USERPROFILE` もない）という意味です。
 
 **エージェントが変えたファイルが `A` に出ない。** 記録されるのはエージェントのファイルのツールでの編集だけで、シェルのコマンド（`mv`、`sed -i`、フォーマッタなど）による変更は記録されません。kura を起動したディレクトリの外のファイルも出ません。
 

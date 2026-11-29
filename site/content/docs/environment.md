@@ -30,8 +30,8 @@ Values are read when kura starts. Unless noted, an unknown value means the defau
 | Variable | Effect |
 | --- | --- |
 | `XDG_STATE_HOME` | Base directory of the default agent log (`$XDG_STATE_HOME/kura/agent-changes.log`). Falls back to `~/.local/state`. |
-| `HOME` | Used for the default agent log and to shorten paths to `~` in the `W` list. |
-| `XDG_RUNTIME_DIR` | Directory of the `kura msg` sockets: `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`, or `<temp dir>/kura-<uid>/kura-<pid>.sock` when unset. |
+| `HOME` (else `USERPROFILE`) | Used for the default agent log; `HOME` also shortens paths to `~` in the `W` list. |
+| `XDG_RUNTIME_DIR` | Directory of the `kura msg` sockets: `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`, or `<temp dir>/kura-<uid>/kura-<pid>.sock` when unset (the temp dir is `$TMPDIR`, else `/tmp`). |
 
 ## Detected from the environment
 
@@ -45,6 +45,7 @@ kura does not need these to be set by you; it reads them to adapt.
 | `SSH_CONNECTION`, `SSH_TTY`, `SSH_CLIENT` | Over ssh, `Y` (with `KURA_CLIPBOARD=auto`) uses only OSC 52. |
 | `WSL_DISTRO_NAME` | WSL detection (also from `/proc/sys/kernel/osrelease`): `o` uses `explorer.exe`, `Y` uses `clip.exe`. |
 | `WEZTERM_EXECUTABLE`, `KONSOLE_VERSION` | In WezTerm and Konsole, images use the iTerm2 protocol instead of Kitty / Sixel. |
+| `TERM`, `TERM_PROGRAM`, `LC_TERMINAL` | Read by the image library (ratatui-image) to detect tmux and to guess iTerm2 support. |
 | `PATH` | Where `git`, `ffmpeg` / `ffprobe`, `hc`, the clipboard tools and your editor are looked up. |
 
 ## The herdr plugin

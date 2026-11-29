@@ -30,8 +30,8 @@ weight = 6
 | 変数 | 効果 |
 | --- | --- |
 | `XDG_STATE_HOME` | 既定のエージェントのログの置き場所（`$XDG_STATE_HOME/kura/agent-changes.log`）。未設定なら `~/.local/state`。 |
-| `HOME` | 既定のエージェントのログと、`W` の一覧でパスを `~` に縮めるのに使います。 |
-| `XDG_RUNTIME_DIR` | `kura msg` のソケットの置き場所：`$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`。未設定なら `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`。 |
+| `HOME`（なければ `USERPROFILE`） | 既定のエージェントのログの場所に使います。`HOME` は `W` の一覧でパスを `~` に縮めるのにも使います。 |
+| `XDG_RUNTIME_DIR` | `kura msg` のソケットの置き場所：`$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`。未設定なら `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`（一時ディレクトリは `$TMPDIR`、なければ `/tmp`）。 |
 
 ## 環境から判定するもの
 
@@ -45,6 +45,7 @@ weight = 6
 | `SSH_CONNECTION`、`SSH_TTY`、`SSH_CLIENT` | ssh 越しでは、`Y`（`KURA_CLIPBOARD=auto` のとき）は OSC 52 だけを使います。 |
 | `WSL_DISTRO_NAME` | WSL の判定（`/proc/sys/kernel/osrelease` も見ます）。`o` は `explorer.exe` を、`Y` は `clip.exe` を使います。 |
 | `WEZTERM_EXECUTABLE`、`KONSOLE_VERSION` | WezTerm と Konsole では、画像に Kitty / Sixel ではなく iTerm2 のプロトコルを使います。 |
+| `TERM`、`TERM_PROGRAM`、`LC_TERMINAL` | 画像のライブラリ（ratatui-image）が、tmux の検出と iTerm2 対応の推測に使います。 |
 | `PATH` | `git`、`ffmpeg` / `ffprobe`、`hc`、クリップボードのツール、エディタを探す場所。 |
 
 ## herdr プラグイン

@@ -16,7 +16,7 @@ Windows drives mounted under `/mnt/c` (and network drives) do not deliver file e
 export KURA_WATCH=poll   # re-scan every second
 ```
 
-Or turn watching off with `KURA_WATCH=off` and press `R` to reload. Inside the Linux file system (your WSL home), the default works.
+Or turn watching off with `KURA_WATCH=off` and press `R` to reload.
 
 ## Trash
 
@@ -37,6 +37,6 @@ With the [herdr plugin](@/docs/agents.md#the-herdr-plugin), kura panes are start
 - `kura` must be on the server's `PATH` (if the plugin cannot find it, it says `kura is not on the herdr server's PATH`).
 - Environment variables such as `KURA_WATCH=poll` must be in the environment the herdr server was started with. Setting them in an interactive shell after the server is running does not reach the kura panes.
 
-## The `A` hook from Windows tools
+## The `A` hook
 
-The Claude Code hook for `A` needs `jq` and a POSIX shell. Inside WSL install `jq` with `sudo apt install jq`; for a Windows-side Claude Code, `winget install jqlang.jq`. The hook and kura must write and read the same log file (`KURA_AGENT_LOG`).
+The Claude Code hook for `A` needs `jq` and a POSIX shell (inside WSL: `sudo apt install jq`; on Windows: `winget install jqlang.jq`). The hook and kura must write and read the same log file (`KURA_AGENT_LOG`), and `A` lists only files under the directory kura was started in.

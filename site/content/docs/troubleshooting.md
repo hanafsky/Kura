@@ -38,7 +38,7 @@ kura reports problems in the status line at the bottom. Here is what the common 
 
 **`Y` in herdr types into the wrong place, or nowhere.** kura sends to the agents in its own workspace. With `KURA_SEND_CONFIRM=always` it always asks first. `Send failed: …` shows herdr's error.
 
-**`A` shows `No agent changes logged yet`.** The Claude Code hook is missing or writes somewhere else. Check the hook ([Agent terminals](@/docs/agents.md#files-changed-by-the-agent)) and that the hook and kura see the same `KURA_AGENT_LOG`. `Cannot find the agent log: set KURA_AGENT_LOG` means kura could not work out a default location (no `HOME`).
+**`A` shows `No agent changes logged yet`.** The Claude Code hook is missing or writes somewhere else. Check the hook ([Agent terminals](@/docs/agents.md#files-changed-by-the-agent)) and that the hook and kura see the same `KURA_AGENT_LOG`. `Cannot find the agent log: set KURA_AGENT_LOG` means kura could not work out a default location (neither `HOME` nor `USERPROFILE` is set).
 
 **A file the agent changed is missing from `A`.** Only edits made with the agent's file tools are logged; changes made by shell commands (`mv`, `sed -i`, formatters) are not. Files outside the directory kura was started in are not listed.
 
