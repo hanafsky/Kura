@@ -146,89 +146,6 @@ code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
   font: 0.9rem/1.6 var(--mono); color: var(--ink-2);
 }
 
-/* ── landing ────────────────────────────────────────────────────── */
-
-.hero {
-  display: grid;
-  grid-template-columns: minmax(16rem, 1fr) minmax(0, 2fr);
-  margin: 0 clamp(16px, 4vw, 40px);
-  border-left: 2px solid var(--line); border-right: 2px solid var(--line);
-}
-.hero h1 {
-  grid-column: 1; grid-row: 1 / span 5;
-  margin: 0; padding: 24px 20px;
-  display: flex; flex-direction: column; justify-content: flex-end;
-  background: var(--sumi); color: var(--sumi-ink);
-  /* the black wainscot under white plaster */
-  border-right: 2px solid var(--line);
-  line-height: 1;
-}
-.hero > :not(h1) { grid-column: 2; }
-.hero-kanji {
-  font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP", serif;
-  font-size: clamp(7rem, 22vw, 16rem); font-weight: 700; color: var(--plaster);
-  margin-left: -0.04em;
-}
-@media (prefers-color-scheme: dark) { .hero-kanji { color: var(--sumi-ink); } }
-.hero-name {
-  font: 700 clamp(1.6rem, 4vw, 2.4rem)/1 var(--mono); letter-spacing: 0.3em; margin-top: 12px;
-  color: var(--accent);
-}
-.hero-tag {
-  margin: 0; padding: 28px 24px 0;
-  font: 700 clamp(1.5rem, 3.4vw, 2.6rem)/1.25 var(--text);
-  letter-spacing: -0.01em;
-}
-.hero-lede { margin: 0; padding: 16px 24px 0; max-width: 46rem; color: var(--ink-2); font-size: 1.05rem; }
-.hero-cmd { padding: 20px 24px 0; }
-.cmd-label { margin: 0 0 6px; font: 0.85rem/1.4 var(--mono); color: var(--ink-2); }
-.cmd {
-  margin: 0; padding: 12px 14px; background: var(--sumi); color: var(--sumi-ink);
-  overflow-x: auto; white-space: pre; font-size: 0.95rem;
-}
-.cmd code { font-size: inherit; }
-.cmd code::before { content: "$ "; color: #9cc57a; }
-.cmd-alt { margin: 8px 0 0; font-size: 0.92rem; color: var(--ink-2); }
-.copy {
-  margin-top: 8px; font: 0.85rem/1 var(--mono); padding: 6px 10px; cursor: pointer;
-  background: transparent; color: var(--ink); border: 1px solid var(--line);
-}
-.hero-links { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; padding: 24px 24px 32px; align-self: end; }
-.btn {
-  display: inline-block; padding: 10px 16px; font: 700 1rem/1 var(--mono); text-decoration: none;
-  background: var(--accent); color: var(--accent-ink); border: 2px solid var(--accent);
-}
-.btn:hover { color: var(--accent-ink); filter: brightness(1.08); }
-.btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
-.btn-ghost:hover { color: var(--accent); }
-
-.split-lp { margin-top: 0; }
-.split-lp .pane-list { border-top-width: 2px; }
-.split-lp .pane-preview { background: var(--plaster); }
-.split-lp.is-split .pane-preview { min-height: 34rem; }
-
-.preview + .preview { margin-top: 48px; padding-top: 28px; border-top: 1px dashed var(--line); }
-.split-lp.is-split .preview + .preview { margin-top: 0; padding-top: 0; border-top: 0; }
-.preview:focus-visible { outline-offset: 6px; }
-.preview-title {
-  margin: 0 0 16px; font: 700 1.05rem/1.4 var(--mono);
-}
-.preview-title::before { content: "┌ "; color: var(--ink-2); }
-.preview-body > :first-child { margin-top: 0; }
-.preview-body h3 { font: 700 1rem/1.4 var(--mono); margin: 1.6em 0 0.4em; }
-.preview-body ul { padding-left: 1.4em; }
-.preview-body pre, .prose pre {
-  background: var(--sumi); color: var(--sumi-ink); padding: 12px 14px; overflow-x: auto;
-  line-height: 1.5;
-}
-.preview-body :not(pre) > code, .prose :not(pre) > code {
-  background: var(--code-bg); padding: 0.05em 0.3em; border-radius: 2px;
-}
-.preview-body table, .prose table { border-collapse: collapse; font-size: 0.95rem; display: block; overflow-x: auto; }
-.preview-body th, .preview-body td, .prose th, .prose td {
-  border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top;
-}
-
 /* a captured kura screen (always on the black wainscot) */
 .screen { margin: 0 0 20px; background: var(--sumi); padding: 10px; border: 2px solid var(--line); }
 .screen svg { display: block; width: 100%; height: auto; }
@@ -293,26 +210,13 @@ code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
 /* ── narrow screens: the split turns horizontal, like a top/bottom split ── */
 
 @media (max-width: 760px) {
-  .split, .hero, .split-docs { grid-template-columns: minmax(0, 1fr); }
+  .split, .split-docs { grid-template-columns: minmax(0, 1fr); }
   .pane + .pane { border-left-width: 2px; border-top-width: 0; padding-top: 32px; }
   .pane + .pane .pane-title { top: -0.85em; }
   .split-docs .pane-list { position: relative; }
-  .hero > :not(h1) { grid-column: 1; }
-  .hero h1 { grid-row: auto; flex-direction: row; justify-content: flex-start; align-items: flex-end; gap: 16px; border-right: 0; border-bottom: 2px solid var(--line); }
-  .hero-kanji { font-size: 6.5rem; }
-  .hero-name { margin: 0 0 8px; }
-  .hero-tag, .hero-lede, .hero-cmd { padding-left: 16px; padding-right: 16px; }
-  .hero-links { padding: 20px 16px 28px; }
   .pane { padding: 28px 14px 20px; }
-  .split-lp.is-split .pane-preview { min-height: 0; }
-  .split-lp.is-split .pane-preview { border-top-width: 2px; }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .split-lp.is-split .preview:not([hidden]) { animation: reveal 160ms steps(4, end); }
-  @keyframes reveal { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 0 0); } }
 }
 
 @media print {
-  .bar-nav, .namako, .skip, .copy { display: none; }
+  .bar-nav, .namako, .skip { display: none; }
 }

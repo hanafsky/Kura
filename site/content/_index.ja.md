@@ -5,43 +5,44 @@ template = "index.html"
 [extra]
 tagline = "エージェントが触るファイルを、2 画面で。"
 lede = "kura（蔵）は、Vim 風のキーで操作するターミナルの 2 画面ファイラです。コード・Markdown・画像・動画を一覧の隣でプレビューし、左右のファイルの差分を出し、コーディングエージェントの隣で働きます。エージェントへ @path を送り、エージェントが変更したファイルを一覧にし、git の worktree を行き来できます。"
+scroll_hint = "スクロールで扉が開きます"
+gate_alt = "ターミナルで動く kura。左に一覧、右のペインに README.md を整形して表示"
+demo_title = "動かして見る"
+demo_lede = "作りものではなく、kura そのものです。疑似端末で動かし、画面を 1 文字ずつ読み取って記録しました（site/tools/record.py）。隅に出るのは、そのとき押したキーです。"
+features_title = "できること"
+install_title = "インストール"
 install_label = "Cargo で入れる"
 install_alt = "macOS・Linux・WSL2 向けのビルド済みバイナリは [GitHub Releases](https://github.com/hanafsky/Kura/releases) にあります。[インストール](@/docs/install.ja.md) を参照してください。"
+docs_title = "ドキュメント"
+docs_lede = "はじめかた、すべてのキー、プレビュー、エージェント用ターミナルとの連携、WSL2、困ったときの対処。"
 docs_cta = "ドキュメントを読む"
+install_md = '''
+macOS（Apple Silicon・Intel）と Linux / WSL2（x86_64・aarch64）向けのビルド済みバイナリが、SHA-256 のチェックサム付きで [GitHub Releases](https://github.com/hanafsky/Kura/releases) にあります。
 
-[[extra.rows]]
-id = "readme"
-name = "README.md"
-[[extra.rows]]
-id = "preview"
-name = "preview.rs"
-mark = "M"
-[[extra.rows]]
-id = "diff"
-name = "diff/"
-mark = "+"
-[[extra.rows]]
-id = "agents"
-name = "agents/"
-mark = "+"
-[[extra.rows]]
-id = "keys"
-name = "keys.toml"
-[[extra.rows]]
-id = "install"
-name = "install.sh"
-mark = "?"
+```sh
+TARGET=aarch64-apple-darwin   # または x86_64-apple-darwin,
+                              # x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+curl -LO "https://github.com/hanafsky/Kura/releases/latest/download/kura-${TARGET}.tar.gz"
+curl -LO "https://github.com/hanafsky/Kura/releases/latest/download/kura-${TARGET}.tar.gz.sha256"
+shasum -a 256 -c "kura-${TARGET}.tar.gz.sha256"   # Linux: sha256sum -c
+tar -xzf "kura-${TARGET}.tar.gz"
+mv "kura-${TARGET}/kura" ~/.local/bin/
+```
+
+ソースからビルドするなら `cargo install --git https://github.com/hanafsky/Kura`。Windows ネイティブには対応していないので、WSL2 を使ってください。詳しくは [インストール](@/docs/install.ja.md)。
+'''
 +++
 
-{% <panel id="readme" name="README.md" screen="filer-markdown"> %}
-これは kura そのものの画面です。疑似端末で動かし、画面を 1 文字ずつ書き出しました（スクリプトはリポジトリの `site/tools/capture.py`）。左のペインは git リポジトリの一覧で、`?` は未追跡、`+` は中に変更あり、`!` は無視されたもの。右のペインには `P` で README を整形して表示しています。
+
+{% <feature id="readme" name="README.md"> %}
+左のペインは git リポジトリの一覧で、`?` は未追跡、`+` は中に変更あり、`!` は無視されたもの。右のペインは 2 つ目のディレクトリか、カーソル下のエントリのプレビューです。
 
 - **2 画面。** `h` / `l` で左右のペインと親ディレクトリを行き来し、`y` / `p` で片方からもう片方へコピーします。
 - **Vim 風のキー。** 回数付きの `j` / `k`（`4j`）、`gg` / `G`、`/` で検索、`V` で範囲選択。
 - **バイナリ 1 つ。** Rust・ratatui・crossterm 製。macOS・Linux・WSL2 で動きます。
-{% </panel> %}
+{% </feature> %}
 
-{% <panel id="preview" name="preview.rs" screen="preview-code"> %}
+{% <feature id="preview" name="preview.rs"> %}
 `P` を押すと、カーソル下のエントリのプレビューを反対側のペインに出し続け、カーソルの移動に付いていきます。
 
 - **コード**はシンタックスハイライト付き。言語はファイル名やシバンから判定します。
@@ -50,15 +51,15 @@ mark = "?"
 - **動画**はサムネイルと再生時間・コーデック・解像度（`ffmpeg` が必要）。
 
 詳しくは [ビューアとプレビュー](@/docs/preview.ja.md)。
-{% </panel> %}
+{% </feature> %}
 
-{% <panel id="diff" name="diff/" screen="diff"> %}
+{% <feature id="diff" name="diff/"> %}
 `D` は左右のカーソル下のファイルの差分を出します。たとえば main のチェックアウトとエージェントの worktree にある同じファイルを比べられます。git リポジトリ内のファイルが 1 つだけなら、そのファイルの `HEAD` との差分を出します。
 
 名前の前には git の状態が付き、直近 10 秒以内に変わったもの（kura でもエージェントでも）は強調されるので、編集が入った瞬間が見えます。
-{% </panel> %}
+{% </feature> %}
 
-{% <panel id="agents" name="agents/"> %}
+{% <feature id="agents" name="agents/"> %}
 kura はコーディングエージェントの隣に置くために作っています。
 
 - **`Y`** は選んだファイルを `@path` 形式（`@src/main.rs`）でコピーします。[herdr](https://herdr.dev) の中では、エージェントのペインへ直接入力します。
@@ -68,9 +69,9 @@ kura はコーディングエージェントの隣に置くために作ってい
 - **herdr のプラグイン**で、エージェントの隣のペインに kura を開けます。worktree を作るたびに開くこともできます。
 
 [エージェント用ターミナルとの連携](@/docs/agents.ja.md) を参照してください。
-{% </panel> %}
+{% </feature> %}
 
-{% <panel id="keys" name="keys.toml"> %}
+{% <feature id="keys" name="keys.toml"> %}
 | キー | 動作 |
 | --- | --- |
 | `j` `k` `gg` `G` | 移動（回数付き: `4j`） |
@@ -86,20 +87,4 @@ kura はコーディングエージェントの隣に置くために作ってい
 | `q` | 終了 |
 
 すべてのキーは [キー操作の一覧](@/docs/keys.ja.md) にあります。
-{% </panel> %}
-
-{% <panel id="install" name="install.sh"> %}
-macOS（Apple Silicon・Intel）と Linux / WSL2（x86_64・aarch64）向けのビルド済みバイナリが、SHA-256 のチェックサム付きで [GitHub Releases](https://github.com/hanafsky/Kura/releases) にあります。
-
-```sh
-TARGET=aarch64-apple-darwin   # または x86_64-apple-darwin,
-                              # x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
-curl -LO "https://github.com/hanafsky/Kura/releases/latest/download/kura-${TARGET}.tar.gz"
-curl -LO "https://github.com/hanafsky/Kura/releases/latest/download/kura-${TARGET}.tar.gz.sha256"
-shasum -a 256 -c "kura-${TARGET}.tar.gz.sha256"   # Linux: sha256sum -c
-tar -xzf "kura-${TARGET}.tar.gz"
-mv "kura-${TARGET}/kura" ~/.local/bin/
-```
-
-ソースからビルドするなら `cargo install --git https://github.com/hanafsky/Kura`。Windows ネイティブには対応していないので、WSL2 を使ってください。詳しくは [インストール](@/docs/install.ja.md)。
-{% </panel> %}
+{% </feature> %}

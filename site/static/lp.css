@@ -1,0 +1,496 @@
+/* Landing page (templates/index.html). Loaded after style.css, only there.
+ *
+ * The gate: a kura (storehouse) seen from the front — roof tiles, white
+ * plaster, the namako wall (dark tiles with white raised joints), a stone
+ * base — and a doorway with two heavy, black, iron-bound doors. lp.js adds
+ * `gate-on` to <html> when motion is welcome; then the section is tall, the
+ * stage sticks to the viewport, and the keyframes below are driven by the
+ * scroll: by a CSS view timeline where the browser has one (`gate-sda`), or
+ * by lp.js setting each animation's currentTime (`gate-js`). Only transform
+ * and opacity move. Without `gate-on` (no JavaScript, reduced motion) the
+ * same stage is drawn once with the doors open and kura in the doorway.
+ *
+ * The outside stays light and the inside dark in both themes: the plaster
+ * is only dimmed in dark mode, and the inside is near black always.
+ */
+
+:root {
+  --g-plaster: #f1ede3;
+  --g-plaster-2: #e2dccd;
+  --g-ink: #1b1915;
+  --g-tile: #2b2c2e;
+  --g-tile-2: #3b3d40;
+  --g-joint: #f4f1ea;
+  --g-stone: #8d8a83;
+  --g-stone-2: #77746d;
+  --g-door: #1a1815;
+  --g-door-2: #2a2621;
+  --g-iron: #4a4640;
+  --g-iron-hi: #9b9488;
+  --g-bengara: #9a3a22;
+  --in-bg: #0b0a08;
+  --in-bg-2: #16140f;
+  --in-ink: #ece6d8;
+  --in-ink-2: #a9a192;
+  --in-line: #3a352d;
+  --in-accent: #e8866a;
+  --t-default_fg: #e6e1d6;
+  --t-default_bg: #16140f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --g-plaster: #b9b2a3;
+    --g-plaster-2: #a59e8f;
+    --g-joint: #c9c3b6;
+    --g-stone: #6f6c66;
+    --g-stone-2: #5e5b55;
+  }
+}
+
+/* ── the gate ───────────────────────────────────────────────────── */
+
+.gate { position: relative; background: var(--in-bg); }
+
+.gate-stage {
+  /* Sizes of the doorway, all from the viewport: --ow wide, --oh high,
+     standing --ob above the bottom. --tw: kura's screen when it has come
+     forward. --s0 (set by lp.js) scales that screen down into the doorway. */
+  --ow: min(60vw, 40vh);
+  --ow: min(60vw, 40svh);
+  --oh: calc(var(--ow) * 1.3);
+  --ob: 9vh;
+  --ob: 9svh;
+  --roof: clamp(28px, 7svh, 64px);
+  --tw: min(94vw, calc((100vh - 48px) * 1.7143));
+  --tw: min(94vw, calc((100svh - 48px) * 1.7143));
+  --dy: calc(50svh - var(--ob) - var(--oh) / 2);
+  --s0: 0.3;
+  position: relative;
+  height: 100vh;
+  height: 100svh;
+  min-height: 22rem;
+  overflow: clip;
+  overflow: hidden;
+  background: var(--in-bg);
+  isolation: isolate;
+}
+@supports (overflow: clip) { .gate-stage { overflow: clip; } }
+
+.gate-wall {
+  position: absolute; inset: 0; z-index: 1;
+  background:
+    radial-gradient(120% 70% at 50% 35%, rgba(255, 255, 255, 0.35), transparent 70%),
+    var(--g-plaster);
+  transform-origin: 50% calc(100% - var(--ob) - var(--oh) / 2);
+}
+
+.kura-roof {
+  position: absolute; left: 0; right: 0; top: 0; height: var(--roof);
+  background:
+    linear-gradient(180deg, transparent 72%, rgba(0, 0, 0, 0.45) 100%),
+    repeating-linear-gradient(90deg, var(--g-tile) 0 13px, #4a4b4e 13px 16px, #1f2022 16px 30px);
+  box-shadow: 0 10px 18px -6px rgba(0, 0, 0, 0.45);
+  border-bottom: 5px solid var(--g-joint);
+}
+
+.kura-namako {
+  position: absolute; left: 0; right: 0; bottom: var(--ob); height: 36%;
+  background-color: var(--g-tile-2);
+  background-image:
+    repeating-linear-gradient(45deg, transparent 0 calc(var(--ow) * 0.07), var(--g-joint) calc(var(--ow) * 0.07) calc(var(--ow) * 0.09)),
+    repeating-linear-gradient(-45deg, transparent 0 calc(var(--ow) * 0.07), var(--g-joint) calc(var(--ow) * 0.07) calc(var(--ow) * 0.09));
+  border-top: 6px solid var(--g-joint);
+  box-shadow: 0 -3px 0 rgba(0, 0, 0, 0.18);
+}
+
+.kura-base {
+  position: absolute; left: 0; right: 0; bottom: 0; height: var(--ob);
+  background:
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--ow) * 0.42), rgba(0, 0, 0, 0.25) calc(var(--ow) * 0.42) calc(var(--ow) * 0.42 + 2px)),
+    linear-gradient(180deg, var(--g-stone), var(--g-stone-2));
+  border-top: 3px solid rgba(0, 0, 0, 0.3);
+}
+
+/* the doorway: a thick black frame, a plaster step, a black edge */
+.kura-opening {
+  position: absolute; left: calc(50% - var(--ow) / 2); bottom: var(--ob);
+  width: var(--ow); height: var(--oh);
+  background: var(--in-bg);
+  box-shadow:
+    0 0 0 calc(var(--ow) * 0.045) #12110f,
+    0 0 0 calc(var(--ow) * 0.075) var(--g-plaster-2),
+    0 0 0 calc(var(--ow) * 0.09) #12110f,
+    0 18px 30px calc(var(--ow) * 0.06) rgba(0, 0, 0, 0.35);
+}
+.kura-glow {
+  position: absolute; inset: 0;
+  background: radial-gradient(70% 55% at 50% 58%, rgba(255, 178, 92, 0.32), rgba(255, 140, 60, 0.08) 55%, transparent 75%);
+}
+
+/* the small roof over the doors */
+.kura-hisashi {
+  position: absolute; left: calc(50% - var(--ow) * 0.82);
+  bottom: calc(var(--ob) + var(--oh) + var(--ow) * 0.09);
+  width: calc(var(--ow) * 1.64); height: calc(var(--ow) * 0.13);
+  background:
+    linear-gradient(180deg, transparent 60%, rgba(0, 0, 0, 0.5)),
+    repeating-linear-gradient(90deg, var(--g-tile) 0 9px, #4a4b4e 9px 11px, #1f2022 11px 20px);
+  clip-path: polygon(8% 0, 92% 0, 100% 100%, 0 100%);
+  filter: drop-shadow(0 8px 6px rgba(0, 0, 0, 0.35));
+}
+
+.gate-title {
+  position: absolute; left: 16px; right: 16px;
+  top: calc(var(--roof) + 2.5svh);
+  bottom: calc(var(--ob) + var(--oh) + var(--ow) * 0.26);
+  display: flex; flex-direction: column; justify-content: center; align-items: center;
+  text-align: center; color: var(--g-ink);
+}
+.gate-title h1 {
+  margin: 0; font: 700 clamp(1.6rem, min(6vw, 7svh), 3.6rem)/1 var(--mono);
+  letter-spacing: 0.24em; padding-left: 0.24em;
+}
+.gate-kanji {
+  font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP", serif;
+  color: var(--g-bengara); letter-spacing: 0;
+}
+.gate-tag {
+  margin: 0.7em 0 0; font: 700 clamp(0.95rem, min(2.4vw, 3svh), 1.45rem)/1.35 var(--text);
+  max-width: 34em;
+}
+
+/* kura's screen in the doorway */
+.gate-tui {
+  position: absolute; z-index: 2; margin: 0;
+  width: calc(var(--ow) * 0.86);
+  left: calc(50% - var(--ow) * 0.43);
+  top: calc(100% - var(--ob) - var(--oh) / 2 - var(--ow) * 0.86 / 3.4286);
+  background: var(--t-default_bg);
+  box-shadow: 0 0 0 1px #000, 0 0 40px rgba(255, 170, 90, 0.18), 0 30px 80px rgba(0, 0, 0, 0.6);
+}
+.gate-tui svg { display: block; width: 100%; height: auto; }
+
+/* the doors */
+.gate-doors {
+  position: absolute; z-index: 3;
+  left: calc(50% - var(--ow) / 2); bottom: var(--ob);
+  width: var(--ow); height: var(--oh);
+  perspective: calc(var(--ow) * 3.2);
+  pointer-events: none;
+}
+.door {
+  --t: calc(var(--ow) * 0.07); /* thickness */
+  position: absolute; top: 0; width: 50%; height: 100%;
+  transform-style: preserve-3d;
+}
+.door-l { left: 0; transform-origin: 0 50%; transform: rotateY(-168deg); }
+.door-r { right: 0; transform-origin: 100% 50%; transform: rotateY(168deg); }
+
+.door-face, .door-back { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; overflow: hidden; }
+.door-face {
+  background:
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05), transparent 30%, rgba(0, 0, 0, 0.25)),
+    linear-gradient(180deg, var(--g-door-2), var(--g-door));
+  /* stepped edges (掛子) */
+  box-shadow:
+    inset 0 0 0 calc(var(--ow) * 0.012) #0b0a09,
+    inset 0 0 0 calc(var(--ow) * 0.026) #2f2a24,
+    inset 0 0 0 calc(var(--ow) * 0.034) #0b0a09;
+}
+/* iron straps with rivets */
+.door-face::before, .door-face::after {
+  content: ""; position: absolute; left: 0; right: 0; height: 7%;
+  background:
+    radial-gradient(circle, var(--g-iron-hi) 0 18%, transparent 24%) 0 50% / calc(var(--ow) * 0.075) 100% repeat-x,
+    linear-gradient(180deg, #5a554e, var(--g-iron) 45%, #2c2925);
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.5);
+}
+.door-face::before { top: 14%; }
+.door-face::after { bottom: 14%; }
+.door-kanji {
+  position: absolute; top: 50%; margin-top: -0.55em;
+  font: 700 calc(var(--ow) * 0.5)/1.1 "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP", serif;
+  color: var(--g-plaster);
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.6), 0 -1px 0 rgba(255, 255, 255, 0.3);
+  width: 1em; text-align: center;
+}
+.door-l .door-kanji { right: -0.5em; }
+.door-r .door-kanji { left: -0.5em; }
+.door-ring {
+  position: absolute; top: 66%; width: calc(var(--ow) * 0.075); height: calc(var(--ow) * 0.075);
+  border: calc(var(--ow) * 0.009) solid var(--g-iron-hi); border-radius: 50%;
+  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.6);
+}
+.door-l .door-ring { right: 8%; }
+.door-r .door-ring { left: 8%; }
+.door-edge {
+  position: absolute; top: 0; height: 100%; width: var(--t);
+  background: linear-gradient(90deg, #0c0b0a, #26221d);
+}
+.door-l .door-edge { left: 100%; transform-origin: 0 50%; transform: rotateY(90deg); }
+.door-r .door-edge { right: 100%; transform-origin: 100% 50%; transform: rotateY(-90deg); }
+.door-back {
+  transform: translateZ(calc(-1 * var(--t))) rotateY(180deg);
+  background:
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--ow) * 0.1), rgba(0, 0, 0, 0.28) calc(var(--ow) * 0.1) calc(var(--ow) * 0.1 + 2px)),
+    linear-gradient(180deg, #5b4532, #3e2e21);
+}
+
+.gate-hint {
+  position: absolute; z-index: 4; left: 0; right: 0; bottom: calc(var(--ob) * 0.22);
+  margin: 0; text-align: center; font: 700 0.85rem/1.4 var(--mono); color: #fbf8f1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+  display: none;
+}
+
+/* ── the gate, moving ───────────────────────────────────────────── */
+
+html.gate-on .gate { height: 420vh; }
+html.gate-on .gate-stage { position: sticky; top: 0; }
+html.gate-on .gate-hint { display: block; }
+html.gate-on .gate-tui {
+  width: var(--tw);
+  left: calc(50% - var(--tw) / 2);
+  top: calc(50% - var(--tw) / 3.4286);
+  will-change: transform, opacity;
+}
+html.gate-on .gate-wall, html.gate-on .gate-doors { will-change: transform, opacity; }
+/* not opacity here: it would flatten the door's 3D (its edge and back) */
+html.gate-on .door { will-change: transform; }
+
+html.gate-on .door-l { animation: gate-door-l 1000ms linear both; }
+html.gate-on .door-r { animation: gate-door-r 1000ms linear both; }
+html.gate-on .kura-glow { animation: gate-glow 1000ms linear both; }
+html.gate-on .gate-tui { animation: gate-tui 1000ms linear both; }
+html.gate-on .gate-wall { animation: gate-push 1000ms linear both; }
+html.gate-on .gate-doors { animation: gate-push-doors 1000ms linear both; }
+html.gate-on .gate-hint { animation: gate-hint 1000ms linear both; }
+
+/* (the timeline comes after the shorthands, which would reset it) */
+html.gate-sda .gate { view-timeline: --gate block; }
+html.gate-sda .door, html.gate-sda .kura-glow, html.gate-sda .gate-tui,
+html.gate-sda .gate-wall, html.gate-sda .gate-doors, html.gate-sda .gate-hint {
+  animation-duration: auto;
+  animation-timeline: --gate;
+  animation-range: contain 0% contain 100%;
+}
+html.gate-js .door, html.gate-js .kura-glow, html.gate-js .gate-tui,
+html.gate-js .gate-wall, html.gate-js .gate-doors, html.gate-js .gate-hint {
+  animation-play-state: paused;
+}
+
+/* Progress through the gate: 0–4 % still; 4–46 % the doors open, slowly
+   at first, as heavy doors do; the inside lights up and kura's screen
+   appears in the doorway; 42–92 % it comes forward to fill the view while
+   the front of the storehouse goes by and into the dark. */
+@keyframes gate-door-l {
+  0%, 4% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
+  13% { transform: rotateY(-16deg); animation-timing-function: cubic-bezier(0.2, 0.3, 0.3, 1); }
+  46%, 100% { transform: rotateY(-168deg); }
+}
+@keyframes gate-door-r {
+  0%, 4% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
+  13% { transform: rotateY(16deg); animation-timing-function: cubic-bezier(0.2, 0.3, 0.3, 1); }
+  46%, 100% { transform: rotateY(168deg); }
+}
+@keyframes gate-glow {
+  0%, 5% { opacity: 0; }
+  30%, 100% { opacity: 1; }
+}
+@keyframes gate-tui {
+  0%, 9% { opacity: 0; transform: translateY(var(--dy)) scale(calc(var(--s0) * 0.82)); }
+  30% { opacity: 1; }
+  50% { transform: translateY(var(--dy)) scale(var(--s0)); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
+  92%, 100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes gate-push {
+  0%, 42% { opacity: 1; transform: scale(1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4); }
+  88%, 100% { opacity: 0; transform: scale(2.8); }
+}
+/* the open doors stand in front of kura's screen: gone before it grows */
+@keyframes gate-push-doors {
+  0%, 44% { opacity: 1; transform: scale(1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4); }
+  54% { opacity: 0; }
+  88%, 100% { opacity: 0; transform: scale(2.8); }
+}
+@keyframes gate-hint {
+  0% { opacity: 1; }
+  5%, 100% { opacity: 0; }
+}
+
+/* ── inside: the demo ───────────────────────────────────────────── */
+
+.inside {
+  background: var(--in-bg); color: var(--in-ink);
+  padding: 40px clamp(16px, 4vw, 40px) 64px;
+  color-scheme: dark;
+}
+.inside a { color: inherit; }
+.inside a:hover { color: var(--in-accent); }
+.inside :focus-visible { outline-color: #8ab4ff; }
+.inside-head { max-width: 72rem; margin: 0 auto 20px; }
+.inside-head h2, .features h2, .install h2, .docs-door h2 {
+  margin: 0 0 8px; font: 700 clamp(1.5rem, 3.2vw, 2.3rem)/1.2 var(--text);
+}
+.inside-head p { margin: 0; max-width: 46rem; color: var(--in-ink-2); }
+
+.demo-chapters { max-width: 72rem; margin: 0 auto 14px; }
+.demo-chapters ol { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.demo-chapters a {
+  display: inline-flex; align-items: baseline; gap: 0.6ch;
+  padding: 7px 12px; border: 1px solid var(--in-line); text-decoration: none;
+  font: 0.95rem/1.2 var(--mono);
+}
+.demo-chapters a .num { color: var(--in-ink-2); }
+.demo-chapters a[aria-current="true"] { background: var(--in-ink); color: var(--in-bg); border-color: var(--in-ink); }
+.demo-chapters a[aria-current="true"] .num { color: var(--in-bg); }
+
+.demo-player { max-width: 72rem; margin: 0 auto; }
+.demo-screen {
+  position: relative; background: var(--t-default_bg); padding: 10px;
+  border: 2px solid #000;
+  box-shadow: 0 0 0 1px var(--in-line), 0 0 60px rgba(255, 170, 90, 0.08);
+  overflow: hidden;
+}
+.term {
+  margin: 0; font-size: 16px; line-height: 20px; font-family: var(--mono);
+  white-space: pre; color: var(--t-default_fg); background: var(--t-default_bg);
+  width: max-content; zoom: var(--fit, 1);
+  font-variant-ligatures: none; font-kerning: none;
+}
+.term > div { height: 20px; }
+.term .w, .term .n { display: inline-block; overflow: hidden; vertical-align: top; text-align: center; }
+.term .w { width: 2ch; }
+.term .n { width: 1ch; }
+.term .b { font-weight: 700; }
+.term .i { font-style: italic; }
+.term .u { text-decoration: underline; }
+
+.demo-keys {
+  position: absolute; right: 16px; bottom: 16px;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+  pointer-events: none;
+}
+.demo-caps { display: flex; gap: 6px; align-items: flex-end; }
+.cap {
+  display: inline-block; min-width: 2.3em; padding: 0.42em 0.62em 0.36em; text-align: center;
+  font: 700 clamp(15px, 1.7vw, 22px)/1 var(--mono);
+  background: linear-gradient(180deg, #fbf7ee, #ddd5c5); color: #1b1915;
+  border-radius: 7px;
+  box-shadow: 0 3px 0 #8f887a, 0 8px 18px rgba(0, 0, 0, 0.55);
+  transition: opacity 400ms ease;
+}
+.cap.old { opacity: 0.5; }
+.cap.old2 { opacity: 0.28; }
+.what {
+  font: 700 clamp(13px, 1.4vw, 17px)/1.3 var(--text);
+  background: rgba(11, 10, 8, 0.86); color: var(--in-ink);
+  border: 1px solid var(--in-line); border-left: 3px solid var(--in-accent);
+  padding: 5px 10px; max-width: 22em;
+}
+.what:empty { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .cap.new { animation: cap-in 220ms cubic-bezier(0.2, 0.9, 0.3, 1.3); }
+  @keyframes cap-in { from { transform: translateY(8px) scale(0.85); opacity: 0; } }
+}
+
+.sr-only {
+  position: absolute !important; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+}
+
+.demo-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 12px;
+}
+.ctl {
+  min-width: 44px; height: 40px; padding: 0 10px; cursor: pointer;
+  font: 700 1rem/1 var(--mono); color: var(--in-ink);
+  background: transparent; border: 1px solid var(--in-line);
+}
+.ctl:hover { border-color: var(--in-ink); }
+.ctl-play { background: var(--in-accent); color: #1b1915; border-color: var(--in-accent); min-width: 64px; }
+.demo-progress { flex: 1 1 8rem; height: 4px; background: var(--in-line); overflow: hidden; }
+.demo-progress span { display: block; height: 100%; background: var(--in-accent); transform-origin: 0 50%; transform: scaleX(0); }
+.demo-help { flex: 1 0 100%; margin: 0; font: 0.8rem/1.5 var(--mono); color: var(--in-ink-2); }
+
+.demo-scripts {
+  max-width: 72rem; margin: 20px auto 0;
+  display: grid; gap: 16px 28px; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+}
+.demo-script h3 { margin: 0 0 6px; font: 700 1rem/1.4 var(--mono); }
+.demo-script h3 .num { color: var(--in-ink-2); margin-right: 1ch; }
+.demo-script ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 0.92rem; }
+.demo-script li { color: var(--in-ink-2); }
+.demo-script kbd {
+  display: inline-block; padding: 1px 6px; margin-right: 4px; border: 1px solid var(--in-line);
+  border-bottom-width: 2px; border-radius: 4px; color: var(--in-ink); font-size: 0.85rem;
+}
+.demo-script li.is-now { color: var(--in-ink); }
+.demo-script li.is-now kbd { background: var(--in-ink); color: var(--in-bg); border-color: var(--in-ink); }
+.has-player .demo-scripts { display: block; }
+.has-player .demo-script[hidden] { display: none; }
+
+/* ── outside again: features, install, docs ─────────────────────── */
+
+.features, .install, .docs-door {
+  max-width: 72rem; margin: 0 auto; padding: 56px clamp(16px, 4vw, 40px) 0;
+  box-sizing: content-box;
+}
+.features-lede { margin: 0; max-width: 46rem; color: var(--ink-2); font-size: 1.05rem; }
+.feature-grid {
+  display: grid; gap: 20px; margin-top: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+}
+.feature { border: 2px solid var(--line); padding: 20px 20px 8px; min-width: 0; }
+.feature-title { margin: 0 0 12px; font: 700 1.05rem/1.4 var(--mono); }
+.feature-title::before { content: "┌ "; color: var(--ink-2); }
+.feature-body > :first-child { margin-top: 0; }
+.feature-body ul { padding-left: 1.3em; }
+.feature-body li + li { margin-top: 0.3em; }
+.feature-body :not(pre) > code, .install :not(pre) > code {
+  background: var(--code-bg); padding: 0.05em 0.3em; border-radius: 2px;
+}
+.feature-body table { border-collapse: collapse; font-size: 0.93rem; display: block; overflow-x: auto; }
+.feature-body th, .feature-body td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+
+.install-cmd { margin-top: 16px; }
+.cmd-label { margin: 0 0 6px; font: 0.85rem/1.4 var(--mono); color: var(--ink-2); }
+.cmd, .install-more pre {
+  margin: 0; padding: 12px 14px; background: var(--sumi); color: var(--sumi-ink);
+  overflow-x: auto; white-space: pre; font-size: 0.95rem; line-height: 1.5;
+}
+.cmd code { font-size: inherit; }
+.cmd code::before { content: "$ "; color: #9cc57a; }
+.cmd-alt { margin: 8px 0 0; font-size: 0.95rem; color: var(--ink-2); }
+.copy {
+  margin-top: 8px; font: 0.85rem/1 var(--mono); padding: 6px 10px; cursor: pointer;
+  background: transparent; color: var(--ink); border: 1px solid var(--line);
+}
+.install-more { margin-top: 24px; max-width: 52rem; }
+
+.docs-door { padding-bottom: 8px; }
+.docs-door > p { max-width: 46rem; color: var(--ink-2); }
+.docs-links { display: flex; flex-wrap: wrap; gap: 12px; }
+.btn {
+  display: inline-block; padding: 10px 16px; font: 700 1rem/1 var(--mono); text-decoration: none;
+  background: var(--accent); color: var(--accent-ink); border: 2px solid var(--accent);
+}
+.btn:hover { color: var(--accent-ink); filter: brightness(1.08); }
+.btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn-ghost:hover { color: var(--accent); }
+
+@media (max-width: 640px) {
+  .demo-keys { position: static; margin-top: 10px; align-items: flex-start; }
+  .demo-screen { padding: 6px; }
+  .feature { padding: 16px 14px 4px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html.gate-on .gate-hint span { display: inline-block; animation: hint-bob 1.6s ease-in-out infinite; }
+  @keyframes hint-bob { 50% { transform: translateY(4px); } }
+}
+
+@media print {
+  .gate-doors, .demo-player, .gate-hint { display: none; }
+  .gate { height: auto; }
+}

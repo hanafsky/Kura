@@ -13,16 +13,23 @@ Setup (once; nothing is installed globally):
 
 Run from the repository root:
 
-    .tools/venv/bin/python -I site/tools/capture.py [--kura target/release/kura]
+    .tools/venv/bin/python -I site/tools/capture.py [--kura target/release/kura] [--root DIR]
 
 The SVGs are written to site/static/screens/. The demo project is created in
-/tmp/kura-site-capture (removed again at the end), which is also kura's HOME and XDG_RUNTIME_DIR,
-and kura gets a minimal environment (no HERDR_* / HC_* / KURA_* / TMUX / SSH_*
-from the calling shell), so the capture never talks to a real herdr,
-Herdr.app or another kura.
+a short, fixed directory (see DEMO_ROOT; --root changes it), which is also
+kura's HOME and XDG_RUNTIME_DIR, so the pane titles read
+/Users/Shared/kura-demo/storehouse and not a long temporary path. The
+directory must not exist yet (the script stops if it does) and is removed
+again at the end. kura gets a minimal environment (no HERDR_* / HC_* /
+KURA_* / TMUX / SSH_* from the calling shell, and a PATH without hc or
+herdr), so the capture never talks to a real herdr, Herdr.app or another
+kura.
+
+site/tools/record.py uses the same pieces to record the demo player.
 """
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import html
@@ -34,6 +41,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import termios
 import time
 from pathlib import Path
@@ -66,6 +74,22 @@ PALETTE = {
     "brightcyan": "#9ad8d2",
     "brightwhite": "#fbf8f1",
 }
+
+# pyte turns the 16 ANSI colors into xterm's values; map them back to their
+# names so that PALETTE (a terminal theme) applies.
+XTERM = {
+    "000000": "black", "cd0000": "red", "00cd00": "green", "cdcd00": "brown",
+    "0000ee": "blue", "cd00cd": "magenta", "00cdcd": "cyan", "e5e5e5": "white",
+    "7f7f7f": "brightblack", "ff0000": "brightred", "00ff00": "brightgreen",
+    "ffff00": "brightbrown", "5c5cff": "brightblue", "ff00ff": "brightmagenta",
+    "00ffff": "brightcyan", "ffffff": "brightwhite",
+}
+
+
+def ansi_name(c):
+    """pyte's color `c` as an ANSI color name where it is one."""
+    return XTERM.get(c.lower(), c) if isinstance(c, str) else c
+
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "site" / "static" / "screens"
@@ -168,7 +192,7 @@ def base_env(home):
     """A minimal environment: nothing that points at a real herdr, Herdr.app,
     tmux, ssh session or another kura."""
     return {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(home),
         "XDG_RUNTIME_DIR": str(home / "run"),
         "XDG_STATE_HOME": str(home / "state"),
@@ -228,6 +252,8 @@ class Term:
         try:
             os.write(self.fd, b"q")
             self.pump(0.5)
+        except OSError:
+            pass  # kura has already quit
         finally:
             try:
                 os.kill(self.pid, signal.SIGTERM)
@@ -237,6 +263,7 @@ class Term:
 
 
 def color(c, default):
+    c = ansi_name(c)
     if c == "default":
         return PALETTE[default]
     if c in PALETTE:
@@ -301,27 +328,35 @@ SHOTS = [
      ["src"], ["j", "D"]),
 ]
 
-# Fixed, so that the pane titles in the SVGs do not change from run to run.
-WORKDIR = Path("/tmp/kura-site-capture")
-MARKER = ".kura-site-capture"
+# Fixed and short, so that the pane titles in the SVGs stay the same from run
+# to run and do not show a long temporary path. /tmp is no good on macOS:
+# kura shows the real path, /private/tmp/... there.
+DEMO_ROOT = Path("/Users/Shared/kura-demo" if sys.platform == "darwin" else "/tmp/kura-demo")
+
+
+@contextlib.contextmanager
+def demo_home(root):
+    """Create `root` (which must not exist), yield it, remove it again."""
+    root = Path(root)
+    if root.exists() or root.is_symlink():
+        raise SystemExit(f"{root} already exists; remove it or pass --root")
+    root.mkdir(mode=0o700)
+    try:
+        (root / "run").mkdir(mode=0o700)
+        yield root
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kura", default=str(ROOT / "target" / "release" / "kura"))
+    ap.add_argument("--root", default=str(DEMO_ROOT), help="demo directory (must not exist)")
     ap.add_argument("--dump", action="store_true", help="also print the screens as text")
     args = ap.parse_args()
     kura = str(Path(args.kura).resolve())
     OUT.mkdir(parents=True, exist_ok=True)
-    if WORKDIR.exists():
-        if not (WORKDIR / MARKER).exists():
-            raise SystemExit(f"{WORKDIR} exists and was not made by this script")
-        shutil.rmtree(WORKDIR)
-    WORKDIR.mkdir(mode=0o700)
-    (WORKDIR / MARKER).touch()
-    home = WORKDIR.resolve()
-    try:
-        (home / "run").mkdir(mode=0o700)
+    with demo_home(args.root) as home:
         project = make_project(home)
         for name, title, kargs, seq in SHOTS:
             t = Term(kura, project, base_env(home), kargs)
@@ -336,8 +371,6 @@ def main():
             finally:
                 t.close()
             print(f"wrote {OUT / name}")
-    finally:
-        shutil.rmtree(home, ignore_errors=True)
 
 
 if __name__ == "__main__":
