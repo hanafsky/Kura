@@ -3,7 +3,8 @@
 
 Each chapter starts a fresh demo project and a fresh kura in a
 pseudo-terminal (the same pieces as capture.py: minimal environment, a
-short demo directory that is removed again at the end). The keys of the
+temporary HOME that is removed again at the end, so the demo project
+shows as ~/storehouse). The keys of the
 chapter are typed one by one; after each key the screen is read back with
 pyte once kura has stopped drawing, and the rows that changed are stored.
 Nothing is drawn by hand.
@@ -28,9 +29,10 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import capture  # noqa: E402
-from capture import COLS, ROWS, DEMO_ROOT, OLD, Term, base_env, demo_home, git, make_project, write  # noqa: E402
+from capture import COLS, ROWS, OLD, Term, base_env, demo_home, git, make_project, write  # noqa: E402
 
 OUT = capture.ROOT / "site" / "static" / "demo" / "kura-demo.json"
 
@@ -261,15 +263,18 @@ CHAPTERS = [
     {
         "id": "diff",
         "title": {"en": "Diff", "ja": "差分"},
-        "args": ["src", "../wt/empty-shelf/src"],
+        # The right pane on a directory: D then diffs the file on the left
+        # against HEAD. (Two files would be diffed by their absolute paths,
+        # which show the temporary directory.)
+        "args": ["src", "."],
         "steps": [
             k("j", "j", "Down", "下へ", 500),
-            k("j", "j", "src/shelf.rs", "src/shelf.rs へ", 900),
-            k("l", "l", "The other pane: an agent's worktree", "反対側：エージェントの worktree", 1200),
-            k("j", "j", "Down", "下へ", 500),
-            k("j", "j", "Its shelf.rs", "そちらの shelf.rs", 900),
-            k("D", "D", "Diff the two files", "2 つのファイルの差分", 3200),
-            k("q", "q", "Back to the list", "一覧に戻る", 1300),
+            k("j", "j", "A changed file (M)", "変更されたファイル（M）", 1000),
+            k("D", "D", "Its changes against HEAD", "HEAD との差分", 3400),
+            k("q", "q", "Back to the list", "一覧に戻る", 1000),
+            k("l", "l", "The other pane", "反対側のペインへ", 900),
+            k("M", "M", "Changed files only", "変更のあるものだけ", 1800),
+            k("M", "M", "Everything again", "すべて表示に戻す", 1300),
         ],
     },
     {
@@ -306,7 +311,7 @@ CHAPTERS = [
 def check_clean(frame, home):
     """No frame may show a path from the machine that made it."""
     text = "".join(r[1] for row in frame for r in row)
-    for bad in ["/private/", str(Path.home()) + "/"]:
+    for bad in ["/private/", "/tmp/", "/var/folders/", str(home), str(Path.home()) + "/"]:
         if bad in text:
             raise SystemExit(f"a frame shows {bad!r}:\n{text}")
 
@@ -347,7 +352,6 @@ def record_chapter(kura, home, ch, styles, dump):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kura", default=str(capture.ROOT / "target" / "release" / "kura"))
-    ap.add_argument("--root", default=str(DEMO_ROOT), help="demo directory (must not exist)")
     ap.add_argument("--only", help="record only this chapter (for trying; does not write)")
     ap.add_argument("--dump", action="store_true", help="print the screens as text")
     args = ap.parse_args()
@@ -359,7 +363,7 @@ def main():
             continue
         # A fresh project for every chapter: what one chapter copies or
         # changes is not there in the next.
-        with demo_home(args.root) as home:
+        with demo_home() as home:
             prepare(home)
             chapters.append(record_chapter(kura, home, ch, styles, args.dump))
         print(f"recorded {ch['id']}: {len(ch['steps'])} steps", file=sys.stderr)

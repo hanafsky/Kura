@@ -13,17 +13,14 @@ Setup (once; nothing is installed globally):
 
 Run from the repository root:
 
-    .tools/venv/bin/python -I site/tools/capture.py [--kura target/release/kura] [--root DIR]
+    .tools/venv/bin/python -I site/tools/capture.py [--kura target/release/kura]
 
 The SVGs are written to site/static/screens/. The demo project is created in
-a short, fixed directory (see DEMO_ROOT; --root changes it), which is also
-kura's HOME and XDG_RUNTIME_DIR, so the pane titles read
-/Users/Shared/kura-demo/storehouse and not a long temporary path. The
-directory must not exist yet (the script stops if it does) and is removed
-again at the end. kura gets a minimal environment (no HERDR_* / HC_* /
-KURA_* / TMUX / SSH_* from the calling shell, and a PATH without hc or
-herdr), so the capture never talks to a real herdr, Herdr.app or another
-kura.
+a new temporary directory (removed again at the end), which is also kura's
+HOME and XDG_RUNTIME_DIR, so kura shows it as ~/storehouse. kura gets a
+minimal environment (no HERDR_* / HC_* / KURA_* / TMUX / SSH_* from the
+calling shell, and a PATH without hc or herdr), so the capture never talks
+to a real herdr, Herdr.app or another kura.
 
 site/tools/record.py uses the same pieces to record the demo player.
 """
@@ -41,7 +38,7 @@ import shutil
 import signal
 import struct
 import subprocess
-import sys
+import tempfile
 import termios
 import time
 from pathlib import Path
@@ -328,19 +325,10 @@ SHOTS = [
      ["src"], ["j", "D"]),
 ]
 
-# Fixed and short, so that the pane titles in the SVGs stay the same from run
-# to run and do not show a long temporary path. /tmp is no good on macOS:
-# kura shows the real path, /private/tmp/... there.
-DEMO_ROOT = Path("/Users/Shared/kura-demo" if sys.platform == "darwin" else "/tmp/kura-demo")
-
-
 @contextlib.contextmanager
-def demo_home(root):
-    """Create `root` (which must not exist), yield it, remove it again."""
-    root = Path(root)
-    if root.exists() or root.is_symlink():
-        raise SystemExit(f"{root} already exists; remove it or pass --root")
-    root.mkdir(mode=0o700)
+def demo_home():
+    """A new temporary directory to be kura's HOME; removed at the end."""
+    root = Path(tempfile.mkdtemp(prefix="kura-site-")).resolve()
     try:
         (root / "run").mkdir(mode=0o700)
         yield root
@@ -351,12 +339,11 @@ def demo_home(root):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kura", default=str(ROOT / "target" / "release" / "kura"))
-    ap.add_argument("--root", default=str(DEMO_ROOT), help="demo directory (must not exist)")
     ap.add_argument("--dump", action="store_true", help="also print the screens as text")
     args = ap.parse_args()
     kura = str(Path(args.kura).resolve())
     OUT.mkdir(parents=True, exist_ok=True)
-    with demo_home(args.root) as home:
+    with demo_home() as home:
         project = make_project(home)
         for name, title, kargs, seq in SHOTS:
             t = Term(kura, project, base_env(home), kargs)
