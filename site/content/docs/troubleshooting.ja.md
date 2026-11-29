@@ -1,0 +1,57 @@
++++
+title = "トラブルシューティング"
+description = "よくある問題と、kura がステータスラインに出すメッセージ。"
+weight = 9
++++
+
+kura は問題を画面下のステータスラインで知らせます。よく出るメッセージの意味をまとめます。
+
+## インストールと起動
+
+**macOS が `kura` の実行を拒む。** ブラウザで落としたアーカイブに quarantine 属性が付いています。`xattr -d com.apple.quarantine ~/.local/bin/kura` を実行してください（[インストール](@/docs/install.ja.md#macos-burauzadeluo-tositaakaibu)）。
+
+**`kura: command not found`。** バイナリを置いたディレクトリ（`~/.local/bin`、`cargo install` なら `~/.cargo/bin`）が `PATH` に入っていません。
+
+**チェックサムが合わない。** 同じ Release から両方のファイルを落とし直してください。そのバイナリは使わないでください。
+
+## プレビュー
+
+**画像が粗い。** 端末が Kitty・Sixel・iTerm2 の画像プロトコルに対応していないか、kura の問い合わせに答えなかったため（そのときはプレビューの下の枠に `(no reply)` と出ます）、ハーフブロックで表示しています。対応していると分かっているなら、`KURA_IMAGE_PROTOCOL=kitty`（または `sixel`、`iterm2`）で固定できます。
+
+**動画や HEIC / AVIF の画像がプレビューされない。** `ffmpeg`（`ffprobe` も入っています）を入れ、`PATH` に入っていることを確かめてください。
+
+**ファイルがビューアで開かない。** ビューアが開けるのは UTF-8 のテキストだけです。`o` で別のアプリで開いてください。
+
+**`D` で `Close the preview first` と出る。** `P` のプレビューが反対側のペインのカーソルを隠しています。`P` で閉じてください。
+
+## ファイルとディレクトリ
+
+**一覧が更新されない。** WSL の `/mnt/c` やネットワークドライブでは `KURA_WATCH=poll` を設定してください。ステータスラインの `File watching disabled: …` や `Cannot watch: …` は、監視を始められなかったという意味です。`R` で読み直せます。
+
+**`x` で削除されない。** `Cannot move to Trash …` は、使えるゴミ箱がないという意味です（WSL や一部の Linux でよくあります）。何も削除されていません。完全に削除するなら `X` を使ってください。
+
+**`Hidden by a filter: …`。** ファイルはありますが、このペインでは `.`・`i`・`M` のフィルタで隠れています。フィルタを切り替えてください。
+
+## クリップボードとエージェント
+
+**`Y` で何もコピーされない。** 端末が OSC 52 を無視していて、ネイティブのツール（`pbcopy`、`wl-copy`、`xclip`、`clip.exe`）も見つからない可能性があります。tmux の中では `set -g set-clipboard on` を設定してください。ssh 越しでは OSC 52 だけを使います。`Copy failed: …` に理由が出ます。
+
+**herdr で `Y` が思わぬところに入る、またはどこにも入らない。** kura が送るのは、自分と同じワークスペースのエージェントです。`KURA_SEND_CONFIRM=always` にすれば必ず先に尋ねます。`Send failed: …` には herdr のエラーが出ます。
+
+**`A` で `No agent changes logged yet` と出る。** Claude Code のフックが入っていないか、別の場所に書いています。フック（[エージェント用ターミナルとの連携](@/docs/agents.ja.md#ezientogabian-geng-sitahuairu)）と、フックと kura が同じ `KURA_AGENT_LOG` を見ていることを確かめてください。`Cannot find the agent log: set KURA_AGENT_LOG` は、既定の場所を決められなかった（`HOME` も `USERPROFILE` もない）という意味です。
+
+**エージェントが変えたファイルが `A` に出ない。** 記録されるのはエージェントのファイルのツールでの編集だけで、シェルのコマンド（`mv`、`sed -i`、フォーマッタなど）による変更は記録されません。kura を起動したディレクトリの外のファイルも出ません。
+
+**`W` にエージェントが出ない、または別の worktree に出る。** エージェントが出るのは herdr か Herdr.app の中だけです。Herdr.app では、`hc ls` はエージェントを起動したディレクトリを返します。`Cannot list agents: …` に一覧を取れなかった理由が出ます。
+
+## herdr プラグイン
+
+**何も開かない。** `herdr plugin log list --plugin kura` を確かめてください。よくある原因は `kura is not on the herdr server's PATH` で、サーバから見える場所に kura を入れる必要があります。
+
+**`Esc` でポップアップが閉じない。** ポップアップはすべてのキーを受け取ります。`q` で kura を終了してください。
+
+## `kura msg`
+
+- `no running kura found (set KURA_SOCKET or use --socket)` — 自分のユーザーで動いている kura がないか、ソケットのディレクトリ（`XDG_RUNTIME_DIR`）が違います。
+- `kura is busy (timed out); nothing was done` — kura が 3 秒以内にコマンドを受け取れませんでした（`e` で開いたエディタの実行中など）。
+- `Cannot reveal: finish the current prompt first`（または `cd`） — kura でプロンプトかダイアログが開いています。

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{#- Docs: the same split as kura. Left pane lists the pages like a file
+    list, the right pane shows the page. -#}
+{% block body_class %}docs{% endblock body_class %}
+{% block main %}
+{%- set current = page or section %}
+{%- set docs = get_section(path="docs/_index.md", lang=lang) %}
+<div class="split split-docs">
+  <nav class="pane pane-list" aria-label="{{ trans(key='docs_nav', lang=lang) }}">
+    <p class="pane-title"><a href="{{ docs.permalink }}">{{ docs.title }}</a></p>
+    <ol class="files">
+      {%- for p in docs.pages %}
+      {%- set here = current.permalink == p.permalink %}
+      <li{% if here %} class="here"{% endif %}><a href="{{ p.permalink }}"{% if here %} aria-current="page"{% endif %}><span class="cur" aria-hidden="true">{% if here %}&gt;&gt;{% endif %}</span><span class="num" aria-hidden="true">{{ loop.index }}</span>{{ p.title }}</a></li>
+      {%- endfor %}
+    </ol>
+  </nav>
+  <main id="main" class="pane pane-doc" tabindex="-1">
+    {% block doc %}{% endblock doc %}
+  </main>
+</div>
+{% endblock main %}

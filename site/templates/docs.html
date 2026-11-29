@@ -1,0 +1,12 @@
+{% extends "docs-frame.html" %}
+{% block doc %}
+<article class="prose">
+  <h1>{{ section.title }}</h1>
+  {{ section.content | safe }}
+  <ol class="doc-index">
+    {%- for p in section.pages %}
+    <li><a href="{{ p.permalink }}">{{ p.title }}</a>{% if p.description %} — {{ p.description }}{% endif %}</li>
+    {%- endfor %}
+  </ol>
+</article>
+{% endblock doc %}

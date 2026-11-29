@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{#- Landing page. The axis of the design is kura's own split: the page is
+    one two-pane screen. The left pane is a file list of what there is to
+    know, the right pane previews the entry under the cursor, as `P` does in
+    kura. Without JavaScript every preview is shown one after another. -#}
+{% block title %}kura — {{ section.extra.tagline }}{% endblock title %}
+{% block body_class %}landing{% endblock body_class %}
+{% block main %}
+<main id="main" tabindex="-1">
+  <section class="hero" aria-labelledby="hero-title">
+    <h1 id="hero-title"><span class="hero-kanji" aria-hidden="true">蔵</span><span class="hero-name">kura</span></h1>
+    <p class="hero-tag">{{ section.extra.tagline }}</p>
+    <p class="hero-lede">{{ section.extra.lede }}</p>
+    <div class="hero-cmd">
+      <p class="cmd-label">{{ section.extra.install_label }}</p>
+      <pre class="cmd"><code id="install-cmd">cargo install --git https://github.com/hanafsky/Kura</code></pre>
+      <button type="button" class="copy" data-copy="install-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
+      <p class="cmd-alt">{{ section.extra.install_alt | markdown(inline=true) | safe }}</p>
+    </div>
+    <p class="hero-links">
+      <a class="btn" href="{{ get_url(path='@/docs/_index.md', lang=lang) }}">{{ section.extra.docs_cta }} →</a>
+      <a class="btn btn-ghost" href="{{ config.extra.repo }}">{{ trans(key="github", lang=lang) }} ↗</a>
+    </p>
+  </section>
+
+  <div class="split split-lp" data-split>
+    <nav class="pane pane-list" aria-label="{{ trans(key='files', lang=lang) }}">
+      <p class="pane-title">~/kura</p>
+      <ol class="files" data-files>
+        {%- for row in section.extra.rows %}
+        <li><a href="#{{ row.id }}" data-row="{{ row.id }}"><span class="cur" aria-hidden="true"></span><span class="git" aria-hidden="true">{{ row.mark | default(value=" ") }}</span>{{ row.name }}</a></li>
+        {%- endfor %}
+      </ol>
+      <p class="pane-hint" data-hint hidden>{{ trans(key="keys_hint", lang=lang) }}</p>
+    </nav>
+    <div class="pane pane-preview" data-previews>
+      {{ section.content | safe }}
+    </div>
+  </div>
+  <p class="status" aria-hidden="true"><span>git:main</span><span data-pos>1/{{ section.extra.rows | length }}</span></p>
+</main>
+{% endblock main %}
+{% block scripts %}
+<script src="{{ get_url(path='split.js', cachebust=true) }}" defer></script>
+{% endblock scripts %}

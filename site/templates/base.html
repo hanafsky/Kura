@@ -1,0 +1,36 @@
+{#- Shared page frame. `current` is the page or section being rendered. -#}
+{%- set current = page or section -%}
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{% block title %}{{ current.title }} · kura{% endblock title %}</title>
+<meta name="description" content="{% if current.description %}{{ current.description }}{% else %}{{ config.languages?[lang]?.description or config.description }}{% endif %}">
+<link rel="stylesheet" href="{{ get_url(path='style.css', cachebust=true) }}">
+<link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
+{%- for t in current.translations %}
+<link rel="alternate" hreflang="{{ t.lang }}" href="{{ t.permalink }}">
+{%- endfor %}
+</head>
+<body class="{% block body_class %}{% endblock body_class %}">
+<a class="skip" href="#main">{{ trans(key="skip", lang=lang) }}</a>
+<header class="bar">
+  <a class="brand" href="{{ get_url(path='@/_index.md', lang=lang) }}"><span class="brand-kanji" aria-hidden="true">蔵</span> kura</a>
+  <nav class="bar-nav" aria-label="Site">
+    <a href="{{ get_url(path='@/docs/_index.md', lang=lang) }}">{{ trans(key="docs", lang=lang) }}</a>
+    <a href="{{ config.extra.repo }}">{{ trans(key="github", lang=lang) }}</a>
+    {%- for t in current.translations %}{% if t.lang != lang %}
+    <a class="lang" href="{{ t.permalink }}" hreflang="{{ t.lang }}" lang="{{ t.lang }}" aria-label="{{ trans(key='other_lang_label', lang=lang) }}">{{ trans(key="other_lang", lang=lang) }}</a>
+    {%- endif %}{% endfor %}
+  </nav>
+</header>
+{% block main %}{% endblock main %}
+<footer class="foot">
+  <div class="namako" aria-hidden="true"></div>
+  <p>kura {{ config.extra.version }} · <a href="{{ config.extra.repo }}">github.com/hanafsky/Kura</a> · MIT</p>
+</footer>
+{% block scripts %}{% endblock scripts %}
+</body>
+</html>

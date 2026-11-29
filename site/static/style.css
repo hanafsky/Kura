@@ -1,0 +1,318 @@
+/* kura site.
+ *
+ * One idea: the page is a kura screen. Everything is set in a monospace grid
+ * and split into two panes with a hard seam, like kura's left and right
+ * panes. Materials come from a kura (storehouse): white plaster (漆喰), the
+ * black wainscot (腰板) and the namako-wall lattice. No web fonts: the
+ * system's monospace and Japanese fonts are used.
+ */
+
+:root {
+  --plaster: #f2eee4;
+  --plaster-2: #e7e1d3;
+  --ink: #1b1915;
+  --ink-2: #555046;
+  --sumi: #1c1a16;      /* the black wainscot; the terminal */
+  --sumi-ink: #ece6d8;
+  --line: #1b1915;
+  --accent: #9a3a22;    /* bengara, the red-brown of old storehouse doors */
+  --accent-ink: #fff8ee;
+  --cursor-bg: #1b1915;
+  --cursor-ink: #f2eee4;
+  --code-bg: #e7e1d3;
+  --focus: #1f5fbf;
+  --cell: 1ch;
+  --mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
+    "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans Mono CJK JP", "Noto Sans CJK JP",
+    "Yu Gothic", "BIZ UDGothic", monospace;
+  --text: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN",
+    "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", "Yu Gothic", Meiryo, sans-serif;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --plaster: #191713;
+    --plaster-2: #24211b;
+    --ink: #ece6d8;
+    --ink-2: #b3ab9b;
+    --sumi: #0f0e0b;
+    --sumi-ink: #ece6d8;
+    --line: #ece6d8;
+    --accent: #e8866a;
+    --accent-ink: #1b1915;
+    --cursor-bg: #ece6d8;
+    --cursor-ink: #191713;
+    --code-bg: #24211b;
+    --focus: #8ab4ff;
+    color-scheme: dark;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--plaster);
+  color: var(--ink);
+  font: 16px/1.6 var(--text);
+  overflow-wrap: anywhere;
+}
+
+a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
+a:hover { color: var(--accent); }
+
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+main:focus { outline: none; }
+
+.skip {
+  position: absolute; left: 8px; top: -100px; z-index: 10;
+  padding: 8px 12px; background: var(--ink); color: var(--plaster);
+  font-family: var(--mono);
+}
+.skip:focus { top: 8px; }
+
+code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
+
+/* ── top bar: like kura's title row ─────────────────────────────── */
+
+.bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 4px 24px;
+  padding: 10px clamp(16px, 4vw, 40px);
+  font-family: var(--mono);
+  border-bottom: 2px solid var(--line);
+}
+.brand { font-weight: 700; text-decoration: none; letter-spacing: 0.04em; }
+.brand-kanji { color: var(--accent); }
+.bar-nav { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.bar-nav a { text-decoration: none; padding: 4px 0; }
+.bar-nav a:hover { text-decoration: underline; }
+.bar-nav .lang { border: 1px solid var(--line); padding: 3px 8px; }
+
+/* ── the split ──────────────────────────────────────────────────── */
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1fr) minmax(0, 2fr);
+  margin: 0 clamp(16px, 4vw, 40px);
+}
+
+.pane {
+  position: relative;
+  min-width: 0;
+  border: 2px solid var(--line);
+  padding: 28px 20px 24px;
+}
+.pane + .pane { border-left-width: 0; }
+.pane::after {
+  /* the seam between the panes: two lines, like `┐┌` in kura */
+  content: none;
+}
+.pane-title {
+  position: absolute; top: -0.85em; left: 12px; margin: 0;
+  padding: 0 6px; background: var(--plaster);
+  font: 700 0.95rem/1.6 var(--mono);
+  max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pane-title a { text-decoration: none; }
+
+.files {
+  list-style: none; margin: 0; padding: 0;
+  font-family: var(--mono);
+}
+.files a {
+  display: grid; grid-template-columns: 2.5ch 2ch 1fr; align-items: baseline;
+  padding: 2px 6px 2px 0; text-decoration: none; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.files .cur { color: var(--accent); font-weight: 700; }
+.files .num, .files .git { color: var(--ink-2); }
+.files a:hover { background: var(--plaster-2); color: inherit; }
+.files .here a, .files a[aria-selected="true"] {
+  background: var(--cursor-bg); color: var(--cursor-ink);
+}
+.files .here a .cur, .files a[aria-selected="true"] .cur,
+.files .here a .num, .files a[aria-selected="true"] .git { color: var(--cursor-ink); }
+
+.pane-hint { margin: 20px 0 0; font: 0.85rem/1.5 var(--mono); color: var(--ink-2); }
+
+/* the status line under the split */
+.status {
+  display: flex; justify-content: flex-end; gap: 2ch;
+  margin: 0 clamp(16px, 4vw, 40px); padding: 2px 0;
+  font: 0.9rem/1.6 var(--mono); color: var(--ink-2);
+}
+
+/* ── landing ────────────────────────────────────────────────────── */
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1fr) minmax(0, 2fr);
+  margin: 0 clamp(16px, 4vw, 40px);
+  border-left: 2px solid var(--line); border-right: 2px solid var(--line);
+}
+.hero h1 {
+  grid-column: 1; grid-row: 1 / span 5;
+  margin: 0; padding: 24px 20px;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  background: var(--sumi); color: var(--sumi-ink);
+  /* the black wainscot under white plaster */
+  border-right: 2px solid var(--line);
+  line-height: 1;
+}
+.hero > :not(h1) { grid-column: 2; }
+.hero-kanji {
+  font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP", serif;
+  font-size: clamp(7rem, 22vw, 16rem); font-weight: 700; color: var(--plaster);
+  margin-left: -0.04em;
+}
+@media (prefers-color-scheme: dark) { .hero-kanji { color: var(--sumi-ink); } }
+.hero-name {
+  font: 700 clamp(1.6rem, 4vw, 2.4rem)/1 var(--mono); letter-spacing: 0.3em; margin-top: 12px;
+  color: var(--accent);
+}
+.hero-tag {
+  margin: 0; padding: 28px 24px 0;
+  font: 700 clamp(1.5rem, 3.4vw, 2.6rem)/1.25 var(--text);
+  letter-spacing: -0.01em;
+}
+.hero-lede { margin: 0; padding: 16px 24px 0; max-width: 46rem; color: var(--ink-2); font-size: 1.05rem; }
+.hero-cmd { padding: 20px 24px 0; }
+.cmd-label { margin: 0 0 6px; font: 0.85rem/1.4 var(--mono); color: var(--ink-2); }
+.cmd {
+  margin: 0; padding: 12px 14px; background: var(--sumi); color: var(--sumi-ink);
+  overflow-x: auto; white-space: pre; font-size: 0.95rem;
+}
+.cmd code { font-size: inherit; }
+.cmd code::before { content: "$ "; color: #9cc57a; }
+.cmd-alt { margin: 8px 0 0; font-size: 0.92rem; color: var(--ink-2); }
+.copy {
+  margin-top: 8px; font: 0.85rem/1 var(--mono); padding: 6px 10px; cursor: pointer;
+  background: transparent; color: var(--ink); border: 1px solid var(--line);
+}
+.hero-links { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; padding: 24px 24px 32px; align-self: end; }
+.btn {
+  display: inline-block; padding: 10px 16px; font: 700 1rem/1 var(--mono); text-decoration: none;
+  background: var(--accent); color: var(--accent-ink); border: 2px solid var(--accent);
+}
+.btn:hover { color: var(--accent-ink); filter: brightness(1.08); }
+.btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn-ghost:hover { color: var(--accent); }
+
+.split-lp { margin-top: 0; }
+.split-lp .pane-list { border-top-width: 2px; }
+.split-lp .pane-preview { background: var(--plaster); }
+.split-lp.is-split .pane-preview { min-height: 34rem; }
+
+.preview + .preview { margin-top: 48px; padding-top: 28px; border-top: 1px dashed var(--line); }
+.split-lp.is-split .preview + .preview { margin-top: 0; padding-top: 0; border-top: 0; }
+.preview:focus-visible { outline-offset: 6px; }
+.preview-title {
+  margin: 0 0 16px; font: 700 1.05rem/1.4 var(--mono);
+}
+.preview-title::before { content: "┌ "; color: var(--ink-2); }
+.preview-body > :first-child { margin-top: 0; }
+.preview-body h3 { font: 700 1rem/1.4 var(--mono); margin: 1.6em 0 0.4em; }
+.preview-body ul { padding-left: 1.4em; }
+.preview-body pre, .prose pre {
+  background: var(--sumi); color: var(--sumi-ink); padding: 12px 14px; overflow-x: auto;
+  line-height: 1.5;
+}
+.preview-body :not(pre) > code, .prose :not(pre) > code {
+  background: var(--code-bg); padding: 0.05em 0.3em; border-radius: 2px;
+}
+.preview-body table, .prose table { border-collapse: collapse; font-size: 0.95rem; display: block; overflow-x: auto; }
+.preview-body th, .preview-body td, .prose th, .prose td {
+  border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top;
+}
+
+/* a captured kura screen (always on the black wainscot) */
+.screen { margin: 0 0 20px; background: var(--sumi); padding: 10px; border: 2px solid var(--line); }
+.screen svg { display: block; width: 100%; height: auto; }
+.screen figcaption { color: var(--sumi-ink); font: 0.85rem/1.5 var(--mono); padding: 8px 2px 0; }
+
+/* ── docs ───────────────────────────────────────────────────────── */
+
+.split-docs { margin-top: 32px; grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr); }
+.split-docs .pane-list { align-self: start; position: sticky; top: 16px; }
+.split-docs .files { counter-reset: none; }
+.split-docs .files a { grid-template-columns: 2.5ch 3ch 1fr; white-space: normal; }
+
+.prose { max-width: 46rem; }
+.prose h1 { font: 700 clamp(1.6rem, 3vw, 2.2rem)/1.25 var(--text); margin: 0 0 24px; }
+.prose h2 {
+  font: 700 1.25rem/1.4 var(--mono); margin: 2.4em 0 0.6em;
+  padding-bottom: 4px; border-bottom: 2px solid var(--line);
+}
+.prose h3 { font: 700 1.05rem/1.4 var(--mono); margin: 1.8em 0 0.4em; }
+.prose h2 a.zola-anchor, .prose h3 a.zola-anchor { text-decoration: none; color: var(--ink-2); }
+.prose li + li { margin-top: 0.25em; }
+.prose blockquote { margin: 1em 0; padding: 4px 16px; border-left: 4px solid var(--accent); color: var(--ink-2); }
+.prose dl dt { font-family: var(--mono); font-weight: 700; margin-top: 1em; }
+.prose dl dd { margin-left: 1.5em; }
+.keys td:first-child, .keys th:first-child { white-space: nowrap; }
+
+.toc { border: 1px solid var(--line); padding: 10px 16px; margin: 0 0 32px; font-size: 0.95rem; }
+.toc-title { margin: 0 0 4px; font: 700 0.9rem/1.4 var(--mono); }
+.toc ul { margin: 0; padding-left: 1.2em; }
+
+.doc-index li + li { margin-top: 0.4em; }
+
+.pager { display: flex; justify-content: space-between; gap: 16px; margin-top: 56px; flex-wrap: wrap; }
+.pager a {
+  display: flex; flex-direction: column; padding: 10px 14px; border: 2px solid var(--line);
+  text-decoration: none; font-family: var(--mono); max-width: 100%;
+}
+.pager a span { font-size: 0.8rem; color: var(--ink-2); }
+.pager .next { margin-left: auto; text-align: right; }
+
+/* ── footer: the namako wall ────────────────────────────────────── */
+
+.foot { margin-top: 64px; font: 0.9rem/1.6 var(--mono); }
+.foot p { margin: 0; padding: 16px clamp(16px, 4vw, 40px) 24px; color: var(--ink-2); }
+.namako {
+  height: 72px;
+  background-color: var(--sumi);
+  background-image:
+    repeating-linear-gradient(45deg, transparent 0 15px, var(--plaster-2) 15px 19px),
+    repeating-linear-gradient(-45deg, transparent 0 15px, var(--plaster-2) 15px 19px);
+  border-top: 2px solid var(--line); border-bottom: 2px solid var(--line);
+}
+@media (prefers-color-scheme: dark) {
+  .namako {
+    background-color: #000;
+    background-image:
+      repeating-linear-gradient(45deg, transparent 0 15px, #4a453b 15px 19px),
+      repeating-linear-gradient(-45deg, transparent 0 15px, #4a453b 15px 19px);
+  }
+}
+
+/* ── narrow screens: the split turns horizontal, like a top/bottom split ── */
+
+@media (max-width: 760px) {
+  .split, .hero, .split-docs { grid-template-columns: minmax(0, 1fr); }
+  .pane + .pane { border-left-width: 2px; border-top-width: 0; padding-top: 32px; }
+  .pane + .pane .pane-title { top: -0.85em; }
+  .split-docs .pane-list { position: relative; }
+  .hero > :not(h1) { grid-column: 1; }
+  .hero h1 { grid-row: auto; flex-direction: row; justify-content: flex-start; align-items: flex-end; gap: 16px; border-right: 0; border-bottom: 2px solid var(--line); }
+  .hero-kanji { font-size: 6.5rem; }
+  .hero-name { margin: 0 0 8px; }
+  .hero-tag, .hero-lede, .hero-cmd { padding-left: 16px; padding-right: 16px; }
+  .hero-links { padding: 20px 16px 28px; }
+  .pane { padding: 28px 14px 20px; }
+  .split-lp.is-split .pane-preview { min-height: 0; }
+  .split-lp.is-split .pane-preview { border-top-width: 2px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .split-lp.is-split .preview:not([hidden]) { animation: reveal 160ms steps(4, end); }
+  @keyframes reveal { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 0 0); } }
+}
+
+@media print {
+  .bar-nav, .namako, .skip, .copy { display: none; }
+}

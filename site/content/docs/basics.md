@@ -1,0 +1,73 @@
++++
+title = "Basic usage"
+description = "Two panes, moving around, marking, copying, deleting, searching, filtering and sorting."
+weight = 2
++++
+
+{{ <screen name="filer-markdown" caption="The left pane lists a git repository; P shows README.md rendered in the right pane." /> }}
+
+## Two panes
+
+`kura` opens two panes, both in the current directory (or in the directories you pass, see [Command line and shell](@/docs/shell.md)). One pane is active at a time; most keys act on it.
+
+The keys `h` and `l` point outwards, to the parent directory, and inwards, to the other pane:
+
+| | `h` | `l` |
+| --- | --- | --- |
+| left pane | parent directory | switch to the right pane |
+| right pane | switch to the left pane | parent directory |
+
+`Enter` enters the directory under the cursor, opens a text file in the [text viewer](@/docs/preview.md#text-viewer) or shows an image or video [preview](@/docs/preview.md#image-and-video-preview) in the other pane.
+
+## Moving
+
+- `j` / `k` move down / up. A number before them repeats: `4j` moves four entries down.
+- `gg` goes to the top, `G` to the bottom.
+- `/` starts a search: type part of a name (case-insensitive) and the cursor jumps to the next match from the cursor, wrapping at the end. `Enter` or `Esc` ends the search. Afterwards `n` / `N` jump to the next / previous match.
+
+## Marking
+
+- `v` marks or unmarks the entry under the cursor (marked entries show `*`).
+- `V` starts a range selection like Vim's Visual Line mode: move with `j` / `k`, then `V` or `Esc` leaves it with the range marked.
+
+Marks and the cursor stay on the same files when the list is reloaded or re-sorted. Commands that act on "the selection" use all marked entries, or the entry under the cursor when nothing is marked.
+
+## Copying, renaming, deleting
+
+- `y` copies the selection to kura's clipboard; `p` pastes (copies) it into the active pane's directory. There is no cut / move command: `p` always copies.
+- When a name already exists, a dialog asks what to do: `o` overwrite, `s` skip, `b` keep both. The capitals `O` / `S` / `B` apply the choice to all remaining items; `Esc` cancels the paste.
+- `r` renames the entry under the cursor in a prompt at the bottom (`Enter` renames, `Esc` cancels).
+- `x` moves the selection to the OS trash after a confirmation; `X` deletes it permanently after a "Confirm Permanent Deletion" dialog. In both dialogs `y` confirms, and `n`, `Esc`, `Enter` or `q` cancel. kura cannot list or restore the trash; on macOS use the Trash in Finder ("Put Back").
+- If the trash is not available (for example on WSL or some Linux setups), `x` shows an error in the status line and deletes nothing.
+
+`Y` is different from `y`: it copies the selection as `@path` text for a coding agent, see [Agent terminals](@/docs/agents.md#y-send-path-to-an-agent).
+
+## Opening files elsewhere
+
+- `o` opens the entry with the default application (`open` on macOS, `explorer.exe` on WSL), for example a video in QuickTime. Set `KURA_OPENER` to use another program.
+- `e` opens the file or directory in your editor (`$VISUAL`, else `$EDITOR`, else `vi`). kura leaves the screen while the editor runs and comes back, reloaded, when it exits.
+
+## Filters
+
+These toggle per pane and can be combined. Marks on entries a filter hides are cleared, so hidden entries are never acted on.
+
+- `.` — hide or show hidden entries (names starting with `.`; shown by default). While hidden, the pane title shows `[no hidden]`.
+- `i` — hide entries ignored by git (`.gitignore` etc.), only inside a git repository. The title shows `[no ignored]`. Inside an ignored directory (such as `target/`) nothing is hidden. `.git` is not an ignored entry; `.` hides it.
+- `M` — show only entries with git changes and the directories that contain them. The title shows `[changed only]`.
+
+## Sorting
+
+`s` opens the "Sort By" menu: modified, created, size or name (`j` / `k` or the arrow keys, `Enter` to choose, `Esc` to close). The order is kept per pane, also in other directories. The last row, `Directories first: on/off`, toggles listing directories before files (on by default).
+
+## Colours and marks
+
+- **Blue**: directories · **Red**: hidden entries (names starting with `.`) · **Green**: executable files
+- **Grey background, bold**: changed in the last 10 seconds (by kura or any other program, such as a coding agent)
+- **Underlined**: changed since kura started
+
+Inside a git repository a status mark is shown before each name: `M` modified, `A` added, `D` deleted, `R` renamed, `U` conflicted, `?` untracked, `!` ignored, `+` a directory containing changes (deleted files have no row; their directory gets `+`). The current branch is shown in the status line. The status is read again whenever the listing is reloaded.
+
+## Reloading and quitting
+
+- The panes update by themselves when files change (see [File watching](@/docs/shell.md#file-watching)). `R` reloads both panes from disk, for example with `KURA_WATCH=off`.
+- `q` quits. To have your shell follow kura to the last directory, see [cd on exit](@/docs/shell.md#cd-on-exit).
