@@ -690,10 +690,12 @@ mod tests {
         assert!(resolve_path(Path::new("nodir/f"), &sub).is_err());
     }
 
-    /// A short socket path (macOS limits them to 104 bytes, and test temp
-    /// dirs can be long).
-    fn short_socket(tag: &str) -> PathBuf {
-        PathBuf::from(format!("/tmp/kura-t-{}-{tag}.sock", std::process::id()))
+    /// A socket path in a new short directory (see
+    /// [`crate::test_socket::short_dir`]); `None` where that is not allowed.
+    fn short_socket(tag: &str) -> Option<(tempfile::TempDir, PathBuf)> {
+        let dir = crate::test_socket::short_dir("kura-t-")?;
+        let path = dir.path().join(format!("{tag}.sock"));
+        Some((dir, path))
     }
 
     /// Stand-in for the event loop: records each request and refuses
@@ -722,9 +724,14 @@ mod tests {
 
     #[test]
     fn server_answers_with_the_result_and_removes_its_socket() {
-        let path = short_socket("srv");
+        let Some((_dir, path)) = short_socket("srv") else {
+            return;
+        };
         let (tx, rx) = mpsc::channel();
-        let server = Server::start_at(path.clone(), tx, |r| r).unwrap();
+        let Some(server) = crate::test_socket::bound(Server::start_at(path.clone(), tx, |r| r))
+        else {
+            return;
+        };
         let seen = answer_requests(rx);
         assert!(path.exists());
 
@@ -777,9 +784,14 @@ mod tests {
 
     #[test]
     fn a_request_the_loop_does_not_take_in_time_is_dropped() {
-        let path = short_socket("busy");
+        let Some((_dir, path)) = short_socket("busy") else {
+            return;
+        };
         let (tx, rx) = mpsc::channel();
-        let _server = Server::start_at(path.clone(), tx, |r| r).unwrap();
+        let Some(_server) = crate::test_socket::bound(Server::start_at(path.clone(), tx, |r| r))
+        else {
+            return;
+        };
         let req = Request::Cd { path: "/".into() };
         let err = send(Some(&path), &req).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
@@ -795,20 +807,25 @@ mod tests {
 
     #[test]
     fn sending_to_a_missing_socket_fails() {
-        let path = short_socket("none");
+        let path = PathBuf::from("/nonexistent/kura-test.sock");
         let req = Request::Cd { path: "/".into() };
         assert!(send(Some(&path), &req).is_err());
     }
 
     #[test]
     fn latest_skips_and_removes_dead_sockets() {
-        let dir = PathBuf::from(format!("/tmp/kura-t-{}-dir", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let Some(tmp) = crate::test_socket::short_dir("kura-t-") else {
+            return;
+        };
+        let dir = tmp.path().join("d");
         ensure_private_dir(&dir).unwrap();
         assert!(connect_latest(&dir).is_err());
 
         let (tx, rx) = mpsc::channel();
-        let live = Server::start_at(dir.join(socket_name(1)), tx, |r| r).unwrap();
+        let live = Server::start_at(dir.join(socket_name(1)), tx, |r| r);
+        let Some(live) = crate::test_socket::bound(live) else {
+            return;
+        };
         // A socket whose listener is gone (as after `kill -9`), newer.
         std::thread::sleep(Duration::from_millis(20));
         let dead_path = dir.join(socket_name(2));
@@ -828,17 +845,17 @@ mod tests {
         assert!(dir.join("notes.txt").exists());
 
         drop(live);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn socket_dir_must_be_private() {
-        let dir = PathBuf::from(format!("/tmp/kura-t-{}-perm", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let Some(tmp) = crate::test_socket::short_dir("kura-t-") else {
+            return;
+        };
+        let dir = tmp.path().join("d");
         ensure_private_dir(&dir).unwrap();
         assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(ensure_private_dir(&dir).is_err());
-        let _ = fs::remove_dir_all(&dir);
     }
 }

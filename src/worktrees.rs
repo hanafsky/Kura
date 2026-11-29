@@ -615,12 +615,14 @@ prunable gitdir file points to non-existent location
     fn herdr_agents_from_every_workspace_are_matched() {
         use crate::ade::tests::FakeHerdr;
         let (_tmp, repo, wt) = repo_with_worktree();
-        let fake = FakeHerdr::with_agents(json!([
+        let Some(fake) = FakeHerdr::with_agents(json!([
             // kura's own pane is never listed.
             {"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "cwd": repo},
             {"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "cwd": repo.join("src")},
             {"pane_id": "w2:p1", "workspace_id": "w2", "tab_id": "w2:t1", "agent": "codex", "name": "fixer", "cwd": wt},
-        ]));
+        ])) else {
+            return;
+        };
         let mut app = App::with_dir(Picker::halfblocks(), repo.clone()).unwrap();
         app.ade = Ade::Herdr(fake.env());
         let _ = app.apply(Cmd::ToggleWorktrees);

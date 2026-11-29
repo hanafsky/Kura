@@ -584,16 +584,14 @@ pub mod tests {
 
     #[cfg(unix)]
     impl FakeHerdr {
-        pub fn start(reply: impl Fn(&Value) -> Option<Value> + Send + 'static) -> Self {
+        /// `None` (after saying why) where sockets are not allowed; see
+        /// [`crate::test_socket`].
+        pub fn start(reply: impl Fn(&Value) -> Option<Value> + Send + 'static) -> Option<Self> {
             use std::io::{BufRead, BufReader, Write};
             use std::os::unix::net::UnixListener;
-            // Short path: Unix socket paths are limited to ~104 bytes.
-            let dir = tempfile::Builder::new()
-                .prefix("kh")
-                .tempdir_in("/tmp")
-                .unwrap();
+            let dir = crate::test_socket::short_dir("kh")?;
             let socket = dir.path().join("s");
-            let listener = UnixListener::bind(&socket).unwrap();
+            let listener = crate::test_socket::bound(UnixListener::bind(&socket))?;
             let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let log = requests.clone();
             std::thread::spawn(move || {
@@ -620,15 +618,15 @@ pub mod tests {
                     }
                 }
             });
-            FakeHerdr {
+            Some(FakeHerdr {
                 socket,
                 requests,
                 _dir: dir,
-            }
+            })
         }
 
         /// Answers like herdr: `agent.list` returns `agents`, the rest `ok`.
-        pub fn with_agents(agents: Value) -> Self {
+        pub fn with_agents(agents: Value) -> Option<Self> {
             Self::start(move |req| {
                 let id = req["id"].clone();
                 Some(match req["method"].as_str() {
@@ -654,14 +652,16 @@ pub mod tests {
     #[cfg(unix)]
     #[test]
     fn request_returns_the_result_of_the_matching_id() {
-        let fake = FakeHerdr::start(|req| {
+        let Some(fake) = FakeHerdr::start(|req| {
             // Lines for other ids (or not JSON) come first and are skipped.
             Some(json!([
                 {"id": "other", "result": {"type": "ok"}},
                 "not json",
                 {"id": req["id"], "result": {"type": "pong"}},
             ]))
-        });
+        }) else {
+            return;
+        };
         let client = HerdrClient::new(&fake.socket);
         let result = client.request("ping", json!({})).unwrap();
         assert_eq!(result["type"], "pong");
@@ -673,11 +673,13 @@ pub mod tests {
     #[cfg(unix)]
     #[test]
     fn request_reports_error_responses() {
-        let fake = FakeHerdr::start(|req| {
+        let Some(fake) = FakeHerdr::start(|req| {
             Some(
                 json!({"id": req["id"], "error": {"code": "not_found", "message": "pane not found"}}),
             )
-        });
+        }) else {
+            return;
+        };
         let err = HerdrClient::new(&fake.socket)
             .send_text("w9:p9", "@a ")
             .unwrap_err();
@@ -687,7 +689,9 @@ pub mod tests {
     #[cfg(unix)]
     #[test]
     fn request_times_out_when_herdr_does_not_answer() {
-        let fake = FakeHerdr::start(|_| None);
+        let Some(fake) = FakeHerdr::start(|_| None) else {
+            return;
+        };
         let start = std::time::Instant::now();
         let err = HerdrClient::with_timeout(&fake.socket, Duration::from_millis(200))
             .request("ping", json!({}))
@@ -708,9 +712,11 @@ pub mod tests {
     #[cfg(unix)]
     #[test]
     fn agent_list_and_send_text_use_the_herdr_methods() {
-        let fake = FakeHerdr::with_agents(json!([
+        let Some(fake) = FakeHerdr::with_agents(json!([
             {"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude"}
-        ]));
+        ])) else {
+            return;
+        };
         let client = HerdrClient::new(&fake.socket);
         let agents = client.agent_list().unwrap();
         assert_eq!(agents[0].pane_id, "w1:p2");

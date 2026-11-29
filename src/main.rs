@@ -20,6 +20,8 @@ mod mode;
 mod paste;
 mod preview;
 mod terminal;
+#[cfg(all(test, unix))]
+mod test_socket;
 mod text_view;
 mod ui;
 mod watch;
