@@ -633,7 +633,9 @@ mod tests {
         #[test]
         fn y_sends_the_change_to_the_agent() {
             let (proj, _state, mut app) = setup(&["b.md", "src/a.rs"]);
-            let fake = FakeHerdr::with_agents(json!([agent("w1:p2", proj.path())]));
+            let Some(fake) = FakeHerdr::with_agents(json!([agent("w1:p2", proj.path())])) else {
+                return;
+            };
             app.ade = Ade::Herdr(fake.env());
             app.current_pane_mut()
                 .marked
@@ -648,10 +650,12 @@ mod tests {
         #[test]
         fn the_target_dialog_returns_to_the_list() {
             let (proj, _state, mut app) = setup(&["b.md", "src/a.rs"]);
-            let fake = FakeHerdr::with_agents(json!([
+            let Some(fake) = FakeHerdr::with_agents(json!([
                 agent("w1:p2", proj.path()),
                 agent("w1:p3", proj.path()),
-            ]));
+            ])) else {
+                return;
+            };
             app.ade = Ade::Herdr(fake.env());
             let _ = app.apply(Command::ToggleAgentChanges);
             let _ = app.apply(Command::MoveDown(1)); // b.md

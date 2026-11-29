@@ -116,6 +116,7 @@ sudo apt install ffmpeg
 - `Y`: Copy the current entry or all marked entries to the system clipboard as `@path` references for coding agents such as Claude Code (e.g. `@src/main.rs @"docs/my notes.md"`). Paths are relative to the directory kura was started in (paths outside it stay absolute), separated by spaces; a path containing spaces is quoted as `@"..."`.
   The text is sent with the OSC 52 escape sequence (so it works through tmux, herdr, or ssh). Because kura cannot tell whether the terminal accepted OSC 52, it is also written with `pbcopy` (macOS), `wl-copy` / `xclip` (Linux), or `clip.exe` (WSL), unless kura runs over ssh (`SSH_CONNECTION` / `SSH_TTY` / `SSH_CLIENT` set), where only OSC 52 is used. Inside tmux, enable `set -g set-clipboard on` in `~/.tmux.conf`. `KURA_CLIPBOARD` accepts `auto` (default, as above), `osc52` (OSC 52 only), or `native` (native tools only); set `KURA_AT_PATH=absolute` to always copy absolute paths.
   Inside [herdr](https://herdr.dev) (`HERDR_ENV=1` with `HERDR_SOCKET_PATH`), `Y` instead types the references into an agent pane through herdr's socket, followed by a space and without pressing Enter. Targets are the agents in kura's workspace other than kura's own pane; with several, a dialog asks which one (`j`/`k`, `Enter`: send, `Esc` / `q`: cancel). Paths are relative to that agent's working directory. Without an agent pane, `Y` copies to the clipboard as above. In Herdr.app (herdr-core, `hc`) `Y` uses the clipboard.
+  With a single agent `Y` sends right away. Set `KURA_SEND_CONFIRM=always` to get the dialog for a single agent too, so a path is never typed into an agent's input by one key press (useful when some paths must not reach an outside LLM). Other values, or leaving it unset, keep the default.
 - `M`: Toggle showing only entries with git changes (and directories containing them) in the current pane.
 - `.`: Toggle showing hidden entries (names starting with `.`) in the current pane (shown by default). While they are hidden the pane title shows `[no hidden]`.
 - `i`: Toggle hiding entries ignored by git (`.gitignore` etc.) in the current pane (only inside a git repository). While active the pane title shows `[no ignored]`. It uses the git status (`--ignored`) read when the directory was loaded, so toggling does not run git. Inside an ignored directory (such as `target/`) nothing is hidden, since everything there is ignored. `.git` is not an ignored entry, so `i` does not hide it (`.` does).
@@ -225,7 +226,7 @@ The directories shown in the two panes are watched, and the listing updates by i
 }
 ```
 
-- The log is `$XDG_STATE_HOME/kura/agent-changes.log`, by default `~/.local/state/kura/agent-changes.log`. It is one file for all projects, kept outside the project so that it does not show up as an untracked file. Set `KURA_AGENT_LOG` to use another file; the hook and kura must see the same value.
+- The log is `$XDG_STATE_HOME/kura/agent-changes.log`, by default `~/.local/state/kura/agent-changes.log`. It is one file for all projects, kept outside the project so that it does not show up as an untracked file. Set `KURA_AGENT_LOG` to use another file; the hook and kura must see the same value. Every agent with the hook adds to the same log, so when an agent must be kept apart (for example one that runs on an in-house LLM only), give it and the kura you use with it their own `KURA_AGENT_LOG`; otherwise the paths it touched stay in the shared log for everyone else to read.
 - kura lists only the files under the directory it was started in, newest first and each once. Only the last 1 MiB of the log is read; delete the file to start over.
 - While the list is open, the log is watched (unless `KURA_WATCH=off`; press `R` then), so new edits show up by themselves. Files changed in the last 10 seconds and since kura started are highlighted like in the file list.
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
@@ -265,7 +266,7 @@ It provides two actions:
 | `kura.open` | in a split to the right of the focused pane |
 | `kura.open-popup` | in a popup (90% of the terminal) over the layout |
 
-Bind them in `~/.config/herdr/config.toml`, for example to `prefix+f`:
+Bind them in `~/.config/herdr/config.toml`, for example to `prefix+f`. Other plugins' examples use the same keys (herdr-file-viewer suggests `prefix+f` too), so check the `[[keys.command]]` entries already in your config first and pick free keys:
 
 ```toml
 [[keys.command]]

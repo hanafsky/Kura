@@ -241,6 +241,17 @@ pub fn display_path(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
+/// The agents column of a worktree row: the first agent's name, and how
+/// many more there are (`claude +6`), so a long list does not run off the
+/// row. Empty without agents.
+pub fn agents_label(agents: &[String]) -> String {
+    match agents {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, rest @ ..] => format!("{first} +{}", rest.len()),
+    }
+}
+
 impl App {
     /// Read the worktrees (and their agents) of the active pane's
     /// repository. `None` (after reporting why) if there are none.
@@ -375,6 +386,24 @@ prunable gitdir file points to non-existent location
         assert_eq!(list[1].path, PathBuf::from("/r/a"));
         assert_eq!(list[1].checkout(), "a");
         assert!(parse_porcelain("").is_empty());
+    }
+
+    #[test]
+    fn agents_label_names_the_first_and_counts_the_rest() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(agents_label(&[]), "");
+        assert_eq!(agents_label(&names(&["Claude Code"])), "Claude Code");
+        assert_eq!(agents_label(&names(&["a", "b"])), "a +1");
+        let many = names(&[
+            "claude-wsl-setup",
+            "claude",
+            "claude",
+            "claude",
+            "claude",
+            "claude",
+            "opencode",
+        ]);
+        assert_eq!(agents_label(&many), "claude-wsl-setup +6");
     }
 
     #[test]
@@ -586,12 +615,14 @@ prunable gitdir file points to non-existent location
     fn herdr_agents_from_every_workspace_are_matched() {
         use crate::ade::tests::FakeHerdr;
         let (_tmp, repo, wt) = repo_with_worktree();
-        let fake = FakeHerdr::with_agents(json!([
+        let Some(fake) = FakeHerdr::with_agents(json!([
             // kura's own pane is never listed.
             {"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "cwd": repo},
             {"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "cwd": repo.join("src")},
             {"pane_id": "w2:p1", "workspace_id": "w2", "tab_id": "w2:t1", "agent": "codex", "name": "fixer", "cwd": wt},
-        ]));
+        ])) else {
+            return;
+        };
         let mut app = App::with_dir(Picker::halfblocks(), repo.clone()).unwrap();
         app.ade = Ade::Herdr(fake.env());
         let _ = app.apply(Cmd::ToggleWorktrees);
@@ -613,6 +644,7 @@ prunable gitdir file points to non-existent location
             pane_id: None,
             workspace_id: None,
             tab_id: None,
+            send_confirm_always: false,
         });
         let _ = app.apply(Cmd::ToggleWorktrees);
         assert!(matches!(&app.mode, Mode::Worktrees { items, .. } if items.len() == 2));

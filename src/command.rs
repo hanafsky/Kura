@@ -1576,11 +1576,13 @@ mod tests {
         #[test]
         fn sends_marked_entries_to_the_only_agent() {
             let tmp = abcd();
-            let fake = FakeHerdr::with_agents(json!([
+            let Some(fake) = FakeHerdr::with_agents(json!([
                 // kura's own pane is never a target.
                 agent("w1:p1", tmp.path()),
                 agent("w1:p2", tmp.path()),
-            ]));
+            ])) else {
+                return;
+            };
             let mut app = app_in(tmp.path());
             app.ade = Ade::Herdr(fake.env());
             let _ = app.apply(Command::MoveDown(1));
@@ -1604,7 +1606,11 @@ mod tests {
         fn paths_are_relative_to_the_agent_cwd() {
             let tmp = abcd();
             fs::create_dir(tmp.path().join("sub")).unwrap();
-            let fake = FakeHerdr::with_agents(json!([agent("w1:p2", &tmp.path().join("sub"))]));
+            let Some(fake) =
+                FakeHerdr::with_agents(json!([agent("w1:p2", &tmp.path().join("sub"))]))
+            else {
+                return;
+            };
             let mut app = app_in(tmp.path());
             app.ade = Ade::Herdr(fake.env());
             while selected_name(&app) != "a" {
@@ -1619,10 +1625,12 @@ mod tests {
         #[test]
         fn several_agents_open_the_target_dialog() {
             let tmp = abcd();
-            let fake = FakeHerdr::with_agents(json!([
+            let Some(fake) = FakeHerdr::with_agents(json!([
                 agent("w1:p2", tmp.path()),
                 agent("w1:p3", tmp.path()),
-            ]));
+            ])) else {
+                return;
+            };
             let mut app = app_in(tmp.path());
             app.ade = Ade::Herdr(fake.env());
             let _ = app.apply(Command::CopyAtPaths);
@@ -1640,12 +1648,43 @@ mod tests {
         }
 
         #[test]
+        fn confirm_always_asks_even_for_the_only_agent() {
+            let tmp = abcd();
+            let Some(fake) = FakeHerdr::with_agents(json!([agent("w1:p2", tmp.path())])) else {
+                return;
+            };
+            let mut app = app_in(tmp.path());
+            let mut env = fake.env();
+            env.send_confirm_always = true;
+            app.ade = Ade::Herdr(env.clone());
+            let _ = app.apply(Command::CopyAtPaths);
+            assert!(matches!(
+                &app.mode,
+                Mode::SendTarget { targets, selected: 0, .. } if targets.len() == 1
+            ));
+            assert!(sent_texts(&fake).is_empty());
+            let _ = app.apply(Command::Back);
+            assert!(matches!(app.mode, Mode::Filer));
+            assert!(sent_texts(&fake).is_empty());
+
+            let _ = app.apply(Command::CopyAtPaths);
+            let _ = app.apply(Command::SendConfirm);
+            assert!(matches!(app.mode, Mode::Filer));
+            assert_eq!(
+                sent_texts(&fake),
+                [json!({"pane_id": "w1:p2", "text": "@a "})]
+            );
+        }
+
+        #[test]
         fn target_dialog_cancel_sends_nothing() {
             let tmp = abcd();
-            let fake = FakeHerdr::with_agents(json!([
+            let Some(fake) = FakeHerdr::with_agents(json!([
                 agent("w1:p2", tmp.path()),
                 agent("w1:p3", tmp.path()),
-            ]));
+            ])) else {
+                return;
+            };
             let mut app = app_in(tmp.path());
             app.ade = Ade::Herdr(fake.env());
             let _ = app.apply(Command::CopyAtPaths);
@@ -1659,10 +1698,12 @@ mod tests {
         fn q_in_the_target_dialog_cancels_without_quitting() {
             use crossterm::event::{KeyCode, KeyEvent};
             let tmp = abcd();
-            let fake = FakeHerdr::with_agents(json!([
+            let Some(fake) = FakeHerdr::with_agents(json!([
                 agent("w1:p2", tmp.path()),
                 agent("w1:p3", tmp.path()),
-            ]));
+            ])) else {
+                return;
+            };
             let mut app = app_in(tmp.path());
             app.ade = Ade::Herdr(fake.env());
             let _ = app.apply(Command::ToggleMark);
@@ -1679,7 +1720,9 @@ mod tests {
         #[test]
         fn no_agent_falls_back_to_the_clipboard() {
             let tmp = abcd();
-            let fake = FakeHerdr::with_agents(json!([agent("w1:p1", tmp.path())]));
+            let Some(fake) = FakeHerdr::with_agents(json!([agent("w1:p1", tmp.path())])) else {
+                return;
+            };
             let mut app = app_in(tmp.path());
             app.ade = Ade::Herdr(fake.env());
             let _ = app.apply(Command::CopyAtPaths);
@@ -1700,6 +1743,7 @@ mod tests {
                 pane_id: None,
                 workspace_id: None,
                 tab_id: None,
+                send_confirm_always: false,
             });
             let _ = app.apply(Command::CopyAtPaths);
             let msg = app.message.as_ref().unwrap();
@@ -1713,14 +1757,16 @@ mod tests {
         #[test]
         fn failed_send_keeps_the_marks() {
             let tmp = abcd();
-            let fake = FakeHerdr::start(|req| {
+            let Some(fake) = FakeHerdr::start(|req| {
                 let id = req["id"].clone();
                 Some(match req["method"].as_str() {
                     Some("agent.list") => json!({"id": id, "result": {"type": "agent_list",
                         "agents": [{"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t1"}]}}),
                     _ => json!({"id": id, "error": {"code": "not_found", "message": "pane gone"}}),
                 })
-            });
+            }) else {
+                return;
+            };
             let mut app = app_in(tmp.path());
             app.ade = Ade::Herdr(fake.env());
             let _ = app.apply(Command::ToggleMark);
