@@ -274,6 +274,14 @@ def to_svg(screen, title):
     cw, ch = 9.6, 20  # cell size in SVG units (16px monospace)
     w, h = COLS * cw, ROWS * ch
     rects, texts = [], []
+    run = []  # [color, first column, columns] of the background being drawn
+
+    def flush():
+        if run:
+            bg, x0, n = run
+            rects.append(f'<rect x="{x0*cw:.1f}" y="{y*ch}" width="{n*cw:.1f}" height="{ch}" fill="{bg}"/>')
+            run.clear()
+
     for y in range(ROWS):
         row = screen.buffer[y]
         x = 0
@@ -286,7 +294,15 @@ def to_svg(screen, title):
             wide = x + 1 < COLS and row[x + 1].data == ""
             span = 2 if wide else 1
             if bg != PALETTE["default_bg"]:
-                rects.append(f'<rect x="{x*cw:.1f}" y="{y*ch}" width="{span*cw:.1f}" height="{ch}" fill="{bg}"/>')
+                # One rect per run of the same color: cell-sized rects
+                # leave hairline seams when the SVG is scaled.
+                if run and run[0] == bg and run[1] + run[2] == x:
+                    run[2] += span
+                else:
+                    flush()
+                    run[:] = [bg, x, span]
+            else:
+                flush()
             if c.data and c.data != " ":
                 attrs = f'x="{x*cw:.1f}" y="{y*ch+15}" fill="{fg}"'
                 if c.bold:
@@ -299,6 +315,7 @@ def to_svg(screen, title):
                     attrs += f' textLength="{2*cw:.1f}" lengthAdjust="spacingAndGlyphs"'
                 texts.append(f"<text {attrs}>{html.escape(c.data)}</text>")
             x += span
+        flush()
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h}" '
         f'class="kura-screen" role="img" aria-label="{html.escape(title)}">\n'

@@ -1,54 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" class="kura-screen" role="img" aria-label="kura: src/ on the left, main.rs highlighted in the preview pane (P)">
 <title>kura: src/ on the left, main.rs highlighted in the preview pane (P)</title>
 <rect width="960" height="560" fill="#16140f"/>
-<rect x="9.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="19.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="28.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="38.4" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="48.0" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="57.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="67.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="76.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="86.4" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="96.0" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="105.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="115.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="124.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="134.4" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="144.0" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="153.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="163.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="172.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="182.4" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="192.0" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="201.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="211.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="220.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="230.4" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="240.0" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="249.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="259.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="268.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="278.4" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="288.0" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="297.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="307.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="316.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="326.4" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="336.0" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="345.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="355.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="364.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="374.4" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="384.0" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="393.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="403.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="412.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="422.4" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="432.0" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="441.6" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="451.2" y="40" width="9.6" height="20" fill="#e6e1d6"/>
-<rect x="460.8" y="40" width="9.6" height="20" fill="#e6e1d6"/>
+<rect x="9.6" y="40" width="460.8" height="20" fill="#e6e1d6"/>
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="16" xml:space="preserve">
 <text x="451.2" y="15" fill="#c99ad6" font-weight="700" textLength="19.2" lengthAdjust="spacingAndGlyphs">蔵</text>
 <text x="480.0" y="15" fill="#e6e1d6" font-weight="700">k</text>

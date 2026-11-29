@@ -281,8 +281,9 @@ html.gate-js .gate-wall, html.gate-js .gate-doors, html.gate-js .gate-hint {
 
 /* Progress through the gate: 0–4 % still; 4–46 % the doors open, slowly
    at first, as heavy doors do; the inside lights up and kura's screen
-   appears in the doorway; 42–92 % it comes forward to fill the view while
-   the front of the storehouse goes by and into the dark. */
+   appears in the doorway; the open doors fade (44–54 %); 50–92 % the screen
+   comes forward to fill the view while the front of the storehouse goes by
+   and into the dark. */
 @keyframes gate-door-l {
   0%, 4% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
   13% { transform: rotateY(-16deg); animation-timing-function: cubic-bezier(0.2, 0.3, 0.3, 1); }
@@ -353,7 +354,7 @@ html.gate-js .gate-wall, html.gate-js .gate-doors, html.gate-js .gate-hint {
   overflow: hidden;
 }
 .term {
-  margin: 0; font-size: 16px; line-height: 20px; font-family: var(--mono);
+  margin: 0; font-size: 17px; line-height: 20px; font-family: var(--mono);
   white-space: pre; color: var(--t-default_fg); background: var(--t-default_bg);
   width: max-content; zoom: var(--fit, 1);
   font-variant-ligatures: none; font-kerning: none;
@@ -419,7 +420,8 @@ html.gate-js .gate-wall, html.gate-js .gate-doors, html.gate-js .gate-hint {
 }
 .demo-script h3 { margin: 0 0 6px; font: 700 1rem/1.4 var(--mono); }
 .demo-script h3 .num { color: var(--in-ink-2); margin-right: 1ch; }
-.demo-script ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 0.92rem; }
+.demo-script ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 0.92rem; }
+.has-player .demo-script ol { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .demo-script li { color: var(--in-ink-2); }
 .demo-script kbd {
   display: inline-block; padding: 1px 6px; margin-right: 4px; border: 1px solid var(--in-line);
