@@ -11,21 +11,16 @@
 </figure>
 {% endcomponent screen %}
 
-{#- One preview of the landing page's split (see templates/index.html).
-    The body is Markdown: the blank lines around it let the page's Markdown
-    pass render it. -#}
-{% component panel(id: string, name: string, screen: string = "") %}
-<section class="preview" id="{{ id }}" aria-labelledby="{{ id }}-title" data-preview>
-<h2 class="preview-title" id="{{ id }}-title">{{ name }}</h2>
-{%- if screen %}
-<figure class="screen">
-{{ load_data(path="static/screens/" ~ screen ~ ".svg", format="plain") | safe }}
-</figure>
-{%- endif %}
-<div class="preview-body">
+{#- One feature on the landing page (content/_index*.md). The body is
+    Markdown: the blank lines around it let the page's Markdown pass render
+    it. `name` is shown like a file in kura's list. -#}
+{% component feature(id: string, name: string) %}
+<section class="feature" id="{{ id }}" aria-labelledby="{{ id }}-title">
+<h3 class="feature-title" id="{{ id }}-title">{{ name }}</h3>
+<div class="feature-body">
 
 {{ body | safe }}
 
 </div>
 </section>
-{% endcomponent panel %}
+{% endcomponent feature %}

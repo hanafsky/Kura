@@ -16,13 +16,17 @@ Run from the repository root:
     .tools/venv/bin/python -I site/tools/capture.py [--kura target/release/kura]
 
 The SVGs are written to site/static/screens/. The demo project is created in
-/tmp/kura-site-capture (removed again at the end), which is also kura's HOME and XDG_RUNTIME_DIR,
-and kura gets a minimal environment (no HERDR_* / HC_* / KURA_* / TMUX / SSH_*
-from the calling shell), so the capture never talks to a real herdr,
-Herdr.app or another kura.
+a new temporary directory (removed again at the end), which is also kura's
+HOME and XDG_RUNTIME_DIR, so kura shows it as ~/storehouse. kura gets a
+minimal environment (no HERDR_* / HC_* / KURA_* / TMUX / SSH_* from the
+calling shell, and a PATH without hc or herdr), so the capture never talks
+to a real herdr, Herdr.app or another kura.
+
+site/tools/record.py uses the same pieces to record the demo player.
 """
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import html
@@ -34,6 +38,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import tempfile
 import termios
 import time
 from pathlib import Path
@@ -66,6 +71,22 @@ PALETTE = {
     "brightcyan": "#9ad8d2",
     "brightwhite": "#fbf8f1",
 }
+
+# pyte turns the 16 ANSI colors into xterm's values; map them back to their
+# names so that PALETTE (a terminal theme) applies.
+XTERM = {
+    "000000": "black", "cd0000": "red", "00cd00": "green", "cdcd00": "brown",
+    "0000ee": "blue", "cd00cd": "magenta", "00cdcd": "cyan", "e5e5e5": "white",
+    "7f7f7f": "brightblack", "ff0000": "brightred", "00ff00": "brightgreen",
+    "ffff00": "brightbrown", "5c5cff": "brightblue", "ff00ff": "brightmagenta",
+    "00ffff": "brightcyan", "ffffff": "brightwhite",
+}
+
+
+def ansi_name(c):
+    """pyte's color `c` as an ANSI color name where it is one."""
+    return XTERM.get(c.lower(), c) if isinstance(c, str) else c
+
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "site" / "static" / "screens"
@@ -168,7 +189,7 @@ def base_env(home):
     """A minimal environment: nothing that points at a real herdr, Herdr.app,
     tmux, ssh session or another kura."""
     return {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(home),
         "XDG_RUNTIME_DIR": str(home / "run"),
         "XDG_STATE_HOME": str(home / "state"),
@@ -228,6 +249,8 @@ class Term:
         try:
             os.write(self.fd, b"q")
             self.pump(0.5)
+        except OSError:
+            pass  # kura has already quit
         finally:
             try:
                 os.kill(self.pid, signal.SIGTERM)
@@ -236,7 +259,15 @@ class Term:
             os.waitpid(self.pid, 0)
 
 
+def assert_clean(text, home):
+    """Stop if a screen shows a path from the machine that made it."""
+    for bad in ["/private/", "/tmp/", "/var/folders/", str(home), str(Path.home()) + "/"]:
+        if bad in text:
+            raise SystemExit(f"a screen shows {bad!r}:\n{text}")
+
+
 def color(c, default):
+    c = ansi_name(c)
     if c == "default":
         return PALETTE[default]
     if c in PALETTE:
@@ -250,6 +281,14 @@ def to_svg(screen, title):
     cw, ch = 9.6, 20  # cell size in SVG units (16px monospace)
     w, h = COLS * cw, ROWS * ch
     rects, texts = [], []
+    run = []  # [color, first column, columns] of the background being drawn
+
+    def flush():
+        if run:
+            bg, x0, n = run
+            rects.append(f'<rect x="{x0*cw:.1f}" y="{y*ch}" width="{n*cw:.1f}" height="{ch}" fill="{bg}"/>')
+            run.clear()
+
     for y in range(ROWS):
         row = screen.buffer[y]
         x = 0
@@ -262,7 +301,15 @@ def to_svg(screen, title):
             wide = x + 1 < COLS and row[x + 1].data == ""
             span = 2 if wide else 1
             if bg != PALETTE["default_bg"]:
-                rects.append(f'<rect x="{x*cw:.1f}" y="{y*ch}" width="{span*cw:.1f}" height="{ch}" fill="{bg}"/>')
+                # One rect per run of the same color: cell-sized rects
+                # leave hairline seams when the SVG is scaled.
+                if run and run[0] == bg and run[1] + run[2] == x:
+                    run[2] += span
+                else:
+                    flush()
+                    run[:] = [bg, x, span]
+            else:
+                flush()
             if c.data and c.data != " ":
                 attrs = f'x="{x*cw:.1f}" y="{y*ch+15}" fill="{fg}"'
                 if c.bold:
@@ -275,6 +322,7 @@ def to_svg(screen, title):
                     attrs += f' textLength="{2*cw:.1f}" lengthAdjust="spacingAndGlyphs"'
                 texts.append(f"<text {attrs}>{html.escape(c.data)}</text>")
             x += span
+        flush()
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h}" '
         f'class="kura-screen" role="img" aria-label="{html.escape(title)}">\n'
@@ -301,9 +349,15 @@ SHOTS = [
      ["src"], ["j", "D"]),
 ]
 
-# Fixed, so that the pane titles in the SVGs do not change from run to run.
-WORKDIR = Path("/tmp/kura-site-capture")
-MARKER = ".kura-site-capture"
+@contextlib.contextmanager
+def demo_home():
+    """A new temporary directory to be kura's HOME; removed at the end."""
+    root = Path(tempfile.mkdtemp(prefix="kura-site-")).resolve()
+    try:
+        (root / "run").mkdir(mode=0o700)
+        yield root
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def main():
@@ -313,15 +367,7 @@ def main():
     args = ap.parse_args()
     kura = str(Path(args.kura).resolve())
     OUT.mkdir(parents=True, exist_ok=True)
-    if WORKDIR.exists():
-        if not (WORKDIR / MARKER).exists():
-            raise SystemExit(f"{WORKDIR} exists and was not made by this script")
-        shutil.rmtree(WORKDIR)
-    WORKDIR.mkdir(mode=0o700)
-    (WORKDIR / MARKER).touch()
-    home = WORKDIR.resolve()
-    try:
-        (home / "run").mkdir(mode=0o700)
+    with demo_home() as home:
         project = make_project(home)
         for name, title, kargs, seq in SHOTS:
             t = Term(kura, project, base_env(home), kargs)
@@ -332,12 +378,11 @@ def main():
                 if args.dump:
                     print(f"--- {name}")
                     print("\n".join(t.screen.display))
+                assert_clean("\n".join(t.screen.display), home)
                 (OUT / name).write_text(to_svg(t.screen, title))
             finally:
                 t.close()
             print(f"wrote {OUT / name}")
-    finally:
-        shutil.rmtree(home, ignore_errors=True)
 
 
 if __name__ == "__main__":

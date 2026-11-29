@@ -1,45 +1,128 @@
 {% extends "base.html" %}
-{#- Landing page. The axis of the design is kura's own split: the page is
-    one two-pane screen. The left pane is a file list of what there is to
-    know, the right pane previews the entry under the cursor, as `P` does in
-    kura. Without JavaScript every preview is shown one after another. -#}
+{#- Landing page.
+
+    1. The gate: the front of a closed kura (storehouse). Scrolling opens its
+       doors and kura's own screen comes forward out of the dark inside
+       (static/lp.css, static/lp.js). Without JavaScript, or with reduced
+       motion, the doors are drawn open and nothing moves.
+    2. The demo: real kura sessions recorded by site/tools/record.py, played
+       back by static/player.js with the keys shown. The chapters and their
+       keys are written out here from the same JSON, so they can be read
+       without JavaScript.
+    3. Features, install, docs. -#}
 {% block title %}kura — {{ section.extra.tagline }}{% endblock title %}
 {% block body_class %}landing{% endblock body_class %}
 {% block main %}
+{%- set demo = load_data(path="static/demo/kura-demo.json") -%}
 <main id="main" tabindex="-1">
-  <section class="hero" aria-labelledby="hero-title">
-    <h1 id="hero-title"><span class="hero-kanji" aria-hidden="true">蔵</span><span class="hero-name">kura</span></h1>
-    <p class="hero-tag">{{ section.extra.tagline }}</p>
-    <p class="hero-lede">{{ section.extra.lede }}</p>
-    <div class="hero-cmd">
+  <section class="gate" data-gate aria-labelledby="hero-title">
+    <div class="gate-stage">
+      <div class="gate-wall">
+        <div class="kura-roof" aria-hidden="true"></div>
+        <div class="kura-namako" aria-hidden="true"></div>
+        <div class="kura-base" aria-hidden="true"></div>
+        <div class="kura-opening" aria-hidden="true"><div class="kura-glow"></div></div>
+        <div class="kura-hisashi" aria-hidden="true"></div>
+        <header class="gate-title">
+          <h1 id="hero-title"><span class="gate-kanji" aria-hidden="true">蔵</span> kura</h1>
+          <p class="gate-tag">{{ section.extra.tagline }}</p>
+        </header>
+      </div>
+      <figure class="gate-tui">
+        {{ load_data(path="static/screens/filer-markdown.svg", format="plain") | replace(from='aria-label="kura: the file list on the left, README.md rendered in the right pane (P)"', to='aria-label="' ~ section.extra.gate_alt ~ '"') | safe }}
+      </figure>
+      <div class="gate-doors" aria-hidden="true">
+        <div class="door door-l">
+          <div class="door-face"><span class="door-kanji">蔵</span><span class="door-ring"></span></div>
+          <div class="door-edge"></div>
+          <div class="door-back"></div>
+        </div>
+        <div class="door door-r">
+          <div class="door-face"><span class="door-kanji">蔵</span><span class="door-ring"></span></div>
+          <div class="door-edge"></div>
+          <div class="door-back"></div>
+        </div>
+      </div>
+      <p class="gate-hint" aria-hidden="true">{{ section.extra.scroll_hint }} <span>↓</span></p>
+    </div>
+  </section>
+
+  <section class="inside demo" id="demo" aria-labelledby="demo-title"
+           data-player data-src="{{ get_url(path='demo/kura-demo.json', cachebust=true) }}" data-lang="{{ lang }}"
+           data-play="{{ trans(key='play', lang=lang) }}" data-pause="{{ trans(key='pause', lang=lang) }}">
+    <div class="inside-head">
+      <h2 id="demo-title">{{ section.extra.demo_title }}</h2>
+      <p>{{ section.extra.demo_lede }}</p>
+    </div>
+    <nav class="demo-chapters" aria-label="{{ trans(key='chapters', lang=lang) }}">
+      <ol>
+        {%- for ch in demo.chapters %}
+        <li><a href="#demo-{{ ch.id }}" data-chapter="{{ loop.index0 }}"><span class="num" aria-hidden="true">{{ loop.index }}</span>{{ ch.title[lang] }}</a></li>
+        {%- endfor %}
+      </ol>
+    </nav>
+    <div class="demo-player" data-stage hidden>
+      <div class="demo-screen" role="img" aria-label="{{ trans(key='player_label', lang=lang) }}" data-screen-box>
+        <pre class="term" data-screen></pre>
+        <div class="demo-keys" aria-hidden="true" data-keys></div>
+      </div>
+      <p class="demo-caption sr-only" aria-live="polite" data-caption></p>
+      <div class="demo-controls">
+        <button type="button" class="ctl" data-act="restart" aria-label="{{ trans(key='restart', lang=lang) }}" title="{{ trans(key='restart', lang=lang) }}">⏮</button>
+        <button type="button" class="ctl" data-act="prev" aria-label="{{ trans(key='prev_step', lang=lang) }}" title="{{ trans(key='prev_step', lang=lang) }}">◀</button>
+        <button type="button" class="ctl ctl-play" data-act="play" aria-label="{{ trans(key='play', lang=lang) }}">▶</button>
+        <button type="button" class="ctl" data-act="next" aria-label="{{ trans(key='next_step', lang=lang) }}" title="{{ trans(key='next_step', lang=lang) }}">▶▏</button>
+        <div class="demo-progress" aria-hidden="true"><span data-progress></span></div>
+        <p class="demo-help">{{ trans(key="player_keys", lang=lang) }}</p>
+      </div>
+    </div>
+    <div class="demo-scripts">
+      {%- for ch in demo.chapters %}
+      <section class="demo-script" id="demo-{{ ch.id }}" data-script aria-label="{{ ch.title[lang] }}">
+        <h3><span class="num" aria-hidden="true">{{ loop.index }}</span>{{ ch.title[lang] }}</h3>
+        <ol>
+          {%- for st in ch.steps %}
+          <li data-step="{{ loop.index0 }}"><kbd>{{ st.key }}</kbd>{% if st[lang] %} <span>{{ st[lang] }}</span>{% endif %}</li>
+          {%- endfor %}
+        </ol>
+      </section>
+      {%- endfor %}
+    </div>
+  </section>
+
+  <section class="features" aria-labelledby="features-title">
+    <h2 id="features-title">{{ section.extra.features_title }}</h2>
+    <p class="features-lede">{{ section.extra.lede }}</p>
+    <div class="feature-grid">
+      {{ section.content | safe }}
+    </div>
+  </section>
+
+  <section class="install" id="install" aria-labelledby="install-title">
+    <h2 id="install-title">{{ section.extra.install_title }}</h2>
+    <div class="install-cmd">
       <p class="cmd-label">{{ section.extra.install_label }}</p>
       <pre class="cmd"><code id="install-cmd">cargo install --git https://github.com/hanafsky/Kura</code></pre>
       <button type="button" class="copy" data-copy="install-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
       <p class="cmd-alt">{{ section.extra.install_alt | markdown(inline=true) | safe }}</p>
     </div>
-    <p class="hero-links">
+    <div class="install-more">
+      {{ section.extra.install_md | markdown | safe }}
+    </div>
+  </section>
+
+  <section class="docs-door" aria-labelledby="docs-title">
+    <h2 id="docs-title">{{ section.extra.docs_title }}</h2>
+    <p>{{ section.extra.docs_lede }}</p>
+    <p class="docs-links">
       <a class="btn" href="{{ get_url(path='@/docs/_index.md', lang=lang) }}">{{ section.extra.docs_cta }} →</a>
       <a class="btn btn-ghost" href="{{ config.extra.repo }}">{{ trans(key="github", lang=lang) }} ↗</a>
     </p>
   </section>
-
-  <div class="split split-lp" data-split>
-    <nav class="pane pane-list" aria-label="{{ trans(key='files', lang=lang) }}">
-      <p class="pane-title">~/kura</p>
-      <ol class="files" data-files>
-        {%- for row in section.extra.rows %}
-        <li><a href="#{{ row.id }}" data-row="{{ row.id }}"><span class="cur" aria-hidden="true"></span><span class="git" aria-hidden="true">{{ row.mark | default(value=" ") }}</span>{{ row.name }}</a></li>
-        {%- endfor %}
-      </ol>
-      <p class="pane-hint" data-hint hidden>{{ trans(key="keys_hint", lang=lang) }}</p>
-    </nav>
-    <div class="pane pane-preview" data-previews>
-      {{ section.content | safe }}
-    </div>
-  </div>
-  <p class="status" aria-hidden="true"><span>git:main</span><span data-pos>1/{{ section.extra.rows | length }}</span></p>
 </main>
 {% endblock main %}
 {% block scripts %}
-<script src="{{ get_url(path='split.js', cachebust=true) }}" defer></script>
+<script src="{{ get_url(path='lp.js', cachebust=true) }}" defer></script>
+<script src="{{ get_url(path='player.js', cachebust=true) }}" defer></script>
 {% endblock scripts %}
+{% block head %}<link rel="stylesheet" href="{{ get_url(path='lp.css', cachebust=true) }}">{% endblock head %}

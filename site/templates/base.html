@@ -9,6 +9,7 @@
 <title>{% block title %}{{ current.title }} · kura{% endblock title %}</title>
 <meta name="description" content="{% if current.description %}{{ current.description }}{% else %}{{ config.languages?[lang]?.description or config.description }}{% endif %}">
 <link rel="stylesheet" href="{{ get_url(path='style.css', cachebust=true) }}">
+{% block head %}{% endblock head %}
 <link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
 {%- for t in current.translations %}
 <link rel="alternate" hreflang="{{ t.lang }}" href="{{ t.permalink }}">
