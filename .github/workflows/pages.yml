@@ -1,6 +1,6 @@
 name: Pages
 
-# The site in site/ (Zola), published at https://hanafsky.github.io/Kura/.
+# The site in site/ (Zola), published at https://hanafsky.com/Kura/.
 # Pull requests: build and check links. main: build and deploy.
 
 on:
