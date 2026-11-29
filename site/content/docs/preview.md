@@ -1,0 +1,66 @@
++++
+title = "Viewer and preview"
+description = "Text viewer, Markdown rendering, the P preview, images, video and diffs."
+weight = 4
++++
+
+{{ <screen name="preview-code" caption="P: main.rs, highlighted, in the right pane while the left pane keeps its keys." /> }}
+
+## Text viewer
+
+`Enter` on a text file opens it over the whole screen.
+
+- Source code is highlighted. The language is detected from the file name / extension or the first line (a shebang such as `#!/usr/bin/env python3`) and shown at the bottom left of the frame.
+- Only the first 2000 lines are highlighted (the rest is plain), so large files open without a pause.
+- Relative line numbers are shown beside each line: they tell you the count to type before `j` / `k`.
+- Files that are not valid UTF-8 cannot be opened; text containing NUL bytes is shown without highlighting.
+- Scroll with `j` / `k`, `PageDown` / `PageUp`, `Ctrl-f` / `Ctrl-b` (one screen), `Ctrl-d` / `Ctrl-u` (half a screen), all with counts, and `gg` / `G`. Scrolling stops at the last line. After `G` (or scrolling to the end) the last line stays on the bottom row when the terminal is resized.
+- `Enter` goes back to the file list.
+
+## Markdown
+
+`.md` and `.markdown` files open rendered, in the viewer and in the `P` preview. `m` switches between the rendered view and the highlighted source; the frame's bottom left shows which one is on. In the preview the choice is kept as the cursor moves to other files; with nothing to switch the status line says `No Markdown shown`.
+
+The rendered view:
+
+- keeps the `#` marks of headings (levels 1–3 are coloured);
+- shows list items with `•` / `◦` / `▪` or their number and indents nested lists;
+- prefixes quotes with `│`;
+- draws tables with box lines, columns aligned by display width (a table wider than the pane wraps);
+- shows links as underlined text followed by the URL, and images as `[image: alt]`;
+- highlights fenced code blocks by their language;
+- wraps long lines between words (Japanese between characters, never starting a row with `、` or `。`), keeping list indents and quote bars.
+
+## The `P` preview
+
+`P` in the file list shows the entry under the cursor in the other pane and follows the cursor as you move (`j` / `k`, search, …). All file-list keys keep working; `P` again closes it.
+
+- Text files are highlighted; only the first 256 KiB is read.
+- Directories and binary files show a short note.
+- Images and videos are shown in place (a video as its thumbnail and info).
+- Images load in the background ("Loading…" meanwhile), so moving quickly never blocks keys. The images / videos before and after the cursor are loaded ahead, and up to 5 previews (about 128 MB, shared with the `Enter` preview) are kept until `P` is closed.
+- `Enter` on an image switches to the `Enter` preview below; closing it returns to the `P` preview.
+- While the preview is open, `D` only says `Close the preview first`, because the other pane's cursor is hidden.
+
+## Image and video preview
+
+`Enter` on an image or video shows it in the other pane.
+
+- Images: png, jpeg, gif, bmp, tiff, webp; heic and avif through `ffmpeg`.
+- Videos: a thumbnail plus duration, codec and resolution (needs `ffmpeg` and `ffprobe`).
+- `j` / `k` (with counts, `3j`) show the next / previous image or video in the list, skipping folders and other files; the cursor moves along and the status line tells you when there is no more.
+- Loading happens in the background as in the `P` preview.
+- `o` opens the file with the default application; `Enter` or `Esc` returns to the file list.
+
+### Graphics protocols
+
+kura asks the terminal at start-up which graphics protocol it supports and uses Kitty, Sixel or iTerm2 when it can, otherwise half blocks (coloured character cells). The protocol in use is shown in the preview footer, with `(no reply)` when the terminal did not answer. WezTerm and Konsole get iTerm2, because their Kitty / Sixel support is incomplete. To force a protocol, set `KURA_IMAGE_PROTOCOL` to `kitty`, `sixel`, `iterm2` or `halfblocks`.
+
+## Diffs (`D`)
+
+{{ <screen name="diff" caption="D with one changed file in a git repository: its changes against HEAD." /> }}
+
+`D` shows the diff between the files under the cursors of the left and right panes (`git diff --no-index`), for example the same file in the main checkout and in an agent's worktree. Removed lines are red, added lines green, hunk headers (`@@`) cyan. It scrolls like the text viewer; `Enter`, `q` or `Esc` closes it.
+
+- If only the active pane's cursor is on a file inside a git repository (the other is on a directory, say), or both panes point to the same file inside a repository (as right after starting kura), that file's changes against `HEAD` (`git diff HEAD`) are shown.
+- When there is nothing to diff — the active cursor is on a directory, both panes point to the same file outside a repository, or there are no differences — the reason is shown in the status line.

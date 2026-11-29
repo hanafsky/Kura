@@ -1,0 +1,57 @@
++++
+title = "Troubleshooting"
+description = "Common problems and the messages kura shows in the status line."
+weight = 9
++++
+
+kura reports problems in the status line at the bottom. Here is what the common messages mean.
+
+## Installing and starting
+
+**macOS refuses to run `kura`.** The archive was downloaded with a browser and is quarantined. Run `xattr -d com.apple.quarantine ~/.local/bin/kura` ([Installation](@/docs/install.md#macos-archives-downloaded-with-a-browser)).
+
+**`kura: command not found`.** The directory you put the binary in (`~/.local/bin`, or `~/.cargo/bin` for `cargo install`) is not on your `PATH`.
+
+**The checksum does not match.** Download both files again from the same release; do not use the binary.
+
+## Previews
+
+**Images look blocky.** The terminal does not support the Kitty, Sixel or iTerm2 graphics protocol, or did not answer kura's query (the preview footer then shows `(no reply)`), so half blocks are used. If you know your terminal supports one, force it with `KURA_IMAGE_PROTOCOL=kitty` (or `sixel`, `iterm2`).
+
+**Videos and HEIC / AVIF images do not preview.** Install `ffmpeg` (it includes `ffprobe`) and make sure it is on `PATH`.
+
+**A file does not open in the viewer.** The viewer opens only valid UTF-8 text. Use `o` to open the file with another application.
+
+**`D` says `Close the preview first`.** The `P` preview hides the other pane's cursor; press `P` to close it.
+
+## Files and directories
+
+**The list does not update.** On WSL `/mnt/c` or network drives, set `KURA_WATCH=poll`. `File watching disabled: …` or `Cannot watch: …` in the status line means watching could not start for a directory; press `R` to reload.
+
+**`x` does not delete.** `Cannot move to Trash …` means there is no usable trash (common on WSL and some Linux setups). Nothing was deleted. Use `X` to delete permanently.
+
+**`Hidden by a filter: …`.** The file exists but `.`, `i` or `M` hides it in this pane. Toggle the filter.
+
+## Clipboard and agents
+
+**`Y` copies nothing.** Your terminal may ignore OSC 52, and no native tool was found (`pbcopy`, `wl-copy`, `xclip`, `clip.exe`). Inside tmux, set `set -g set-clipboard on`. Over ssh only OSC 52 is used. `Copy failed: …` shows the reason.
+
+**`Y` in herdr types into the wrong place, or nowhere.** kura sends to the agents in its own workspace. With `KURA_SEND_CONFIRM=always` it always asks first. `Send failed: …` shows herdr's error.
+
+**`A` shows `No agent changes logged yet`.** The Claude Code hook is missing or writes somewhere else. Check the hook ([Agent terminals](@/docs/agents.md#files-changed-by-the-agent)) and that the hook and kura see the same `KURA_AGENT_LOG`. `Cannot find the agent log: set KURA_AGENT_LOG` means kura could not work out a default location (no `HOME`).
+
+**A file the agent changed is missing from `A`.** Only edits made with the agent's file tools are logged; changes made by shell commands (`mv`, `sed -i`, formatters) are not. Files outside the directory kura was started in are not listed.
+
+**`W` shows no agents, or puts one in the wrong worktree.** Agents are shown only inside herdr or Herdr.app. In Herdr.app, `hc ls` reports the directory an agent was started in. `Cannot list agents: …` shows why the list failed.
+
+## herdr plugin
+
+**Nothing opens.** Check `herdr plugin log list --plugin kura`. The most common cause is `kura is not on the herdr server's PATH`: install kura where the server can find it.
+
+**`Esc` does not close the popup.** Popups get every key; quit kura with `q`.
+
+## `kura msg`
+
+- `no running kura found (set KURA_SOCKET or use --socket)` — no kura is running for your user, or its socket directory differs (`XDG_RUNTIME_DIR`).
+- `kura is busy (timed out); nothing was done` — kura could not take the command within 3 seconds, for example while the editor started with `e` is open.
+- `Cannot reveal: finish the current prompt first` (or `cd`) — a prompt or dialog is open in kura.

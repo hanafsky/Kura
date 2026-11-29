@@ -1,0 +1,75 @@
+# Zola site for https://hanafsky.github.io/Kura/
+# Build:  zola build   (run in site/; output in site/public)
+# Check:  zola check
+
+base_url = "https://hanafsky.github.io/Kura"
+title = "kura"
+description = "A two-pane terminal file manager, built to sit beside your coding agents."
+default_language = "en"
+
+compile_sass = false
+build_search_index = false
+generate_feeds = false
+minify_html = false
+
+[markdown]
+smart_punctuation = false
+external_links_target_blank = false
+
+[slugify]
+# Paths stay as written; anchors are ASCII slugs (Japanese headings are
+# transliterated, so link to them by the id Zola prints).
+paths = "safe"
+taxonomies = "safe"
+anchors = "on"
+
+[link_checker]
+# Internal links must be right; external sites (GitHub rate limits, …) only warn.
+internal_level = "error"
+external_level = "warn"
+
+[languages.ja]
+title = "kura"
+description = "コーディングエージェントの隣で使う、ターミナルの2画面ファイラ。"
+build_search_index = false
+generate_feeds = false
+
+[extra]
+repo = "https://github.com/hanafsky/Kura"
+releases = "https://github.com/hanafsky/Kura/releases"
+version = "0.5.1"
+
+# UI strings. Page text lives in content/ (foo.md and foo.ja.md).
+[translations]
+skip = "Skip to content"
+docs = "Docs"
+home = "Home"
+github = "GitHub"
+other_lang = "日本語"
+other_lang_label = "Read this page in Japanese"
+toc = "On this page"
+prev = "Previous"
+next = "Next"
+docs_nav = "Documentation"
+edit = "Edit this page on GitHub"
+files = "Contents"
+keys_hint = "j / k or ↑ / ↓ to move, Enter to open"
+copy = "Copy"
+copied = "Copied"
+
+[languages.ja.translations]
+skip = "本文へ移動"
+docs = "ドキュメント"
+home = "ホーム"
+github = "GitHub"
+other_lang = "English"
+other_lang_label = "このページを英語で読む"
+toc = "このページの内容"
+prev = "前へ"
+next = "次へ"
+docs_nav = "ドキュメント"
+edit = "このページを GitHub で編集"
+files = "目次"
+keys_hint = "j / k か ↑ / ↓ で移動、Enter で開く"
+copy = "コピー"
+copied = "コピーしました"

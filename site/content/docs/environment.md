@@ -1,0 +1,52 @@
++++
+title = "Environment variables"
+description = "Every variable kura reads: KURA_*, the editor, and what it detects from the terminal."
+weight = 6
++++
+
+Values are read when kura starts. Unless noted, an unknown value means the default.
+
+## kura's own variables
+
+| Variable | Values | Effect |
+| --- | --- | --- |
+| `KURA_WATCH` | unset · `poll` · `off` (also `0`, `false`, `no`, `none`) | How the panes notice changes: OS events, a re-scan every second, or not at all (`R` reloads). See [File watching](@/docs/shell.md#file-watching). |
+| `KURA_IMAGE_PROTOCOL` | `kitty` · `sixel` · `iterm2` (`iterm`) · `halfblocks` (`halfblock`, `none`) | Force the graphics protocol for previews instead of detecting it. |
+| `KURA_OPENER` | a command, e.g. `code -r` | Program for `o`. Split on whitespace and run as `<program> <args...> <path>`. |
+| `KURA_CLIPBOARD` | `auto` (default) · `osc52` · `native` | How `Y` copies: OSC 52 plus the native tool (`auto`; OSC 52 only over ssh), OSC 52 only, or the native tool only. |
+| `KURA_AT_PATH` | `absolute` (`abs`) | `Y` writes absolute paths instead of paths relative to the directory kura was started in. |
+| `KURA_SEND_CONFIRM` | `always` | In herdr, `Y` asks which agent to send to even when there is only one. |
+| `KURA_AGENT_LOG` | a file path | The log of files edited by the agent, read by `A` (and written by the hook). Default: `$XDG_STATE_HOME/kura/agent-changes.log`, i.e. `~/.local/state/kura/agent-changes.log`. |
+| `KURA_SOCKET` | a socket path | Where `kura msg` sends to. kura sets it for the programs it starts (the editor opened with `e`, …) so they reach their own kura. |
+
+## Editor
+
+| Variable | Effect |
+| --- | --- |
+| `VISUAL`, then `EDITOR` | The editor for `e` (default `vi`). Split on whitespace like `KURA_OPENER`, e.g. `EDITOR="code -w"`. |
+
+## Directories
+
+| Variable | Effect |
+| --- | --- |
+| `XDG_STATE_HOME` | Base directory of the default agent log (`$XDG_STATE_HOME/kura/agent-changes.log`). Falls back to `~/.local/state`. |
+| `HOME` | Used for the default agent log and to shorten paths to `~` in the `W` list. |
+| `XDG_RUNTIME_DIR` | Directory of the `kura msg` sockets: `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`, or `<temp dir>/kura-<uid>/kura-<pid>.sock` when unset. |
+
+## Detected from the environment
+
+kura does not need these to be set by you; it reads them to adapt.
+
+| Variable | Read for |
+| --- | --- |
+| `HERDR_ENV`, `HERDR_SOCKET_PATH` | Running inside herdr: `HERDR_ENV=1` and a socket make `Y` send to agent panes, and `W` show agents. |
+| `HERDR_PANE_ID`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID` | Which herdr pane, workspace and tab kura is in (its own pane is never a send target). |
+| `HC_TERMINAL_ID` | Running inside Herdr.app (herdr-core): `W` shows agents from `hc ls`; `Y` uses the clipboard. When both are set, herdr wins. |
+| `SSH_CONNECTION`, `SSH_TTY`, `SSH_CLIENT` | Over ssh, `Y` (with `KURA_CLIPBOARD=auto`) uses only OSC 52. |
+| `WSL_DISTRO_NAME` | WSL detection (also from `/proc/sys/kernel/osrelease`): `o` uses `explorer.exe`, `Y` uses `clip.exe`. |
+| `WEZTERM_EXECUTABLE`, `KONSOLE_VERSION` | In WezTerm and Konsole, images use the iTerm2 protocol instead of Kitty / Sixel. |
+| `PATH` | Where `git`, `ffmpeg` / `ffprobe`, `hc`, the clipboard tools and your editor are looked up. |
+
+## The herdr plugin
+
+The plugin's launcher (`herdr/open.sh`) reads what herdr gives it: `HERDR_BIN_PATH`, `HERDR_PLUGIN_CONTEXT_JSON` (the focused pane's directory) and `HERDR_PLUGIN_CONFIG_DIR` (the [opt-in file](@/docs/agents.md#open-kura-in-new-worktrees)). kura panes started by the plugin are started by the herdr server, so they get the **server's** environment, not your shell's — set `KURA_WATCH` and friends where the herdr server starts.

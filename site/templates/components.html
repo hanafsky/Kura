@@ -1,0 +1,31 @@
+{#- Components used from content/*.md (Zola 0.23 / Tera 2). -#}
+
+{#- A real kura screen captured by site/tools/capture.py, inlined so that
+    its text stays text. -#}
+{% component screen(name: string, caption: string = "") %}
+<figure class="screen">
+{{ load_data(path="static/screens/" ~ name ~ ".svg", format="plain") | safe }}
+{%- if caption %}
+<figcaption>{{ caption }}</figcaption>
+{%- endif %}
+</figure>
+{% endcomponent screen %}
+
+{#- One preview of the landing page's split (see templates/index.html).
+    The body is Markdown: the blank lines around it let the page's Markdown
+    pass render it. -#}
+{% component panel(id: string, name: string, screen: string = "") %}
+<section class="preview" id="{{ id }}" aria-labelledby="{{ id }}-title" data-preview>
+<h2 class="preview-title" id="{{ id }}-title">{{ name }}</h2>
+{%- if screen %}
+<figure class="screen">
+{{ load_data(path="static/screens/" ~ screen ~ ".svg", format="plain") | safe }}
+</figure>
+{%- endif %}
+<div class="preview-body">
+
+{{ body | safe }}
+
+</div>
+</section>
+{% endcomponent panel %}

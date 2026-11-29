@@ -1,0 +1,52 @@
++++
+title = "環境変数"
+description = "kura が読む環境変数のすべて。KURA_*、エディタ、端末から判定するもの。"
+weight = 6
++++
+
+値は kura の起動時に読みます。特に書いていなければ、知らない値は既定の動作になります。
+
+## kura 自身の変数
+
+| 変数 | 値 | 効果 |
+| --- | --- | --- |
+| `KURA_WATCH` | 未設定 · `poll` · `off`（`0`、`false`、`no`、`none` も可） | ペインが変更に気づく方法。OS のイベント、1 秒ごとの読み直し、監視なし（`R` で読み直す）。[ファイル監視](@/docs/shell.ja.md#huairujian-shi) を参照。 |
+| `KURA_IMAGE_PROTOCOL` | `kitty` · `sixel` · `iterm2`（`iterm`） · `halfblocks`（`halfblock`、`none`） | プレビューの画像プロトコルを、判定せずに固定します。 |
+| `KURA_OPENER` | コマンド（例: `code -r`） | `o` で使うプログラム。空白で区切り、`<program> <args...> <path>` の形で実行します。 |
+| `KURA_CLIPBOARD` | `auto`（既定） · `osc52` · `native` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（`auto`。ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。 |
+| `KURA_AT_PATH` | `absolute`（`abs`） | `Y` で、kura を起動したディレクトリからの相対パスではなく絶対パスを書きます。 |
+| `KURA_SEND_CONFIRM` | `always` | herdr の中で、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
+| `KURA_AGENT_LOG` | ファイルのパス | `A` が読む（フックが書く）、エージェントが編集したファイルのログ。既定は `$XDG_STATE_HOME/kura/agent-changes.log`、つまり `~/.local/state/kura/agent-changes.log`。 |
+| `KURA_SOCKET` | ソケットのパス | `kura msg` の送り先。kura は自分が起動するプログラム（`e` で開くエディタなど）にこれを設定するので、それらは自分の kura に届きます。 |
+
+## エディタ
+
+| 変数 | 効果 |
+| --- | --- |
+| `VISUAL`、次に `EDITOR` | `e` で使うエディタ（既定は `vi`）。`KURA_OPENER` と同じく空白で区切ります（例: `EDITOR="code -w"`）。 |
+
+## ディレクトリ
+
+| 変数 | 効果 |
+| --- | --- |
+| `XDG_STATE_HOME` | 既定のエージェントのログの置き場所（`$XDG_STATE_HOME/kura/agent-changes.log`）。未設定なら `~/.local/state`。 |
+| `HOME` | 既定のエージェントのログと、`W` の一覧でパスを `~` に縮めるのに使います。 |
+| `XDG_RUNTIME_DIR` | `kura msg` のソケットの置き場所：`$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`。未設定なら `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`。 |
+
+## 環境から判定するもの
+
+自分で設定する必要はありません。kura が読んで動きを合わせます。
+
+| 変数 | 読む目的 |
+| --- | --- |
+| `HERDR_ENV`、`HERDR_SOCKET_PATH` | herdr の中かどうか。`HERDR_ENV=1` でソケットがあれば、`Y` はエージェントのペインへ送り、`W` はエージェントを表示します。 |
+| `HERDR_PANE_ID`、`HERDR_WORKSPACE_ID`、`HERDR_TAB_ID` | kura がいる herdr のペイン・ワークスペース・タブ（kura 自身のペインは送り先になりません）。 |
+| `HC_TERMINAL_ID` | Herdr.app（herdr-core）の中かどうか。`W` は `hc ls` からエージェントを表示し、`Y` はクリップボードを使います。両方設定されていれば herdr を優先します。 |
+| `SSH_CONNECTION`、`SSH_TTY`、`SSH_CLIENT` | ssh 越しでは、`Y`（`KURA_CLIPBOARD=auto` のとき）は OSC 52 だけを使います。 |
+| `WSL_DISTRO_NAME` | WSL の判定（`/proc/sys/kernel/osrelease` も見ます）。`o` は `explorer.exe` を、`Y` は `clip.exe` を使います。 |
+| `WEZTERM_EXECUTABLE`、`KONSOLE_VERSION` | WezTerm と Konsole では、画像に Kitty / Sixel ではなく iTerm2 のプロトコルを使います。 |
+| `PATH` | `git`、`ffmpeg` / `ffprobe`、`hc`、クリップボードのツール、エディタを探す場所。 |
+
+## herdr プラグイン
+
+プラグインの起動スクリプト（`herdr/open.sh`）は、herdr が渡す `HERDR_BIN_PATH`、`HERDR_PLUGIN_CONTEXT_JSON`（フォーカスしているペインのディレクトリ）、`HERDR_PLUGIN_CONFIG_DIR`（[opt-in のファイル](@/docs/agents.ja.md#worktree-wozuo-tutatokini-kura-wokai-ku)）を読みます。プラグインが開く kura のペインは herdr のサーバが起動するので、受け継ぐのはシェルではなく**サーバの**環境です。`KURA_WATCH` などは、herdr のサーバを起動する環境に設定してください。

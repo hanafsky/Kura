@@ -2,6 +2,8 @@
 
 Rust製の、ターミナル上で動作するシンプルな2ペインファイルマネージャーです。ratatuiとcrosstermを使用しています。
 
+**ドキュメント:** <https://hanafsky.github.io/Kura/ja/> — インストール、すべてのキー、プレビュー、エージェント用ターミナルとの連携、WSL（[English](https://hanafsky.github.io/Kura/)）。
+
 ## 特徴
 
 - 二画面のディレクトリ一覧表示
