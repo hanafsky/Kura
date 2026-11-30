@@ -260,7 +260,7 @@ An environment variable that is set (and not empty) wins over the file.
 
 #### External commands
 
-`[[commands]]` adds a command of your own, run with its `key` in the file list or from the menu (`:`). `run` is never handed to a shell: a string is split into words at blanks (`'...'` and `"..."` keep blanks), a list is taken as the words, and each placeholder is filled into its word, so names with spaces or quotes stay one argument. Placeholders: `{file}` (entry under the cursor), `{files}` (marked entries or the one under the cursor, one argument each), `{dir}`, `{other_dir}`, `{other_file}` (the other pane's folder and entry), `{name}`, `{stem}`, `{ext}`; `{{` / `}}` are braces. The same paths are in `KURA_FILE`, `KURA_FILES` (one per line), `KURA_DIR`, `KURA_OTHER_DIR` and `KURA_OTHER_FILE`; for a shell, write `run = ["sh", "-c", "..."]` and read them there. `mode = "terminal"` (default) hands the screen to the command and comes back when it ends, waiting for Enter only if it failed (`wait = "on_error"`; `"always"` / `"never"`); `"background"` runs it without input and shows how it ended in the status line (quitting while one runs asks first). It runs in the current pane's folder, both panes are read again afterwards, and a pane on an ssh host refuses it (`remote = "refuse"`). See the [Configuration file](https://hanafsky.com/Kura/docs/config/#external-commands) page.
+`[[commands]]` adds a command of your own, run with its `key` in the file list or from the menu (`:`). `run` is never handed to a shell: a string is split into words at blanks (`'...'` and `"..."` keep blanks), a list is taken as the words, and each placeholder is filled into its word, so names with spaces or quotes stay one argument. Placeholders: `{file}` (entry under the cursor), `{files}` (marked entries or the one under the cursor, one argument each), `{dir}`, `{other_dir}`, `{other_file}` (the other pane's folder and entry), `{name}`, `{stem}`, `{ext}`; `{{` / `}}` are braces. The same paths are in `KURA_FILE`, `KURA_FILES` (one per line), `KURA_DIR`, `KURA_OTHER_DIR` and `KURA_OTHER_FILE`; for a shell, write `run = ["sh", "-c", "..."]` and read them there. `mode = "terminal"` (default) hands the screen to the command and comes back when it ends, waiting for Enter only if it failed (`wait = "on_error"`; `"always"` / `"never"`); `"background"` runs it without input and shows how it ended in the status line (quitting while one runs asks first). It runs in the current pane's folder, both panes are read again afterwards, and a pane on an ssh host refuses it (`remote = "refuse"`). Only a command with `ai = true` can be run by an AI, with `kura msg run <name>` (the paths it gets are checked by the AI guard). See the [Configuration file](https://hanafsky.com/Kura/docs/config/#external-commands) page.
 
 ```toml
 [[commands]]
@@ -371,15 +371,23 @@ Bookmarks (`b`, `B`) are kept in `$XDG_STATE_HOME/kura/bookmarks`, by default `~
 A running kura accepts commands from other programs (coding agents, scripts, your editor):
 
 ```sh
-kura msg reveal src/main.rs   # show the file in the active pane, cursor on it
-kura msg cd ~/project         # move the active pane to the directory
+kura msg reveal src/main.rs        # show the file in the active pane, cursor on it
+kura msg cd ~/project              # move the active pane to the directory
+kura msg do move_down --count 3    # carry out an action (only those an AI may use)
+kura msg run "Zip it"              # run a [[commands]] entry that has ai = true
+kura msg state                     # what the panes show, as JSON
+kura msg list                      # the running kura, as JSON
 ```
 
 Relative paths are resolved against the sender's working directory. The message goes to:
 
 1. the socket given with `--socket <PATH>`, else
-2. `$KURA_SOCKET` — kura sets it for the programs it starts (the editor opened with `e`, …), so they reach their own kura, else
-3. the most recently started kura that is still running.
+2. the kura in the herdr pane `--pane <PANE_ID>` or the Herdr.app terminal `--terminal <TERMINAL_ID>`, else
+3. `$KURA_SOCKET` — kura sets it for the programs it starts (the editor opened with `e`, …), so they reach their own kura, else
+4. inside herdr, the kura in the sender's herdr workspace (when several run there, nothing is sent and `kura msg` exits with 2, listing them), else
+5. the most recently started kura that is still running.
+
+`kura msg do` accepts only actions that do not delete, rename, move or overwrite files (cursor, panes, folders, marks, preview, sorting, what is shown, and `copy_to_other`); `kura msg run` only commands marked `ai = true`; `kura msg state` hides panes and entries the AI guard keeps from AI. These print one line of JSON (`{"ok":true,...}` or `{"ok":false,"error":"...","reason":"..."}`) and exit with 0 (done), 1 (refused or failed) or 2 (no kura reached). See [Agent terminals](https://hanafsky.com/Kura/docs/agents/#kura-msg) for the list of actions and the answers.
 
 Each kura listens on `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock` (or `<temp dir>/kura-<uid>/kura-<pid>.sock` when `XDG_RUNTIME_DIR` is unset); the socket is removed on exit. Views (text viewer, preview, sort menu, agent changes list) are closed first; while a prompt or dialog is open (search, rename, delete confirmation) the command is refused. kura answers after carrying out the command: when it failed or was refused, `kura msg` prints the reason and exits with a non-zero status. A command that kura cannot take within 3 seconds (e.g. while the editor started with `e` is open) is dropped and reported as timed out. The protocol is one JSON object per line (`{"cmd":"reveal","path":"/abs/path"}`), answered with `{"ok":true}` or `{"ok":false,"error":"..."}`. To open a directory named `msg`, write `kura ./msg`.
 

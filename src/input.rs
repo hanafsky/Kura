@@ -646,7 +646,7 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         }
         while let Ok(incoming) = ipc_requests.try_recv() {
             dirty = true;
-            incoming.run(|request| app.apply_external(request.into_command()));
+            incoming.run(|request| app.handle_request(request));
         }
         if app.collect_external() {
             dirty = true;

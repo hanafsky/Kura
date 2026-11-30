@@ -68,7 +68,7 @@ pub struct AdeVars {
 }
 
 impl AdeVars {
-    fn current() -> Self {
+    pub fn current() -> Self {
         let var = |k: &str| std::env::var(k).ok();
         AdeVars {
             herdr_env: var("HERDR_ENV"),

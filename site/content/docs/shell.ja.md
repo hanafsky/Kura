@@ -8,7 +8,8 @@ weight = 5
 
 ```
 kura [OPTIONS] [LEFT] [RIGHT]
-kura msg [--socket <PATH>] <reveal|cd> <PATH>
+kura msg [--socket <PATH> | --pane <ID> | --terminal <ID>] <reveal|cd> <PATH>
+kura msg [...] do <ACTION> [--count N] | run <NAME> | state | list
 ```
 
 - `LEFT` / `RIGHT` — 左／右のペインのディレクトリ。1 つだけ渡すと左のペインに使い、省いたペインは現在のディレクトリで開きます。相対パスは現在のディレクトリから解決し、どちらもディレクトリでなければなりません。

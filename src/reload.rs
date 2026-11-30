@@ -88,6 +88,7 @@ impl App {
             );
             let (policy, guard_errors) = crate::guard::Policy::build(&sources);
             self.guard = policy;
+            self.publish_dir();
             self.config_file.ai_unsure = false;
             errors = guard_errors;
         }

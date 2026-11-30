@@ -169,6 +169,7 @@ pub fn schema() -> Value {
                     "mode": {"type": "string", "enum": RunMode::NAMES, "description": description("mode")},
                     "wait": {"type": "string", "enum": Wait::NAMES, "description": description("wait")},
                     "remote": {"type": "string", "enum": Remote::NAMES, "description": description("remote")},
+                    "ai": {"type": "boolean", "description": description("ai")},
                 },
             },
         }),

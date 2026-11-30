@@ -10,8 +10,8 @@
 //!
 //! Every run goes through [`App::run_external`], which takes who asked
 //! ([`Origin`]); a request from an AI has every path checked by the AI
-//! guard first ([`crate::guard`]). Only keys and the menu run commands so
-//! far.
+//! guard first ([`crate::guard`]). Keys and the menu run commands, and an
+//! AI may run those with `ai = true` (`kura msg run`).
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
@@ -209,6 +209,8 @@ pub struct External {
     /// For [`RunMode::Terminal`]: when to wait for Enter.
     pub wait: Wait,
     pub remote: Remote,
+    /// `ai = true`: an AI may run it (`kura msg run <name>`).
+    pub ai: bool,
 }
 
 /// Split `run` given as one string into words: blanks separate them,
@@ -594,8 +596,9 @@ impl Default for Jobs {
 
 impl App {
     /// Run the external command `index` of the config file for `origin`.
-    /// The only way a command is run: from a key, the menu, or (later) an
-    /// AI, whose request has every path checked by the AI guard first.
+    /// The only way a command is run: from a key, the menu, or an AI
+    /// (`kura msg run`), whose request has every path checked by the AI
+    /// guard first.
     pub fn run_external(&mut self, origin: Origin, index: usize) {
         let Some(ext) = self.externals.get(index).cloned() else {
             return;
@@ -1078,6 +1081,7 @@ mod tests {
             mode,
             wait: Wait::OnError,
             remote: Remote::Refuse,
+            ai: false,
         }
     }
 

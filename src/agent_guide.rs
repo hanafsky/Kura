@@ -19,7 +19,7 @@ pub const SKILL_NAME: &str = "kura-config";
 /// The skill's frontmatter: when Claude Code should use it.
 const SKILL_HEADER: &str = "---
 name: kura-config
-description: Write or change the config file of kura, the two-pane TUI file manager (~/.config/kura/config.toml): settings, key bindings, external commands ([[commands]]) and the [ai] rules. Use when the user asks to change kura's keys or settings, or to add a key or menu entry to kura that runs a command on files.
+description: Write or change the config file of kura, the two-pane TUI file manager (~/.config/kura/config.toml): settings, key bindings, external commands ([[commands]]) and the [ai] rules; and drive a running kura with kura msg. Use when the user asks to change kura's keys or settings, to add a key or menu entry to kura that runs a command on files, or to show, select or copy files in kura.
 ---
 
 ";
@@ -93,6 +93,13 @@ pub fn guide() -> String {
             .iter()
             .map(|(name, _, what)| vec![format!("`{name}`"), what.to_string(), action_modes(name)]),
     );
+    let ai_actions = table(
+        &["Action", "What it does"],
+        keymap::AI_ACTIONS.iter().filter_map(|name| {
+            let (_, _, what) = keymap::ai_action(name)?;
+            Some(vec![format!("`{name}`"), what.to_string()])
+        }),
+    );
     let fields = table(
         &["Field", "Effect"],
         config::COMMAND_FIELDS.iter().map(|(name, what)| {
@@ -120,6 +127,7 @@ pub fn guide() -> String {
         .replace("{{SETTINGS}}", &settings)
         .replace("{{KEY_NOTATION}}", &crate::config_cli::key_notation())
         .replace("{{MODES}}", &modes)
+        .replace("{{AI_ACTIONS}}", &ai_actions)
         .replace("{{ACTIONS}}", &actions)
         .replace("{{COMMAND_FIELDS}}", &fields)
         .replace("{{PLACEHOLDERS}}", &placeholders)
@@ -175,6 +183,17 @@ mod tests {
     fn the_guide_lists_everything() {
         let g = guide();
         assert!(!g.contains("{{SETTINGS}}") && !g.contains("{{ACTIONS}}"));
+        assert!(!g.contains("{{AI_ACTIONS}}"));
+        // The actions AI may use are listed in a table of their own.
+        let (_, msg) = g.split_once("## `kura msg`").unwrap();
+        for name in keymap::AI_ACTIONS {
+            assert!(msg.contains(&format!("| `{name}` |")), "{name}");
+        }
+        for (name, _, _) in keymap::ACTIONS {
+            if keymap::ai_action(name).is_none() {
+                assert!(!msg.contains(&format!("| `{name}` |")), "{name}");
+            }
+        }
         for s in config::SETTINGS {
             assert!(
                 g.contains(&format!("`[{}]` `{}`", s.section, s.key)),
@@ -211,12 +230,41 @@ mod tests {
             "https://hanafsky.com/Kura/docs/ai-safety/",
             "AI guard refused",
             "kura msg",
+            "kura msg do",
+            "kura msg run",
+            "kura msg state",
+            "--pane",
+            "ai = true",
             "[ai] deny",
             "[ai] allow",
             "permissions.deny",
             "every** request from an AI",
         ] {
             assert!(g.contains(needed), "{needed}");
+        }
+    }
+
+    #[test]
+    fn the_docs_list_exactly_the_actions_ai_may_use() {
+        for (file, text) in [
+            ("agents.md", include_str!("../site/content/docs/agents.md")),
+            (
+                "agents.ja.md",
+                include_str!("../site/content/docs/agents.ja.md"),
+            ),
+        ] {
+            let (_, msg) = text.split_once("## `kura msg`").unwrap();
+            // The table of actions: its rows start with an action name.
+            let rows: Vec<&str> = msg.lines().filter(|l| l.starts_with("| `")).collect();
+            let listed = |name: &str| rows.iter().any(|r| r.contains(&format!("`{name}`")));
+            for name in keymap::AI_ACTIONS {
+                assert!(listed(name), "{file}: {name}");
+            }
+            for (name, _, _) in keymap::ACTIONS {
+                if keymap::ai_action(name).is_none() {
+                    assert!(!listed(name), "{file}: {name}");
+                }
+            }
         }
     }
 

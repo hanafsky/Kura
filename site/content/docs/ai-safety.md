@@ -4,7 +4,7 @@ description = "What requests from an AI may touch in kura: allowed folders, deny
 weight = 12
 +++
 
-kura runs with your rights, outside any agent sandbox. When a coding agent can drive kura (today `kura msg`; later plans and external commands), it could ask kura to fetch a file it is not allowed to read and put it where it can read it. kura's **AI guard** refuses that.
+kura runs with your rights, outside any agent sandbox. When a coding agent can drive kura (`kura msg`, including the external commands it may run; later plans), it could ask kura to fetch a file it is not allowed to read and put it where it can read it. kura's **AI guard** refuses that.
 
 > **kura is not a sandbox for your agent.** The guard only limits what kura does when an AI asks it to. The agent still needs its own limits (Claude Code's permission rules, its sandbox, the user it runs as): kura cannot stop an agent that reads files by other means.
 
@@ -13,7 +13,7 @@ kura runs with your rights, outside any agent sandbox. When a coding agent can d
 kura tells apart:
 
 - **you** — keys pressed in kura. Never refused (but see [Safeguards for your keys](#safeguards-for-your-keys)).
-- **an AI** — `kura msg`, and later plans and external commands started by an agent.
+- **an AI** — `kura msg` (and the external commands it runs with `kura msg run`), and later plans started by an agent.
 
 ## What an AI may touch
 
@@ -36,6 +36,8 @@ claude_settings = true
 ```
 
 Every path is checked twice: as given (its folder resolved) and as its real target (symbolic links resolved, `..` removed). It must lie in an allowed folder both ways, and a deny rule that matches either way refuses it — so a link in the project that points outside, or a harmless name that links to a secret, is refused. A path that does not exist yet (a destination) is checked through its nearest existing folder. `reveal` also lists the folder the entry is in, so that folder must be allowed too (revealing the start folder itself is refused).
+
+What is checked for each request: the path of `reveal` and `cd`; for `kura msg do`, the folder a pane would move to and, for `copy_to_other`, every entry copied (with what is inside it) and where it goes; for `kura msg run`, every path the command would be given. Only the actions listed in [`kura msg`](@/docs/agents.md#kura-msg) and the commands with `ai = true` can be asked for at all. `kura msg state` shows nothing of a pane in a place an AI may not use, and leaves out the entries it may not use.
 
 ssh hosts are refused unless `[ai] allow` names them as `host:/path`; `[ai] deny` takes `host:/path` too. kura cannot resolve links on a host, so there only `..` is removed.
 

@@ -469,6 +469,8 @@ pub enum Refusal {
     Unresolvable,
     /// The rules could not be read, so nothing from an AI is allowed.
     Broken(String),
+    /// Not an operation AI may ask for (`kura msg do` / `run`).
+    NotExposed,
 }
 
 impl Refusal {
@@ -484,8 +486,20 @@ impl Refusal {
             Refusal::Remote => "ssh hosts are not allowed for AI ([ai] allow \"host:/path\")".into(),
             Refusal::Unresolvable => "the path cannot be checked".into(),
             Refusal::Broken(_) => "kura could not read its AI rules (see the start-up error)".into(),
+            Refusal::NotExposed => "not an operation AI may use (see kura agent-guide)".into(),
         };
         format!("AI guard refused {op}: {why}")
+    }
+
+    /// One word for programs (the `reason` of a `kura msg` answer).
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Refusal::Outside | Refusal::Remote => "outside",
+            Refusal::Denied(_) => "denied",
+            Refusal::Unresolvable => "unresolvable",
+            Refusal::Broken(_) => "broken",
+            Refusal::NotExposed => "not_exposed",
+        }
     }
 
     /// For the log: with the rule that matched.
@@ -802,8 +816,6 @@ impl Policy {
 
     /// Check a path on an ssh host an AI wants to use: only places named
     /// in `[ai] allow` as `host:/path`.
-    // Used by the operations on ssh hosts that #69 / #125 / #130 bring.
-    #[allow(dead_code)]
     pub fn check_remote(&self, host: &str, path: &Path) -> Result<PathBuf, Refusal> {
         if let Some(why) = &self.broken {
             return Err(Refusal::Broken(why.clone()));
@@ -823,8 +835,6 @@ impl Policy {
     }
 
     /// Check a place an AI wants to use.
-    // Used by the operations on ssh hosts that #69 / #125 / #130 bring.
-    #[allow(dead_code)]
     pub fn check(&self, place: &crate::vfs::Location) -> Result<PathBuf, Refusal> {
         match place {
             crate::vfs::Location::Local(p) => self.check_local(p).map(|r| r.apparent),

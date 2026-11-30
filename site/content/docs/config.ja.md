@@ -155,6 +155,7 @@ run = "nvim -d {file} {other_file}"
 | `mode` | `"terminal"`（既定）・`"background"` | `terminal`：画面をコマンドに渡し、終わったら kura に戻ります（`wait` を参照）。`background`：入力なしで裏で実行し、その間も操作できます。終わるとステータスラインに結果（出力の最後の行、または終了コードとエラー出力の最後の行）を出します。出力は最後の 64 KB だけを残します。 |
 | `wait` | `"on_error"`（既定）・`"always"`・`"never"` | `terminal` のとき、kura に戻る前に Enter を待つか。出力を読めるようにするためです。`on_error`：失敗したとき（終了コードが 0 でない、シグナルで終わった、起動できなかった）だけ待ちます。`never`：失敗してもステータスラインに出すだけです。 |
 | `remote` | `"refuse"`（既定） | ssh の接続先のペインでは実行しません。 |
+| `ai` | `false`（既定）・`true` | `true` にすると、AI が [`kura msg run <名前>`](@/docs/agents.ja.md#kura-msg) で実行できます。渡すパスは [AI ガード](@/docs/ai-safety.ja.md)で検査します。エージェントに起動させてよいコマンドにだけ付けてください。 |
 
 ### 引数と置き換え記号
 

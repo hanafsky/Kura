@@ -1,20 +1,26 @@
 //! Control a running kura from outside: `kura msg reveal <path>`,
-//! `kura msg cd <dir>`.
+//! `kura msg cd <dir>`, `kura msg do <action>`, `kura msg run <name>`,
+//! `kura msg state` and `kura msg list`.
 //!
 //! Each kura listens on a Unix domain socket of its own,
 //! `<dir>/kura-<pid>.sock`, where `<dir>` is `$XDG_RUNTIME_DIR/kura` or
 //! `<temp dir>/kura-<uid>` (created private, mode 0700). Its path is put in
 //! `KURA_SOCKET`, so programs kura starts (the editor, a shell in it)
-//! reach their own kura. Otherwise `kura msg` sends to the most recently
+//! reach their own kura. Otherwise `kura msg` picks one ([`pick`]): the
+//! kura in the herdr pane (`--pane`) or hc terminal (`--terminal`) given,
+//! else the one in the sender's herdr workspace, else the most recently
 //! started kura that still answers.
 //!
 //! The protocol is one JSON object per line, answered by one line:
 //! `{"cmd":"reveal","path":"/abs/file"}` → `{"ok":true}` or
-//! `{"ok":false,"error":"..."}`. The answer comes after the event loop has
-//! carried out the request, so an error (a directory that cannot be read,
-//! a prompt that is open) reaches the sender. Requests are read on a
+//! `{"ok":false,"error":"...","reason":"..."}`; some answers carry more
+//! (`state`, `info`). The answer comes after the event loop has carried
+//! out the request, so an error (a directory that cannot be read, a
+//! prompt that is open) reaches the sender. Requests are read on a
 //! background thread and handed to the event loop through a channel, like
-//! file changes; the result goes back through another channel.
+//! file changes; the result goes back through another channel. Only
+//! `info` (who this kura is, for picking one) is answered by the
+//! background thread itself.
 
 use std::{
     ffi::OsStr,
@@ -34,6 +40,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::command::Command;
 
@@ -65,30 +72,73 @@ pub enum Request {
     Reveal { path: PathBuf },
     /// Move the active pane to the directory `path`.
     Cd { path: PathBuf },
+    /// Carry out the action `action` of [`crate::keymap::AI_ACTIONS`],
+    /// `count` times for those that take a count.
+    Do {
+        action: String,
+        #[serde(default = "one")]
+        count: usize,
+    },
+    /// Run the external command named `name` (only with `ai = true`).
+    Run { name: String },
+    /// What the panes show, as far as the AI guard lets an AI see it.
+    State,
+    /// Who this kura is ([`Info`]); answered without the event loop.
+    Info,
 }
+
+fn one() -> usize {
+    1
+}
+
+/// The largest count of `do`.
+pub const MAX_COUNT: usize = 10_000;
 
 impl Request {
-    /// The command that carries out this request.
-    pub fn into_command(self) -> Command {
+    /// The command that carries out a `reveal` or `cd`.
+    pub fn into_command(self) -> Option<Command> {
         match self {
-            Request::Reveal { path } => Command::Reveal(path),
-            Request::Cd { path } => Command::ChangeDir(path),
+            Request::Reveal { path } => Some(Command::Reveal(path)),
+            Request::Cd { path } => Some(Command::ChangeDir(path)),
+            _ => None,
         }
     }
 
-    fn path(&self) -> &Path {
+    fn path(&self) -> Option<&Path> {
         match self {
-            Request::Reveal { path } | Request::Cd { path } => path,
+            Request::Reveal { path } | Request::Cd { path } => Some(path),
+            _ => None,
         }
     }
 }
+
+/// Why a request was not carried out: what the sender is told, and a
+/// word for programs (`outside`, `denied`, `not_exposed`, ...).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub error: String,
+    pub reason: &'static str,
+}
+
+impl Failure {
+    pub fn new(error: impl Into<String>, reason: &'static str) -> Self {
+        Failure {
+            error: error.into(),
+            reason,
+        }
+    }
+}
+
+/// How the event loop answers a request: what to add to `{"ok":true}`,
+/// or why it failed.
+pub type Outcome = Result<Map<String, Value>, Failure>;
 
 /// A request waiting for the event loop, with the way back to its sender.
 #[derive(Debug)]
 pub struct Incoming {
     pub request: Request,
     state: Arc<AtomicU8>,
-    reply: Sender<Result<(), String>>,
+    reply: Sender<Outcome>,
 }
 
 /// [`Incoming::state`]: not yet taken by either side.
@@ -101,7 +151,7 @@ const ABANDONED: u8 = 2;
 impl Incoming {
     /// Carry out the request with `run` and send its result back, unless
     /// the sender has already been told that it timed out.
-    pub fn run(self, run: impl FnOnce(Request) -> Result<(), String>) {
+    pub fn run(self, run: impl FnOnce(Request) -> Outcome) {
         if self
             .state
             .compare_exchange(PENDING, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
@@ -114,11 +164,7 @@ impl Incoming {
 
 /// Hand `request` to the event loop and wait for its result. `None` when
 /// the event loop has ended.
-fn dispatch<E>(
-    request: Request,
-    tx: &Sender<E>,
-    wrap: fn(Incoming) -> E,
-) -> Option<Result<(), String>> {
+fn dispatch<E>(request: Request, tx: &Sender<E>, wrap: fn(Incoming) -> E) -> Option<Outcome> {
     let (reply_tx, reply_rx) = mpsc::channel();
     let state = Arc::new(AtomicU8::new(PENDING));
     let incoming = Incoming {
@@ -135,7 +181,10 @@ fn dispatch<E>(
                 .compare_exchange(PENDING, ABANDONED, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
-                Some(Err("kura is busy (timed out); nothing was done".into()))
+                Some(Err(Failure::new(
+                    "kura is busy (timed out); nothing was done",
+                    "busy",
+                )))
             } else {
                 // The event loop took it just now: its answer is coming.
                 reply_rx.recv().ok()
@@ -145,24 +194,49 @@ fn dispatch<E>(
 }
 
 /// The answer to one request line.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why it failed, for programs: `outside`, `denied`, `not_exposed`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// What else the answer carries (`state`, `info`, `message`).
+    #[serde(flatten)]
+    pub data: Map<String, Value>,
 }
 
 impl Reply {
-    fn from_result<T>(result: &Result<T, String>) -> Self {
-        match result {
-            Ok(_) => Reply {
+    fn from_outcome(outcome: Outcome) -> Self {
+        match outcome {
+            Ok(data) => Reply {
                 ok: true,
-                error: None,
+                data,
+                ..Reply::default()
             },
-            Err(e) => Reply {
-                ok: false,
-                error: Some(e.clone()),
-            },
+            Err(f) => Reply::failed(f),
+        }
+    }
+
+    fn failed(f: Failure) -> Self {
+        Reply {
+            ok: false,
+            error: Some(f.error),
+            reason: Some(f.reason.to_string()),
+            data: Map::new(),
+        }
+    }
+
+    /// The error, if it failed.
+    pub fn result(&self) -> Result<(), String> {
+        if self.ok {
+            Ok(())
+        } else {
+            Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| "request refused".to_string()))
         }
     }
 }
@@ -172,11 +246,15 @@ impl Reply {
 pub fn parse_request(line: &str) -> Result<Request, String> {
     let request: Request =
         serde_json::from_str(line.trim()).map_err(|e| format!("invalid request: {e}"))?;
-    if !request.path().is_absolute() {
-        return Err(format!(
-            "path must be absolute: {}",
-            request.path().display()
-        ));
+    if let Some(path) = request.path() {
+        if !path.is_absolute() {
+            return Err(format!("path must be absolute: {}", path.display()));
+        }
+    }
+    if let Request::Do { count, .. } = &request {
+        if !(1..=MAX_COUNT).contains(count) {
+            return Err(format!("count must be 1 to {MAX_COUNT}"));
+        }
     }
     Ok(request)
 }
@@ -190,14 +268,8 @@ fn json_line<T: Serialize>(value: &T) -> String {
 }
 
 /// Read the answer line sent back by kura.
-pub fn parse_reply(line: &str) -> Result<(), String> {
-    let reply: Reply =
-        serde_json::from_str(line.trim()).map_err(|e| format!("invalid reply from kura: {e}"))?;
-    if reply.ok {
-        Ok(())
-    } else {
-        Err(reply.error.unwrap_or_else(|| "request refused".to_string()))
-    }
+pub fn parse_reply(line: &str) -> Result<Reply, String> {
+    serde_json::from_str(line.trim()).map_err(|e| format!("invalid reply from kura: {e}"))
 }
 
 /// Directory that holds the sockets: `$XDG_RUNTIME_DIR/kura` when it is set
@@ -221,13 +293,6 @@ pub fn parse_socket_name(name: &str) -> Option<u32> {
         return None;
     }
     digits.parse().ok()
-}
-
-/// Which socket `kura msg` sends to: `--socket`, else `KURA_SOCKET` (when
-/// not empty). `None` means the most recently started kura.
-pub fn explicit_socket(flag: Option<&Path>, env: Option<&OsStr>) -> Option<PathBuf> {
-    flag.map(Path::to_path_buf)
-        .or_else(|| env.filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
 /// The socket directory for this user and environment.
@@ -258,6 +323,62 @@ fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Who a kura is, for `kura msg` to pick one ([`pick`]) and for
+/// `kura msg list`: its process id, the herdr pane and workspace and the
+/// hc terminal it runs in, and its start folder when the AI guard lets an
+/// AI see it ([`Info::dir`], set by the event loop).
+#[derive(Debug, Default)]
+pub struct Info {
+    pub pid: u32,
+    pub herdr_pane: Option<String>,
+    pub herdr_workspace: Option<String>,
+    pub hc_terminal: Option<String>,
+    pub dir: std::sync::Mutex<Option<PathBuf>>,
+}
+
+impl Info {
+    /// The kura with process id `pid` in the terminal `vars` describe.
+    /// The herdr ids count only inside herdr (`HERDR_ENV=1`).
+    pub fn new(pid: u32, vars: &crate::ade::AdeVars) -> Self {
+        let set = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        };
+        let in_herdr = set(&vars.herdr_env).as_deref() == Some("1");
+        Info {
+            pid,
+            herdr_pane: set(&vars.herdr_pane_id).filter(|_| in_herdr),
+            herdr_workspace: set(&vars.herdr_workspace_id).filter(|_| in_herdr),
+            hc_terminal: set(&vars.hc_terminal_id),
+            dir: Default::default(),
+        }
+    }
+
+    /// Show `dir` as the start folder, or nothing (`None`).
+    pub fn set_dir(&self, dir: Option<PathBuf>) {
+        if let Ok(mut d) = self.dir.lock() {
+            *d = dir;
+        }
+    }
+
+    /// The fields of the `info` answer.
+    pub fn to_json(&self) -> Map<String, Value> {
+        let mut m = Map::new();
+        m.insert("pid".into(), self.pid.into());
+        let mut put = |k: &str, v: Option<String>| {
+            m.insert(k.into(), v.map_or(Value::Null, Value::String));
+        };
+        put("herdr_pane", self.herdr_pane.clone());
+        put("herdr_workspace", self.herdr_workspace.clone());
+        put("hc_terminal", self.hc_terminal.clone());
+        let dir = self.dir.lock().ok().and_then(|d| d.clone());
+        put("dir", dir.map(|d| d.to_string_lossy().into_owned()));
+        m
+    }
+}
+
 /// The socket a running kura listens on. The listening thread hands each
 /// request to the event loop; dropping the server removes the socket file.
 pub struct Server {
@@ -269,12 +390,16 @@ impl Server {
     /// put the socket in [`SOCKET_ENV`] for the programs kura starts. On
     /// failure the variable is removed, so that they do not reach the kura
     /// this one was started from. Call before any other thread exists.
-    pub fn start<E: Send + 'static>(tx: Sender<E>, wrap: fn(Incoming) -> E) -> io::Result<Self> {
+    pub fn start<E: Send + 'static>(
+        tx: Sender<E>,
+        wrap: fn(Incoming) -> E,
+        info: Arc<Info>,
+    ) -> io::Result<Self> {
         let result = Self::bind_default().map(|(server, listener)| {
             std::env::set_var(SOCKET_ENV, &server.path);
             (server, listener)
         });
-        let result = result.and_then(|(server, listener)| server.spawn(listener, tx, wrap));
+        let result = result.and_then(|(server, listener)| server.spawn(listener, tx, wrap, info));
         if result.is_err() {
             std::env::remove_var(SOCKET_ENV);
         }
@@ -293,9 +418,10 @@ impl Server {
         path: PathBuf,
         tx: Sender<E>,
         wrap: fn(Incoming) -> E,
+        info: Arc<Info>,
     ) -> io::Result<Self> {
         let (server, listener) = Self::bind(path)?;
-        server.spawn(listener, tx, wrap)
+        server.spawn(listener, tx, wrap, info)
     }
 
     /// Bind `path`, replacing a socket left there by an earlier process
@@ -318,10 +444,11 @@ impl Server {
         listener: UnixListener,
         tx: Sender<E>,
         wrap: fn(Incoming) -> E,
+        info: Arc<Info>,
     ) -> io::Result<Self> {
         std::thread::Builder::new()
             .name("kura-ipc".into())
-            .spawn(move || serve(listener, tx, wrap))?;
+            .spawn(move || serve(listener, tx, wrap, info))?;
         Ok(self)
     }
 }
@@ -335,7 +462,12 @@ impl Drop for Server {
 /// Accept connections, each answered on a thread of its own so that a
 /// client that stays silent does not hold up the others. At most
 /// [`MAX_CONNECTIONS`] are served at once; more are closed right away.
-fn serve<E: Send + 'static>(listener: UnixListener, tx: Sender<E>, wrap: fn(Incoming) -> E) {
+fn serve<E: Send + 'static>(
+    listener: UnixListener,
+    tx: Sender<E>,
+    wrap: fn(Incoming) -> E,
+    info: Arc<Info>,
+) {
     let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
@@ -346,11 +478,11 @@ fn serve<E: Send + 'static>(listener: UnixListener, tx: Sender<E>, wrap: fn(Inco
             open.fetch_sub(1, Ordering::SeqCst);
             continue;
         }
-        let (tx, done) = (tx.clone(), Arc::clone(&open));
+        let (tx, done, info) = (tx.clone(), Arc::clone(&open), Arc::clone(&info));
         let spawned = std::thread::Builder::new()
             .name("kura-ipc-conn".into())
             .spawn(move || {
-                handle_connection(stream, &tx, wrap);
+                handle_connection(stream, &tx, wrap, &info);
                 done.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
@@ -360,7 +492,7 @@ fn serve<E: Send + 'static>(listener: UnixListener, tx: Sender<E>, wrap: fn(Inco
 }
 
 /// Answer every request line of one connection.
-fn handle_connection<E>(stream: UnixStream, tx: &Sender<E>, wrap: fn(Incoming) -> E) {
+fn handle_connection<E>(stream: UnixStream, tx: &Sender<E>, wrap: fn(Incoming) -> E, info: &Info) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let Ok(read_half) = stream.try_clone() else {
@@ -378,20 +510,25 @@ fn handle_connection<E>(stream: UnixStream, tx: &Sender<E>, wrap: fn(Incoming) -
             Line::Text(text) if text.trim().is_empty() => continue,
             Line::Text(text) => text,
             Line::TooLong => {
-                let reply = Reply::from_result::<()>(&Err("request too long".into()));
+                let reply = Reply::failed(Failure::new("request too long", "invalid"));
                 let _ = writer.write_all(json_line(&reply).as_bytes());
                 return;
             }
         };
-        let result = match parse_request(&line) {
+        let outcome = match parse_request(&line) {
+            Ok(Request::Info) => {
+                let mut data = Map::new();
+                data.insert("info".into(), Value::Object(info.to_json()));
+                Ok(data)
+            }
             Ok(request) => match dispatch(request, tx, wrap) {
-                Some(result) => result,
+                Some(outcome) => outcome,
                 // The event loop has ended; kura is exiting.
                 None => return,
             },
-            Err(e) => Err(e),
+            Err(e) => Err(Failure::new(e, "invalid")),
         };
-        let reply = Reply::from_result(&result);
+        let reply = Reply::from_outcome(outcome);
         if writer.write_all(json_line(&reply).as_bytes()).is_err() {
             return;
         }
@@ -446,14 +583,220 @@ pub fn resolve_path(arg: &Path, cwd: &Path) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
-/// Send `request` to the kura at `socket` (or the most recently started
-/// one) and wait for its answer.
-pub fn send(socket: Option<&Path>, request: &Request) -> Result<(), String> {
-    let mut stream = match socket {
-        Some(path) => UnixStream::connect(path)
-            .map_err(|e| format!("cannot connect to {}: {e}", path.display()))?,
-        None => connect_latest(&default_socket_dir())?,
+/// Which kura `kura msg` talks to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The kura at this socket (`--socket`, `KURA_SOCKET`).
+    Socket(PathBuf),
+    /// The kura in this herdr pane (`--pane`).
+    Pane(String),
+    /// The kura in this hc terminal (`--terminal`).
+    Terminal(String),
+    /// The kura in the sender's herdr workspace, when the sender runs in
+    /// herdr and one runs there; else the most recently started one.
+    Auto { herdr_workspace: Option<String> },
+}
+
+/// The [`Target`] of `kura msg`: `--socket`, else `--pane` / `--terminal`,
+/// else `KURA_SOCKET` (when not empty), else [`Target::Auto`] with the
+/// sender's herdr workspace (`HERDR_WORKSPACE_ID` when `HERDR_ENV=1`).
+pub fn target(
+    socket: Option<&Path>,
+    pane: Option<&str>,
+    terminal: Option<&str>,
+    env_socket: Option<&OsStr>,
+    herdr_env: Option<&str>,
+    herdr_workspace: Option<&str>,
+) -> Target {
+    let set = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    if let Some(s) = socket {
+        return Target::Socket(s.to_path_buf());
+    }
+    if let Some(p) = set(pane) {
+        return Target::Pane(p);
+    }
+    if let Some(t) = set(terminal) {
+        return Target::Terminal(t);
+    }
+    if let Some(s) = env_socket.filter(|v| !v.is_empty()) {
+        return Target::Socket(PathBuf::from(s));
+    }
+    let in_herdr = set(herdr_env).as_deref() == Some("1");
+    Target::Auto {
+        herdr_workspace: set(herdr_workspace).filter(|_| in_herdr),
+    }
+}
+
+/// A running kura found in the socket directory, with what it said about
+/// itself ([`Info`]; `None` for a kura too old to say).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub socket: PathBuf,
+    pub info: Option<Map<String, Value>>,
+}
+
+impl Candidate {
+    fn field(&self, key: &str) -> Option<&str> {
+        self.info.as_ref()?.get(key)?.as_str()
+    }
+
+    /// For `kura msg list` and the list of choices: its [`Info`] and
+    /// socket.
+    pub fn to_json(&self) -> Value {
+        let mut m = self.info.clone().unwrap_or_else(|| {
+            let mut m = Map::new();
+            let pid = self
+                .socket
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(parse_socket_name);
+            m.insert("pid".into(), pid.map_or(Value::Null, Value::from));
+            m
+        });
+        m.insert(
+            "socket".into(),
+            Value::String(self.socket.to_string_lossy().into_owned()),
+        );
+        Value::Object(m)
+    }
+}
+
+/// Which of the candidates (newest first) a [`Target`] other than
+/// [`Target::Socket`] means.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    One(usize),
+    /// Several match: none is chosen.
+    Ambiguous(Vec<usize>),
+    NoMatch,
+}
+
+/// Pick the kura `target` means among `candidates` (newest first).
+pub fn pick(candidates: &[Candidate], target: &Target) -> Pick {
+    let matching = |key: &str, id: &str| -> Pick {
+        let found: Vec<usize> = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.field(key) == Some(id))
+            .map(|(i, _)| i)
+            .collect();
+        match found.len() {
+            0 => Pick::NoMatch,
+            1 => Pick::One(found[0]),
+            _ => Pick::Ambiguous(found),
+        }
     };
+    let latest = || {
+        if candidates.is_empty() {
+            Pick::NoMatch
+        } else {
+            Pick::One(0)
+        }
+    };
+    match target {
+        Target::Socket(_) => Pick::NoMatch,
+        Target::Pane(id) => matching("herdr_pane", id),
+        Target::Terminal(id) => matching("hc_terminal", id),
+        Target::Auto {
+            herdr_workspace: Some(ws),
+        } => match matching("herdr_workspace", ws) {
+            Pick::NoMatch => latest(),
+            other => other,
+        },
+        Target::Auto {
+            herdr_workspace: None,
+        } => latest(),
+    }
+}
+
+/// Why `kura msg` could not reach a kura (it exits with 2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unreachable {
+    pub error: String,
+    /// `no_kura`, `ambiguous` or `unreachable`.
+    pub reason: &'static str,
+    /// The kura to choose from, when several match.
+    pub candidates: Vec<Value>,
+}
+
+impl Unreachable {
+    fn new(error: impl Into<String>, reason: &'static str) -> Self {
+        Unreachable {
+            error: error.into(),
+            reason,
+            candidates: Vec::new(),
+        }
+    }
+
+    /// The answer `kura msg` prints for it.
+    pub fn to_json(&self) -> Value {
+        let mut v = serde_json::json!({
+            "ok": false,
+            "error": self.error,
+            "reason": self.reason,
+        });
+        if !self.candidates.is_empty() {
+            v["candidates"] = Value::Array(self.candidates.clone());
+        }
+        v
+    }
+}
+
+const NO_KURA: &str = "no running kura found (set KURA_SOCKET or use --socket)";
+
+/// Send `request` to the kura `target` means and wait for its answer.
+pub fn send(target: &Target, request: &Request) -> Result<Reply, Unreachable> {
+    send_in(&default_socket_dir(), target, request)
+}
+
+fn send_in(dir: &Path, target: &Target, request: &Request) -> Result<Reply, Unreachable> {
+    let connect = |path: &Path| {
+        UnixStream::connect(path).map_err(|e| {
+            Unreachable::new(
+                format!("cannot connect to {}: {e}", path.display()),
+                "unreachable",
+            )
+        })
+    };
+    let mut stream = match target {
+        Target::Socket(path) => connect(path)?,
+        Target::Auto {
+            herdr_workspace: None,
+        } => connect_latest(dir).map_err(|e| Unreachable::new(e, "no_kura"))?,
+        _ => {
+            let found = candidates(dir);
+            match pick(&found, target) {
+                Pick::One(i) => connect(&found[i].socket)?,
+                Pick::Ambiguous(all) => {
+                    let what = match target {
+                        Target::Pane(id) => format!("in herdr pane {id}"),
+                        Target::Terminal(id) => format!("in hc terminal {id}"),
+                        _ => "in this herdr workspace".into(),
+                    };
+                    return Err(Unreachable {
+                        error: format!(
+                            "several kura run {what}; choose one with --pane, --terminal or --socket (see kura msg list)"
+                        ),
+                        reason: "ambiguous",
+                        candidates: all.iter().map(|&i| found[i].to_json()).collect(),
+                    });
+                }
+                Pick::NoMatch => {
+                    let error = match target {
+                        Target::Pane(id) => format!("no kura found in herdr pane {id}"),
+                        Target::Terminal(id) => format!("no kura found in hc terminal {id}"),
+                        _ => NO_KURA.into(),
+                    };
+                    return Err(Unreachable::new(error, "no_kura"));
+                }
+            }
+        }
+    };
+    exchange(&mut stream, request).map_err(|e| Unreachable::new(e, "unreachable"))
+}
+
+/// Send one request on `stream` and read the answer.
+fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Reply, String> {
     let io_err = |e: io::Error| format!("cannot talk to kura: {e}");
     stream
         .set_read_timeout(Some(REPLY_TIMEOUT + IO_TIMEOUT))
@@ -473,12 +816,11 @@ pub fn send(socket: Option<&Path>, request: &Request) -> Result<(), String> {
     parse_reply(&reply)
 }
 
-/// Connect to the most recently started kura in `dir` that still answers.
-/// Sockets that refuse connections (left by a kura that was killed) are
-/// removed on the way.
-fn connect_latest(dir: &Path) -> Result<UnixStream, String> {
-    let none = || "no running kura found (set KURA_SOCKET or use --socket)".to_string();
-    let entries = fs::read_dir(dir).map_err(|_| none())?;
+/// The kura sockets in `dir`, newest first.
+fn sockets(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut sockets: Vec<(SystemTime, PathBuf)> = entries
         .flatten()
         .filter(|e| e.file_name().to_str().and_then(parse_socket_name).is_some())
@@ -488,16 +830,55 @@ fn connect_latest(dir: &Path) -> Result<UnixStream, String> {
         })
         .collect();
     sockets.sort_by_key(|s| std::cmp::Reverse(s.0));
-    for (_, path) in sockets {
-        match UnixStream::connect(&path) {
-            Ok(stream) => return Ok(stream),
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                let _ = fs::remove_file(&path);
+    sockets.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Connect to `path`; a socket that refuses connections (left by a kura
+/// that was killed) is removed.
+fn connect_live(path: &Path) -> Option<UnixStream> {
+    match UnixStream::connect(path) {
+        Ok(stream) => Some(stream),
+        Err(e) => {
+            if e.kind() == io::ErrorKind::ConnectionRefused {
+                let _ = fs::remove_file(path);
             }
-            Err(_) => {}
+            None
         }
     }
-    Err(none())
+}
+
+/// Every kura in `dir` that answers, newest first, with what it says
+/// about itself.
+fn candidates(dir: &Path) -> Vec<Candidate> {
+    sockets(dir)
+        .into_iter()
+        .filter_map(|socket| {
+            let mut stream = connect_live(&socket)?;
+            let info = exchange(&mut stream, &Request::Info)
+                .ok()
+                .filter(|r| r.ok)
+                .and_then(|mut r| match r.data.remove("info") {
+                    Some(Value::Object(m)) => Some(m),
+                    _ => None,
+                });
+            Some(Candidate { socket, info })
+        })
+        .collect()
+}
+
+/// `kura msg list`: every running kura of this user, newest first.
+pub fn list() -> Vec<Candidate> {
+    candidates(&default_socket_dir())
+}
+
+/// Connect to the most recently started kura in `dir` that still answers.
+/// Sockets that refuse connections (left by a kura that was killed) are
+/// removed on the way.
+fn connect_latest(dir: &Path) -> Result<UnixStream, String> {
+    sockets(dir)
+        .iter()
+        .find_map(|p| connect_live(p))
+        .ok_or_else(|| NO_KURA.to_string())
 }
 
 #[cfg(test)]
@@ -527,6 +908,45 @@ mod tests {
                 path: PathBuf::from("/a b/\n/日本語")
             })
         );
+    }
+
+    #[test]
+    fn do_run_state_and_info_parse() {
+        assert_eq!(
+            parse_request(r#"{"cmd":"do","action":"move_down"}"#),
+            Ok(Request::Do {
+                action: "move_down".into(),
+                count: 1
+            })
+        );
+        assert_eq!(
+            parse_request(r#"{"cmd":"do","action":"move_up","count":5}"#),
+            Ok(Request::Do {
+                action: "move_up".into(),
+                count: 5
+            })
+        );
+        assert_eq!(
+            parse_request(r#"{"cmd":"run","name":"Zip"}"#),
+            Ok(Request::Run { name: "Zip".into() })
+        );
+        assert_eq!(parse_request(r#"{"cmd":"state"}"#), Ok(Request::State));
+        assert_eq!(parse_request(r#"{"cmd":"info"}"#), Ok(Request::Info));
+        for line in [
+            r#"{"cmd":"do"}"#,
+            r#"{"cmd":"do","action":"move_down","count":0}"#,
+            r#"{"cmd":"do","action":"move_down","count":10001}"#,
+            r#"{"cmd":"do","action":"move_down","count":-1}"#,
+            r#"{"cmd":"run"}"#,
+            r#"{"cmd":"run","name":"Zip","path":"/"}"#,
+        ] {
+            assert!(parse_request(line).is_err(), "{line}");
+        }
+        let line = json_line(&Request::Do {
+            action: "go_top".into(),
+            count: 2,
+        });
+        assert_eq!(line, "{\"cmd\":\"do\",\"action\":\"go_top\",\"count\":2}\n");
     }
 
     #[test]
@@ -560,24 +980,45 @@ mod tests {
         assert_eq!(parse_request(&line), Ok(reveal.clone()));
         assert_eq!(
             reveal.into_command(),
-            Command::Reveal(PathBuf::from("/x/y"))
+            Some(Command::Reveal(PathBuf::from("/x/y")))
         );
         let cd = Request::Cd {
             path: PathBuf::from("/x"),
         };
-        assert_eq!(cd.into_command(), Command::ChangeDir(PathBuf::from("/x")));
+        assert_eq!(
+            cd.into_command(),
+            Some(Command::ChangeDir(PathBuf::from("/x")))
+        );
+        assert_eq!(Request::State.into_command(), None);
     }
 
     #[test]
     fn replies() {
-        let ok = Reply::from_result(&Ok(Request::Cd { path: "/".into() }));
+        let ok = Reply::from_outcome(Ok(Map::new()));
         assert_eq!(json_line(&ok), "{\"ok\":true}\n");
-        assert_eq!(parse_reply("{\"ok\":true}\n"), Ok(()));
-        let err = Reply::from_result::<()>(&Err("nope".into()));
-        assert_eq!(json_line(&err), "{\"ok\":false,\"error\":\"nope\"}\n");
-        assert_eq!(parse_reply(&json_line(&err)), Err("nope".into()));
-        assert_eq!(parse_reply("{\"ok\":false}"), Err("request refused".into()));
+        assert_eq!(parse_reply("{\"ok\":true}\n").unwrap().result(), Ok(()));
+        let err = Reply::from_outcome(Err(Failure::new("nope", "denied")));
+        assert_eq!(
+            json_line(&err),
+            "{\"ok\":false,\"error\":\"nope\",\"reason\":\"denied\"}\n"
+        );
+        let back = parse_reply(&json_line(&err)).unwrap();
+        assert_eq!(back.result(), Err("nope".into()));
+        assert_eq!(back.reason.as_deref(), Some("denied"));
+        assert_eq!(
+            parse_reply("{\"ok\":false}").unwrap().result(),
+            Err("request refused".into())
+        );
         assert!(parse_reply("garbage").is_err());
+        // More fields go next to `ok`.
+        let mut data = Map::new();
+        data.insert("state".into(), serde_json::json!({"mode": "filer"}));
+        let line = json_line(&Reply::from_outcome(Ok(data)));
+        assert_eq!(line, "{\"ok\":true,\"state\":{\"mode\":\"filer\"}}\n");
+        assert_eq!(
+            parse_reply(&line).unwrap().data["state"]["mode"],
+            Value::from("filer")
+        );
     }
 
     #[test]
@@ -616,16 +1057,121 @@ mod tests {
     }
 
     #[test]
-    fn flag_beats_env_and_empty_env_means_latest() {
+    fn target_order_socket_pane_env_workspace() {
         let flag = Path::new("/f.sock");
         let env = OsStr::new("/e.sock");
+        let t =
+            |socket, pane, terminal, env, herdr, ws| target(socket, pane, terminal, env, herdr, ws);
         assert_eq!(
-            explicit_socket(Some(flag), Some(env)),
-            Some(flag.to_path_buf())
+            t(Some(flag), Some("p1"), None, Some(env), None, None),
+            Target::Socket(flag.to_path_buf())
         );
-        assert_eq!(explicit_socket(None, Some(env)), Some(PathBuf::from(env)));
-        assert_eq!(explicit_socket(None, Some(OsStr::new(""))), None);
-        assert_eq!(explicit_socket(None, None), None);
+        assert_eq!(
+            t(None, Some("p1"), None, Some(env), None, None),
+            Target::Pane("p1".into())
+        );
+        assert_eq!(
+            t(None, None, Some("t1"), Some(env), None, None),
+            Target::Terminal("t1".into())
+        );
+        assert_eq!(
+            t(None, None, None, Some(env), Some("1"), Some("w")),
+            Target::Socket(PathBuf::from(env))
+        );
+        // The herdr workspace counts only inside herdr.
+        assert_eq!(
+            t(None, None, None, Some(OsStr::new("")), Some("1"), Some("w")),
+            Target::Auto {
+                herdr_workspace: Some("w".into())
+            }
+        );
+        assert_eq!(
+            t(None, Some(" "), None, None, None, Some("w")),
+            Target::Auto {
+                herdr_workspace: None
+            }
+        );
+    }
+
+    fn cand(n: u32, pane: Option<&str>, ws: Option<&str>, term: Option<&str>) -> Candidate {
+        let info = Info {
+            pid: n,
+            herdr_pane: pane.map(String::from),
+            herdr_workspace: ws.map(String::from),
+            hc_terminal: term.map(String::from),
+            dir: Default::default(),
+        };
+        Candidate {
+            socket: PathBuf::from(format!("/s/kura-{n}.sock")),
+            info: Some(info.to_json()),
+        }
+    }
+
+    #[test]
+    fn pick_by_pane_terminal_and_workspace() {
+        let all = vec![
+            cand(3, Some("p3"), Some("w1"), None),
+            cand(2, Some("p2"), Some("w2"), Some("t2")),
+            cand(1, Some("p1"), Some("w1"), None),
+            // A kura too old to say who it is.
+            Candidate {
+                socket: PathBuf::from("/s/kura-9.sock"),
+                info: None,
+            },
+        ];
+        assert_eq!(pick(&all, &Target::Pane("p2".into())), Pick::One(1));
+        assert_eq!(pick(&all, &Target::Pane("p9".into())), Pick::NoMatch);
+        assert_eq!(pick(&all, &Target::Terminal("t2".into())), Pick::One(1));
+        assert_eq!(pick(&all, &Target::Terminal("t1".into())), Pick::NoMatch);
+        let auto = |ws: Option<&str>| Target::Auto {
+            herdr_workspace: ws.map(String::from),
+        };
+        // Several in the sender's workspace: none is chosen.
+        assert_eq!(pick(&all, &auto(Some("w1"))), Pick::Ambiguous(vec![0, 2]));
+        assert_eq!(pick(&all, &auto(Some("w2"))), Pick::One(1));
+        // None there, or not in herdr: the most recent one.
+        assert_eq!(pick(&all, &auto(Some("w9"))), Pick::One(0));
+        assert_eq!(pick(&all, &auto(None)), Pick::One(0));
+        assert_eq!(pick(&[], &auto(Some("w1"))), Pick::NoMatch);
+        assert_eq!(pick(&[], &auto(None)), Pick::NoMatch);
+        // The same pane twice (should not happen): not chosen either.
+        let twice = vec![
+            cand(1, Some("p"), None, None),
+            cand(2, Some("p"), None, None),
+        ];
+        assert_eq!(
+            pick(&twice, &Target::Pane("p".into())),
+            Pick::Ambiguous(vec![0, 1])
+        );
+        assert_eq!(all[3].to_json()["pid"], Value::from(9));
+        assert_eq!(all[0].to_json()["socket"], Value::from("/s/kura-3.sock"));
+    }
+
+    #[test]
+    fn info_counts_herdr_ids_only_inside_herdr() {
+        let vars = crate::ade::AdeVars {
+            herdr_env: Some("1".into()),
+            herdr_pane_id: Some("p1".into()),
+            herdr_workspace_id: Some("w1".into()),
+            hc_terminal_id: Some(" t1 ".into()),
+            ..Default::default()
+        };
+        let info = Info::new(7, &vars);
+        assert_eq!(info.herdr_pane.as_deref(), Some("p1"));
+        assert_eq!(info.hc_terminal.as_deref(), Some("t1"));
+        let info = Info::new(
+            7,
+            &crate::ade::AdeVars {
+                herdr_env: None,
+                ..vars
+            },
+        );
+        assert_eq!(info.herdr_pane, None);
+        assert_eq!(info.herdr_workspace, None);
+        assert_eq!(info.to_json()["dir"], Value::Null);
+        info.set_dir(Some("/p".into()));
+        assert_eq!(info.to_json()["dir"], Value::from("/p"));
+        assert_eq!(info.to_json()["pid"], Value::from(7));
     }
 
     #[test]
@@ -698,6 +1244,13 @@ mod tests {
         Some((dir, path))
     }
 
+    /// Send to the socket at `path`; kura's error as text.
+    fn send_to(path: &Path, req: &Request) -> Result<(), String> {
+        send(&Target::Socket(path.to_path_buf()), req)
+            .map_err(|e| e.error)?
+            .result()
+    }
+
     /// Stand-in for the event loop: records each request and refuses
     /// `cd /refuse`.
     fn answer_requests(rx: mpsc::Receiver<Incoming>) -> mpsc::Receiver<Request> {
@@ -712,9 +1265,9 @@ mod tests {
                         };
                     let _ = seen_tx.send(request);
                     if refuse {
-                        Err("refused".into())
+                        Err(Failure::new("refused", "denied"))
                     } else {
-                        Ok(())
+                        Ok(Map::new())
                     }
                 });
             }
@@ -728,8 +1281,12 @@ mod tests {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        let Some(server) = crate::test_socket::bound(Server::start_at(path.clone(), tx, |r| r))
-        else {
+        let Some(server) = crate::test_socket::bound(Server::start_at(
+            path.clone(),
+            tx,
+            |r| r,
+            Default::default(),
+        )) else {
             return;
         };
         let seen = answer_requests(rx);
@@ -738,14 +1295,14 @@ mod tests {
         let req = Request::Reveal {
             path: PathBuf::from("/a/b"),
         };
-        assert_eq!(send(Some(&path), &req), Ok(()));
+        assert_eq!(send_to(&path, &req), Ok(()));
         assert_eq!(seen.recv_timeout(IO_TIMEOUT), Ok(req));
 
         // The event loop's error reaches the sender.
         let refused = Request::Cd {
             path: "/refuse".into(),
         };
-        assert_eq!(send(Some(&path), &refused), Err("refused".into()));
+        assert_eq!(send_to(&path, &refused), Err("refused".into()));
         assert_eq!(seen.recv_timeout(IO_TIMEOUT), Ok(refused));
 
         // Bad input is answered with an error and does not stop the server.
@@ -757,8 +1314,10 @@ mod tests {
         raw.read_to_string(&mut answers).unwrap();
         let lines: Vec<&str> = answers.lines().collect();
         assert_eq!(lines.len(), 2, "{answers}");
-        assert!(parse_reply(lines[0]).is_err());
-        assert_eq!(parse_reply(lines[1]), Ok(()));
+        let bad = parse_reply(lines[0]).unwrap();
+        assert!(bad.result().is_err());
+        assert_eq!(bad.reason.as_deref(), Some("invalid"));
+        assert_eq!(parse_reply(lines[1]).unwrap().result(), Ok(()));
         assert_eq!(
             seen.recv_timeout(IO_TIMEOUT),
             Ok(Request::Cd { path: "/".into() })
@@ -769,13 +1328,25 @@ mod tests {
         raw.write_all(&vec![b'x'; MAX_LINE + 1]).unwrap();
         let mut answer = String::new();
         BufReader::new(&raw).read_line(&mut answer).unwrap();
-        assert_eq!(parse_reply(&answer), Err("request too long".into()));
+        assert_eq!(
+            parse_reply(&answer).unwrap().result(),
+            Err("request too long".into())
+        );
 
         // A client that connects and says nothing does not hold up others.
         let _idle = UnixStream::connect(&path).unwrap();
         let req = Request::Cd { path: "/x".into() };
-        assert_eq!(send(Some(&path), &req), Ok(()));
+        assert_eq!(send_to(&path, &req), Ok(()));
         assert_eq!(seen.recv_timeout(IO_TIMEOUT), Ok(req));
+
+        // `info` is answered without the event loop.
+        let mut stream = UnixStream::connect(&path).unwrap();
+        let reply = exchange(&mut stream, &Request::Info).unwrap();
+        assert!(reply.ok);
+        assert_eq!(reply.data["info"]["pid"], Value::from(0));
+        // So is it by the way `kura msg` looks for a kura.
+        let found = candidates(path.parent().unwrap());
+        assert!(found.is_empty(), "not named kura-<pid>.sock");
 
         assert!(seen.try_recv().is_err());
         drop(server);
@@ -788,19 +1359,23 @@ mod tests {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        let Some(_server) = crate::test_socket::bound(Server::start_at(path.clone(), tx, |r| r))
-        else {
+        let Some(_server) = crate::test_socket::bound(Server::start_at(
+            path.clone(),
+            tx,
+            |r| r,
+            Default::default(),
+        )) else {
             return;
         };
         let req = Request::Cd { path: "/".into() };
-        let err = send(Some(&path), &req).unwrap_err();
+        let err = send_to(&path, &req).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
         // When the loop gets to it, it is not carried out any more.
         let incoming = rx.recv_timeout(IO_TIMEOUT).unwrap();
         let mut ran = false;
         incoming.run(|_| {
             ran = true;
-            Ok(())
+            Ok(Map::new())
         });
         assert!(!ran);
     }
@@ -809,7 +1384,8 @@ mod tests {
     fn sending_to_a_missing_socket_fails() {
         let path = PathBuf::from("/nonexistent/kura-test.sock");
         let req = Request::Cd { path: "/".into() };
-        assert!(send(Some(&path), &req).is_err());
+        let err = send(&Target::Socket(path), &req).unwrap_err();
+        assert_eq!(err.reason, "unreachable");
     }
 
     #[test]
@@ -822,7 +1398,7 @@ mod tests {
         assert!(connect_latest(&dir).is_err());
 
         let (tx, rx) = mpsc::channel();
-        let live = Server::start_at(dir.join(socket_name(1)), tx, |r| r);
+        let live = Server::start_at(dir.join(socket_name(1)), tx, |r| r, Default::default());
         let Some(live) = crate::test_socket::bound(live) else {
             return;
         };
@@ -845,6 +1421,59 @@ mod tests {
         assert!(dir.join("notes.txt").exists());
 
         drop(live);
+    }
+
+    #[test]
+    fn requests_go_to_the_kura_in_the_pane_or_workspace() {
+        let Some(tmp) = crate::test_socket::short_dir("kura-t-") else {
+            return;
+        };
+        let dir = tmp.path().join("d");
+        ensure_private_dir(&dir).unwrap();
+        let start = |pid: u32, pane: &str| {
+            let info = Info {
+                pid,
+                herdr_pane: Some(pane.into()),
+                herdr_workspace: Some("w1".into()),
+                ..Info::default()
+            };
+            let (tx, rx) = mpsc::channel();
+            let server = Server::start_at(dir.join(socket_name(pid)), tx, |r| r, Arc::new(info));
+            crate::test_socket::bound(server).map(|s| (s, answer_requests(rx)))
+        };
+        let Some((_one, seen_one)) = start(1, "p1") else {
+            return;
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        let Some((_two, seen_two)) = start(2, "p2") else {
+            return;
+        };
+        let req = Request::State;
+
+        let reply = send_in(&dir, &Target::Pane("p1".into()), &req).unwrap();
+        assert!(reply.ok);
+        assert_eq!(seen_one.recv_timeout(IO_TIMEOUT), Ok(Request::State));
+        assert!(seen_two.try_recv().is_err());
+
+        // Both run in the sender's workspace: neither is chosen.
+        let auto = Target::Auto {
+            herdr_workspace: Some("w1".into()),
+        };
+        let err = send_in(&dir, &auto, &req).unwrap_err();
+        assert_eq!(err.reason, "ambiguous");
+        assert_eq!(err.candidates.len(), 2);
+        assert_eq!(err.to_json()["candidates"][0]["herdr_pane"], "p2");
+        // Elsewhere: the most recent one.
+        let auto = Target::Auto {
+            herdr_workspace: Some("w9".into()),
+        };
+        assert!(send_in(&dir, &auto, &req).unwrap().ok);
+        assert_eq!(seen_two.recv_timeout(IO_TIMEOUT), Ok(Request::State));
+
+        let err = send_in(&dir, &Target::Pane("p9".into()), &req).unwrap_err();
+        assert_eq!(err.reason, "no_kura");
+        assert!(err.error.contains("p9"), "{}", err.error);
+        assert_eq!(candidates(&dir).len(), 2);
     }
 
     #[test]

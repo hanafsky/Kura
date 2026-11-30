@@ -167,6 +167,52 @@ pub const ACTIONS: &[(&str, Command, &str)] = &[
     ("help", Command::Help, "Key help"),
 ];
 
+/// The actions of [`ACTIONS`] an AI may ask for (`kura msg do <action>`):
+/// moving the cursor, switching panes, moving between folders (each folder
+/// checked by the AI guard), marks, the preview, sorting, what is shown,
+/// and `copy_to_other` (`c`, every source and the destination checked).
+///
+/// Actions that delete, rename, move or overwrite files, paste, quit,
+/// reload the config, open files in other programs, run commands or hand
+/// paths to an agent are not here: whatever is not listed is refused.
+pub const AI_ACTIONS: &[&str] = &[
+    "move_down",
+    "move_up",
+    "page_down",
+    "page_up",
+    "half_page_down",
+    "half_page_up",
+    "go_top",
+    "go_bottom",
+    "move_left",
+    "move_right",
+    "sync_from_other",
+    "sync_to_other",
+    "history_back",
+    "history_forward",
+    "toggle_mark",
+    "toggle_text_preview",
+    "toggle_markdown",
+    "sort_menu",
+    "sort_confirm",
+    "sort_reverse",
+    "toggle_git_filter",
+    "toggle_hidden",
+    "toggle_ignored",
+    "toggle_columns",
+    "refresh",
+    "copy_to_other",
+    "back",
+];
+
+/// The action `name` if an AI may ask for it ([`AI_ACTIONS`]).
+pub fn ai_action(name: &str) -> Option<&'static (&'static str, Command, &'static str)> {
+    AI_ACTIONS
+        .contains(&name)
+        .then(|| action_by_name(name))
+        .flatten()
+}
+
 /// The value that removes a key's binding.
 pub const UNBIND: &str = "none";
 
@@ -563,6 +609,58 @@ mod tests {
             Some("delete_permanent")
         );
         assert_eq!(action_name(&Command::InsertChar('a')), None);
+    }
+
+    #[test]
+    fn ai_actions_are_actions_and_nothing_harmful() {
+        for name in AI_ACTIONS {
+            assert!(ai_action(name).is_some(), "{name}");
+        }
+        let mut names = AI_ACTIONS.to_vec();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), AI_ACTIONS.len());
+        for name in [
+            "quit",
+            "delete",
+            "delete_permanent",
+            "rename_start",
+            "move_to_other",
+            "paste",
+            "yank",
+            "reload_config",
+            "copy_at_paths",
+            "open",
+            "open_editor",
+            "open_external",
+            "make_dir_start",
+            "command_menu",
+            "remove_bookmark",
+            "toggle_bookmark",
+            "visual_start",
+            "search_start",
+            "toggle_hosts",
+        ] {
+            assert!(action_by_name(name).is_some(), "{name}");
+            assert!(ai_action(name).is_none(), "{name}");
+        }
+        // Dialog answers and text input are not actions at all.
+        for name in [
+            "confirm_delete",
+            "confirm_transfer",
+            "confirm_reload",
+            "confirm_quit",
+            "resolve_paste",
+            "send_confirm",
+            "rename_commit",
+            "make_dir_commit",
+            "insert_char",
+            "run_external",
+            "reveal",
+            "change_dir",
+        ] {
+            assert!(ai_action(name).is_none(), "{name}");
+        }
     }
 
     #[test]

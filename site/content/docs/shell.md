@@ -8,7 +8,8 @@ weight = 5
 
 ```
 kura [OPTIONS] [LEFT] [RIGHT]
-kura msg [--socket <PATH>] <reveal|cd> <PATH>
+kura msg [--socket <PATH> | --pane <ID> | --terminal <ID>] <reveal|cd> <PATH>
+kura msg [...] do <ACTION> [--count N] | run <NAME> | state | list
 ```
 
 - `LEFT` / `RIGHT` — directories for the left / right pane. With one path it is used for the left pane; an omitted pane starts in the current directory. Relative paths are resolved against the current directory, and each must be a directory.
