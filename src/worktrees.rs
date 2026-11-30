@@ -247,7 +247,10 @@ impl App {
     /// Read the worktrees (and their agents) of the active pane's
     /// repository. `None` (after reporting why) if there are none.
     fn read_worktrees(&mut self) -> Option<Vec<Worktree>> {
-        let dir = self.current_pane().current_dir.clone();
+        let Some(dir) = self.current_pane().local_dir().map(Path::to_path_buf) else {
+            self.notify_info(crate::app::LOCAL_ONLY);
+            return None;
+        };
         let mut list = match git_worktrees(&dir) {
             Ok(list) if !list.is_empty() => list,
             Ok(_) => {
@@ -270,7 +273,7 @@ impl App {
     /// The listed worktree that holds the active pane's directory.
     pub fn current_worktree(&self, items: &[Worktree]) -> Option<usize> {
         let roots: Vec<PathBuf> = items.iter().map(|w| w.path.clone()).collect();
-        containing(&roots, &self.current_pane().current_dir)
+        containing(&roots, self.current_pane().local_dir()?)
     }
 
     /// `W`: list the worktrees in the active pane, the cursor on the one
@@ -320,7 +323,7 @@ impl App {
         let Some(path) = items.get(*selected).map(|w| w.path.clone()) else {
             return;
         };
-        if let Err(e) = self.current_pane_mut().change_dir(path.clone()) {
+        if let Err(e) = self.current_pane_mut().change_dir_local(path.clone()) {
             self.notify_error(fs_error_message(&e, &path));
             return;
         }
@@ -545,8 +548,8 @@ prunable gitdir file points to non-existent location
         assert!(matches!(app.mode, Mode::Worktrees { selected: 1, .. }));
         let _ = app.apply(Cmd::Open);
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(app.right.current_dir, wt);
-        assert_eq!(app.left.current_dir, repo);
+        assert_eq!(app.right.current_dir(), wt);
+        assert_eq!(app.left.current_dir(), repo);
         // From inside the worktree the cursor starts on it.
         let _ = app.apply(Cmd::ToggleWorktrees);
         assert!(matches!(app.mode, Mode::Worktrees { selected: 1, .. }));
@@ -559,7 +562,7 @@ prunable gitdir file points to non-existent location
         let _ = app.apply(Cmd::ToggleWorktrees);
         let _ = app.apply(Cmd::Back);
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(app.right.current_dir, wt);
+        assert_eq!(app.right.current_dir(), wt);
     }
 
     #[test]
@@ -582,7 +585,7 @@ prunable gitdir file points to non-existent location
         let _ = app.apply(Cmd::MoveDown(1));
         let _ = app.apply(Cmd::Open);
         assert!(matches!(app.mode, Mode::Worktrees { .. }));
-        assert_eq!(app.left.current_dir, repo);
+        assert_eq!(app.left.current_dir(), repo);
         assert_eq!(
             app.message.as_ref().unwrap().level,
             crate::app::MessageLevel::Error

@@ -1,7 +1,8 @@
 use std::{
     collections::HashSet,
-    fs, io,
+    io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -13,19 +14,21 @@ use crate::media;
 use crate::mode::{Mode, PaneType};
 use crate::preview::{self, Previewer};
 use crate::text_view::{self, PanePreview, PreviewContent, TextDoc};
+use crate::vfs::{Entry, FileKind, Fs, LocalFs, Location};
 use crate::watch::{self, FsEvent};
 
 pub struct Pane {
-    pub items: Vec<fs::DirEntry>,
+    pub items: Vec<Entry>,
     pub selected: usize,
-    pub current_dir: PathBuf,
+    /// Where the pane looks: the listed directory and its filesystem kind.
+    pub location: Location,
     /// Marked entries, by path, so marks survive refreshes and re-sorting.
     pub marked: HashSet<PathBuf>,
     /// Chosen sort order (`None` = by name, byte order). Kept across refreshes.
     pub sort: Option<SortBy>,
     /// List directories before files (on by default).
     pub dirs_first: bool,
-    /// Cached git status of `current_dir` (`None` outside a repository).
+    /// Cached git status of the listed directory (`None` outside a repository).
     /// Updated only when the directory is (re)loaded.
     pub git: Option<GitStatus>,
     /// Show only entries with git changes (toggled with `M`).
@@ -34,27 +37,28 @@ pub struct Pane {
     pub show_hidden: bool,
     /// Hide entries ignored by git (toggled with `i`; only inside a repository).
     pub hide_ignored: bool,
+    /// The filesystem `location` is on; every file operation of the
+    /// pane goes through it.
+    pub fs: Arc<dyn Fs>,
 }
 
 /// Read a directory's entries in the given order. Entries that cannot be
 /// read are skipped so that a single bad entry does not hide the whole listing.
 fn read_entries(
+    fs: &dyn Fs,
     path: &Path,
     sort: Option<SortBy>,
     dirs_first: bool,
-) -> io::Result<Vec<fs::DirEntry>> {
-    let mut entries: Vec<fs::DirEntry> = fs::read_dir(path)?.filter_map(Result::ok).collect();
+) -> io::Result<Vec<Entry>> {
+    let mut entries = fs.read_dir(path)?;
     sort_entries(&mut entries, sort, dirs_first);
     Ok(entries)
 }
 
-fn is_dir_entry(e: &fs::DirEntry) -> bool {
-    e.file_type().is_ok_and(|t| t.is_dir())
-}
-
-/// Git status of a listed entry.
-fn entry_status(git: Option<&GitStatus>, e: &fs::DirEntry) -> Option<FileStatus> {
-    git?.lookup(&e.file_name().to_string_lossy(), is_dir_entry(e))
+/// Git status of a listed entry (a symlink to a directory is looked up as
+/// the link itself).
+fn entry_status(git: Option<&GitStatus>, e: &Entry) -> Option<FileStatus> {
+    git?.lookup(&e.file_name().to_string_lossy(), e.kind() == FileKind::Dir)
 }
 
 /// Which entries a pane lists. Every field is the filter actually in
@@ -84,11 +88,7 @@ pub fn is_visible(name: &str, status: Option<FileStatus>, filter: ListFilter) ->
 }
 
 /// Keep only the entries `filter` lets through.
-fn filter_entries(
-    entries: Vec<fs::DirEntry>,
-    git: Option<&GitStatus>,
-    filter: ListFilter,
-) -> Vec<fs::DirEntry> {
+fn filter_entries(entries: Vec<Entry>, git: Option<&GitStatus>, filter: ListFilter) -> Vec<Entry> {
     if filter == ListFilter::default() {
         return entries;
     }
@@ -105,13 +105,19 @@ fn filter_entries(
 }
 
 impl Pane {
+    /// A pane listing the local directory `path`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
-        let entries = read_entries(&path, None, true)?;
-        let git = git::read_status(&path);
+        Self::with_fs(Arc::new(LocalFs), Location::Local(path))
+    }
+
+    /// A pane listing `location` through `fs`.
+    pub fn with_fs(fs: Arc<dyn Fs>, location: Location) -> io::Result<Self> {
+        let entries = read_entries(&*fs, location.path(), None, true)?;
+        let git = location.local_path().and_then(git::read_status);
         Ok(Self {
             items: entries,
             selected: 0,
-            current_dir: path,
+            location,
             marked: HashSet::new(),
             sort: None,
             dirs_first: true,
@@ -119,18 +125,32 @@ impl Pane {
             git_filter: false,
             show_hidden: true,
             hide_ignored: false,
+            fs,
         })
+    }
+
+    /// The listed directory, as a path on [`Pane::fs`].
+    pub fn current_dir(&self) -> &Path {
+        self.location.path()
+    }
+
+    /// The listed directory if it is on the local filesystem (git, the
+    /// watcher, media previews, diff and the ADE integration need one).
+    pub fn local_dir(&self) -> Option<&Path> {
+        self.location.local_path()
     }
 
     /// Path of the entry under the cursor.
     pub fn selected_path(&self) -> Option<PathBuf> {
-        self.items.get(self.selected).map(|e| e.path())
+        self.items
+            .get(self.selected)
+            .map(|e| e.path().to_path_buf())
     }
 
     /// Re-read the directory. The cursor stays on the same file (or the
     /// same row if that file is gone) and marks on files that still exist.
     pub fn refresh(&mut self) -> io::Result<()> {
-        self.git = git::read_status(&self.current_dir);
+        self.git = self.local_dir().and_then(git::read_status);
         self.reload()
     }
 
@@ -139,16 +159,16 @@ impl Pane {
     /// entries hidden by the git filter are never acted on.
     fn reload(&mut self) -> io::Result<()> {
         let cursor = self.selected_path();
-        let entries = read_entries(&self.current_dir, self.sort, self.dirs_first)?;
+        let entries = read_entries(&*self.fs, self.current_dir(), self.sort, self.dirs_first)?;
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
         self.restore_cursor(cursor);
-        let present: HashSet<PathBuf> = self.items.iter().map(|e| e.path()).collect();
-        self.marked.retain(|p| present.contains(p));
+        let present: HashSet<&Path> = self.items.iter().map(|e| e.path()).collect();
+        self.marked.retain(|p| present.contains(p.as_path()));
         Ok(())
     }
 
     /// Git status of a listed entry (from the cached status).
-    pub fn git_status_of(&self, e: &fs::DirEntry) -> Option<FileStatus> {
+    pub fn git_status_of(&self, e: &Entry) -> Option<FileStatus> {
         entry_status(self.git.as_ref(), e)
     }
 
@@ -219,17 +239,36 @@ impl Pane {
     /// Mark the entry at `index` (no-op if out of range).
     pub fn mark_index(&mut self, index: usize) {
         if let Some(e) = self.items.get(index) {
-            self.marked.insert(e.path());
+            self.marked.insert(e.path().to_path_buf());
         }
     }
 
-    /// Move to `path`. The pane is only updated if the directory can be read;
-    /// on error the current directory and listing are left untouched.
+    /// Move to `path` on the pane's filesystem. The pane is only updated if
+    /// the directory can be read; on error the current directory and
+    /// listing are left untouched.
     pub fn change_dir(&mut self, path: PathBuf) -> io::Result<()> {
-        let entries = read_entries(&path, self.sort, self.dirs_first)?;
-        self.git = git::read_status(&path);
+        let location = self.location.with_path(path);
+        self.open(self.fs.clone(), location)
+    }
+
+    /// Move to the local directory `path` (a path from outside the pane:
+    /// `kura msg`, the agent changes list, the worktree list). A pane on
+    /// another filesystem switches back to the local one.
+    pub fn change_dir_local(&mut self, path: PathBuf) -> io::Result<()> {
+        if self.local_dir().is_some() {
+            return self.change_dir(path);
+        }
+        self.open(Arc::new(LocalFs), Location::Local(path))
+    }
+
+    /// List `location` through `fs`, keeping the sort and filter settings.
+    /// Nothing changes if the directory cannot be read.
+    pub fn open(&mut self, fs: Arc<dyn Fs>, location: Location) -> io::Result<()> {
+        let entries = read_entries(&*fs, location.path(), self.sort, self.dirs_first)?;
+        self.git = location.local_path().and_then(git::read_status);
+        self.fs = fs;
+        self.location = location;
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
-        self.current_dir = path;
         self.selected = 0;
         self.marked.clear();
         Ok(())
@@ -238,10 +277,10 @@ impl Pane {
     /// Move to the parent directory and put the cursor on the directory we
     /// came from. Does nothing at the filesystem root.
     pub fn go_parent(&mut self) -> io::Result<()> {
-        let Some(parent) = self.current_dir.parent().map(Path::to_path_buf) else {
+        let Some(parent) = self.current_dir().parent().map(Path::to_path_buf) else {
             return Ok(());
         };
-        let came_from = self.current_dir.file_name().map(|n| n.to_os_string());
+        let came_from = self.current_dir().file_name().map(|n| n.to_os_string());
         self.change_dir(parent)?;
         if let Some(name) = came_from {
             if let Some(pos) = self.items.iter().position(|e| e.file_name() == name) {
@@ -275,20 +314,25 @@ pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
     format!("{reason}: {name}")
 }
 
-/// For each listed entry, whether it is an image or a video (folders are not).
+/// For each listed entry, whether it is an image or a video (folders are
+/// not). Media is previewed only from the local filesystem.
 pub fn media_flags(pane: &Pane) -> Vec<bool> {
+    let local = pane.local_dir().is_some();
     pane.items
         .iter()
-        .map(|e| {
-            let path = e.path();
-            let is_dir = match e.file_type() {
-                Ok(t) if t.is_symlink() => path.is_dir(),
-                Ok(t) => t.is_dir(),
-                Err(_) => false,
-            };
-            !is_dir && media::is_media(&path)
-        })
+        .map(|e| local && !e.is_dir && media::is_media(e.path()))
         .collect()
+}
+
+/// Status line text for a feature that needs a local directory (git,
+/// diff, the editor, the ADE integration) used on another location.
+pub const LOCAL_ONLY: &str = "Only available for local directories";
+
+/// Whether the watcher's changed `paths` touch the directory `pane` lists
+/// (only local panes are watched).
+fn affects_pane(paths: &[PathBuf], pane: &Pane) -> bool {
+    pane.local_dir()
+        .is_some_and(|d| watch::affects_dir(paths, &watch::dir_keys(d)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -433,7 +477,7 @@ impl App {
         let pane = self.current_pane_mut();
         if let Err(e) = pane.go_parent() {
             let target = pane
-                .current_dir
+                .current_dir()
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_default();
@@ -449,7 +493,7 @@ impl App {
             return;
         }
         if let Err(e) = pane.toggle_git_filter() {
-            let dir = pane.current_dir.clone();
+            let dir = pane.current_dir().to_path_buf();
             self.notify_error(fs_error_message(&e, &dir));
             return;
         }
@@ -465,7 +509,7 @@ impl App {
     pub fn toggle_hidden(&mut self) {
         let pane = self.current_pane_mut();
         if let Err(e) = pane.toggle_hidden() {
-            let dir = pane.current_dir.clone();
+            let dir = pane.current_dir().to_path_buf();
             self.notify_error(fs_error_message(&e, &dir));
             return;
         }
@@ -485,7 +529,7 @@ impl App {
             return;
         }
         if let Err(e) = pane.toggle_ignored() {
-            let dir = pane.current_dir.clone();
+            let dir = pane.current_dir().to_path_buf();
             self.notify_error(fs_error_message(&e, &dir));
             return;
         }
@@ -505,7 +549,11 @@ impl App {
     /// not keep reporting it (it is watched again once it exists). While
     /// the agent changes are listed (`A`), the log's directory is watched too.
     pub fn watch_targets(&self) -> Vec<PathBuf> {
-        let mut targets = watch::watch_targets(&self.left.current_dir, &self.right.current_dir);
+        let mut targets = match (self.left.local_dir(), self.right.local_dir()) {
+            (Some(l), Some(r)) => watch::watch_targets(l, r),
+            (Some(d), None) | (None, Some(d)) => vec![d.to_path_buf()],
+            (None, None) => Vec::new(),
+        };
         targets.retain(|d| d.is_dir());
         if let Some(dir) = self.agent_log_watch_dir() {
             if !targets.contains(&dir) {
@@ -521,10 +569,13 @@ impl App {
     pub fn handle_fs_event(&mut self, event: &FsEvent) {
         let (left, right) = match event {
             FsEvent::Changed(paths) => (
-                watch::affects_dir(paths, &watch::dir_keys(&self.left.current_dir)),
-                watch::affects_dir(paths, &watch::dir_keys(&self.right.current_dir)),
+                affects_pane(paths, &self.left),
+                affects_pane(paths, &self.right),
             ),
-            FsEvent::Rescan => (true, true),
+            FsEvent::Rescan => (
+                self.left.local_dir().is_some(),
+                self.right.local_dir().is_some(),
+            ),
             FsEvent::Error(e) => {
                 self.notify_error(format!("Watch error: {e}"));
                 return;
@@ -555,7 +606,7 @@ impl App {
         for (hit, pane) in [(left, &mut self.left), (right, &mut self.right)] {
             if hit {
                 if let Err(e) = pane.refresh() {
-                    first_err.get_or_insert_with(|| fs_error_message(&e, &pane.current_dir));
+                    first_err.get_or_insert_with(|| fs_error_message(&e, pane.current_dir()));
                 }
             }
         }
@@ -617,7 +668,7 @@ impl App {
         let mtimes = [&self.left, &self.right]
             .into_iter()
             .flat_map(|p| p.items.iter())
-            .filter_map(|e| e.metadata().and_then(|m| m.modified()).ok())
+            .filter_map(Entry::modified)
             .chain(self.change_mtimes());
         watch::next_expiry(mtimes, now, self.session_start)
     }
@@ -642,14 +693,15 @@ impl App {
     /// around the cursor. False if `path` is not an image / video. Cheap to
     /// repeat: cached entries are reused unless their file changed.
     fn show_media(&mut self, path: &std::path::Path) -> bool {
-        if !media::is_media(path) || path.is_dir() {
+        let local = self.current_pane().local_dir().is_some();
+        if !local || !media::is_media(path) || path.is_dir() {
             return false;
         }
         let pane = self.current_pane();
         let flags = media_flags(pane);
         let prefetch = preview::prefetch_around(&flags, pane.selected, true)
             .into_iter()
-            .map(|i| pane.items[i].path())
+            .map(|i| pane.items[i].path().to_path_buf())
             .collect();
         self.preview.show(path.to_path_buf(), prefetch);
         true
@@ -688,13 +740,14 @@ impl App {
             self.preview.hide();
         }
         let mut error = None;
+        let fs = self.current_pane().fs.clone();
         if let Some(preview) = self.text_preview.as_mut() {
-            preview.sync(path.as_deref(), |p| {
+            preview.sync(&*fs, path.as_deref(), |p| {
                 if is_media {
                     // Shown by `App::preview`; nothing to read here.
                     return PreviewContent::Message(String::new());
                 }
-                text_view::load_preview(p).unwrap_or_else(|e| {
+                text_view::load_preview(&*fs, p).unwrap_or_else(|e| {
                     error = Some(e.clone());
                     PreviewContent::Message(e)
                 })
@@ -716,16 +769,20 @@ impl App {
 
     pub fn on_enter(&mut self) {
         let pane = self.current_pane_mut();
-        let Some(path) = pane.items.get(pane.selected).map(|e| e.path()) else {
+        let Some(path) = pane.selected_path() else {
             return;
         };
-        if path.is_dir() {
+        if pane.fs.is_dir(&path) {
             if let Err(e) = pane.change_dir(path.clone()) {
                 self.notify_error(fs_error_message(&e, &path));
             }
             return;
         }
-        match fs::read_to_string(&path) {
+        let read = pane.fs.open_read(&path).and_then(|mut r| {
+            let mut content = String::new();
+            io::Read::read_to_string(&mut r, &mut content).map(|_| content)
+        });
+        match read {
             Ok(content) => {
                 let title = path
                     .file_name()
@@ -746,6 +803,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     /// Create a fresh, empty directory under the system temp dir.
     fn temp_dir(name: &str) -> PathBuf {
@@ -801,7 +859,7 @@ mod tests {
         pane.selected = 0;
         pane.change_dir(root.join("sub")).unwrap();
 
-        assert_eq!(pane.current_dir, root.join("sub"));
+        assert_eq!(pane.current_dir(), root.join("sub"));
         assert_eq!(pane.items.len(), 1);
         assert_eq!(pane.selected, 0);
         fs::remove_dir_all(&root).unwrap();
@@ -818,7 +876,7 @@ mod tests {
         pane.mark_index(0);
         assert!(pane.change_dir(root.join("missing")).is_err());
 
-        assert_eq!(pane.current_dir, root);
+        assert_eq!(pane.current_dir(), root);
         assert_eq!(pane.items.len(), 2);
         assert_eq!(pane.selected, 1);
         assert!(pane.marked.contains(&root.join("a.txt")));
@@ -839,7 +897,7 @@ mod tests {
         if fs::read_dir(&locked).is_err() {
             let mut pane = Pane::new(root.clone()).unwrap();
             assert!(pane.change_dir(locked.clone()).is_err());
-            assert_eq!(pane.current_dir, root);
+            assert_eq!(pane.current_dir(), root);
         }
 
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
@@ -870,7 +928,7 @@ mod tests {
         let mut pane = Pane::new(root.join("b")).unwrap();
         pane.go_parent().unwrap();
 
-        assert_eq!(pane.current_dir, root);
+        assert_eq!(pane.current_dir(), root);
         assert_eq!(pane.items[pane.selected].file_name(), "b");
         fs::remove_dir_all(&root).unwrap();
     }

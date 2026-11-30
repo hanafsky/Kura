@@ -25,6 +25,7 @@ mod terminal;
 mod test_socket;
 mod text_view;
 mod ui;
+mod vfs;
 mod watch;
 mod worktrees;
 
@@ -57,7 +58,7 @@ fn run(
         app.notify_error(e);
     }
     run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx)?;
-    Ok(app.current_pane().current_dir.clone())
+    Ok(app.current_pane().current_dir().to_path_buf())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
