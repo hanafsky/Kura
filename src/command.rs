@@ -183,6 +183,7 @@ impl App {
                     *offset = 0;
                     *at_end = false;
                 }
+                Mode::Preview => self.preview_to_end(false),
                 _ => {}
             },
             Command::GoBottom => match &mut self.mode {
@@ -192,6 +193,7 @@ impl App {
                 }
                 Mode::Changes { .. } => self.select_change(usize::MAX),
                 Mode::Worktrees { .. } => self.move_worktree_cursor(usize::MAX, true),
+                Mode::Preview => self.preview_to_end(true),
                 Mode::Viewer {
                     offset,
                     doc,
@@ -519,11 +521,12 @@ impl App {
 
     /// Page keys in the text viewer: scroll by `n` screens (or half
     /// screens) of the text area at the last draw, stopping at the end.
-    /// In the file list the cursor moves by `n` screens of entries.
+    /// In the file list and the agent changes list the cursor moves by `n`
+    /// screens of rows.
     fn scroll_pages(&mut self, n: usize, half: bool, down: bool) {
         let height = match self.mode {
             Mode::Viewer { .. } => self.viewer_size.map(|(_, h)| h),
-            Mode::Filer => self.list_height,
+            Mode::Filer | Mode::Changes { .. } => self.list_height,
             _ => None,
         };
         let Some(h) = height else {
@@ -536,6 +539,24 @@ impl App {
     /// `j` / `k` in the preview: show the `n`-th next / previous image or
     /// video, moving the cursor along. Stops at the end of the list.
     fn preview_step(&mut self, n: usize, down: bool) {
+        let steps = self.preview_step_quiet(n, down);
+        if steps < n {
+            self.notify_info(if down {
+                "No next image or video"
+            } else {
+                "No previous image or video"
+            });
+        }
+    }
+
+    /// `Home` / `End` (`gg` / `G`) in the preview: show the first / last
+    /// image or video of the list. Nothing to report when already there.
+    fn preview_to_end(&mut self, down: bool) {
+        self.preview_step_quiet(usize::MAX, down);
+    }
+
+    /// Move the preview up to `n` images or videos; returns the steps taken.
+    fn preview_step_quiet(&mut self, n: usize, down: bool) -> usize {
         let pane = self.current_pane_mut();
         let flags = media_flags(pane);
         let (idx, steps) = step_media(&flags, pane.selected, n, down);
@@ -548,13 +569,7 @@ impl App {
                 .collect();
             self.preview.show(path, prefetch);
         }
-        if steps < n {
-            self.notify_info(if down {
-                "No next image or video"
-            } else {
-                "No previous image or video"
-            });
-        }
+        steps
     }
 
     /// `m`: rendered / source Markdown in the text viewer, or in the text
@@ -1393,6 +1408,47 @@ mod tests {
         app.list_height = Some(0);
         let _ = app.apply(Command::PageDown(1));
         assert_eq!(selected(&app), 1);
+    }
+
+    #[test]
+    fn agent_changes_list_pages_and_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app_in(tmp.path());
+        app.mode = Mode::Changes {
+            items: (0..20).map(|i| PathBuf::from(format!("/f{i}"))).collect(),
+            selected: 0,
+        };
+        let selected = |app: &App| match &app.mode {
+            Mode::Changes { selected, .. } => *selected,
+            _ => panic!("not in the list"),
+        };
+        // Before the first draw the page size is unknown.
+        let _ = app.apply(Command::PageDown(1));
+        assert_eq!(selected(&app), 0);
+        app.list_height = Some(6);
+        let _ = app.apply(Command::PageDown(2));
+        assert_eq!(selected(&app), 12);
+        let _ = app.apply(Command::PageDown(1));
+        assert_eq!(selected(&app), 18);
+        let _ = app.apply(Command::PageDown(1));
+        assert_eq!(selected(&app), 19);
+        let _ = app.apply(Command::PageUp(1));
+        assert_eq!(selected(&app), 13);
+        let _ = app.apply(Command::GoTop);
+        assert_eq!(selected(&app), 0);
+        let _ = app.apply(Command::GoBottom);
+        assert_eq!(selected(&app), 19);
+    }
+
+    #[test]
+    fn visual_moves_extend_the_range() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::VisualStart);
+        let _ = app.apply(Command::MoveDown(2));
+        assert_eq!(app.current_pane().marked.len(), 3);
+        let _ = app.apply(Command::MoveUp(1));
+        assert_eq!(app.current_pane().marked.len(), 2);
     }
 
     #[test]
@@ -2457,6 +2513,24 @@ mod tests {
         // Going back prefetches in the direction of travel first.
         let _ = app.apply(Command::MoveUp(1));
         assert_eq!(wanted(&app), ["c.mp4", "a.png", "e.jpg"]);
+        assert!(app.message.is_none());
+    }
+
+    #[test]
+    fn preview_home_end_show_the_first_and_last_media() {
+        let tmp = media_dir();
+        let mut app = app_in(tmp.path());
+        preview_on(&mut app, "c.mp4");
+        let _ = app.apply(Command::GoBottom);
+        assert!(matches!(app.mode, Mode::Preview));
+        assert_eq!(selected_name(&app), "e.jpg");
+        assert_eq!(shown(&app), "e.jpg");
+        let _ = app.apply(Command::GoTop);
+        assert_eq!(selected_name(&app), "a.png");
+        assert_eq!(shown(&app), "a.png");
+        // Already at the first one: nothing to report.
+        let _ = app.apply(Command::GoTop);
+        assert_eq!(selected_name(&app), "a.png");
         assert!(app.message.is_none());
     }
 

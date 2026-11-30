@@ -55,7 +55,7 @@ After `V` in the file list.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` | Extend the range down / up |
+| `j` / `k`, `↓` / `↑` | Extend the range down / up |
 | `V` / `Esc` | Leave visual mode; the range stays marked |
 
 ## Text viewer
@@ -88,6 +88,7 @@ After `Enter` on an image or video.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `↓` / `↑` | Next / previous image or video in the list (with a count: `3j`) |
+| `gg` / `G`, `Home` / `End` | First / last image or video in the list |
 | `o` | Open with the default application |
 | `Enter` / `Esc` | Back to the file list |
 
@@ -97,7 +98,8 @@ After `A`.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `↓` / `↑`, `gg` / `G` | Move |
+| `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
+| `PageDown` / `PageUp` | Move one screen down / up |
 | `Enter` | Go to the file in its directory (closes the list) |
 | `e` | Open the file in your editor |
 | `Y` | Copy / send the file as `@path` |

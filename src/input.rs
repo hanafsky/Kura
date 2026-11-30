@@ -67,6 +67,10 @@ const CHANGES_KEYS: Bindings = &[
     (KeyCode::Down, Command::MoveDown(1)),
     (KeyCode::Char('k'), Command::MoveUp(1)),
     (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::PageDown, Command::PageDown(1)),
+    (KeyCode::PageUp, Command::PageUp(1)),
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char('e'), Command::OpenEditor),
     (KeyCode::Char('Y'), Command::CopyAtPaths),
@@ -92,7 +96,9 @@ const WORKTREE_KEYS: Bindings = &[
 /// Visual (range) selection.
 const VISUAL_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
     (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
     (KeyCode::Char('V'), Command::Back),
     (KeyCode::Esc, Command::Back),
 ];
@@ -141,6 +147,8 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Down, Command::MoveDown(1)),
     (KeyCode::Char('k'), Command::MoveUp(1)),
     (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
     (KeyCode::Enter, Command::Back),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
@@ -632,11 +640,11 @@ mod tests {
 
     #[test]
     fn arrow_keys_in_the_lists_viewers_and_preview() {
-        let changes = Mode::Changes {
+        let changes = || Mode::Changes {
             items: vec![PathBuf::from("/x")],
             selected: 0,
         };
-        for mode in [viewer(), diff_viewer(), Mode::Preview, changes] {
+        for mode in [viewer(), diff_viewer(), Mode::Preview, changes()] {
             assert_eq!(run(&mode, &[KeyCode::Down]), [Command::MoveDown(1)]);
             assert_eq!(run(&mode, &[KeyCode::Up]), [Command::MoveUp(1)]);
             assert_eq!(
@@ -644,10 +652,26 @@ mod tests {
                 [Command::MoveDown(4)]
             );
         }
-        for mode in [viewer(), diff_viewer()] {
+        for mode in [viewer(), diff_viewer(), Mode::Preview, changes()] {
             assert_eq!(run(&mode, &[KeyCode::Home]), [Command::GoTop]);
             assert_eq!(run(&mode, &[KeyCode::End]), [Command::GoBottom]);
         }
+        // The agent changes list pages like the file list (with a count).
+        assert_eq!(
+            run(&changes(), &[KeyCode::PageDown, KeyCode::PageUp]),
+            [Command::PageDown(1), Command::PageUp(1)]
+        );
+        assert_eq!(
+            run(&changes(), &[ch('2'), KeyCode::PageDown]),
+            [Command::PageDown(2)]
+        );
+        // Visual selection extends the range with the arrows too.
+        let visual = Mode::Visual {
+            anchor: PathBuf::new(),
+        };
+        assert_eq!(run(&visual, &[KeyCode::Down]), [Command::MoveDown(1)]);
+        assert_eq!(run(&visual, &[KeyCode::Up]), [Command::MoveUp(1)]);
+        assert!(run(&visual, &[KeyCode::Home, KeyCode::PageDown]).is_empty());
         // Left / right have no meaning there.
         assert!(run(&viewer(), &[KeyCode::Left, KeyCode::Right]).is_empty());
     }
