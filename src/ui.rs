@@ -154,7 +154,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let other = if left_active { &app.right } else { &app.left };
-                draw_commands(f, list_area, &app.externals, *selected);
+                draw_commands(f, list_area, &app.externals, &app.keymap, *selected);
                 draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
             // The key help (`?`) replaces the active pane.
@@ -182,7 +182,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 if app.pane_preview_shows_media() {
                     draw_media_preview(f, preview_area, app);
                 } else if let Some(preview) = &app.text_preview {
-                    draw_text_preview(f, preview_area, &preview.content);
+                    draw_text_preview(f, preview_area, &preview.content, &app.keymap);
                 }
             }
             _ => {
@@ -276,19 +276,17 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             Mode::MakeDir { buffer } => format!("new folder: {buffer}"),
             Mode::Preview => {
                 // Page keys only for a document with more than one page.
-                let pages = match app.preview.page() {
-                    Some((_, total)) if total > 1 => "]/[: page   ",
-                    _ => "",
-                };
-                let keys = format!(
-                    "j/k: next/prev   {pages}Enter/Esc/q: close preview   o: open in default app"
-                );
+                let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
+                let keys = crate::hints::preview(&app.keymap, pages);
                 // What to do about the missing cell size goes first, where a
                 // narrow pane does not cut it off.
-                if app.graphics_retry.is_some() {
-                    format!("[{}]   {keys}", app.graphics_info)
+                let info = format!("[{}]", app.graphics_info);
+                if keys.is_empty() {
+                    info
+                } else if app.graphics_retry.is_some() {
+                    format!("{info}   {keys}")
                 } else {
-                    format!("{keys}   [{}]", app.graphics_info)
+                    format!("{keys}   {info}")
                 }
             }
             _ => String::new(),
@@ -882,11 +880,9 @@ fn draw_pane(
 /// Key hints under the agent changes list. `Y` sends to an agent inside
 /// TUI herdr and copies to the clipboard everywhere else
 /// ([`crate::ade::send_at_paths`]).
-fn changes_footer(ade: &crate::ade::Ade) -> &'static str {
-    match ade {
-        crate::ade::Ade::Herdr(_) => " Enter: go to file  e: edit  Y: send @path  A/q/Esc: close ",
-        _ => " Enter: go to file  e: edit  Y: copy @path  A/q/Esc: close ",
-    }
+fn changes_footer(ade: &crate::ade::Ade, keymap: &crate::keymap::Keymap) -> String {
+    let send = matches!(ade, crate::ade::Ade::Herdr(_));
+    crate::hints::changes(keymap, send)
 }
 
 /// Agent changes list (`A`): the changed files, newest first, relative to
@@ -906,7 +902,7 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(changes_footer(&app.ade)).right_aligned());
+        .title_bottom(Line::from(changes_footer(&app.ade, &app.keymap)).right_aligned());
     if items.is_empty() {
         let text = Span::styled(
             "No changes logged yet (see the README for the hook)",
@@ -967,7 +963,7 @@ fn draw_worktrees(
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(" Enter: open  R: reload  W/q/Esc: close ").right_aligned());
+        .title_bottom(Line::from(crate::hints::worktrees(&app.keymap)).right_aligned());
     let width = items
         .iter()
         .map(|w| UnicodeWidthStr::width(w.checkout().as_str()))
@@ -1027,7 +1023,7 @@ fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: 
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(" Enter: open  S/q/Esc: close ").right_aligned());
+        .title_bottom(Line::from(crate::hints::hosts(&app.keymap)).right_aligned());
     let local = pane
         .local_dir()
         .map(std::path::Path::to_path_buf)
@@ -1076,7 +1072,7 @@ fn draw_dirs(
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(kind.help()).right_aligned());
+        .title_bottom(Line::from(crate::hints::dirs(&app.keymap, kind)).right_aligned());
     let rows: Vec<ListItem> = items
         .iter()
         .enumerate()
@@ -1110,7 +1106,13 @@ fn draw_dirs(
 }
 
 /// External command menu (`:`): name, key and what is run.
-fn draw_commands(f: &mut Frame, area: Rect, items: &[crate::external::External], selected: usize) {
+fn draw_commands(
+    f: &mut Frame,
+    area: Rect,
+    items: &[crate::external::External],
+    keymap: &crate::keymap::Keymap,
+    selected: usize,
+) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
@@ -1119,7 +1121,7 @@ fn draw_commands(f: &mut Frame, area: Rect, items: &[crate::external::External],
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(" Enter: run  :/q/Esc: close ").right_aligned());
+        .title_bottom(Line::from(crate::hints::commands(keymap)).right_aligned());
     let width = |s: &str| UnicodeWidthStr::width(s);
     let name_width = items.iter().map(|c| width(&c.name)).max().unwrap_or(0);
     let keys: Vec<String> = items
@@ -1221,6 +1223,7 @@ fn draw_help(
 /// Pane preview (`P`) of an image / video, loaded in the background by
 /// `app.preview` ("Loading…" until it is ready).
 fn draw_media_preview(f: &mut Frame, area: Rect, app: &mut App) {
+    let keymap = &app.keymap;
     let title = app.preview.title().unwrap_or_default();
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1230,14 +1233,19 @@ fn draw_media_preview(f: &mut Frame, area: Rect, app: &mut App) {
                 .fg(Color::Magenta)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(" P: close preview ").right_aligned());
+        .title_bottom(Line::from(crate::hints::pane_preview(keymap)).right_aligned());
     let inner = block.inner(area);
     f.render_widget(block, area);
     app.preview.draw_body(f, inner);
 }
 
 /// Text preview pane (`P`): the file's first lines, or why there are none.
-fn draw_text_preview(f: &mut Frame, area: Rect, content: &PreviewContent) {
+fn draw_text_preview(
+    f: &mut Frame,
+    area: Rect,
+    content: &PreviewContent,
+    keymap: &crate::keymap::Keymap,
+) {
     let title = match content {
         PreviewContent::Text(doc) => doc.title.as_str(),
         PreviewContent::Message(_) => "Preview",
@@ -1250,7 +1258,7 @@ fn draw_text_preview(f: &mut Frame, area: Rect, content: &PreviewContent) {
                 .fg(Color::Magenta)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(" P: close preview ").right_aligned());
+        .title_bottom(Line::from(crate::hints::pane_preview(keymap)).right_aligned());
     match content {
         PreviewContent::Text(doc) => {
             text_view::draw(f, area, block, doc, 0);
@@ -1591,12 +1599,13 @@ mod tests {
             tab_id: None,
             send_confirm_always: false,
         });
-        assert!(changes_footer(&herdr).contains("Y: send @path"));
+        let km = crate::keymap::Keymap::default();
+        assert!(changes_footer(&herdr, &km).contains("Y: send @path"));
         let core = Ade::HerdrCore {
             terminal_id: "t1".into(),
         };
         for ade in [Ade::None, core] {
-            assert!(changes_footer(&ade).contains("Y: copy @path"));
+            assert!(changes_footer(&ade, &km).contains("Y: copy @path"));
         }
     }
 
@@ -1746,5 +1755,40 @@ mod tests {
         assert!(s.contains("hello text"));
         assert!(!s.contains("Loading…"));
         assert!(!s.contains(" a.png "));
+    }
+
+    #[test]
+    fn hints_follow_the_keys_of_the_config_file() {
+        use crate::command::Command;
+        use crate::keymap::{Key, KeyMode};
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "hello text\n").unwrap();
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().to_path_buf(),
+        )
+        .unwrap();
+        let key = |s| Key::parse(s).unwrap();
+        app.keymap.bind(KeyMode::Filer, key("P"), None);
+        app.keymap
+            .bind(KeyMode::Filer, key("F2"), Some(Command::ToggleTextPreview));
+        app.keymap.bind(KeyMode::Preview, key("o"), None);
+        app.keymap
+            .bind(KeyMode::Preview, key("x"), Some(Command::OpenExternal));
+        app.toggle_text_preview();
+        let s = screen(&mut app, 80, 12);
+        assert!(s.contains("F2: close preview"), "{s}");
+        assert!(!s.contains("P: close"), "{s}");
+
+        app.mode = Mode::Preview;
+        app.graphics_info = "Kitty 12x32px".into();
+        let mut term = Terminal::new(TestBackend::new(120, 12)).unwrap();
+        term.draw(|f| ui(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let footer: String = (0..120).map(|x| buf[(x, 10)].symbol()).collect();
+        assert_eq!(
+            footer.trim_end(),
+            "j/k: next/prev   Enter/Esc/q: close preview   x: open in default app   [Kitty 12x32px]"
+        );
     }
 }

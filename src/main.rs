@@ -20,6 +20,7 @@ mod fs_utils;
 mod git;
 mod graphics;
 mod guard;
+mod hints;
 mod history;
 mod home;
 mod input;

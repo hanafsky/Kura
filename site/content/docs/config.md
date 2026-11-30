@@ -245,6 +245,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 - Each mode is separate: changing `x` in `[keys.filer]` changes nothing in the viewer, and `"q" = "none"` in `[keys.filer]` leaves `q` quitting in `visual` and `sort`.
 - `Ctrl` with a key that has no `Ctrl` binding of its own acts as the key (as without a config), so it follows the key's change: with `"x" = "none"`, `Ctrl-x` does nothing too.
 - Only actions that do something in a mode can be bound there (see the table below); binding `paste` in `[keys.viewer]` is a mistake.
+- The key hints at the bottom of the lists and the previews follow the change, like the key help (`?`): an unbound action leaves the hint, a moved one shows its new key.
 
 ### Actions
 

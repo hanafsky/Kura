@@ -17,6 +17,7 @@
 //! An explicit override is possible via `KURA_IMAGE_PROTOCOL`, and the cell
 //! size via `KURA_CELL_SIZE`.
 
+use crate::config::Origin;
 use crossterm::event::KeyCode;
 use ratatui_image::picker::{Picker, ProtocolType};
 #[cfg(unix)]
@@ -51,16 +52,16 @@ pub struct Detected {
 pub struct Retry {
     /// Protocol the replies pointed to.
     pub(crate) replied: Option<ProtocolType>,
-    /// Protocol forced by [`PROTOCOL_ENV`].
-    pub(crate) forced: Option<ProtocolType>,
+    /// Protocol forced by [`PROTOCOL_ENV`] or the config file.
+    pub(crate) forced: Option<(ProtocolType, Origin)>,
 }
 
 impl Retry {
     /// The picker and its description for a cell size of `cell` (width,
     /// height) in pixels.
     pub fn with_cell_size(&self, cell: (u16, u16)) -> (Picker, String) {
-        let picker = picker_for(cell, self.replied, self.forced);
-        let note = self.forced.map(|_| forced_note());
+        let picker = picker_for(cell, self.replied, self.forced.map(|(p, _)| p));
+        let note = self.forced.map(|(_, origin)| forced_note(origin));
         let info = describe(&picker, note);
         (picker, info)
     }
@@ -75,8 +76,8 @@ impl Retry {
 /// before the event loop starts reading input. Takes at most about a second
 /// even if the terminal never answers.
 pub fn detect() -> Detected {
-    let forced = crate::config::env_or(PROTOCOL_ENV).and_then(|v| parse_protocol(&v));
-    let cell_env = crate::config::env_or(CELL_SIZE_ENV).and_then(|v| parse_cell_size(&v));
+    let forced = setting(PROTOCOL_ENV, parse_protocol);
+    let cell_env = setting(CELL_SIZE_ENV, parse_cell_size);
     let query = query_terminal();
     let (picker, info, retry) = from_query(&query, forced, cell_env);
     Detected {
@@ -85,6 +86,13 @@ pub fn detect() -> Detected {
         typeahead: query.typeahead,
         retry,
     }
+}
+
+/// The setting of `env` read with `parse`, and whether it came from the
+/// variable or the config file.
+fn setting<T>(env: &str, parse: fn(&str) -> Option<T>) -> Option<(T, Origin)> {
+    crate::config::env_or_origin(env)
+        .and_then(|(v, origin)| parse(&v.to_string_lossy()).map(|p| (p, origin)))
 }
 
 /// What the terminal query found out.
@@ -105,32 +113,36 @@ struct Query {
 /// needed to retry later.
 fn from_query(
     q: &Query,
-    forced: Option<ProtocolType>,
-    cell_env: Option<(u16, u16)>,
+    forced: Option<(ProtocolType, Origin)>,
+    cell_env: Option<((u16, u16), Origin)>,
 ) -> (Picker, String, Option<Retry>) {
+    let forced_by = forced.map(|(_, origin)| forced_note(origin));
+    let cell_origin = cell_env.map(|(_, origin)| origin);
+    let cell_env = cell_env.map(|(cell, _)| cell);
+    let forced_protocol = forced.map(|(p, _)| p);
     if let Some((mut picker, failed)) = q.picker.clone() {
-        if let Some(p) = forced {
+        if let Some(p) = forced_protocol {
             picker.set_protocol_type(p);
         }
-        let note = forced.map(|_| forced_note()).or(failed);
+        let note = forced_by.or(failed);
         let info = describe(&picker, note);
         return (picker, info, None);
     }
-    if forced == Some(ProtocolType::Halfblocks) && cell_env.or(q.cell_size).is_none() {
+    if forced_protocol == Some(ProtocolType::Halfblocks) && cell_env.or(q.cell_size).is_none() {
         // Half blocks need no cell size.
         let picker = Picker::halfblocks();
-        let info = describe(&picker, Some(forced_note()));
+        let info = describe(&picker, forced_by);
         return (picker, info, None);
     }
     match cell_env.or(q.cell_size) {
         Some(cell) => {
-            let picker = picker_for(cell, q.replied, forced);
+            let picker = picker_for(cell, q.replied, forced_protocol);
             let mut notes = Vec::new();
-            if cell_env.is_some() {
-                notes.push(format!("cell size from {CELL_SIZE_ENV}"));
+            if let Some(origin) = cell_origin {
+                notes.push(format!("cell size from {}", origin.describe(CELL_SIZE_ENV)));
             }
-            if forced.is_some() {
-                notes.push(forced_note());
+            if let Some(note) = forced_by {
+                notes.push(note);
             } else if picker.protocol_type() == ProtocolType::Halfblocks {
                 let why = if q.no_reply {
                     "no reply"
@@ -169,8 +181,9 @@ pub fn parse_cell_size(s: &str) -> Option<(u16, u16)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
-fn forced_note() -> String {
-    format!("forced by {PROTOCOL_ENV}")
+/// `forced by KURA_IMAGE_PROTOCOL`, or by the config file's setting.
+fn forced_note(origin: Origin) -> String {
+    format!("forced by {}", origin.describe(PROTOCOL_ENV))
 }
 
 fn describe(picker: &Picker, note: Option<String>) -> String {
@@ -670,7 +683,7 @@ mod tests {
         assert_eq!(info, "Kitty 12x32px");
         assert_eq!(retry, None);
 
-        let (picker, info, _) = from_query(&kitty, Some(ProtocolType::Sixel), None);
+        let (picker, info, _) = from_query(&kitty, Some((ProtocolType::Sixel, Origin::Env)), None);
         assert_eq!(picker.protocol_type(), ProtocolType::Sixel);
         assert_eq!(info, format!("Sixel 12x32px (forced by {PROTOCOL_ENV})"));
     }
@@ -718,7 +731,7 @@ mod tests {
         // A made-up cell size would blur the image and cut it off.
         let (picker, info, retry) = from_query(
             &query(None, Some(ProtocolType::Kitty)),
-            Some(ProtocolType::Sixel),
+            Some((ProtocolType::Sixel, Origin::Env)),
             None,
         );
         assert_eq!(picker.protocol_type(), ProtocolType::Halfblocks);
@@ -733,7 +746,7 @@ mod tests {
     fn forced_halfblocks_need_no_cell_size() {
         let (picker, info, retry) = from_query(
             &query(None, Some(ProtocolType::Kitty)),
-            Some(ProtocolType::Halfblocks),
+            Some((ProtocolType::Halfblocks, Origin::Env)),
             None,
         );
         assert_eq!(picker.protocol_type(), ProtocolType::Halfblocks);
@@ -749,7 +762,7 @@ mod tests {
         let (picker, info, retry) = from_query(
             &query(None, Some(ProtocolType::Kitty)),
             None,
-            Some((12, 32)),
+            Some(((12, 32), Origin::Env)),
         );
         assert_eq!(picker.protocol_type(), ProtocolType::Kitty);
         assert_eq!(
@@ -758,10 +771,48 @@ mod tests {
         );
         assert_eq!(retry, None);
 
-        let (picker, _, _) = from_query(&query(Some((10, 20)), None), None, Some((9, 18)));
+        let (picker, _, _) = from_query(
+            &query(Some((10, 20)), None),
+            None,
+            Some(((9, 18), Origin::Env)),
+        );
         assert_eq!(
             (picker.font_size().width, picker.font_size().height),
             (9, 18)
+        );
+    }
+
+    #[test]
+    fn settings_from_the_config_file_say_so() {
+        let config = Origin::Config {
+            section: "preview",
+            key: "image_protocol",
+        };
+        let cell = Origin::Config {
+            section: "preview",
+            key: "cell_size",
+        };
+        let kitty = query(Some((12, 32)), Some(ProtocolType::Kitty));
+        let (_, info, _) = from_query(&kitty, Some((ProtocolType::Sixel, config)), None);
+        assert_eq!(
+            info,
+            "Sixel 12x32px (forced by preview.image_protocol in the config file)"
+        );
+        let (_, info, _) = from_query(&kitty, None, Some(((9, 18), cell)));
+        assert_eq!(
+            info,
+            "Kitty 9x18px (cell size from preview.cell_size in the config file)"
+        );
+        // Still so once the cell size becomes known.
+        let (_, _, retry) = from_query(
+            &query(None, Some(ProtocolType::Kitty)),
+            Some((ProtocolType::Sixel, config)),
+            None,
+        );
+        let (_, info) = retry.unwrap().with_cell_size((12, 32));
+        assert_eq!(
+            info,
+            "Sixel 12x32px (forced by preview.image_protocol in the config file)"
         );
     }
 

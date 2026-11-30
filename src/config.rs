@@ -1073,21 +1073,57 @@ pub fn env_or(env: &str) -> Option<String> {
 
 /// [`env_or`] for a path.
 pub fn env_os_or(env: &str) -> Option<OsString> {
+    env_or_origin(env).map(|(v, _)| v)
+}
+
+/// [`env_os_or`] and where the value came from.
+pub fn env_or_origin(env: &str) -> Option<(OsString, Origin)> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     pick(env, std::env::var_os(env), settings(), home.as_deref())
 }
 
+/// Where a value of [`env_or_origin`] came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The environment variable.
+    Env,
+    /// The config file's setting `section.key`.
+    Config {
+        section: &'static str,
+        key: &'static str,
+    },
+}
+
+impl Origin {
+    /// What the UI says about a value of `env`: `KURA_IMAGE_PROTOCOL`,
+    /// or `preview.image_protocol in the config file`.
+    pub fn describe(self, env: &str) -> String {
+        match self {
+            Origin::Env => env.to_string(),
+            Origin::Config { section, key } => format!("{section}.{key} in the config file"),
+        }
+    }
+}
+
 /// The value of `env` (the variable's value `from_env`) or else the
-/// setting for it. An empty variable counts as unset.
+/// setting for it, and where it came from. An empty variable counts as
+/// unset.
 fn pick(
     env: &str,
     from_env: Option<OsString>,
     settings: &Settings,
     home: Option<&OsStr>,
-) -> Option<OsString> {
-    from_env
-        .filter(|v| !v.is_empty())
-        .or_else(|| settings.env_value(env, home))
+) -> Option<(OsString, Origin)> {
+    if let Some(v) = from_env.filter(|v| !v.is_empty()) {
+        return Some((v, Origin::Env));
+    }
+    let setting = SETTINGS.iter().find(|s| s.env == Some(env))?;
+    let value = settings.env_value(env, home)?;
+    let origin = Origin::Config {
+        section: setting.section,
+        key: setting.key,
+    };
+    Some((value, origin))
 }
 
 #[cfg(test)]
@@ -1720,7 +1756,9 @@ run = "tar --files={files}"
         let (config, _) = parse("[general]\nopener = \"zed\"\n[agent]\nlog = \"~/a.log\"\n");
         let s = &config.settings;
         let home = Some(OsStr::new("/home/u"));
-        let pick = |env, value: Option<&str>| pick(env, value.map(OsString::from), s, home);
+        let pick = |env, value: Option<&str>| {
+            pick(env, value.map(OsString::from), s, home).map(|(v, _)| v)
+        };
         assert_eq!(pick("KURA_OPENER", Some("code")), Some("code".into()));
         assert_eq!(pick("KURA_OPENER", Some("")), Some("zed".into()));
         assert_eq!(pick("KURA_OPENER", None), Some("zed".into()));
@@ -1728,6 +1766,26 @@ run = "tar --files={files}"
         assert_eq!(pick("KURA_WATCH", Some("off")), Some("off".into()));
         assert_eq!(pick("KURA_AGENT_LOG", None), Some("/home/u/a.log".into()));
         assert_eq!(pick("KURA_AGENT_LOG", Some("/x")), Some("/x".into()));
+    }
+
+    #[test]
+    fn the_origin_says_where_a_value_came_from() {
+        let (config, _) = parse("[preview]\nimage_protocol = \"sixel\"\n");
+        let s = &config.settings;
+        let pick =
+            |value: Option<&str>| pick("KURA_IMAGE_PROTOCOL", value.map(OsString::from), s, None);
+        let env = pick(Some("kitty")).unwrap();
+        assert_eq!(env, ("kitty".into(), Origin::Env));
+        assert_eq!(env.1.describe("KURA_IMAGE_PROTOCOL"), "KURA_IMAGE_PROTOCOL");
+        let file = pick(None).unwrap();
+        assert_eq!(file.0, "sixel");
+        assert_eq!(
+            file.1.describe("KURA_IMAGE_PROTOCOL"),
+            "preview.image_protocol in the config file"
+        );
+        assert_eq!(pick(Some("")).unwrap().1, file.1);
+        let none = parse("").0.settings;
+        assert_eq!(super::pick("KURA_CELL_SIZE", None, &none, None), None);
     }
 
     #[test]

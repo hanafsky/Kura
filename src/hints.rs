@@ -1,0 +1,399 @@
+//! The key hints at the bottom of the lists and the previews, made from
+//! the keys in effect ([`crate::keymap::keys_for`], the same source as the
+//! key help `?`), so that keys changed in the config file show there too.
+//!
+//! Each hint names the actions it is about and the keys the default hint
+//! shows for them. A key the config moves elsewhere drops out; when none of
+//! them is left, the action's first key from the config is shown instead
+//! (else its first remaining default key), and an action with no key at
+//! all is left out (with the hint, if it was the hint's only action).
+
+use crossterm::event::KeyCode;
+
+use crate::history::DirListKind;
+use crate::keymap::{keys_for, Key, KeyMode, Keymap};
+
+/// What a hint says the keys do.
+enum Text {
+    /// One text for all its actions (`H/q/Esc: close`).
+    Shared(&'static str),
+    /// One text per action, joined like the keys (`j/k: next/prev`).
+    Each(&'static [&'static str]),
+}
+
+/// One hint: its actions, each with the keys the default hint shows.
+struct Hint {
+    actions: &'static [(&'static str, &'static [Key])],
+    text: Text,
+}
+
+const fn ch(c: char) -> Key {
+    Key {
+        code: KeyCode::Char(c),
+        ctrl: false,
+    }
+}
+
+const ENTER: Key = Key {
+    code: KeyCode::Enter,
+    ctrl: false,
+};
+const ESC: Key = Key {
+    code: KeyCode::Esc,
+    ctrl: false,
+};
+
+/// `Enter: <text>`
+const fn open(text: &'static str) -> Hint {
+    Hint {
+        actions: &[("open", &[ENTER])],
+        text: Text::Shared(text),
+    }
+}
+
+/// `<key>/q/Esc: close` for a list that `toggle` opened.
+const fn close(toggle: &'static [(&'static str, &'static [Key])]) -> Hint {
+    Hint {
+        actions: toggle,
+        text: Text::Shared("close"),
+    }
+}
+
+const BACK: (&str, &[Key]) = ("back", &[ch('q'), ESC]);
+
+/// How a key is written in a hint: as in the config, with the named keys
+/// capitalized (`Enter`, `Esc`, `Space`, `PageDown`).
+fn label(key: Key) -> String {
+    match key.code {
+        _ if key.ctrl => key.label(),
+        KeyCode::Char(' ') => "Space".into(),
+        KeyCode::Char(_) | KeyCode::F(_) => key.label(),
+        KeyCode::PageUp => "PageUp".into(),
+        KeyCode::PageDown => "PageDown".into(),
+        KeyCode::BackTab => "BackTab".into(),
+        _ => {
+            let name = key.label();
+            let mut chars = name.chars();
+            match chars.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                None => name,
+            }
+        }
+    }
+}
+
+/// The keys shown for `action`: those of `shown` still bound to it, else
+/// its first key from the config file (where it was moved to), else its
+/// first remaining default key, else none.
+fn keys(mode: KeyMode, keymap: &Keymap, action: &str, shown: &[Key]) -> Vec<Key> {
+    let bound = keys_for(mode, keymap, action);
+    let kept: Vec<Key> = shown
+        .iter()
+        .filter(|k| bound.contains(k))
+        .copied()
+        .collect();
+    if !kept.is_empty() {
+        return kept;
+    }
+    let from_config = bound.iter().find(|k| keymap.lookup(mode, **k).is_some());
+    from_config.or(bound.first()).copied().into_iter().collect()
+}
+
+/// `keys: text`, or `None` when none of its actions has a key.
+fn render(mode: KeyMode, keymap: &Keymap, hint: &Hint) -> Option<String> {
+    let mut keys_out = Vec::new();
+    let mut texts = Vec::new();
+    for (i, (action, shown)) in hint.actions.iter().enumerate() {
+        let keys = keys(mode, keymap, action, shown);
+        if keys.is_empty() {
+            continue;
+        }
+        keys_out.extend(keys.into_iter().map(label));
+        if let Text::Each(each) = hint.text {
+            texts.push(each[i]);
+        }
+    }
+    if keys_out.is_empty() {
+        return None;
+    }
+    let text = match hint.text {
+        Text::Shared(t) => t.to_string(),
+        Text::Each(_) => texts.join("/"),
+    };
+    Some(format!("{}: {text}", keys_out.join("/")))
+}
+
+/// The hints of `mode` joined by `sep`; empty when none is left.
+fn line(mode: KeyMode, keymap: &Keymap, hints: &[&Hint], sep: &str) -> String {
+    hints
+        .iter()
+        .filter_map(|h| render(mode, keymap, h))
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+/// A line for the bottom border of a list: ` hints ` (empty: nothing).
+fn framed(mode: KeyMode, keymap: &Keymap, hints: &[&Hint]) -> String {
+    let line = line(mode, keymap, hints, "  ");
+    if line.is_empty() {
+        line
+    } else {
+        format!(" {line} ")
+    }
+}
+
+/// The full-screen image / video / document preview; `pages` for a
+/// document with more than one page.
+pub fn preview(keymap: &Keymap, pages: bool) -> String {
+    const MOVE: Hint = Hint {
+        actions: &[("move_down", &[ch('j')]), ("move_up", &[ch('k')])],
+        text: Text::Each(&["next", "prev"]),
+    };
+    const PAGE: Hint = Hint {
+        actions: &[("page_down", &[ch(']')]), ("page_up", &[ch('[')])],
+        text: Text::Shared("page"),
+    };
+    const CLOSE: Hint = Hint {
+        actions: &[("back", &[ENTER, ESC, ch('q')])],
+        text: Text::Shared("close preview"),
+    };
+    const OPEN: Hint = Hint {
+        actions: &[("open_external", &[ch('o')])],
+        text: Text::Shared("open in default app"),
+    };
+    let hints: Vec<&Hint> = if pages {
+        vec![&MOVE, &PAGE, &CLOSE, &OPEN]
+    } else {
+        vec![&MOVE, &CLOSE, &OPEN]
+    };
+    line(KeyMode::Preview, keymap, &hints, "   ")
+}
+
+/// The preview in the other pane (`P` in the file list).
+pub fn pane_preview(keymap: &Keymap) -> String {
+    const CLOSE: Hint = Hint {
+        actions: &[("toggle_text_preview", &[ch('P')])],
+        text: Text::Shared("close preview"),
+    };
+    framed(KeyMode::Filer, keymap, &[&CLOSE])
+}
+
+/// The agent changes list (`A`); `send` when `Y` sends to an agent
+/// (inside the TUI herdr) rather than copying.
+pub fn changes(keymap: &Keymap, send: bool) -> String {
+    const GO: Hint = open("go to file");
+    const EDIT: Hint = Hint {
+        actions: &[("open_editor", &[ch('e')])],
+        text: Text::Shared("edit"),
+    };
+    const SEND: Hint = Hint {
+        actions: &[("copy_at_paths", &[ch('Y')])],
+        text: Text::Shared("send @path"),
+    };
+    const COPY: Hint = Hint {
+        actions: &[("copy_at_paths", &[ch('Y')])],
+        text: Text::Shared("copy @path"),
+    };
+    const CLOSE: Hint = close(&[("toggle_agent_changes", &[ch('A')]), BACK]);
+    let y = if send { &SEND } else { &COPY };
+    framed(KeyMode::Changes, keymap, &[&GO, &EDIT, y, &CLOSE])
+}
+
+/// The worktree list (`W`).
+pub fn worktrees(keymap: &Keymap) -> String {
+    const OPEN: Hint = open("open");
+    const RELOAD: Hint = Hint {
+        actions: &[("refresh", &[ch('R')])],
+        text: Text::Shared("reload"),
+    };
+    const CLOSE: Hint = close(&[("toggle_worktrees", &[ch('W')]), BACK]);
+    framed(KeyMode::Worktrees, keymap, &[&OPEN, &RELOAD, &CLOSE])
+}
+
+/// The ssh host list (`S`).
+pub fn hosts(keymap: &Keymap) -> String {
+    const OPEN: Hint = open("open");
+    const CLOSE: Hint = close(&[("toggle_hosts", &[ch('S')]), BACK]);
+    framed(KeyMode::Hosts, keymap, &[&OPEN, &CLOSE])
+}
+
+/// The folder history (`H`) or the bookmarks (`B`).
+pub fn dirs(keymap: &Keymap, kind: DirListKind) -> String {
+    const OPEN: Hint = open("open");
+    const REMOVE: Hint = Hint {
+        actions: &[("remove_bookmark", &[ch('d')])],
+        text: Text::Shared("remove"),
+    };
+    const HISTORY: Hint = close(&[("toggle_history", &[ch('H')]), BACK]);
+    const BOOKMARKS: Hint = close(&[("toggle_bookmarks", &[ch('B')]), BACK]);
+    match kind {
+        DirListKind::History => framed(KeyMode::History, keymap, &[&OPEN, &HISTORY]),
+        DirListKind::Bookmarks => framed(KeyMode::Bookmarks, keymap, &[&OPEN, &REMOVE, &BOOKMARKS]),
+    }
+}
+
+/// The external command menu (`:`).
+pub fn commands(keymap: &Keymap) -> String {
+    const RUN: Hint = open("run");
+    const CLOSE: Hint = close(&[("command_menu", &[ch(':')]), BACK]);
+    framed(KeyMode::Commands, keymap, &[&RUN, &CLOSE])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::Command;
+
+    fn keymap(mode: KeyMode, binds: &[(&str, &str)]) -> Keymap {
+        let mut km = Keymap::default();
+        for (key, action) in binds {
+            let cmd = crate::keymap::action_by_name(action).map(|(_, c, _)| c.clone());
+            assert!(cmd.is_some() || *action == "none", "{action}");
+            km.bind(mode, Key::parse(key).unwrap(), cmd);
+        }
+        km
+    }
+
+    #[test]
+    fn the_defaults_give_the_same_hints_as_before() {
+        let km = Keymap::default();
+        assert_eq!(
+            preview(&km, false),
+            "j/k: next/prev   Enter/Esc/q: close preview   o: open in default app"
+        );
+        assert_eq!(
+            preview(&km, true),
+            "j/k: next/prev   ]/[: page   Enter/Esc/q: close preview   o: open in default app"
+        );
+        assert_eq!(pane_preview(&km), " P: close preview ");
+        assert_eq!(
+            changes(&km, true),
+            " Enter: go to file  e: edit  Y: send @path  A/q/Esc: close "
+        );
+        assert_eq!(
+            changes(&km, false),
+            " Enter: go to file  e: edit  Y: copy @path  A/q/Esc: close "
+        );
+        assert_eq!(worktrees(&km), " Enter: open  R: reload  W/q/Esc: close ");
+        assert_eq!(hosts(&km), " Enter: open  S/q/Esc: close ");
+        assert_eq!(
+            dirs(&km, DirListKind::History),
+            " Enter: open  H/q/Esc: close "
+        );
+        assert_eq!(
+            dirs(&km, DirListKind::Bookmarks),
+            " Enter: open  d: remove  B/q/Esc: close "
+        );
+        assert_eq!(commands(&km), " Enter: run  :/q/Esc: close ");
+    }
+
+    #[test]
+    fn an_unbound_action_drops_out() {
+        let km = keymap(KeyMode::Preview, &[("o", "none")]);
+        assert_eq!(
+            preview(&km, false),
+            "j/k: next/prev   Enter/Esc/q: close preview"
+        );
+        // One key of a hint goes, the others stay.
+        let km = keymap(KeyMode::Preview, &[("q", "none")]);
+        assert_eq!(
+            preview(&km, false),
+            "j/k: next/prev   Enter/Esc: close preview   o: open in default app"
+        );
+        // An action with no key at all leaves its part of the hint.
+        let km = keymap(KeyMode::Preview, &[("k", "none"), ("up", "none")]);
+        assert!(preview(&km, false).starts_with("j: next   Enter"));
+        // A key bound to another action is not this action's key any more.
+        let km = keymap(KeyMode::Worktrees, &[("W", "refresh")]);
+        assert_eq!(worktrees(&km), " Enter: open  R: reload  q/Esc: close ");
+    }
+
+    #[test]
+    fn a_moved_action_shows_its_new_key() {
+        let km = keymap(
+            KeyMode::Bookmarks,
+            &[("B", "none"), ("x", "toggle_bookmarks")],
+        );
+        assert_eq!(
+            dirs(&km, DirListKind::Bookmarks),
+            " Enter: open  d: remove  x/q/Esc: close "
+        );
+        let km = keymap(
+            KeyMode::Filer,
+            &[("P", "none"), ("ctrl-p", "toggle_text_preview")],
+        );
+        assert_eq!(pane_preview(&km), " ctrl-p: close preview ");
+        let km = keymap(
+            KeyMode::Changes,
+            &[("Y", "none"), ("space", "copy_at_paths")],
+        );
+        assert!(changes(&km, false).contains("  Space: copy @path  "));
+        // Other modes keep their hints.
+        assert_eq!(
+            dirs(&km, DirListKind::Bookmarks),
+            " Enter: open  d: remove  B/q/Esc: close "
+        );
+    }
+
+    #[test]
+    fn without_the_shown_keys_the_first_key_in_effect_is_used() {
+        // `back` keeps no key of the hint: its first remaining key shows.
+        let km = keymap(
+            KeyMode::Preview,
+            &[
+                ("enter", "none"),
+                ("esc", "none"),
+                ("q", "none"),
+                ("x", "back"),
+                ("z", "back"),
+            ],
+        );
+        assert_eq!(
+            preview(&km, false),
+            "j/k: next/prev   x: close preview   o: open in default app"
+        );
+        // `j` gone: the next key of `move_down` (down) is shown.
+        let km = keymap(KeyMode::Preview, &[("j", "none")]);
+        assert!(preview(&km, false).starts_with("Down/k: next/prev"));
+        // ... unless it was moved: then its new key, before the defaults
+        // the hint does not show.
+        let km = keymap(KeyMode::Preview, &[("j", "none"), ("J", "move_down")]);
+        assert!(preview(&km, false).starts_with("J/k: next/prev"));
+        let km = keymap(KeyMode::Preview, &[("]", "none"), ("n", "page_down")]);
+        assert!(preview(&km, true).contains("   n/[: page   "));
+        // A key added next to a shown one is not shown.
+        let km = keymap(KeyMode::Hosts, &[("x", "toggle_hosts")]);
+        assert_eq!(hosts(&km), " Enter: open  S/q/Esc: close ");
+    }
+
+    #[test]
+    fn nothing_left_gives_an_empty_hint() {
+        let km = keymap(KeyMode::Filer, &[("P", "none")]);
+        assert_eq!(pane_preview(&km), "");
+        let mut km = Keymap::default();
+        for key in ["enter", "R", "W", "q", "esc"] {
+            km.bind(KeyMode::Worktrees, Key::parse(key).unwrap(), None);
+        }
+        assert_eq!(worktrees(&km), "");
+        km.bind(
+            KeyMode::Worktrees,
+            Key::parse("o").unwrap(),
+            Some(Command::Open),
+        );
+        assert_eq!(worktrees(&km), " o: open ");
+    }
+
+    #[test]
+    fn key_labels_in_hints() {
+        let key = |s| label(Key::parse(s).unwrap());
+        assert_eq!(key("enter"), "Enter");
+        assert_eq!(key("esc"), "Esc");
+        assert_eq!(key("space"), "Space");
+        assert_eq!(key("pagedown"), "PageDown");
+        assert_eq!(key("down"), "Down");
+        assert_eq!(key("F5"), "F5");
+        assert_eq!(key("q"), "q");
+        assert_eq!(key("Q"), "Q");
+        assert_eq!(key("ctrl-o"), "ctrl-o");
+    }
+}
