@@ -25,6 +25,7 @@ mod terminal;
 mod test_socket;
 mod text_view;
 mod ui;
+mod vfs;
 mod watch;
 mod worktrees;
 
