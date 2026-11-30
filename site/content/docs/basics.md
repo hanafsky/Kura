@@ -55,6 +55,10 @@ These toggle per pane and can be combined. Marks on entries a filter hides are c
 - `i` — hide entries ignored by git (`.gitignore` etc.), only inside a git repository. The title shows `[no ignored]`. Inside an ignored directory (such as `target/`) nothing is hidden. `.git` is not an ignored entry; `.` hides it.
 - `M` — show only entries with git changes and the directories that contain them. The title shows `[changed only]`.
 
+## Size and date columns
+
+`L` shows the size and the modified time of each entry on the right of the pane, and hides them again (per pane, off by default). Sizes are short, such as `4.2K` or `13M`; directories show `-`. Times are `11-30 09:56` for this year and `2025-03-14` for earlier ones. In a narrow pane the name comes first: the time is left out, then the size. Handy for checking a sort order (`s`).
+
 ## Sorting
 
 `s` opens the "Sort By" menu: modified, created, size or name (`j` / `k` or the arrow keys, `Enter` to choose, `Esc` to close). The order is kept per pane, also in other directories. The last row, `Directories first: on/off`, toggles listing directories before files (on by default).

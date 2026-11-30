@@ -96,6 +96,8 @@ pub enum Command {
     ToggleHidden,
     /// Hide or show entries ignored by git in the current pane.
     ToggleIgnored,
+    /// Show or hide the size and modified-time columns in the current pane.
+    ToggleColumns,
     /// Show the diff between the files under the cursors of both panes
     /// (or of the active file against HEAD).
     Diff,
@@ -301,6 +303,7 @@ impl App {
             Command::ToggleGitFilter if filer => self.toggle_git_filter(),
             Command::ToggleHidden if filer => self.toggle_hidden(),
             Command::ToggleIgnored if filer => self.toggle_ignored(),
+            Command::ToggleColumns if filer => self.toggle_columns(),
             // The preview hides the other pane's cursor, so diffing against
             // it would be a surprise.
             Command::Diff if filer && self.text_preview.is_some() => {
@@ -2164,6 +2167,30 @@ mod tests {
         app.session_start = now - std::time::Duration::from_secs(3600);
         let expiry = app.next_highlight_expiry(now).expect("just written");
         assert!(expiry <= crate::watch::RECENT_WINDOW);
+    }
+
+    #[test]
+    fn shift_l_toggles_the_size_and_date_columns_per_pane() {
+        let tmp = abcd();
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        let mut app = app_in(tmp.path());
+        assert!(!app.current_pane().show_columns); // off by default
+        let _ = app.apply(Command::ToggleColumns);
+        assert!(app.current_pane().show_columns);
+        assert_eq!(app.message.as_ref().unwrap().text, "Showing size and date");
+        // Kept when changing directory; the other pane is not affected.
+        app.current_pane_mut()
+            .change_dir(tmp.path().join("sub"))
+            .unwrap();
+        assert!(app.current_pane().show_columns);
+        assert!(!(app.left.show_columns && app.right.show_columns));
+        let _ = app.apply(Command::ToggleColumns);
+        assert!(!app.current_pane().show_columns);
+        assert_eq!(app.message.as_ref().unwrap().text, "Hiding size and date");
+        // Ignored outside the file list.
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::ToggleColumns);
+        assert!(!app.current_pane().show_columns);
     }
 
     #[test]

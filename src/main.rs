@@ -4,6 +4,7 @@ mod agent_changes;
 mod app;
 mod cli;
 mod clipboard;
+mod columns;
 mod command;
 mod delete_confirm;
 mod diff;

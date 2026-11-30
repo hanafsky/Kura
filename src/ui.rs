@@ -9,6 +9,7 @@ use ratatui::{
 use crate::{
     agent_changes,
     app::{App, MessageLevel, Pane},
+    columns::{self, Columns},
     delete_confirm::{dialog_lines, dialog_title, DeleteKind},
     git::FileStatus,
     mode::Mode,
@@ -383,6 +384,19 @@ fn draw_pane(
             .fg(if active { Color::Yellow } else { Color::White })
             .add_modifier(Modifier::BOLD),
     ));
+    // Cells left for the name: the borders, `>> `, the marker and the git
+    // status column (inside a repository) are fixed.
+    let fixed = 2 + 3 + 2 + if pane.git.is_some() { 2 } else { 0 };
+    let avail = (area.width as usize).saturating_sub(fixed);
+    let columns = if pane.show_columns {
+        Columns::fit(avail)
+    } else {
+        Columns {
+            size: false,
+            date: false,
+        }
+    };
+    let this_year = columns::local_time(now).map_or(0, |t| t.year);
     let items: Vec<ListItem> = pane
         .items
         .iter()
@@ -422,7 +436,28 @@ fn draw_pane(
             let recency = e
                 .modified()
                 .and_then(|m| watch::classify(m, now, session_start));
-            spans.push(Span::styled(name, style.patch(recency_style(recency))));
+            let name_style = style.patch(recency_style(recency));
+            if !columns.any() {
+                spans.push(Span::styled(name, name_style));
+                return ListItem::new(Line::from(spans));
+            }
+            let (name, pad) = columns::fit_name(&name, avail - columns.width());
+            spans.push(Span::styled(name, name_style));
+            spans.push(Span::raw(pad));
+            if columns.size {
+                let size = match &e.meta {
+                    Some(m) if !e.is_dir => columns::format_size(m.len),
+                    _ => "-".to_string(),
+                };
+                spans.push(Span::raw(format!(" {size:>w$}", w = columns::SIZE_WIDTH)));
+            }
+            if columns.date {
+                let date = e
+                    .modified()
+                    .and_then(columns::local_time)
+                    .map_or_else(|| "-".to_string(), |t| columns::format_date(t, this_year));
+                spans.push(Span::raw(format!(" {date:>w$}", w = columns::DATE_WIDTH)));
+            }
             ListItem::new(Line::from(spans))
         })
         .collect();
@@ -762,6 +797,132 @@ mod tests {
             title(&pane).contains("[no ignored]"),
             pane.ignore_filter_active()
         );
+    }
+
+    /// A pane listing a directory, a file and a file with a wide name, with
+    /// fixed sizes and times, and the columns on.
+    fn columns_pane() -> (tempfile::TempDir, Pane, SystemTime) {
+        use crate::vfs::{Entry, FileKind, Metadata};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pane = Pane::new(tmp.path().to_path_buf()).unwrap();
+        pane.git = None;
+        // 2025-03-14 12:00 UTC: not this year in any time zone.
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_741_953_600);
+        let meta = |kind, len| Metadata {
+            kind,
+            len,
+            modified: Some(t),
+            created: None,
+            mode: Some(0o644),
+        };
+        let dir = tmp.path();
+        pane.items = vec![
+            Entry::new(dir.join("sub"), Some(meta(FileKind::Dir, 96)), true),
+            Entry::new(
+                dir.join("notes.txt"),
+                Some(meta(FileKind::File, 4300)),
+                false,
+            ),
+            Entry::new(
+                dir.join("日本語のとても長いファイル名.md"),
+                Some(meta(FileKind::File, 13 << 20)),
+                false,
+            ),
+            Entry::new(dir.join("unreadable"), None, false),
+        ];
+        pane.show_columns = true;
+        (tmp, pane, t)
+    }
+
+    /// The rows of the pane drawn `w` cells wide, as cell symbols.
+    fn pane_cells(pane: &Pane, w: u16) -> Vec<Vec<String>> {
+        let h = pane.items.len() as u16 + 2;
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]))
+            .unwrap();
+        let buf = term.backend().buffer();
+        (1..h - 1)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect()
+    }
+
+    /// A row as text: the cell after a wide character is skipped.
+    fn text(row: &[String]) -> String {
+        let mut out = String::new();
+        let mut skip = false;
+        for cell in row {
+            if !std::mem::take(&mut skip) {
+                out.push_str(cell);
+                skip = UnicodeWidthStr::width(cell.as_str()) == 2;
+            }
+        }
+        out
+    }
+
+    /// The cells `from..` up to the right border, joined.
+    fn tail(row: &[String], from: usize) -> String {
+        row[from..row.len() - 1].concat()
+    }
+
+    #[test]
+    fn columns_show_size_and_date_aligned_on_the_right() {
+        let (_tmp, pane, t) = columns_pane();
+        let this_year = columns::local_time(SystemTime::now()).unwrap().year;
+        let date = columns::format_date(columns::local_time(t).unwrap(), this_year);
+        let date = format!("{date:>11}");
+        let w = 60;
+        let rows = pane_cells(&pane, w);
+        // Size (5) and date (11) end at the right border, each after a space.
+        let size_x = w as usize - 1 - 11 - 1 - 5;
+        let tails: Vec<String> = rows.iter().map(|r| tail(r, size_x - 1)).collect();
+        assert_eq!(tails[0], format!("     - {date}"));
+        assert_eq!(tails[1], format!("  4.2K {date}"));
+        // The wide name does not push the columns out of line.
+        assert_eq!(tails[2], format!("   13M {date}"));
+        assert_eq!(tails[3], "     -           -");
+        assert!(text(&rows[2]).contains("日本語のとても長いファイル名.md"));
+        // A pane on an ssh host shows the values read with the listing.
+        let mut remote = pane;
+        remote.location = crate::vfs::Location::Remote {
+            host: "h".into(),
+            path: "/r".into(),
+        };
+        assert_eq!(pane_cells(&remote, w)[1..], rows[1..]);
+    }
+
+    #[test]
+    fn columns_are_dropped_date_first_when_the_pane_is_narrow() {
+        let (_tmp, mut pane, t) = columns_pane();
+        let this_year = columns::local_time(SystemTime::now()).unwrap().year;
+        let date = columns::format_date(columns::local_time(t).unwrap(), this_year);
+        // Fixed cells: borders 2, `>> ` 3, marker 2.
+        let fixed = 7;
+        let size_only = (fixed + columns::NAME_MIN + 1 + columns::SIZE_WIDTH) as u16;
+        let both = size_only + 1 + columns::DATE_WIDTH as u16;
+
+        let rows = pane_cells(&pane, both);
+        assert!(
+            tail(&rows[1], 0).ends_with(&format!(" 4.2K  {date}")),
+            "{rows:?}"
+        );
+
+        let rows = pane_cells(&pane, both - 1);
+        assert!(tail(&rows[1], 0).ends_with(" 4.2K"), "{rows:?}");
+        let x = both as usize - 1 - 1 - 5 - 1;
+        assert_eq!(tail(&rows[2], x), "   13M");
+        // The wide name is cut to the name width, with `…`.
+        let line = text(&rows[2]);
+        assert!(line.contains('…'), "{line}");
+        assert!(!line.contains("ファイル名"), "{line}");
+
+        let rows = pane_cells(&pane, size_only - 1);
+        assert!(!tail(&rows[1], 0).contains("4.2K"));
+        assert!(tail(&rows[1], 0).contains("notes.txt"));
+
+        // Off: just the names, as before.
+        pane.show_columns = false;
+        let rows = pane_cells(&pane, 80);
+        assert!(!rows[1].concat().contains("4.2K"));
     }
 
     #[test]
