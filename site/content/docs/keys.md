@@ -72,7 +72,7 @@ After `Enter` on a text file.
 | `Ctrl-d` / `Ctrl-u` | Scroll half a screen |
 | `gg` / `G`, `Home` / `End` | Top / bottom |
 | `m` | Markdown: switch between rendered and source |
-| `Enter` / `q` | Back to the file list |
+| `Enter` / `Esc` / `q` | Back to the file list |
 
 ## Diff viewer
 

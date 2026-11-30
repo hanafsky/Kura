@@ -15,7 +15,7 @@ weight = 4
 - Relative line numbers are shown beside each line: they tell you the count to type before `j` / `k`.
 - Files that are not valid UTF-8 cannot be opened; text containing NUL bytes is shown without highlighting.
 - Scroll with `j` / `k`, `PageDown` / `PageUp`, `Ctrl-f` / `Ctrl-b` (one screen), `Ctrl-d` / `Ctrl-u` (half a screen), all with counts, and `gg` / `G`. Scrolling stops at the last line. After `G` (or scrolling to the end) the last line stays on the bottom row when the terminal is resized.
-- `Enter` or `q` goes back to the file list.
+- `Enter`, `Esc` or `q` goes back to the file list.
 
 ## Markdown
 

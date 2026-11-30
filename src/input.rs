@@ -132,6 +132,7 @@ const VIEWER_KEYS: Bindings = &[
     (KeyCode::PageUp, Command::PageUp(1)),
     (KeyCode::Char('m'), Command::ToggleMarkdown),
     (KeyCode::Enter, Command::Back),
+    (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
 ];
 
@@ -144,7 +145,7 @@ const VIEWER_CTRL_KEYS: Bindings = &[
     (KeyCode::Char('u'), Command::HalfPageUp(1)),
 ];
 
-/// Diff viewer (`D`): like the text viewer, but `q` / `Esc` also close it.
+/// Diff viewer (`D`): like the text viewer, without `m`.
 const DIFF_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
     (KeyCode::Down, Command::MoveDown(1)),
@@ -877,7 +878,7 @@ mod tests {
     #[test]
     fn viewer_preview_and_sort_keys() {
         assert_eq!(run(&viewer(), &[KeyCode::Enter]), [Command::Back]);
-        assert_eq!(run(&viewer(), &[KeyCode::Esc]), []);
+        assert_eq!(run(&viewer(), &[KeyCode::Esc]), [Command::Back]);
         assert_eq!(run(&Mode::Preview, &[KeyCode::Esc]), [Command::Back]);
         assert_eq!(run(&Mode::Preview, &[ch('o')]), [Command::OpenExternal]);
         assert_eq!(run(&Mode::Preview, &[KeyCode::Enter]), [Command::Back]);
@@ -959,8 +960,10 @@ mod tests {
         assert_eq!(run(&d, &[ch('g'), ch('g')]), [Command::GoTop]);
         assert_eq!(run(&d, &[ch('G')]), [Command::GoBottom]);
         assert_eq!(run(&d, &[ch('D')]), []);
-        // The plain text viewer keeps its keys ('q' goes back there too).
-        assert_eq!(run(&viewer(), &[ch('q')]), [Command::Back]);
+        // The plain text viewer keeps its keys ('q' and Esc go back there too).
+        for key in [ch('q'), KeyCode::Esc, KeyCode::Enter] {
+            assert_eq!(run(&viewer(), &[key]), [Command::Back]);
+        }
     }
 
     #[test]
