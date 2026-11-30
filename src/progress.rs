@@ -23,6 +23,8 @@ pub struct Status<'a> {
     /// Bytes of that file copied so far, and its size.
     pub done: u64,
     pub total: u64,
+    /// The entries are moved (`m`), not copied.
+    pub moving: bool,
 }
 
 /// Told how a copy goes; decides whether it goes on.
@@ -74,10 +76,12 @@ pub fn sizes(done: u64, total: u64) -> String {
     )
 }
 
-/// The status line text: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`.
+/// The status line text: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`
+/// (`Moving …` for a move).
 pub fn text(s: &Status) -> String {
     format!(
-        "Copying {}/{} {} {}  Esc: cancel",
+        "{} {}/{} {} {}  Esc: cancel",
+        if s.moving { "Moving" } else { "Copying" },
         s.item,
         s.items,
         s.name,
@@ -154,7 +158,10 @@ mod tests {
             name: "big.iso",
             done: 12_900_000,
             total: 83_886_080,
+            moving: false,
         };
         assert_eq!(text(&s), "Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
+        let s = Status { moving: true, ..s };
+        assert_eq!(text(&s), "Moving 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
     }
 }

@@ -346,6 +346,8 @@ pub struct Copier<'a> {
     /// The pasted entry being copied (1-based) and how many there are.
     pub item: usize,
     pub items: usize,
+    /// The copy is part of a move (the progress says `Moving`).
+    pub moving: bool,
 }
 
 impl<'a> Copier<'a> {
@@ -359,6 +361,7 @@ impl<'a> Copier<'a> {
             progress: None,
             item: 0,
             items: 0,
+            moving: false,
         }
     }
 
@@ -469,6 +472,7 @@ impl<'a> Copier<'a> {
             name,
             done,
             total,
+            moving: self.moving,
         };
         match progress.update(&status) {
             true => Ok(()),

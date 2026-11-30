@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::app::{fs_error_message, App, Clipboard, Pane};
 use crate::delete_confirm::DeleteKind;
 use crate::fs_utils::Copier;
-use crate::mode::Mode;
-use crate::paste::{execute, prepare, ConflictChoice, PendingPaste, Planner};
+use crate::mode::{Mode, PaneType};
+use crate::paste::{execute, prepare, ConflictChoice, PendingPaste, Planner, Transfer};
 use crate::progress::Silent;
-use crate::vfs::Fs;
+use crate::vfs::{Fs, Location};
 
 /// Toggle mark on the selected entry in the given pane.
 pub fn toggle_mark(pane: &mut Pane) {
@@ -106,36 +107,111 @@ pub fn copy_selection(app: &mut App) {
 /// (not from one host to another).
 pub fn paste(app: &mut App) {
     let pane = app.current_pane();
-    let dst_dir = pane.current_dir().to_path_buf();
     let clip = &app.clipboard;
-    let same_fs = clip.location.same_fs(&pane.location);
-    if !same_fs && clip.location.host().is_some() && pane.location.host().is_some() {
+    if !clip.location.same_fs(&pane.location)
+        && clip.location.host().is_some()
+        && pane.location.host().is_some()
+    {
         app.notify_error("Cannot copy from one ssh host to another");
         return;
     }
-    let ssh = clip.location.host().is_some() || pane.location.host().is_some();
-    let src_fs = if same_fs {
-        pane.fs.clone()
+    let pending = plan_transfer(
+        &clip.paths,
+        (&clip.location, &clip.fs),
+        (&pane.location, &pane.fs),
+        Transfer::Paste,
+    );
+    continue_paste(app, pending);
+}
+
+/// `c` / `m`: copy or move the marked entries (or the one under the
+/// cursor) to the directory of the opposite pane, without asking. Name
+/// collisions open the dialog of `p`. Copying a folder into itself, or
+/// to the directory the entries are in, is refused.
+pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
+    // The preview hides the other pane, the destination (like `D`).
+    if app.text_preview.is_some() {
+        app.notify_info("Close the preview first");
+        return;
+    }
+    let items = target_paths(app);
+    if items.is_empty() {
+        return;
+    }
+    let (src, dst) = match app.active {
+        PaneType::Left => (&app.left, &app.right),
+        PaneType::Right => (&app.right, &app.left),
+    };
+    let to = dst.location.display(&app.homes);
+    let transfer = if moving {
+        Transfer::Move { to }
     } else {
-        clip.fs.clone()
+        Transfer::Copy { to }
+    };
+    if src.location.same_fs(&dst.location) {
+        let fs = &*src.fs;
+        let canon = |p: &Path| fs.canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let dst_dir = canon(dst.current_dir());
+        if canon(src.current_dir()) == dst_dir {
+            app.notify_info("Source and destination are the same");
+            return;
+        }
+        let into_itself = items.iter().find(|p| {
+            fs.symlink_metadata(p).is_ok_and(|m| m.is_dir()) && dst_dir.starts_with(canon(p))
+        });
+        if let Some(p) = into_itself {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            let text = format!(
+                "Cannot {} a folder into itself: {name}",
+                transfer.verb().to_lowercase()
+            );
+            app.notify_error(text);
+            return;
+        }
+    }
+    let pending = plan_transfer(
+        &items,
+        (&src.location, &src.fs),
+        (&dst.location, &dst.fs),
+        transfer,
+    );
+    continue_paste(app, pending);
+}
+
+/// Inspect the entries `paths` (on `src`) for copying into the directory
+/// of `dst`, ready to be planned.
+fn plan_transfer(
+    paths: &[PathBuf],
+    src: (&Location, &Arc<dyn Fs>),
+    dst: (&Location, &Arc<dyn Fs>),
+    transfer: Transfer,
+) -> PendingPaste {
+    let dst_dir = dst.0.path().to_path_buf();
+    let same_fs = src.0.same_fs(dst.0);
+    let ssh = src.0.host().is_some() || dst.0.host().is_some();
+    let src_fs = if same_fs {
+        dst.1.clone()
+    } else {
+        src.1.clone()
     };
     let mut items = Vec::new();
     let mut failures = Vec::new();
-    for src in &clip.paths {
-        match prepare(&*src_fs, src, &dst_dir, same_fs) {
+    for path in paths {
+        match prepare(&*src_fs, path, &dst_dir, same_fs) {
             Ok(Some(item)) => items.push(item),
             Ok(None) => {}
-            Err(e) => failures.push((src.clone(), e)),
+            Err(e) => failures.push((path.clone(), e)),
         }
     }
-    let pending = PendingPaste {
+    PendingPaste {
         planner: Planner::new(items, dst_dir),
         failures,
         src_fs,
+        dst_fs: dst.1.clone(),
         same_fs,
         ssh,
-    };
-    continue_paste(app, pending);
+        transfer,
+    }
 }
 
 /// Answer the current collision of the paste waiting in the dialog.
@@ -144,9 +220,9 @@ pub fn resolve_paste_conflict(app: &mut App, choice: ConflictChoice) {
         return;
     };
     match choice {
-        ConflictChoice::Cancel => app.notify_info("Paste cancelled"),
+        ConflictChoice::Cancel => app.notify_info(format!("{} cancelled", pending.transfer.verb())),
         ConflictChoice::Resolve(res, all) => {
-            let fs = app.current_pane().fs.clone();
+            let fs = pending.dst_fs.clone();
             pending
                 .planner
                 .resolve(res, all, &|p| fs.exists_no_follow(p));
@@ -156,10 +232,11 @@ pub fn resolve_paste_conflict(app: &mut App, choice: ConflictChoice) {
 }
 
 /// Plan until the next collision (then show the dialog) or run the plan.
-/// The destination is the active pane's [`Fs`]; copies to or from an ssh
-/// host show their progress and can be cancelled ([`App::progress`]).
+/// Copies to or from an ssh host show their progress and can be
+/// cancelled ([`App::progress`]). A paste re-reads the active pane; `c` /
+/// `m` re-read both and clear the marks.
 fn continue_paste(app: &mut App, mut pending: PendingPaste) {
-    let fs = app.current_pane().fs.clone();
+    let fs = pending.dst_fs.clone();
     if pending
         .planner
         .next_conflict(&|p| fs.exists_no_follow(p))
@@ -168,6 +245,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         app.mode = Mode::PasteConflict { pending };
         return;
     }
+    let moving = pending.transfer.is_move();
     let mut progress = std::mem::replace(&mut app.progress, Box::new(Silent));
     let mut copier = Copier {
         src: &*pending.src_fs,
@@ -180,11 +258,23 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         },
         item: 0,
         items: 0,
+        moving,
     };
-    let report = execute(&mut copier, pending.planner.into_steps(), pending.failures);
+    let report = execute(
+        &mut copier,
+        pending.planner.into_steps(),
+        pending.failures,
+        moving,
+    );
     app.progress = progress;
-    let _ = app.current_pane_mut().refresh();
-    match report.message() {
+    if pending.transfer == Transfer::Paste {
+        let _ = app.current_pane_mut().refresh();
+    } else {
+        app.current_pane_mut().marked.clear();
+        let _ = app.left.refresh();
+        let _ = app.right.refresh();
+    }
+    match report.message_for(&pending.transfer) {
         (true, text) => app.notify_info(text),
         (false, text) => app.notify_error(text),
     }
@@ -397,7 +487,12 @@ mod tests {
         assert!(planner
             .next_conflict(&|p| LocalFs.exists_no_follow(p))
             .is_none());
-        let mut report = execute(&mut Copier::within(&LocalFs), planner.into_steps(), vec![]);
+        let mut report = execute(
+            &mut Copier::within(&LocalFs),
+            planner.into_steps(),
+            vec![],
+            false,
+        );
         match report.failures.pop() {
             Some((_, e)) => Err(e),
             None => Ok(()),

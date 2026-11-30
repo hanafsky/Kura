@@ -43,8 +43,12 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('V'), Command::VisualStart),
     (KeyCode::Char('y'), Command::Yank),
     (KeyCode::Char('p'), Command::Paste),
+    (KeyCode::Char('c'), Command::CopyToOther),
+    (KeyCode::F(5), Command::CopyToOther),
+    (KeyCode::Char('m'), Command::MoveToOther),
+    (KeyCode::F(6), Command::MoveToOther),
     (KeyCode::Char('P'), Command::ToggleTextPreview),
-    (KeyCode::Char('m'), Command::ToggleMarkdown),
+    (KeyCode::Char('T'), Command::ToggleMarkdown),
     (KeyCode::Char('Y'), Command::CopyAtPaths),
     (KeyCode::Char('x'), Command::Delete(DeleteKind::Normal)),
     (KeyCode::Char('X'), Command::Delete(DeleteKind::Permanent)),
@@ -995,8 +999,10 @@ mod tests {
                 planner: crate::paste::Planner::new(vec![], PathBuf::from("/")),
                 failures: vec![],
                 src_fs: std::sync::Arc::new(crate::vfs::LocalFs),
+                dst_fs: std::sync::Arc::new(crate::vfs::LocalFs),
                 same_fs: true,
                 ssh: false,
+                transfer: crate::paste::Transfer::Paste,
             },
         };
         assert_eq!(run(&p, &[ch('q')]), []);
@@ -1085,9 +1091,9 @@ mod tests {
     }
 
     #[test]
-    fn m_switches_markdown_in_the_viewer_and_the_file_list() {
+    fn markdown_is_m_in_the_viewer_and_t_in_the_file_list() {
         assert_eq!(run(&viewer(), &[ch('m')]), [Command::ToggleMarkdown]);
-        assert_eq!(run(&Mode::Filer, &[ch('m')]), [Command::ToggleMarkdown]);
+        assert_eq!(run(&Mode::Filer, &[ch('T')]), [Command::ToggleMarkdown]);
         // `M` stays the git filter; diffs and Visual mode ignore `m`.
         assert_eq!(run(&Mode::Filer, &[ch('M')]), [Command::ToggleGitFilter]);
         assert!(run(&diff_viewer(), &[ch('m')]).is_empty());
@@ -1095,6 +1101,19 @@ mod tests {
             anchor: PathBuf::from("/x"),
         };
         assert!(run(&visual, &[ch('m')]).is_empty());
+        assert!(run(&visual, &[ch('c')]).is_empty());
+    }
+
+    #[test]
+    fn c_m_f5_f6_send_to_the_other_pane() {
+        let f = Mode::Filer;
+        assert_eq!(run(&f, &[ch('c')]), [Command::CopyToOther]);
+        assert_eq!(run(&f, &[KeyCode::F(5)]), [Command::CopyToOther]);
+        assert_eq!(run(&f, &[ch('m')]), [Command::MoveToOther]);
+        assert_eq!(run(&f, &[KeyCode::F(6)]), [Command::MoveToOther]);
+        // Not in the viewers.
+        assert!(run(&viewer(), &[ch('c'), KeyCode::F(5), KeyCode::F(6)]).is_empty());
+        assert!(run(&diff_viewer(), &[ch('m')]).is_empty());
     }
 
     #[test]

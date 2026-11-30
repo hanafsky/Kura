@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::actions::{
     copy_selection, delete_items, paste, rename_selected, resolve_paste_conflict, target_paths,
-    toggle_mark,
+    toggle_mark, transfer_to_other_pane,
 };
 use crate::app::{fs_error_message, media_flags, prefetch_paths, App, Pane, LOCAL_ONLY};
 use crate::delete_confirm::DeleteKind;
@@ -67,6 +67,12 @@ pub enum Command {
     Yank,
     /// Paste the clipboard into the current directory.
     Paste,
+    /// Copy the marked entries (or the one under the cursor) to the
+    /// directory of the opposite pane (`c` / `F5`).
+    CopyToOther,
+    /// Move the marked entries (or the one under the cursor) to the
+    /// directory of the opposite pane (`m` / `F6`).
+    MoveToOther,
     /// Hand the marked entries (or the one under the cursor) to a coding
     /// agent as `@path` references: typed into an agent pane in herdr,
     /// copied to the system clipboard elsewhere.
@@ -283,6 +289,8 @@ impl App {
             }
             Command::Yank if filer => copy_selection(self),
             Command::Paste if filer => paste(self),
+            Command::CopyToOther if filer => transfer_to_other_pane(self, false),
+            Command::MoveToOther if filer => transfer_to_other_pane(self, true),
             Command::CopyAtPaths if filer || changes => crate::ade::send_at_paths(self),
             Command::SendConfirm => crate::ade::confirm_send_target(self),
             Command::Delete(kind) if filer => {
@@ -658,8 +666,8 @@ impl App {
         steps
     }
 
-    /// `m`: rendered / source Markdown in the text viewer, or in the text
-    /// preview from the file list.
+    /// `m` in the text viewer, `T` in the file list (for the text
+    /// preview): rendered / source Markdown.
     fn toggle_markdown(&mut self) {
         let source = match &mut self.mode {
             Mode::Viewer {
@@ -1357,6 +1365,60 @@ mod tests {
     }
 
     #[test]
+    fn c_and_m_copy_and_move_between_local_folders() {
+        let tmp = abcd();
+        fs::create_dir_all(tmp.path().join("dir/inner")).unwrap();
+        fs::write(tmp.path().join("dir/inner/f"), "f").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        fs::write(out.path().join("b"), "old").unwrap();
+        let mut app = app_in(tmp.path());
+        app.right.change_dir(out.path().to_path_buf()).unwrap();
+
+        // `a` (cursor after `dir`) is copied; the source stays.
+        let _ = app.apply(Command::MoveDown(1));
+        assert_eq!(selected_name(&app), "a");
+        let _ = app.apply(Command::CopyToOther);
+        assert!(message(&app).starts_with("Copied 1 item(s) to "));
+        assert_eq!(fs::read_to_string(out.path().join("a")).unwrap(), "a");
+        assert!(tmp.path().join("a").exists());
+
+        // `dir` and `b` are moved; `b` collides and is overwritten.
+        let _ = app.apply(Command::GoTop);
+        let _ = app.apply(Command::ToggleMark);
+        let _ = app.apply(Command::MoveDown(2));
+        let _ = app.apply(Command::ToggleMark);
+        let _ = app.apply(Command::MoveToOther);
+        assert!(matches!(app.mode, Mode::PasteConflict { .. }));
+        let _ = app.apply(Command::ResolvePaste(ConflictChoice::Resolve(
+            crate::paste::Resolution::Overwrite,
+            false,
+        )));
+        assert!(message(&app).starts_with("Moved 2 item(s) to "));
+        assert_eq!(fs::read_to_string(out.path().join("b")).unwrap(), "b");
+        assert_eq!(
+            fs::read_to_string(out.path().join("dir/inner/f")).unwrap(),
+            "f"
+        );
+        assert!(!tmp.path().join("dir").exists() && !tmp.path().join("b").exists());
+        assert!(app.left.marked.is_empty());
+        assert_eq!(names_of(&app.left), ["a", "c", "d"]);
+        assert_eq!(names_of(&app.right), ["dir", "a", "b"]);
+        // No staging leftovers.
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn c_to_the_same_local_folder_is_refused() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::CopyToOther);
+        assert_eq!(message(&app), "Source and destination are the same");
+        let _ = app.apply(Command::MoveToOther);
+        assert_eq!(message(&app), "Source and destination are the same");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 4);
+    }
+
+    #[test]
     fn paste_keeps_cursor_and_marks() {
         let tmp = abcd();
         let src = tempfile::tempdir().unwrap();
@@ -1848,6 +1910,13 @@ mod tests {
         let _ = app.apply(Command::Diff);
         assert!(matches!(app.mode, Mode::Filer));
         assert_eq!(message(&app), "Close the preview first");
+        // So do `c` / `m`: the destination is hidden.
+        for cmd in [Command::CopyToOther, Command::MoveToOther] {
+            app.message = None;
+            let _ = app.apply(cmd);
+            assert_eq!(message(&app), "Close the preview first");
+        }
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 4);
         let _ = app.apply(Command::ToggleTextPreview);
         // Only from the file list.
         let _ = app.apply(Command::Open);
@@ -3914,6 +3983,186 @@ mod tests {
             assert_eq!(info(&app), "Cannot copy from one ssh host to another");
         }
 
+        /// `/r` with `sub/b`, `a.txt` and an empty `dst`; the left pane
+        /// lists `/r`, the right one `right` on the same host.
+        fn same_host(right: &str) -> (App, Arc<MemFs>, tempfile::TempDir) {
+            let tmp = abcd();
+            let fs = MemFs::with(
+                &["/r/sub/in", "/r/dst"],
+                &[("/r/a.txt", "hello"), ("/r/sub/b", "b")],
+            );
+            let mut app = app_with(tmp.path(), &fs);
+            app.right = Pane::with_fs(fs.clone(), remote(right)).unwrap();
+            (app, fs, tmp)
+        }
+
+        fn select(app: &mut App, name: &str) {
+            let pane = app.current_pane_mut();
+            pane.selected = pane
+                .items
+                .iter()
+                .position(|e| e.file_name() == name)
+                .unwrap();
+        }
+
+        #[test]
+        fn c_and_m_copy_and_move_within_a_host() {
+            let (mut app, fs, _tmp) = same_host("/r/dst");
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::CopyToOther);
+            assert_eq!(info(&app), "Copied 1 item(s) to web:/r/dst");
+            assert_eq!(fs.read("/r/dst/a.txt").as_deref(), Some("hello"));
+            assert!(fs.exists("/r/a.txt"));
+            assert_eq!(names_of(&app.right), ["a.txt"]);
+
+            // Moving both: `a.txt` collides and is overwritten.
+            select(&mut app, "sub");
+            let _ = app.apply(Command::ToggleMark);
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::MoveToOther);
+            assert!(matches!(app.mode, Mode::PasteConflict { .. }));
+            assert!(fs.exists("/r/sub"), "nothing moves before the answer");
+            let _ = app.apply(Command::ResolvePaste(ConflictChoice::Resolve(
+                crate::paste::Resolution::Overwrite,
+                false,
+            )));
+            assert_eq!(info(&app), "Moved 2 item(s) to web:/r/dst");
+            assert!(!fs.exists("/r/sub") && !fs.exists("/r/a.txt"));
+            assert_eq!(fs.read("/r/dst/sub/b").as_deref(), Some("b"));
+            assert_eq!(fs.read("/r/dst/a.txt").as_deref(), Some("hello"));
+            // No staging leftovers; both panes re-read; marks cleared.
+            assert_eq!(names_of(&app.right), ["sub", "a.txt"]);
+            assert_eq!(names(&app), ["dst"]);
+            assert!(app.left.marked.is_empty());
+        }
+
+        #[test]
+        fn move_falls_back_to_copy_when_rename_crosses_devices() {
+            let (mut app, fs, _tmp) = same_host("/r/dst");
+            fs.refuse_renames();
+            select(&mut app, "sub");
+            let _ = app.apply(Command::MoveToOther);
+            assert_eq!(info(&app), "Moved 1 item(s) to web:/r/dst");
+            assert!(!fs.exists("/r/sub"));
+            assert_eq!(fs.read("/r/dst/sub/b").as_deref(), Some("b"));
+            assert!(fs.exists("/r/dst/sub/in"));
+        }
+
+        #[test]
+        fn same_folder_and_folder_into_itself_are_refused() {
+            let (mut app, fs, _tmp) = same_host("/r");
+            let _ = app.apply(Command::MoveToOther);
+            assert_eq!(info(&app), "Source and destination are the same");
+            let _ = app.apply(Command::CopyToOther);
+            assert_eq!(info(&app), "Source and destination are the same");
+
+            let (mut app, fs2, _tmp) = same_host("/r/sub/in");
+            select(&mut app, "sub");
+            let _ = app.apply(Command::MoveToOther);
+            assert_eq!(info(&app), "Cannot move a folder into itself: sub");
+            assert_eq!(app.message.as_ref().unwrap().level, MessageLevel::Error);
+            let _ = app.apply(Command::CopyToOther);
+            assert_eq!(info(&app), "Cannot copy a folder into itself: sub");
+            for f in [&fs, &fs2] {
+                assert_eq!(f.read("/r/sub/b").as_deref(), Some("b"));
+                assert!(f.exists("/r/sub/in") && !f.exists("/r/sub/in/sub"));
+            }
+            // A file next to it can still go there.
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::MoveToOther);
+            assert_eq!(fs2.read("/r/sub/in/a.txt").as_deref(), Some("hello"));
+        }
+
+        #[test]
+        fn cancelling_the_collision_dialog_moves_nothing() {
+            let (mut app, fs, _tmp) = same_host("/r/dst");
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::CopyToOther);
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::MoveToOther);
+            assert!(matches!(app.mode, Mode::PasteConflict { .. }));
+            let _ = app.apply(Command::Back);
+            assert_eq!(info(&app), "Move cancelled");
+            assert!(fs.exists("/r/a.txt"));
+            assert_eq!(app.left.marked.len(), 1);
+        }
+
+        #[test]
+        fn m_moves_between_a_host_and_the_local_disk() {
+            let tmp = abcd();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = app.apply(Command::ToggleMark); // sub
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::MoveToOther);
+            assert!(
+                info(&app).starts_with("Moved 2 item(s) to "),
+                "{}",
+                info(&app)
+            );
+            assert_eq!(fs::read_to_string(tmp.path().join("sub/b")).unwrap(), "b");
+            assert_eq!(
+                fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+                "hello"
+            );
+            assert!(!fs.exists("/r/sub") && !fs.exists("/r/a.txt"));
+            assert!(names_of(&app.right).contains(&"a.txt".to_string()));
+            assert!(names(&app).is_empty());
+
+            // And back with F5 semantics (copy): the local file stays.
+            app.switch_pane();
+            select(&mut app, "a");
+            let _ = app.apply(Command::CopyToOther);
+            assert_eq!(info(&app), "Copied 1 item(s) to web:/r");
+            assert_eq!(fs.read("/r/a").as_deref(), Some("a"));
+            assert!(tmp.path().join("a").exists());
+        }
+
+        #[test]
+        fn a_folder_that_is_not_copied_completely_is_kept() {
+            let tmp = abcd();
+            let fs = fake();
+            fs.make_unreadable("/r/sub/b");
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = app.apply(Command::ToggleMark); // sub
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::MoveToOther);
+            let msg = app.message.as_ref().unwrap();
+            assert_eq!(msg.level, MessageLevel::Error);
+            assert_eq!(msg.text, "Permission denied: sub (moved 1, failed 1)");
+            assert!(fs.exists("/r/sub/b"));
+            assert!(!fs.exists("/r/a.txt"));
+            assert!(tmp.path().join("a.txt").exists());
+        }
+
+        #[test]
+        fn c_and_m_work_from_one_host_to_another() {
+            let tmp = abcd();
+            let web = fake();
+            let db = MemFs::with(&["/d"], &[]);
+            let mut app = app_with(tmp.path(), &web);
+            app.right = Pane::with_fs(
+                db.clone(),
+                Location::Remote {
+                    host: "db".into(),
+                    path: "/d".into(),
+                },
+            )
+            .unwrap();
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::MoveToOther);
+            assert_eq!(info(&app), "Moved 1 item(s) to db:/d");
+            assert_eq!(db.read("/d/a.txt").as_deref(), Some("hello"));
+            assert!(!web.exists("/r/a.txt"));
+            let _ = app.apply(Command::CopyToOther); // sub
+            assert_eq!(info(&app), "Copied 1 item(s) to db:/d");
+            assert_eq!(db.read("/d/sub/b").as_deref(), Some("b"));
+            assert!(web.exists("/r/sub/b"));
+        }
+
         /// Records the progress and cancels at the `stop_at`-th report.
         struct Recorder {
             seen: Arc<std::sync::Mutex<Vec<String>>>,
@@ -3966,6 +4215,32 @@ mod tests {
             let _ = app.apply(Command::Paste);
             assert_eq!(info(&app), "Paste cancelled (pasted 0)");
             assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+        }
+
+        #[test]
+        fn moves_with_a_host_report_moving() {
+            let tmp = abcd();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            app.progress = Box::new(Recorder {
+                seen: seen.clone(),
+                stop_at: usize::MAX,
+            });
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::MoveToOther);
+            assert!(info(&app).starts_with("Moved 1 item(s) to "));
+            assert_eq!(
+                seen.lock().unwrap().first().map(String::as_str),
+                Some("Moving 1/1 a.txt 0/5 B  Esc: cancel")
+            );
+            // A copy still says `Copying`.
+            seen.lock().unwrap().clear();
+            let _ = app.apply(Command::CopyToOther); // sub
+            assert_eq!(
+                seen.lock().unwrap().first().map(String::as_str),
+                Some("Copying 1/1 b 0/1 B  Esc: cancel")
+            );
         }
 
         #[test]
