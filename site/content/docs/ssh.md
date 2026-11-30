@@ -12,7 +12,7 @@ Press `S` in the file list. The active pane lists the `Host` names of `~/.ssh/co
 
 kura runs your `ssh` (`ssh -s <host> sftp`) and speaks SFTP over it, so everything in `~/.ssh/config` applies: `HostName`, `User`, `Port`, `ProxyJump`, keys, the ssh agent, `ControlMaster`. While `ssh` connects, kura leaves the screen so you can type a password or a passphrase, or accept the host key; it comes back once the connection is ready. `Ctrl-C` gives up.
 
-The pane title shows `<host>:<path>`, starting in the remote home directory. If the other pane opens the same host, it shares the connection (no second login). The connection ends when no pane (and no copied entry) uses it any more.
+The pane title shows `<host>:<path>`, starting in the remote home directory. If the other pane opens the same host, it shares the connection (no second login); so does `<` / `>`, which open the other pane's directory here / this one there. The connection ends when no pane (and no copied entry) uses it any more.
 
 To go back, press `S` and choose the first row, `Local`: the pane returns to the local directory it was in. `kura msg cd`, the agent changes list (`A`) and the worktree list (`W`) also bring the pane back to the local disk.
 
