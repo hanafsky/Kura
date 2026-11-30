@@ -410,7 +410,7 @@ impl App {
             return;
         }
         let pane = self.current_pane_mut();
-        if pane.current_dir != parent {
+        if pane.current_dir() != parent {
             if let Err(e) = pane.change_dir(parent.to_path_buf()) {
                 self.notify_error(fs_error_message(&e, parent));
                 return;
@@ -429,7 +429,7 @@ impl App {
     /// [`Command::ChangeDir`]: move the active pane to the directory `path`.
     fn change_dir_to(&mut self, path: &Path) {
         let pane = self.current_pane_mut();
-        if pane.current_dir == path {
+        if pane.current_dir() == path {
             return;
         }
         if let Err(e) = pane.change_dir(path.to_path_buf()) {
@@ -753,19 +753,19 @@ mod tests {
         let (_tmp, root) = tree();
         let mut app = app_in(&root);
         assert!(app.apply(Command::Reveal(root.join("sub/y"))).is_continue());
-        assert_eq!(app.current_pane().current_dir, root.join("sub"));
+        assert_eq!(app.current_pane().current_dir(), root.join("sub"));
         assert_eq!(selected_name(&app), "y");
         assert!(app.message.is_none());
         // A directory is selected in its parent, not entered.
         let _ = app.apply(Command::Reveal(root.join("sub")));
-        assert_eq!(app.current_pane().current_dir, root);
+        assert_eq!(app.current_pane().current_dir(), root);
         assert_eq!(selected_name(&app), "sub");
         // Only the active pane moves.
-        assert_eq!(app.right.current_dir, root);
+        assert_eq!(app.right.current_dir(), root);
         app.switch_pane();
         let _ = app.apply(Command::Reveal(root.join("sub/x")));
-        assert_eq!(app.right.current_dir, root.join("sub"));
-        assert_eq!(app.left.current_dir, root);
+        assert_eq!(app.right.current_dir(), root.join("sub"));
+        assert_eq!(app.left.current_dir(), root);
     }
 
     #[test]
@@ -784,12 +784,12 @@ mod tests {
         let (_tmp, root) = tree();
         let mut app = app_in(&root);
         let _ = app.apply(Command::Reveal(root.join("sub/missing")));
-        assert_eq!(app.current_pane().current_dir, root);
+        assert_eq!(app.current_pane().current_dir(), root);
         assert_eq!(app.message.as_ref().unwrap().level, MessageLevel::Error);
 
         let _ = app.apply(Command::ToggleHidden);
         let _ = app.apply(Command::Reveal(root.join("sub/.hidden")));
-        assert_eq!(app.current_pane().current_dir, root.join("sub"));
+        assert_eq!(app.current_pane().current_dir(), root.join("sub"));
         let msg = app.message.as_ref().unwrap();
         assert_eq!(msg.level, MessageLevel::Error);
         assert_eq!(msg.text, "Hidden by a filter: .hidden");
@@ -800,16 +800,16 @@ mod tests {
         let (_tmp, root) = tree();
         let mut app = app_in(&root);
         let _ = app.apply(Command::ChangeDir(root.join("sub")));
-        assert_eq!(app.current_pane().current_dir, root.join("sub"));
+        assert_eq!(app.current_pane().current_dir(), root.join("sub"));
         assert_eq!(app.current_pane().selected, 0);
         assert!(app.message.is_none());
         // A file or a missing path leaves the pane where it is.
         let _ = app.apply(Command::ChangeDir(root.join("a")));
-        assert_eq!(app.current_pane().current_dir, root.join("sub"));
+        assert_eq!(app.current_pane().current_dir(), root.join("sub"));
         assert_eq!(app.message.as_ref().unwrap().level, MessageLevel::Error);
         app.message = None;
         let _ = app.apply(Command::ChangeDir(root.join("nope")));
-        assert_eq!(app.current_pane().current_dir, root.join("sub"));
+        assert_eq!(app.current_pane().current_dir(), root.join("sub"));
         assert!(app.message.is_some());
     }
 
@@ -829,13 +829,13 @@ mod tests {
         let _ = app.apply(Command::SortMenu);
         let _ = app.apply(Command::ChangeDir(root.clone()));
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(app.current_pane().current_dir, root);
+        assert_eq!(app.current_pane().current_dir(), root);
         // A search in progress is kept and the command refused.
         let _ = app.apply(Command::SearchStart);
         let _ = app.apply(Command::InsertChar('s'));
         let _ = app.apply(Command::ChangeDir(root.join("sub")));
         assert!(matches!(&app.mode, Mode::Search { query } if query == "s"));
-        assert_eq!(app.current_pane().current_dir, root);
+        assert_eq!(app.current_pane().current_dir(), root);
         assert_eq!(
             app.message.as_ref().unwrap().text,
             "Cannot cd: finish the current prompt first"
@@ -845,7 +845,7 @@ mod tests {
         let _ = app.apply(Command::Delete(DeleteKind::Normal));
         let _ = app.apply(Command::Reveal(root.join("sub/x")));
         assert!(matches!(app.mode, Mode::ConfirmDelete { .. }));
-        assert_eq!(app.current_pane().current_dir, root);
+        assert_eq!(app.current_pane().current_dir(), root);
     }
 
     #[test]
@@ -976,13 +976,13 @@ mod tests {
         assert!(app.active == PaneType::Right);
         assert_eq!(selected_name(&app), "sub");
         let _ = app.apply(Command::Open);
-        assert_eq!(app.current_pane().current_dir, tmp.path().join("sub"));
+        assert_eq!(app.current_pane().current_dir(), tmp.path().join("sub"));
         let _ = app.apply(Command::Paste);
         assert_eq!(fs::read_to_string(tmp.path().join("sub/b")).unwrap(), "b");
 
         // `l` in the right pane goes to the parent directory.
         let _ = app.apply(Command::MoveRight);
-        assert_eq!(app.current_pane().current_dir, tmp.path());
+        assert_eq!(app.current_pane().current_dir(), tmp.path());
         let _ = app.apply(Command::MoveLeft);
         assert!(app.active == PaneType::Left);
     }
@@ -1043,7 +1043,7 @@ mod tests {
         }
         let _ = app.apply(Command::SearchConfirm);
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(app.current_pane().current_dir, tmp.path().join("sub"));
+        assert_eq!(app.current_pane().current_dir(), tmp.path().join("sub"));
     }
 
     #[test]
@@ -1187,7 +1187,7 @@ mod tests {
         assert_eq!(names(&app), ["a", "b", "c", "d"]);
         let _ = app.apply(Command::MoveUp(1)); // b
         let _ = app.apply(Command::Open);
-        assert_eq!(app.current_pane().current_dir, tmp.path().join("b"));
+        assert_eq!(app.current_pane().current_dir(), tmp.path().join("b"));
         let _ = app.apply(Command::MoveLeft);
         assert_eq!(names(&app), ["a", "b", "c", "d"]);
 
@@ -2213,7 +2213,7 @@ mod tests {
         let _ = app.apply(Command::MoveDown(1)); // target
         let _ = app.apply(Command::Open);
         let _ = app.apply(Command::ToggleIgnored);
-        assert_eq!(app.current_pane().current_dir, tmp.path().join("target"));
+        assert_eq!(app.current_pane().current_dir(), tmp.path().join("target"));
         assert!(app.current_pane().hide_ignored);
         assert!(!app.current_pane().ignore_filter_active());
         assert_eq!(names(&app), ["out"]);
@@ -2521,6 +2521,6 @@ mod tests {
         assert_eq!(selected_name(&app), "dir.png");
         let _ = app.apply(Command::Open);
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(app.current_pane().current_dir, tmp.path().join("dir.png"));
+        assert_eq!(app.current_pane().current_dir(), tmp.path().join("dir.png"));
     }
 }

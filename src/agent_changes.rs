@@ -527,7 +527,7 @@ mod tests {
         let _ = app.apply(Command::Open);
         assert!(matches!(app.mode, Mode::Filer));
         let pane = app.current_pane();
-        assert_eq!(pane.current_dir, proj.path().join("src"));
+        assert_eq!(pane.current_dir(), proj.path().join("src"));
         assert_eq!(app.selected_path(), Some(proj.path().join("src/a.rs")));
     }
 
@@ -538,7 +538,7 @@ mod tests {
         let _ = app.apply(Command::ToggleAgentChanges);
         let _ = app.apply(Command::Open);
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(app.current_pane().current_dir, proj.path());
+        assert_eq!(app.current_pane().current_dir(), proj.path());
         assert_eq!(
             message(&app),
             Some((MessageLevel::Info, "Hidden by a filter: .hidden".into()))
@@ -558,7 +558,7 @@ mod tests {
         );
         let _ = app.apply(Command::Open);
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(app.current_pane().current_dir, proj.path().join("src"));
+        assert_eq!(app.current_pane().current_dir(), proj.path().join("src"));
         assert_eq!(
             message(&app),
             Some((MessageLevel::Info, "No longer exists: gone.rs".into()))
@@ -571,7 +571,7 @@ mod tests {
         let _ = app.apply(Command::ToggleAgentChanges);
         let _ = app.apply(Command::Open);
         assert!(matches!(app.mode, Mode::Changes { .. }));
-        assert_eq!(app.current_pane().current_dir, proj.path());
+        assert_eq!(app.current_pane().current_dir(), proj.path());
         assert_eq!(message(&app).map(|m| m.0), Some(MessageLevel::Error));
     }
 
@@ -604,7 +604,7 @@ mod tests {
         let cd = Command::ChangeDir(proj.path().join("src"));
         assert_eq!(app.apply_external(cd), Ok(()));
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(app.current_pane().current_dir, proj.path().join("src"));
+        assert_eq!(app.current_pane().current_dir(), proj.path().join("src"));
     }
 
     /// `Y` in the list goes through the same herdr sending as the file list.

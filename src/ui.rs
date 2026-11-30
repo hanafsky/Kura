@@ -352,7 +352,7 @@ fn draw_pane(
     homes: &[PathBuf],
 ) {
     let now = SystemTime::now();
-    let mut title = format!(" {} ", crate::home::tilde_path(&pane.current_dir, homes));
+    let mut title = format!(" {} ", crate::home::tilde_path(pane.current_dir(), homes));
     if pane.git_filter_active() {
         title.push_str("[changed only] ");
     }
@@ -720,7 +720,7 @@ mod tests {
         assert!(title(&pane).contains(" ~/storehouse "));
         assert!(!title(&pane).contains(&*real.to_string_lossy()));
         // The pane itself keeps the absolute path.
-        assert!(pane.current_dir.is_absolute());
+        assert!(pane.current_dir().is_absolute());
         pane.change_dir(real.clone()).unwrap();
         assert!(title(&pane).contains(" ~ "));
     }

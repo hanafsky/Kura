@@ -14,20 +14,21 @@ use crate::media;
 use crate::mode::{Mode, PaneType};
 use crate::preview::{self, Previewer};
 use crate::text_view::{self, PanePreview, PreviewContent, TextDoc};
-use crate::vfs::{Entry, FileKind, Fs, LocalFs};
+use crate::vfs::{Entry, FileKind, Fs, LocalFs, Location};
 use crate::watch::{self, FsEvent};
 
 pub struct Pane {
     pub items: Vec<Entry>,
     pub selected: usize,
-    pub current_dir: PathBuf,
+    /// Where the pane looks: the listed directory and its filesystem kind.
+    pub location: Location,
     /// Marked entries, by path, so marks survive refreshes and re-sorting.
     pub marked: HashSet<PathBuf>,
     /// Chosen sort order (`None` = by name, byte order). Kept across refreshes.
     pub sort: Option<SortBy>,
     /// List directories before files (on by default).
     pub dirs_first: bool,
-    /// Cached git status of `current_dir` (`None` outside a repository).
+    /// Cached git status of the listed directory (`None` outside a repository).
     /// Updated only when the directory is (re)loaded.
     pub git: Option<GitStatus>,
     /// Show only entries with git changes (toggled with `M`).
@@ -36,7 +37,7 @@ pub struct Pane {
     pub show_hidden: bool,
     /// Hide entries ignored by git (toggled with `i`; only inside a repository).
     pub hide_ignored: bool,
-    /// The filesystem `current_dir` is on; every file operation of the
+    /// The filesystem `location` is on; every file operation of the
     /// pane goes through it.
     pub fs: Arc<dyn Fs>,
 }
@@ -111,7 +112,7 @@ impl Pane {
         Ok(Self {
             items: entries,
             selected: 0,
-            current_dir: path,
+            location: Location::Local(path),
             marked: HashSet::new(),
             sort: None,
             dirs_first: true,
@@ -121,6 +122,17 @@ impl Pane {
             hide_ignored: false,
             fs,
         })
+    }
+
+    /// The listed directory, as a path on [`Pane::fs`].
+    pub fn current_dir(&self) -> &Path {
+        self.location.path()
+    }
+
+    /// The listed directory if it is on the local filesystem (git, the
+    /// watcher, media previews, diff and the ADE integration need one).
+    pub fn local_dir(&self) -> Option<&Path> {
+        self.location.local_path()
     }
 
     /// Path of the entry under the cursor.
@@ -133,7 +145,7 @@ impl Pane {
     /// Re-read the directory. The cursor stays on the same file (or the
     /// same row if that file is gone) and marks on files that still exist.
     pub fn refresh(&mut self) -> io::Result<()> {
-        self.git = git::read_status(&self.current_dir);
+        self.git = git::read_status(self.current_dir());
         self.reload()
     }
 
@@ -142,7 +154,7 @@ impl Pane {
     /// entries hidden by the git filter are never acted on.
     fn reload(&mut self) -> io::Result<()> {
         let cursor = self.selected_path();
-        let entries = read_entries(&*self.fs, &self.current_dir, self.sort, self.dirs_first)?;
+        let entries = read_entries(&*self.fs, self.current_dir(), self.sort, self.dirs_first)?;
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
         self.restore_cursor(cursor);
         let present: HashSet<&Path> = self.items.iter().map(|e| e.path()).collect();
@@ -232,7 +244,7 @@ impl Pane {
         let entries = read_entries(&*self.fs, &path, self.sort, self.dirs_first)?;
         self.git = git::read_status(&path);
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
-        self.current_dir = path;
+        self.location = self.location.with_path(path);
         self.selected = 0;
         self.marked.clear();
         Ok(())
@@ -241,10 +253,10 @@ impl Pane {
     /// Move to the parent directory and put the cursor on the directory we
     /// came from. Does nothing at the filesystem root.
     pub fn go_parent(&mut self) -> io::Result<()> {
-        let Some(parent) = self.current_dir.parent().map(Path::to_path_buf) else {
+        let Some(parent) = self.current_dir().parent().map(Path::to_path_buf) else {
             return Ok(());
         };
-        let came_from = self.current_dir.file_name().map(|n| n.to_os_string());
+        let came_from = self.current_dir().file_name().map(|n| n.to_os_string());
         self.change_dir(parent)?;
         if let Some(name) = came_from {
             if let Some(pos) = self.items.iter().position(|e| e.file_name() == name) {
@@ -428,7 +440,7 @@ impl App {
         let pane = self.current_pane_mut();
         if let Err(e) = pane.go_parent() {
             let target = pane
-                .current_dir
+                .current_dir()
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_default();
@@ -444,7 +456,7 @@ impl App {
             return;
         }
         if let Err(e) = pane.toggle_git_filter() {
-            let dir = pane.current_dir.clone();
+            let dir = pane.current_dir().to_path_buf();
             self.notify_error(fs_error_message(&e, &dir));
             return;
         }
@@ -460,7 +472,7 @@ impl App {
     pub fn toggle_hidden(&mut self) {
         let pane = self.current_pane_mut();
         if let Err(e) = pane.toggle_hidden() {
-            let dir = pane.current_dir.clone();
+            let dir = pane.current_dir().to_path_buf();
             self.notify_error(fs_error_message(&e, &dir));
             return;
         }
@@ -480,7 +492,7 @@ impl App {
             return;
         }
         if let Err(e) = pane.toggle_ignored() {
-            let dir = pane.current_dir.clone();
+            let dir = pane.current_dir().to_path_buf();
             self.notify_error(fs_error_message(&e, &dir));
             return;
         }
@@ -500,7 +512,7 @@ impl App {
     /// not keep reporting it (it is watched again once it exists). While
     /// the agent changes are listed (`A`), the log's directory is watched too.
     pub fn watch_targets(&self) -> Vec<PathBuf> {
-        let mut targets = watch::watch_targets(&self.left.current_dir, &self.right.current_dir);
+        let mut targets = watch::watch_targets(self.left.current_dir(), self.right.current_dir());
         targets.retain(|d| d.is_dir());
         if let Some(dir) = self.agent_log_watch_dir() {
             if !targets.contains(&dir) {
@@ -516,8 +528,8 @@ impl App {
     pub fn handle_fs_event(&mut self, event: &FsEvent) {
         let (left, right) = match event {
             FsEvent::Changed(paths) => (
-                watch::affects_dir(paths, &watch::dir_keys(&self.left.current_dir)),
-                watch::affects_dir(paths, &watch::dir_keys(&self.right.current_dir)),
+                watch::affects_dir(paths, &watch::dir_keys(self.left.current_dir())),
+                watch::affects_dir(paths, &watch::dir_keys(self.right.current_dir())),
             ),
             FsEvent::Rescan => (true, true),
             FsEvent::Error(e) => {
@@ -550,7 +562,7 @@ impl App {
         for (hit, pane) in [(left, &mut self.left), (right, &mut self.right)] {
             if hit {
                 if let Err(e) = pane.refresh() {
-                    first_err.get_or_insert_with(|| fs_error_message(&e, &pane.current_dir));
+                    first_err.get_or_insert_with(|| fs_error_message(&e, pane.current_dir()));
                 }
             }
         }
@@ -796,7 +808,7 @@ mod tests {
         pane.selected = 0;
         pane.change_dir(root.join("sub")).unwrap();
 
-        assert_eq!(pane.current_dir, root.join("sub"));
+        assert_eq!(pane.current_dir(), root.join("sub"));
         assert_eq!(pane.items.len(), 1);
         assert_eq!(pane.selected, 0);
         fs::remove_dir_all(&root).unwrap();
@@ -813,7 +825,7 @@ mod tests {
         pane.mark_index(0);
         assert!(pane.change_dir(root.join("missing")).is_err());
 
-        assert_eq!(pane.current_dir, root);
+        assert_eq!(pane.current_dir(), root);
         assert_eq!(pane.items.len(), 2);
         assert_eq!(pane.selected, 1);
         assert!(pane.marked.contains(&root.join("a.txt")));
@@ -834,7 +846,7 @@ mod tests {
         if fs::read_dir(&locked).is_err() {
             let mut pane = Pane::new(root.clone()).unwrap();
             assert!(pane.change_dir(locked.clone()).is_err());
-            assert_eq!(pane.current_dir, root);
+            assert_eq!(pane.current_dir(), root);
         }
 
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
@@ -865,7 +877,7 @@ mod tests {
         let mut pane = Pane::new(root.join("b")).unwrap();
         pane.go_parent().unwrap();
 
-        assert_eq!(pane.current_dir, root);
+        assert_eq!(pane.current_dir(), root);
         assert_eq!(pane.items[pane.selected].file_name(), "b");
         fs::remove_dir_all(&root).unwrap();
     }

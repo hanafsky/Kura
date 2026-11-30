@@ -91,7 +91,7 @@ pub fn copy_selection(app: &mut App) {
 /// existing name, the collision dialog (`Mode::PasteConflict`) is opened and
 /// nothing is copied until every collision is answered.
 pub fn paste(app: &mut App) {
-    let dst_dir = app.current_pane().current_dir.clone();
+    let dst_dir = app.current_pane().current_dir().to_path_buf();
     let mut items = Vec::new();
     let mut failures = Vec::new();
     for src in &app.clipboard {
