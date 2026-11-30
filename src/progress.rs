@@ -1,0 +1,160 @@
+//! Progress of a long copy (to or from an ssh host) and its cancellation.
+//!
+//! The copy runs on the event loop's thread, like the editor (`e`): no
+//! background thread and nothing else happens meanwhile. Every few hundred
+//! KiB it reports a [`Status`]; the terminal implementation shows it in the
+//! status line and checks whether `Esc` was pressed.
+
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::style::{Attribute, Print, SetAttribute};
+use crossterm::{cursor, queue, terminal};
+
+/// Where a copy is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status<'a> {
+    /// The pasted entry being copied (1-based) and how many there are.
+    pub item: usize,
+    pub items: usize,
+    /// Name of the file being copied (inside a folder: that file's).
+    pub name: &'a str,
+    /// Bytes of that file copied so far, and its size.
+    pub done: u64,
+    pub total: u64,
+}
+
+/// Told how a copy goes; decides whether it goes on.
+pub trait Progress {
+    /// Called before each file and after every chunk of it. `false`
+    /// cancels the copy.
+    fn update(&mut self, status: &Status) -> bool;
+
+    /// Whether it drew on the screen since the last call (the TUI must
+    /// then be redrawn from scratch).
+    fn take_drawn(&mut self) -> bool {
+        false
+    }
+}
+
+/// Reports nothing and never cancels (tests, local copies).
+pub struct Silent;
+
+impl Progress for Silent {
+    fn update(&mut self, _: &Status) -> bool {
+        true
+    }
+}
+
+/// The error a cancelled copy stops with.
+pub fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "Cancelled")
+}
+
+/// `12.3/80.0 MiB`: both sizes in the unit that suits the total.
+pub fn sizes(done: u64, total: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if total < 1024 {
+        return format!("{done}/{total} B");
+    }
+    let mut unit = 1024.0;
+    let mut name = UNITS[0];
+    for u in &UNITS[1..] {
+        if (total as f64) < unit * 1024.0 {
+            break;
+        }
+        unit *= 1024.0;
+        name = u;
+    }
+    format!(
+        "{:.1}/{:.1} {name}",
+        done as f64 / unit,
+        total as f64 / unit
+    )
+}
+
+/// The status line text: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`.
+pub fn text(s: &Status) -> String {
+    format!(
+        "Copying {}/{} {} {}  Esc: cancel",
+        s.item,
+        s.items,
+        s.name,
+        sizes(s.done, s.total)
+    )
+}
+
+/// How often the status line is redrawn.
+const REDRAW: Duration = Duration::from_millis(100);
+
+/// Draws the progress in the bottom row of the terminal (the status line)
+/// and cancels on `Esc` or `Ctrl-C`. Other keys pressed meanwhile are
+/// dropped.
+#[derive(Default)]
+pub struct TerminalProgress {
+    last_draw: Option<Instant>,
+    drawn: bool,
+}
+
+impl Progress for TerminalProgress {
+    fn update(&mut self, status: &Status) -> bool {
+        while event::poll(Duration::ZERO).unwrap_or(false) {
+            if let Ok(Event::Key(k)) = event::read() {
+                let ctrl_c =
+                    k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
+                if k.kind == KeyEventKind::Press && (k.code == KeyCode::Esc || ctrl_c) {
+                    return false;
+                }
+            }
+        }
+        if self.last_draw.is_some_and(|t| t.elapsed() < REDRAW) {
+            return true;
+        }
+        self.last_draw = Some(Instant::now());
+        self.drawn = true;
+        let (w, h) = terminal::size().unwrap_or((80, 24));
+        let line: String = text(status).chars().take(w as usize).collect();
+        let mut out = io::stdout();
+        let _ = queue!(
+            out,
+            cursor::MoveTo(0, h.saturating_sub(1)),
+            terminal::Clear(terminal::ClearType::CurrentLine),
+            SetAttribute(Attribute::Bold),
+            Print(line),
+            SetAttribute(Attribute::Reset),
+        );
+        let _ = out.flush();
+        true
+    }
+
+    fn take_drawn(&mut self) -> bool {
+        self.last_draw = None;
+        std::mem::take(&mut self.drawn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_use_the_unit_of_the_total() {
+        assert_eq!(sizes(10, 900), "10/900 B");
+        assert_eq!(sizes(512, 2048), "0.5/2.0 KiB");
+        assert_eq!(sizes(12_900_000, 83_886_080), "12.3/80.0 MiB");
+        assert_eq!(sizes(0, 3 << 30), "0.0/3.0 GiB");
+    }
+
+    #[test]
+    fn status_line_text() {
+        let s = Status {
+            item: 3,
+            items: 10,
+            name: "big.iso",
+            done: 12_900_000,
+            total: 83_886_080,
+        };
+        assert_eq!(text(&s), "Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
+    }
+}

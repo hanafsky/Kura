@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use crate::app::{fs_error_message, App, Pane};
+use crate::app::{fs_error_message, App, Clipboard, Pane};
 use crate::delete_confirm::DeleteKind;
+use crate::fs_utils::Copier;
 use crate::mode::Mode;
 use crate::paste::{execute, prepare, ConflictChoice, PendingPaste, Planner};
+use crate::progress::Silent;
 use crate::vfs::Fs;
 
 /// Toggle mark on the selected entry in the given pane.
@@ -83,9 +85,14 @@ pub fn rename_selected(app: &mut App, new_name: &str) {
 /// Copy marked entries or the current entry into the clipboard.
 pub fn copy_selection(app: &mut App) {
     let items = target_paths(app);
-    app.current_pane_mut().marked.clear();
+    let pane = app.current_pane_mut();
+    pane.marked.clear();
     let n = items.len();
-    app.clipboard = items;
+    app.clipboard = Clipboard {
+        paths: items,
+        location: pane.location.clone(),
+        fs: pane.fs.clone(),
+    };
     app.notify_info(format!("Copied {n} item(s) to clipboard"));
 }
 
@@ -94,14 +101,28 @@ pub fn copy_selection(app: &mut App) {
 /// Pasting onto the entry's own location creates `name (copy).ext` instead of
 /// truncating the source. If an entry pasted from elsewhere collides with an
 /// existing name, the collision dialog (`Mode::PasteConflict`) is opened and
-/// nothing is copied until every collision is answered.
+/// nothing is copied until every collision is answered. Entries copied on
+/// an ssh host are copied across to a local pane and the other way round
+/// (not from one host to another).
 pub fn paste(app: &mut App) {
-    let dst_dir = app.current_pane().current_dir().to_path_buf();
-    let fs = app.current_pane().fs.clone();
+    let pane = app.current_pane();
+    let dst_dir = pane.current_dir().to_path_buf();
+    let clip = &app.clipboard;
+    let same_fs = clip.location.same_fs(&pane.location);
+    if !same_fs && clip.location.host().is_some() && pane.location.host().is_some() {
+        app.notify_error("Cannot copy from one ssh host to another");
+        return;
+    }
+    let ssh = clip.location.host().is_some() || pane.location.host().is_some();
+    let src_fs = if same_fs {
+        pane.fs.clone()
+    } else {
+        clip.fs.clone()
+    };
     let mut items = Vec::new();
     let mut failures = Vec::new();
-    for src in &app.clipboard {
-        match prepare(&*fs, src, &dst_dir) {
+    for src in &clip.paths {
+        match prepare(&*src_fs, src, &dst_dir, same_fs) {
             Ok(Some(item)) => items.push(item),
             Ok(None) => {}
             Err(e) => failures.push((src.clone(), e)),
@@ -110,6 +131,9 @@ pub fn paste(app: &mut App) {
     let pending = PendingPaste {
         planner: Planner::new(items, dst_dir),
         failures,
+        src_fs,
+        same_fs,
+        ssh,
     };
     continue_paste(app, pending);
 }
@@ -132,7 +156,8 @@ pub fn resolve_paste_conflict(app: &mut App, choice: ConflictChoice) {
 }
 
 /// Plan until the next collision (then show the dialog) or run the plan.
-/// The clipboard and the destination are on the active pane's [`Fs`].
+/// The destination is the active pane's [`Fs`]; copies to or from an ssh
+/// host show their progress and can be cancelled ([`App::progress`]).
 fn continue_paste(app: &mut App, mut pending: PendingPaste) {
     let fs = app.current_pane().fs.clone();
     if pending
@@ -143,7 +168,21 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         app.mode = Mode::PasteConflict { pending };
         return;
     }
-    let report = execute(&*fs, pending.planner.into_steps(), pending.failures);
+    let mut progress = std::mem::replace(&mut app.progress, Box::new(Silent));
+    let mut copier = Copier {
+        src: &*pending.src_fs,
+        dst: &*fs,
+        same_fs: pending.same_fs,
+        progress: if pending.ssh {
+            Some(&mut *progress)
+        } else {
+            None
+        },
+        item: 0,
+        items: 0,
+    };
+    let report = execute(&mut copier, pending.planner.into_steps(), pending.failures);
+    app.progress = progress;
     let _ = app.current_pane_mut().refresh();
     match report.message() {
         (true, text) => app.notify_info(text),
@@ -353,12 +392,12 @@ mod tests {
 
     /// Paste a single entry the way `paste` does when there is no collision.
     fn paste_one(src: &Path, dst_dir: &Path) -> std::io::Result<()> {
-        let item = prepare(&LocalFs, src, dst_dir)?.expect("has a file name");
+        let item = prepare(&LocalFs, src, dst_dir, true)?.expect("has a file name");
         let mut planner = Planner::new(vec![item], dst_dir.to_path_buf());
         assert!(planner
             .next_conflict(&|p| LocalFs.exists_no_follow(p))
             .is_none());
-        let mut report = execute(&LocalFs, planner.into_steps(), vec![]);
+        let mut report = execute(&mut Copier::within(&LocalFs), planner.into_steps(), vec![]);
         match report.failures.pop() {
             Some((_, e)) => Err(e),
             None => Ok(()),

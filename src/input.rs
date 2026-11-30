@@ -59,6 +59,8 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('R'), Command::Refresh),
     (KeyCode::Char('A'), Command::ToggleAgentChanges),
     (KeyCode::Char('W'), Command::ToggleWorktrees),
+    (KeyCode::Char('S'), Command::ToggleHosts),
+    (KeyCode::Char('F'), Command::MakeDirStart),
 ];
 
 /// Agent changes list (`A`).
@@ -89,6 +91,20 @@ const WORKTREE_KEYS: Bindings = &[
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char('R'), Command::Refresh),
     (KeyCode::Char('W'), Command::ToggleWorktrees),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+];
+
+/// ssh host list (`S`).
+const HOSTS_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::Enter, Command::Open),
+    (KeyCode::Char('S'), Command::ToggleHosts),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
 ];
@@ -192,6 +208,7 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         Mode::Preview => lookup(PREVIEW_KEYS, code),
         Mode::Changes { .. } => lookup(CHANGES_KEYS, code),
         Mode::Worktrees { .. } => lookup(WORKTREE_KEYS, code),
+        Mode::Hosts { .. } => lookup(HOSTS_KEYS, code),
         Mode::Sort { .. } => lookup(SORT_KEYS, code),
         Mode::SendTarget { .. } => lookup(SEND_TARGET_KEYS, code),
         Mode::Search { .. } => Some(match code {
@@ -206,6 +223,13 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             KeyCode::Char(c) => Some(Command::InsertChar(c)),
             KeyCode::Backspace => Some(Command::DeleteChar),
             KeyCode::Enter => Some(Command::RenameCommit),
+            KeyCode::Esc => Some(Command::Back),
+            _ => None,
+        },
+        Mode::MakeDir { .. } => match code {
+            KeyCode::Char(c) => Some(Command::InsertChar(c)),
+            KeyCode::Backspace => Some(Command::DeleteChar),
+            KeyCode::Enter => Some(Command::MakeDirCommit),
             KeyCode::Esc => Some(Command::Back),
             _ => None,
         },
@@ -235,7 +259,10 @@ impl KeyState {
             && key.modifiers.contains(KeyModifiers::CONTROL)
             && lookup(VIEWER_CTRL_KEYS, code).is_some();
         // Text-input modes must receive every character (including 'q', 'g', 'G').
-        let text_input = matches!(mode, Mode::Search { .. } | Mode::Rename { .. });
+        let text_input = matches!(
+            mode,
+            Mode::Search { .. } | Mode::Rename { .. } | Mode::MakeDir { .. }
+        );
         // In dialogs 'q' never quits (the delete and send target dialogs
         // treat it as cancel).
         let in_dialog = matches!(
@@ -246,7 +273,10 @@ impl KeyState {
         // closes them (see DIFF_KEYS, CHANGES_KEYS, WORKTREE_KEYS).
         let q_closes = matches!(
             mode,
-            Mode::Viewer { diff: true, .. } | Mode::Changes { .. } | Mode::Worktrees { .. }
+            Mode::Viewer { diff: true, .. }
+                | Mode::Changes { .. }
+                | Mode::Worktrees { .. }
+                | Mode::Hosts { .. }
         );
         if code == KeyCode::Char('q') && !text_input && !in_dialog && !q_closes {
             return Some(Command::Quit);
@@ -404,6 +434,13 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
         if let Some(path) = app.pending_edit.take() {
             // Changes made meanwhile are queued and handled in the loop.
             crate::editor::edit(terminal, app, &path)?;
+        }
+        if let Some(host) = app.pending_connect.take() {
+            crate::remote::connect(terminal, app, &host)?;
+        }
+        if app.progress.take_drawn() {
+            // The progress was written over the status line.
+            terminal.clear()?;
         }
     }
     Ok(ControlFlow::Continue(()))
@@ -872,6 +909,9 @@ mod tests {
             pending: crate::paste::PendingPaste {
                 planner: crate::paste::Planner::new(vec![], PathBuf::from("/")),
                 failures: vec![],
+                src_fs: std::sync::Arc::new(crate::vfs::LocalFs),
+                same_fs: true,
+                ssh: false,
             },
         };
         assert_eq!(run(&p, &[ch('q')]), []);
@@ -1002,5 +1042,45 @@ mod tests {
         assert!(run(&list, &[ch('A')]).is_empty());
         assert!(run(&list, &[ch('e')]).is_empty());
         assert_eq!(run(&search(), &[ch('W')]), [Command::InsertChar('W')]);
+    }
+
+    #[test]
+    fn host_list_keys() {
+        let list = Mode::Hosts {
+            items: Vec::new(),
+            selected: 0,
+        };
+        assert_eq!(run(&Mode::Filer, &[ch('S')]), [Command::ToggleHosts]);
+        assert_eq!(run(&list, &[ch('S')]), [Command::ToggleHosts]);
+        assert_eq!(run(&list, &[KeyCode::Enter]), [Command::Open]);
+        assert_eq!(run(&list, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&list, &[KeyCode::Down]), [Command::MoveDown(1)]);
+        assert_eq!(run(&list, &[ch('k')]), [Command::MoveUp(1)]);
+        assert_eq!(run(&list, &[KeyCode::Home]), [Command::GoTop]);
+        assert_eq!(run(&list, &[KeyCode::End]), [Command::GoBottom]);
+        assert_eq!(run(&list, &[ch('q')]), [Command::Back]);
+        assert_eq!(run(&list, &[KeyCode::Esc]), [Command::Back]);
+        assert!(run(&list, &[ch('x')]).is_empty());
+        assert!(run(&list, &[ch('F')]).is_empty());
+    }
+
+    #[test]
+    fn new_folder_keys() {
+        assert_eq!(run(&Mode::Filer, &[ch('F')]), [Command::MakeDirStart]);
+        let prompt = Mode::MakeDir {
+            buffer: String::new(),
+        };
+        // Every character is typed, including q, g and G.
+        assert_eq!(
+            run(&prompt, &[ch('q'), ch('g'), ch('G')]),
+            [
+                Command::InsertChar('q'),
+                Command::InsertChar('g'),
+                Command::InsertChar('G')
+            ]
+        );
+        assert_eq!(run(&prompt, &[KeyCode::Backspace]), [Command::DeleteChar]);
+        assert_eq!(run(&prompt, &[KeyCode::Enter]), [Command::MakeDirCommit]);
+        assert_eq!(run(&prompt, &[KeyCode::Esc]), [Command::Back]);
     }
 }

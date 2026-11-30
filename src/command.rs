@@ -113,6 +113,13 @@ pub enum Command {
     /// List the git worktrees of the active pane's repository (`W`), or
     /// go back to the file list.
     ToggleWorktrees,
+    /// List the ssh hosts of `~/.ssh/config` in the active pane (`S`), or
+    /// go back to the file list.
+    ToggleHosts,
+    /// Ask for the name of a new folder in the active pane (`F`).
+    MakeDirStart,
+    /// Create the folder with the typed name.
+    MakeDirCommit,
     /// Sort by the highlighted option.
     SortConfirm,
     /// Type a character into the search query or rename buffer.
@@ -152,15 +159,13 @@ impl App {
         let filer = matches!(self.mode, Mode::Filer);
         let changes = matches!(self.mode, Mode::Changes { .. });
         let worktrees = matches!(self.mode, Mode::Worktrees { .. });
+        let hosts = matches!(self.mode, Mode::Hosts { .. });
         let local = self.current_pane().local_dir().is_some();
         let both_local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
         match cmd {
             Command::Quit => return ControlFlow::Break(()),
             // Features that work on local files only (`x` uses the OS trash).
-            Command::OpenEditor
-            | Command::CopyAtPaths
-            | Command::ToggleWorktrees
-            | Command::Delete(DeleteKind::Normal)
+            Command::OpenEditor | Command::CopyAtPaths | Command::ToggleWorktrees
                 if filer && !local =>
             {
                 self.notify_info(LOCAL_ONLY)
@@ -179,6 +184,7 @@ impl App {
                 Mode::Filer => self.current_pane_mut().selected = 0,
                 Mode::Changes { selected, .. } => *selected = 0,
                 Mode::Worktrees { selected, .. } => *selected = 0,
+                Mode::Hosts { selected, .. } => *selected = 0,
                 Mode::Viewer { offset, at_end, .. } => {
                     *offset = 0;
                     *at_end = false;
@@ -193,6 +199,7 @@ impl App {
                 }
                 Mode::Changes { .. } => self.select_change(usize::MAX),
                 Mode::Worktrees { .. } => self.move_worktree_cursor(usize::MAX, true),
+                Mode::Hosts { .. } => self.move_host_cursor(usize::MAX, true),
                 Mode::Preview => self.preview_to_end(true),
                 Mode::Viewer {
                     offset,
@@ -221,6 +228,7 @@ impl App {
             Command::Open if filer => self.open_selected(),
             Command::Open if changes => self.jump_to_change(),
             Command::Open if worktrees => self.open_selected_worktree(),
+            Command::Open if hosts => self.open_selected_host(),
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
                     if let Err(e) = open_external(&p) {
@@ -242,6 +250,8 @@ impl App {
             Command::CopyAtPaths if filer || changes => crate::ade::send_at_paths(self),
             Command::SendConfirm => crate::ade::confirm_send_target(self),
             Command::Delete(kind) if filer => {
+                // An ssh host has no Trash: `x` asks like `X` there.
+                let kind = if local { kind } else { DeleteKind::Permanent };
                 let items = target_paths(self);
                 if !items.is_empty() {
                     self.mode = Mode::ConfirmDelete { items, kind };
@@ -307,6 +317,16 @@ impl App {
             Command::Refresh if worktrees => self.reload_worktrees(),
             Command::ToggleWorktrees if filer => self.open_worktrees(),
             Command::ToggleWorktrees if worktrees => self.mode = Mode::Filer,
+            Command::ToggleHosts if filer => self.open_hosts(),
+            Command::ToggleHosts if hosts => self.mode = Mode::Filer,
+            Command::MakeDirStart if filer => self.start_make_dir(),
+            Command::MakeDirCommit => {
+                if let Mode::MakeDir { buffer } = &mut self.mode {
+                    let name = std::mem::take(buffer);
+                    self.mode = Mode::Filer;
+                    self.make_dir(&name);
+                }
+            }
             Command::ToggleTextPreview if filer => self.toggle_text_preview(),
             Command::ToggleMarkdown => self.toggle_markdown(),
             Command::SortConfirm => {
@@ -332,7 +352,7 @@ impl App {
                     query.push(c);
                     self.search_step(SearchFrom::Here);
                 }
-                Mode::Rename { buffer, .. } => buffer.push(c),
+                Mode::Rename { buffer, .. } | Mode::MakeDir { buffer } => buffer.push(c),
                 _ => {}
             },
             Command::DeleteChar => match &mut self.mode {
@@ -340,7 +360,7 @@ impl App {
                     query.pop();
                     self.search_step(SearchFrom::Here);
                 }
-                Mode::Rename { buffer, .. } => {
+                Mode::Rename { buffer, .. } | Mode::MakeDir { buffer } => {
                     buffer.pop();
                 }
                 _ => {}
@@ -400,12 +420,14 @@ impl App {
             | Mode::Sort { .. }
             | Mode::Visual { .. }
             | Mode::Changes { .. }
-            | Mode::Worktrees { .. } => {
+            | Mode::Worktrees { .. }
+            | Mode::Hosts { .. } => {
                 self.mode = Mode::Filer;
                 true
             }
             Mode::Search { .. }
             | Mode::Rename { .. }
+            | Mode::MakeDir { .. }
             | Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
             | Mode::SendTarget { .. } => {
@@ -493,6 +515,7 @@ impl App {
             Mode::Preview => self.preview_step(n, down),
             Mode::Changes { .. } => self.move_change_cursor(n, down),
             Mode::Worktrees { .. } => self.move_worktree_cursor(n, down),
+            Mode::Hosts { .. } => self.move_host_cursor(n, down),
             Mode::SendTarget {
                 selected, targets, ..
             } => {
@@ -1008,7 +1031,7 @@ mod tests {
         // Directories come first: sub, a, b, c, d.
         let _ = app.apply(Command::MoveDown(2));
         let _ = app.apply(Command::Yank);
-        assert_eq!(app.clipboard, vec![tmp.path().join("b")]);
+        assert_eq!(app.clipboard.paths, vec![tmp.path().join("b")]);
 
         let _ = app.apply(Command::MoveRight);
         assert!(app.active == PaneType::Right);
@@ -1178,7 +1201,7 @@ mod tests {
         let src = tempfile::tempdir().unwrap();
         fs::write(src.path().join("0new"), "n").unwrap();
         let mut app = app_in(tmp.path());
-        app.clipboard = vec![src.path().join("0new")];
+        app.clipboard.paths = vec![src.path().join("0new")];
         let _ = app.apply(Command::MoveDown(1)); // b
         let _ = app.apply(Command::ToggleMark);
         let _ = app.apply(Command::MoveDown(1)); // c
@@ -1609,7 +1632,7 @@ mod tests {
         let _ = app.apply(Command::Delete(DeleteKind::Normal));
         let _ = app.apply(Command::Yank);
         assert!(matches!(app.mode, Mode::Sort { .. }));
-        assert!(app.clipboard.is_empty());
+        assert!(app.clipboard.paths.is_empty());
     }
 
     fn last_copy() -> Option<String> {
@@ -2651,19 +2674,26 @@ mod tests {
         assert_eq!(app.current_pane().current_dir(), tmp.path().join("dir.png"));
     }
 
-    /// A pane on a filesystem other than the local one (a stand-in for the
-    /// remote one of #90): listing and file operations go through its
-    /// `Fs`, local-only features refuse.
+    /// A pane on an ssh host (an in-memory stand-in for the SFTP
+    /// filesystem): listing and file operations go through its `Fs`,
+    /// local-only features refuse.
     mod elsewhere {
         use super::*;
         use crate::vfs::{mem::MemFs, Fs, Location};
         use crate::watch::FsEvent;
         use std::sync::Arc;
 
+        fn remote(path: &str) -> Location {
+            Location::Remote {
+                host: "web".into(),
+                path: path.into(),
+            }
+        }
+
         /// `app.left` lists `/r` on `fs`; the right pane is the local `dir`.
         fn app_with(dir: &Path, fs: &Arc<MemFs>) -> App {
             let mut app = app_in(dir);
-            app.left = Pane::with_fs(fs.clone(), Location::Elsewhere("/r".into())).unwrap();
+            app.left = Pane::with_fs(fs.clone(), remote("/r")).unwrap();
             app
         }
 
@@ -2765,7 +2795,6 @@ mod tests {
                 Command::CopyAtPaths,
                 Command::Diff,
                 Command::ToggleWorktrees,
-                Command::Delete(DeleteKind::Normal),
             ] {
                 app.message = None;
                 let _ = app.apply(cmd);
@@ -2802,6 +2831,287 @@ mod tests {
             let _ = app.apply(Command::ChangeDir(tmp.path().to_path_buf()));
             assert_eq!(app.left.local_dir(), Some(tmp.path()));
             assert_eq!(names(&app), ["a", "b", "c", "d"]);
+        }
+
+        #[test]
+        fn x_on_a_host_asks_for_permanent_deletion() {
+            let tmp = abcd();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = app.apply(Command::MoveDown(1)); // a.txt
+            let _ = app.apply(Command::Delete(DeleteKind::Normal));
+            let Mode::ConfirmDelete { items, kind } = &app.mode else {
+                panic!("delete dialog expected");
+            };
+            assert_eq!(*kind, DeleteKind::Permanent);
+            assert_eq!(items, &[PathBuf::from("/r/a.txt")]);
+            let _ = app.apply(Command::ConfirmDelete);
+            assert!(!fs.exists("/r/a.txt"));
+            assert_eq!(info(&app), "Deleted 1 item(s)");
+        }
+
+        /// A `~/.ssh/config` listing `web` and `db`.
+        fn with_hosts(app: &mut App, home: &Path) {
+            fs::create_dir_all(home.join(".ssh")).unwrap();
+            fs::write(home.join(".ssh/config"), "Host web db\nHost *\n").unwrap();
+            app.ssh_config = Some(crate::app::SshConfig {
+                config: home.join(".ssh/config"),
+                home: home.to_path_buf(),
+            });
+        }
+
+        #[test]
+        fn the_host_list_connects_and_goes_back_to_the_local_disk() {
+            let tmp = abcd();
+            let home = tempfile::tempdir().unwrap();
+            let mut app = app_in(tmp.path());
+            with_hosts(&mut app, home.path());
+            let _ = app.apply(Command::ToggleHosts);
+            let Mode::Hosts { items, selected } = &app.mode else {
+                panic!("host list expected");
+            };
+            assert_eq!(items, &["web", "db"]);
+            assert_eq!(*selected, 0); // Local
+            let _ = app.apply(Command::MoveDown(5));
+            let _ = app.apply(Command::MoveUp(1));
+            let _ = app.apply(Command::Open); // web
+            assert!(matches!(app.mode, Mode::Filer));
+            assert_eq!(app.pending_connect.as_deref(), Some("web"));
+
+            // What `remote::connect` does once ssh is up.
+            let fs = fake();
+            app.pending_connect = None;
+            app.open_remote("web", fs.clone(), "/r".into());
+            assert_eq!(app.left.location, remote("/r"));
+            assert_eq!(info(&app), "Connected to web");
+            assert_eq!(names(&app), ["sub", "a.txt"]);
+
+            // The other pane reuses the session: no second login.
+            app.switch_pane();
+            let _ = app.apply(Command::ToggleHosts);
+            let _ = app.apply(Command::MoveDown(1));
+            let _ = app.apply(Command::Open);
+            assert_eq!(app.pending_connect, None);
+            assert_eq!(app.right.location, remote("/r"));
+
+            // "Local" takes it back to where it was.
+            let _ = app.apply(Command::ToggleHosts);
+            let Mode::Hosts { selected, .. } = &app.mode else {
+                panic!("host list expected");
+            };
+            assert_eq!(*selected, 1); // starts on the pane's host
+            let _ = app.apply(Command::GoTop);
+            let _ = app.apply(Command::Open);
+            assert_eq!(app.right.local_dir(), Some(tmp.path()));
+            assert_eq!(app.exit_dir(), tmp.path());
+            app.switch_pane();
+            // The active pane is remote: the other one's directory.
+            assert_eq!(app.exit_dir(), tmp.path());
+
+            // `S` and `Esc` close the list.
+            let _ = app.apply(Command::ToggleHosts);
+            let _ = app.apply(Command::ToggleHosts);
+            assert!(matches!(app.mode, Mode::Filer));
+        }
+
+        #[test]
+        fn exit_dir_falls_back_to_the_launch_dir() {
+            let tmp = abcd();
+            let mut app = app_with(tmp.path(), &fake());
+            app.right = Pane::with_fs(fake(), remote("/r")).unwrap();
+            assert_eq!(app.exit_dir(), tmp.path());
+        }
+
+        #[test]
+        fn no_hosts_still_offers_local() {
+            let tmp = abcd();
+            let home = tempfile::tempdir().unwrap();
+            let mut app = app_in(tmp.path());
+            app.ssh_config = Some(crate::app::SshConfig {
+                config: home.path().join(".ssh/config"),
+                home: home.path().to_path_buf(),
+            });
+            let _ = app.apply(Command::ToggleHosts);
+            assert!(matches!(&app.mode, Mode::Hosts { items, .. } if items.is_empty()));
+            assert_eq!(info(&app), "No hosts in ~/.ssh/config");
+        }
+
+        fn type_text(app: &mut App, text: &str) {
+            for c in text.chars() {
+                let _ = app.apply(Command::InsertChar(c));
+            }
+        }
+
+        #[test]
+        fn new_folders_on_a_host_and_locally() {
+            let tmp = abcd();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = app.apply(Command::MakeDirStart);
+            type_text(&mut app, "newx");
+            let _ = app.apply(Command::DeleteChar);
+            let _ = app.apply(Command::MakeDirCommit);
+            assert!(fs.exists("/r/new"));
+            assert_eq!(selected_name(&app), "new");
+            assert_eq!(info(&app), "Created new");
+
+            let _ = app.apply(Command::MakeDirStart);
+            type_text(&mut app, "new");
+            let _ = app.apply(Command::MakeDirCommit);
+            assert_eq!(app.message.as_ref().unwrap().level, MessageLevel::Error);
+
+            let _ = app.apply(Command::MakeDirStart);
+            type_text(&mut app, "a/b");
+            let _ = app.apply(Command::MakeDirCommit);
+            assert_eq!(info(&app), "Invalid folder name: a/b");
+
+            let _ = app.apply(Command::MakeDirStart);
+            let _ = app.apply(Command::Back);
+            assert!(matches!(app.mode, Mode::Filer));
+
+            app.switch_pane(); // local
+            let _ = app.apply(Command::MakeDirStart);
+            type_text(&mut app, "dir");
+            let _ = app.apply(Command::MakeDirCommit);
+            assert!(tmp.path().join("dir").is_dir());
+            assert_eq!(selected_name(&app), "dir");
+        }
+
+        #[test]
+        fn pastes_copy_between_a_host_and_the_local_disk() {
+            let tmp = abcd();
+            fs::create_dir(tmp.path().join("ld")).unwrap();
+            fs::write(tmp.path().join("ld/x"), "x").unwrap();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+
+            // Host -> local: a file and a folder.
+            let _ = app.apply(Command::ToggleMark); // sub
+            let _ = app.apply(Command::MoveDown(1));
+            let _ = app.apply(Command::ToggleMark); // a.txt
+            let _ = app.apply(Command::Yank);
+            app.switch_pane();
+            let _ = app.apply(Command::Paste);
+            assert_eq!(info(&app), "Pasted 2 item(s)");
+            assert_eq!(
+                fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+                "hello"
+            );
+            assert_eq!(fs::read_to_string(tmp.path().join("sub/b")).unwrap(), "b");
+
+            // Local -> host, with a collision answered "keep both".
+            let _ = app.apply(Command::GoTop); // ld
+            let _ = app.apply(Command::Yank);
+            let pos = app
+                .right
+                .items
+                .iter()
+                .position(|e| e.file_name() == "a.txt");
+            app.right.selected = pos.unwrap();
+            let _ = app.apply(Command::ToggleMark);
+            app.right.selected = 0;
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::Yank);
+            app.switch_pane();
+            let _ = app.apply(Command::Paste);
+            assert!(matches!(app.mode, Mode::PasteConflict { .. }));
+            let _ = app.apply(Command::ResolvePaste(ConflictChoice::Resolve(
+                crate::paste::Resolution::KeepBoth,
+                false,
+            )));
+            assert_eq!(info(&app), "Pasted 2 item(s)");
+            assert_eq!(fs.read("/r/ld/x").as_deref(), Some("x"));
+            assert_eq!(fs.read("/r/a (copy).txt").as_deref(), Some("hello"));
+        }
+
+        #[test]
+        fn copying_from_one_host_to_another_is_refused() {
+            let tmp = abcd();
+            let mut app = app_with(tmp.path(), &fake());
+            app.right = Pane::with_fs(
+                fake(),
+                Location::Remote {
+                    host: "db".into(),
+                    path: "/r".into(),
+                },
+            )
+            .unwrap();
+            let _ = app.apply(Command::Yank);
+            app.switch_pane();
+            let _ = app.apply(Command::Paste);
+            assert_eq!(info(&app), "Cannot copy from one ssh host to another");
+        }
+
+        /// Records the progress and cancels at the `stop_at`-th report.
+        struct Recorder {
+            seen: Arc<std::sync::Mutex<Vec<String>>>,
+            stop_at: usize,
+        }
+
+        impl crate::progress::Progress for Recorder {
+            fn update(&mut self, s: &crate::progress::Status) -> bool {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(crate::progress::text(s));
+                seen.len() < self.stop_at
+            }
+        }
+
+        #[test]
+        fn copies_with_a_host_report_progress_and_can_be_cancelled() {
+            let tmp = abcd();
+            let big = "z".repeat(600 * 1024);
+            let fs = MemFs::with(&[], &[("/r/1big", &big), ("/r/2small", "s")]);
+            let mut app = app_with(tmp.path(), &fs);
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            app.progress = Box::new(Recorder {
+                seen: seen.clone(),
+                stop_at: usize::MAX,
+            });
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::MoveDown(1));
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::Yank);
+            app.switch_pane();
+            let _ = app.apply(Command::Paste);
+            assert_eq!(info(&app), "Pasted 2 item(s)");
+            assert_eq!(
+                seen.lock().unwrap().first().map(String::as_str),
+                Some("Copying 1/2 1big 0.0/600.0 KiB  Esc: cancel")
+            );
+            assert_eq!(
+                seen.lock().unwrap().last().map(String::as_str),
+                Some("Copying 2/2 2small 1/1 B  Esc: cancel")
+            );
+
+            // Cancelled in the middle of the big file: it is removed and
+            // the rest is not copied.
+            let out = tempfile::tempdir().unwrap();
+            let _ = app.apply(Command::ChangeDir(out.path().to_path_buf()));
+            app.progress = Box::new(Recorder {
+                seen: seen.clone(),
+                stop_at: seen.lock().unwrap().len() + 2,
+            });
+            let _ = app.apply(Command::Paste);
+            assert_eq!(info(&app), "Paste cancelled (pasted 0)");
+            assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+        }
+
+        #[test]
+        fn copies_between_local_panes_report_nothing() {
+            let tmp = abcd();
+            let out = tempfile::tempdir().unwrap();
+            let mut app = app_in(tmp.path());
+            app.right.change_dir(out.path().to_path_buf()).unwrap();
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            app.progress = Box::new(Recorder {
+                seen: seen.clone(),
+                stop_at: 1,
+            });
+            let _ = app.apply(Command::Yank);
+            app.switch_pane();
+            let _ = app.apply(Command::Paste);
+            assert_eq!(info(&app), "Pasted 1 item(s)");
+            assert!(seen.lock().unwrap().is_empty());
         }
     }
 }

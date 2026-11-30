@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use crossterm::event::KeyCode;
 
 use crate::app::fs_error_message;
-use crate::fs_utils::{copy_entry, is_same_location, paste_destination};
+use crate::fs_utils::{is_same_location, paste_destination, Copier};
 use crate::vfs::Fs;
 
 /// How to handle an entry whose name is already taken in the destination.
@@ -54,14 +54,21 @@ pub enum Step {
     Skip { src: PathBuf },
 }
 
-/// Inspect a clipboard entry. Returns `Ok(None)` for paths without a file
-/// name (such as `/`), which cannot be pasted and are ignored.
-pub fn prepare(fs: &dyn Fs, src: &Path, dst_dir: &Path) -> io::Result<Option<PasteItem>> {
+/// Inspect a clipboard entry on `fs`. Returns `Ok(None)` for paths
+/// without a file name (such as `/`), which cannot be pasted and are
+/// ignored. With `same_fs`, the destination directory is on `fs` too and
+/// pasting into the entry's own directory is detected.
+pub fn prepare(
+    fs: &dyn Fs,
+    src: &Path,
+    dst_dir: &Path,
+    same_fs: bool,
+) -> io::Result<Option<PasteItem>> {
     let Some(file_name) = src.file_name() else {
         return Ok(None);
     };
     let is_dir = fs.symlink_metadata(src)?.is_dir();
-    let same_location = is_same_location(fs, src, dst_dir)?;
+    let same_location = same_fs && is_same_location(fs, src, dst_dir)?;
     Ok(Some(PasteItem {
         src: src.to_path_buf(),
         file_name: file_name.to_os_string(),
@@ -194,11 +201,16 @@ impl Planner {
 }
 
 /// A paste waiting for the user's answers in the collision dialog.
-#[derive(Debug)]
 pub struct PendingPaste {
     pub planner: Planner,
     /// Entries that could not even be inspected (e.g. deleted meanwhile).
     pub failures: Vec<(PathBuf, io::Error)>,
+    /// The filesystem the entries are copied from.
+    pub src_fs: std::sync::Arc<dyn Fs>,
+    /// It is the destination's filesystem too.
+    pub same_fs: bool,
+    /// An ssh host is involved (the copy shows its progress).
+    pub ssh: bool,
 }
 
 /// What a key press in the collision dialog means.
@@ -232,6 +244,8 @@ pub struct PasteReport {
     pub pasted: usize,
     pub skipped: usize,
     pub failures: Vec<(PathBuf, io::Error)>,
+    /// Stopped with `Esc`; the remaining entries were not pasted.
+    pub cancelled: bool,
 }
 
 impl PasteReport {
@@ -243,6 +257,12 @@ impl PasteReport {
         } else {
             String::new()
         };
+        if self.cancelled {
+            return (
+                false,
+                format!("Paste cancelled (pasted {}{skipped})", self.pasted),
+            );
+        }
         match self.failures.first() {
             None => (true, format!("Pasted {} item(s){skipped}", self.pasted)),
             Some((src, err)) => (
@@ -258,13 +278,19 @@ impl PasteReport {
     }
 }
 
-/// Run a plan. Every step is attempted; failures are collected per item.
+/// Run a plan with `copier`. Every step is attempted; failures are
+/// collected per item. A cancelled copy stops the rest.
 pub fn execute(
-    fs: &dyn Fs,
+    copier: &mut Copier,
     steps: Vec<Step>,
     mut failures: Vec<(PathBuf, io::Error)>,
 ) -> PasteReport {
     let mut report = PasteReport::default();
+    copier.items = steps
+        .iter()
+        .filter(|s| !matches!(s, Step::Skip { .. }))
+        .count();
+    copier.item = 0;
     for step in steps {
         let (src, res) = match step {
             Step::Skip { .. } => {
@@ -272,16 +298,22 @@ pub fn execute(
                 continue;
             }
             Step::Copy { src, dst } => {
-                let res = copy_to_free(fs, &src, &dst);
+                copier.item += 1;
+                let res = copy_to_free(copier, &src, &dst);
                 (src, res)
             }
             Step::Overwrite { src, dst } => {
-                let res = overwrite_entry(fs, &src, &dst);
+                copier.item += 1;
+                let res = overwrite_entry(copier, &src, &dst);
                 (src, res)
             }
         };
         match res {
             Ok(()) => report.pasted += 1,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                report.cancelled = true;
+                break;
+            }
             Err(e) => failures.push((src, e)),
         }
     }
@@ -291,14 +323,14 @@ pub fn execute(
 
 /// Copy to a destination that was free when planned. Refuses instead of
 /// silently replacing if something appeared there in the meantime.
-fn copy_to_free(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
-    if fs.exists_no_follow(dst) {
+fn copy_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
+    if copier.dst.exists_no_follow(dst) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "already exists",
         ));
     }
-    copy_entry(fs, src, dst)
+    copier.copy(src, dst)
 }
 
 /// Absolute form of `path` without resolving its last component, so a
@@ -336,24 +368,27 @@ fn remove_entry(fs: &dyn Fs, path: &Path) -> io::Result<()> {
 /// A directory is replaced as a whole (its old contents are not merged).
 /// The copy is made under a temporary name first and swapped in with
 /// renames, so the existing entry survives if copying fails.
-pub fn overwrite_entry(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
-    let src_abs = absolute_no_follow(fs, src)?;
-    let dst_abs = absolute_no_follow(fs, dst)?;
-    if src_abs == dst_abs {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cannot overwrite an item with itself",
-        ));
-    }
-    if src_abs.starts_with(&dst_abs) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cannot overwrite a folder that contains the source",
-        ));
+pub fn overwrite_entry(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
+    let fs = copier.dst;
+    if copier.same_fs {
+        let src_abs = absolute_no_follow(fs, src)?;
+        let dst_abs = absolute_no_follow(fs, dst)?;
+        if src_abs == dst_abs {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot overwrite an item with itself",
+            ));
+        }
+        if src_abs.starts_with(&dst_abs) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot overwrite a folder that contains the source",
+            ));
+        }
     }
 
     let staged = staging_name(fs, dst, "new");
-    if let Err(e) = copy_entry(fs, src, &staged) {
+    if let Err(e) = copier.copy(src, &staged) {
         let _ = remove_entry(fs, &staged);
         return Err(e);
     }
@@ -564,6 +599,7 @@ mod tests {
                 PathBuf::from("/very/long/path/broken.txt"),
                 io::Error::new(io::ErrorKind::NotFound, "No such file or directory"),
             )],
+            cancelled: false,
         };
         assert_eq!(
             report.message(),
@@ -576,10 +612,19 @@ mod tests {
             pasted: 3,
             skipped: 1,
             failures: vec![],
+            cancelled: false,
         };
         assert_eq!(
             ok.message(),
             (true, "Pasted 3 item(s), skipped 1".to_string())
+        );
+        let stopped = PasteReport {
+            cancelled: true,
+            ..ok
+        };
+        assert_eq!(
+            stopped.message(),
+            (false, "Paste cancelled (pasted 3, skipped 1)".to_string())
         );
     }
 
@@ -608,7 +653,7 @@ mod tests {
                 dst: dst.join("missing.txt"),
             },
         ];
-        let report = execute(&LocalFs, steps, vec![]);
+        let report = execute(&mut Copier::within(&LocalFs), steps, vec![]);
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
         assert_eq!(fs::read_to_string(dst.join("b.txt")).unwrap(), "old");
         assert_eq!((report.pasted, report.skipped), (1, 1));
@@ -624,7 +669,7 @@ mod tests {
         fs::write(tmp.path().join("s"), "new").unwrap();
         fs::write(tmp.path().join("d"), "old").unwrap();
         let report = execute(
-            &LocalFs,
+            &mut Copier::within(&LocalFs),
             vec![Step::Copy {
                 src: tmp.path().join("s"),
                 dst: tmp.path().join("d"),
@@ -644,7 +689,7 @@ mod tests {
         fs::create_dir_all(&dst).unwrap();
         fs::write(src.join("new"), "1").unwrap();
         fs::write(dst.join("old"), "1").unwrap();
-        overwrite_entry(&LocalFs, &src, &dst).unwrap();
+        overwrite_entry(&mut Copier::within(&LocalFs), &src, &dst).unwrap();
         assert!(dst.join("new").exists());
         assert!(!dst.join("old").exists());
         assert_eq!(fs::read_dir(tmp.path().join("dst")).unwrap().count(), 1);
@@ -656,12 +701,22 @@ mod tests {
         fs::create_dir_all(tmp.path().join("s/x")).unwrap();
         fs::create_dir_all(tmp.path().join("d")).unwrap();
         fs::write(tmp.path().join("d/x"), "file").unwrap();
-        overwrite_entry(&LocalFs, &tmp.path().join("s/x"), &tmp.path().join("d/x")).unwrap();
+        overwrite_entry(
+            &mut Copier::within(&LocalFs),
+            &tmp.path().join("s/x"),
+            &tmp.path().join("d/x"),
+        )
+        .unwrap();
         assert!(tmp.path().join("d/x").is_dir());
 
         fs::create_dir_all(tmp.path().join("s2")).unwrap();
         fs::write(tmp.path().join("s2/x"), "file").unwrap();
-        overwrite_entry(&LocalFs, &tmp.path().join("s2/x"), &tmp.path().join("d/x")).unwrap();
+        overwrite_entry(
+            &mut Copier::within(&LocalFs),
+            &tmp.path().join("s2/x"),
+            &tmp.path().join("d/x"),
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(tmp.path().join("d/x")).unwrap(), "file");
     }
 
@@ -672,7 +727,8 @@ mod tests {
         let src = tmp.path().join("sub/inner/sub");
         fs::create_dir_all(&src).unwrap();
         fs::write(src.join("f"), "keep").unwrap();
-        let err = overwrite_entry(&LocalFs, &src, &tmp.path().join("sub")).unwrap_err();
+        let err = overwrite_entry(&mut Copier::within(&LocalFs), &src, &tmp.path().join("sub"))
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(fs::read_to_string(src.join("f")).unwrap(), "keep");
     }
@@ -686,7 +742,12 @@ mod tests {
         symlink(&target, tmp.path().join("d/x")).unwrap();
         fs::create_dir(tmp.path().join("s")).unwrap();
         fs::write(tmp.path().join("s/x"), "new").unwrap();
-        overwrite_entry(&LocalFs, &tmp.path().join("s/x"), &tmp.path().join("d/x")).unwrap();
+        overwrite_entry(
+            &mut Copier::within(&LocalFs),
+            &tmp.path().join("s/x"),
+            &tmp.path().join("d/x"),
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "target");
         let meta = fs::symlink_metadata(tmp.path().join("d/x")).unwrap();
         assert!(meta.is_file());
@@ -699,7 +760,7 @@ mod tests {
         fs::create_dir(tmp.path().join("d")).unwrap();
         fs::write(tmp.path().join("d/x"), "old").unwrap();
         let err = overwrite_entry(
-            &LocalFs,
+            &mut Copier::within(&LocalFs),
             &tmp.path().join("missing/x"),
             &tmp.path().join("d/x"),
         );

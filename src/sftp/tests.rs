@@ -236,8 +236,12 @@ fn status_codes_become_io_errors_with_the_server_message() {
             s.write_all(&status_reply(id, status::PERMISSION_DENIED, ""))
                 .unwrap();
             let (_, id) = request(s).unwrap();
-            s.write_all(&status_reply(id, status::FAILURE, "Disk quota exceeded"))
-                .unwrap();
+            s.write_all(&status_reply(
+                id,
+                4, /* FAILURE */
+                "Disk quota exceeded",
+            ))
+            .unwrap();
             let _ = request(s);
         },
         REPLY_TIMEOUT,

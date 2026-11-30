@@ -23,10 +23,9 @@ use std::{
 pub enum Location {
     /// A directory on the local filesystem.
     Local(PathBuf),
-    /// A directory somewhere else, for tests until a remote location
-    /// exists (#90); see [`mem::MemFs`].
-    #[cfg(test)]
-    Elsewhere(PathBuf),
+    /// A directory on an ssh host (a `Host` of `~/.ssh/config`), reached
+    /// over SFTP; see [`crate::sftp`].
+    Remote { host: String, path: PathBuf },
 }
 
 impl Location {
@@ -34,8 +33,7 @@ impl Location {
     pub fn path(&self) -> &Path {
         match self {
             Location::Local(p) => p,
-            #[cfg(test)]
-            Location::Elsewhere(p) => p,
+            Location::Remote { path, .. } => path,
         }
     }
 
@@ -44,8 +42,15 @@ impl Location {
     pub fn local_path(&self) -> Option<&Path> {
         match self {
             Location::Local(p) => Some(p),
-            #[cfg(test)]
-            Location::Elsewhere(_) => None,
+            Location::Remote { .. } => None,
+        }
+    }
+
+    /// The ssh host, for a remote location.
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            Location::Local(_) => None,
+            Location::Remote { host, .. } => Some(host),
         }
     }
 
@@ -53,8 +58,25 @@ impl Location {
     pub fn with_path(&self, path: PathBuf) -> Location {
         match self {
             Location::Local(_) => Location::Local(path),
-            #[cfg(test)]
-            Location::Elsewhere(_) => Location::Elsewhere(path),
+            Location::Remote { host, .. } => Location::Remote {
+                host: host.clone(),
+                path,
+            },
+        }
+    }
+
+    /// Whether both are on the same filesystem (local, or the same host),
+    /// so that a path of one can be used on the other.
+    pub fn same_fs(&self, other: &Location) -> bool {
+        self.host() == other.host()
+    }
+
+    /// How the location is shown in a pane title: the path, prefixed
+    /// with `<host>:` for a remote one.
+    pub fn display(&self, homes: &[PathBuf]) -> String {
+        match self {
+            Location::Local(p) => crate::home::tilde_path(p, homes),
+            Location::Remote { host, path } => format!("{host}:{}", path.display()),
         }
     }
 }
@@ -132,7 +154,6 @@ pub struct Entry {
 
 impl Entry {
     /// An entry at `path` (named after its last component).
-    #[cfg_attr(not(test), allow(dead_code))] // for backends other than LocalFs (#90)
     pub fn new(path: PathBuf, meta: Option<Metadata>, is_dir: bool) -> Self {
         let name = path.file_name().unwrap_or_default().to_os_string();
         Self {
@@ -740,5 +761,26 @@ mod tests {
         let loc = Location::Local(PathBuf::from("/a"));
         assert_eq!(loc.local_path(), Some(Path::new("/a")));
         assert_eq!(loc.with_path("/b".into()), Location::Local("/b".into()));
+        assert!(loc.same_fs(&Location::Local("/c".into())));
+    }
+
+    #[test]
+    fn remote_location_keeps_its_host() {
+        let loc = Location::Remote {
+            host: "web".into(),
+            path: "/home/u".into(),
+        };
+        assert_eq!(loc.local_path(), None);
+        assert_eq!(loc.host(), Some("web"));
+        assert_eq!(loc.display(&[PathBuf::from("/home/u")]), "web:/home/u");
+        let moved = loc.with_path("/srv".into());
+        assert_eq!(moved.path(), Path::new("/srv"));
+        assert!(moved.same_fs(&loc));
+        assert!(!loc.same_fs(&Location::Local("/home/u".into())));
+        let other = Location::Remote {
+            host: "db".into(),
+            path: "/srv".into(),
+        };
+        assert!(!other.same_fs(&moved));
     }
 }

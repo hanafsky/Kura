@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn lines_are_split_into_keyword_and_arguments() {
-        let words = |l: &str| parse_line(l).map(|(k, a)| (k, a));
+        let words = parse_line;
         assert_eq!(words("  # comment"), None);
         assert_eq!(words(""), None);
         assert_eq!(

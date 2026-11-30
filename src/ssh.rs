@@ -91,6 +91,10 @@ pub fn connect(program: &OsStr, host: &str) -> Result<(SftpFs, PathBuf), String>
                 _ => format!("Cannot connect to {host}: {name}: {e}"),
             }
         })?;
+    // Ctrl-C while ssh has the terminal stops ssh, not kura (both are in
+    // the foreground process group). Set after the spawn, so ssh keeps
+    // the default handling.
+    let _ignore = IgnoreInterrupt::new();
     let log = StderrLog::start(child.stderr.take().expect("piped"));
     let stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");
@@ -102,6 +106,25 @@ pub fn connect(program: &OsStr, host: &str) -> Result<(SftpFs, PathBuf), String>
         std::thread::sleep(std::time::Duration::from_millis(50));
         failure_message(host, &log.lines(), &e)
     })
+}
+
+/// Ignores `SIGINT` in kura until dropped.
+struct IgnoreInterrupt(libc::sighandler_t);
+
+impl IgnoreInterrupt {
+    fn new() -> Self {
+        // SAFETY: setting a signal disposition has no memory effects.
+        IgnoreInterrupt(unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) })
+    }
+}
+
+impl Drop for IgnoreInterrupt {
+    fn drop(&mut self) {
+        // SAFETY: restores the disposition saved by `new`.
+        unsafe {
+            libc::signal(libc::SIGINT, self.0);
+        }
+    }
 }
 
 /// The status line message for a failed connection: what `ssh` said, made

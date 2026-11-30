@@ -40,6 +40,11 @@ pub enum Mode {
         original: String,
         buffer: String,
     },
+    /// New folder (`F`): the name being typed, created in the active
+    /// pane's directory.
+    MakeDir {
+        buffer: String,
+    },
     /// Sort mode: choose a sort order for the file list
     Sort {
         selected: usize,
@@ -62,6 +67,12 @@ pub enum Mode {
     /// active pane; see [`crate::worktrees`].
     Worktrees {
         items: Vec<crate::worktrees::Worktree>,
+        selected: usize,
+    },
+    /// ssh hosts of `~/.ssh/config` (`S`), listed in the active pane
+    /// after a "Local" row (row 0); see [`crate::remote`].
+    Hosts {
+        items: Vec<String>,
         selected: usize,
     },
     /// Choose the agent pane to send `@path` references to (`Y` in herdr

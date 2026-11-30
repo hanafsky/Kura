@@ -632,8 +632,9 @@ pub enum PreviewContent {
 /// the cursor; the last loaded file is cached until the cursor moves to
 /// another entry or the file changes on disk.
 pub struct PanePreview {
-    /// Entry the content was loaded for, with its modification time.
-    source: Option<(PathBuf, Option<SystemTime>)>,
+    /// Entry the content was loaded for: its ssh host (`None`: local),
+    /// path and modification time.
+    source: Option<(Option<String>, PathBuf, Option<SystemTime>)>,
     pub content: PreviewContent,
     /// Markdown files are shown as source instead of rendered (`m`); kept
     /// while the cursor moves to other files.
@@ -665,11 +666,14 @@ impl PanePreview {
 
     /// Show `path` on `fs` (`None`: empty pane), reloading only when it
     /// changed. `load` reads the entry; it is a parameter so tests can
-    /// count calls.
+    /// count calls. On an ssh `host` the modification time of the listing
+    /// (`listed_mtime`) is used, so that a draw costs no round trip.
     pub fn sync(
         &mut self,
         fs: &dyn Fs,
+        host: Option<&str>,
         path: Option<&Path>,
+        listed_mtime: Option<SystemTime>,
         load: impl FnOnce(&Path) -> PreviewContent,
     ) {
         let Some(path) = path else {
@@ -677,8 +681,11 @@ impl PanePreview {
             self.content = PreviewContent::Message(String::new());
             return;
         };
-        let mtime = fs.metadata(path).ok().and_then(|m| m.modified);
-        let key = (path.to_path_buf(), mtime);
+        let mtime = match host {
+            Some(_) => listed_mtime,
+            None => fs.metadata(path).ok().and_then(|m| m.modified),
+        };
+        let key = (host.map(str::to_string), path.to_path_buf(), mtime);
         if self.source.as_ref() != Some(&key) {
             self.content = load(path);
             if let PreviewContent::Text(doc) = &mut self.content {
@@ -1109,14 +1116,14 @@ mod tests {
         let mut p = PanePreview::new();
         let mut loads = 0;
         for path in [&a, &a, &b, &b, &a] {
-            p.sync(&LocalFs, Some(path), |path| {
+            p.sync(&LocalFs, None, Some(path), None, |path| {
                 loads += 1;
                 load_preview(&LocalFs, path).unwrap()
             });
         }
         assert_eq!(loads, 3);
         assert!(matches!(&p.content, PreviewContent::Text(d) if d.title == "a.rs"));
-        p.sync(&LocalFs, None, |_| unreachable!());
+        p.sync(&LocalFs, None, None, None, |_| unreachable!());
         assert!(matches!(&p.content, PreviewContent::Message(m) if m.is_empty()));
     }
 

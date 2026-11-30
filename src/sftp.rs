@@ -53,7 +53,6 @@ mod status {
     pub const EOF: u32 = 1;
     pub const NO_SUCH_FILE: u32 = 2;
     pub const PERMISSION_DENIED: u32 = 3;
-    pub const FAILURE: u32 = 4;
     pub const OP_UNSUPPORTED: u32 = 8;
 }
 
