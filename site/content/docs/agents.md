@@ -107,7 +107,7 @@ Add the hook to `~/.claude/settings.json` (all projects) or to a project's `.cla
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
 - Only edits made with the file tools are logged. Files changed by shell commands the agent runs (`mv`, `rm`, `sed -i`, formatters, …) are not.
 
-In the list: `j` / `k`, `gg` / `G` move, `Enter` goes to the file (closing the list), `e` opens it in your editor, `Y` copies or sends it as `@path`, `R` re-reads the log, and `A`, `q` or `Esc` closes the list.
+In the list: `j` / `k`, `gg` / `G` move, `Enter` goes to the file (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application), `Y` copies or sends it as `@path`, `R` re-reads the log, and `A`, `q` or `Esc` closes the list.
 
 ## `W`: worktrees
 

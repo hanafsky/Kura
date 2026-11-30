@@ -635,8 +635,14 @@ impl App {
         let Some(entry) = pane.items.get(pane.selected) else {
             return;
         };
-        let path = entry.path().to_path_buf();
-        if entry.is_dir || !opens_in_default_app(&path) {
+        let (path, is_dir) = (entry.path().to_path_buf(), entry.is_dir);
+        self.edit_or_open(path, is_dir);
+    }
+
+    /// `e` on `path`: queue it for `$EDITOR`, or open an Office document /
+    /// PDF with the default application right away.
+    pub(crate) fn edit_or_open(&mut self, path: PathBuf, is_dir: bool) {
+        if is_dir || !opens_in_default_app(&path) {
             self.pending_edit = Some(path);
             return;
         }
