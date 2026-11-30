@@ -14,7 +14,9 @@ use crate::actions::{
 use crate::app::{fs_error_message, media_flags, App, Pane, LOCAL_ONLY};
 use crate::delete_confirm::DeleteKind;
 use crate::diff;
-use crate::fs_utils::{apply_sort, find_match, SearchFrom, SortBy, DIRS_FIRST_ROW, SORT_MENU_ROWS};
+use crate::fs_utils::{
+    apply_sort, find_match, SearchFrom, DIRS_FIRST_ROW, REVERSE_ROW, SORT_MENU_ROWS, SORT_OPTIONS,
+};
 use crate::media::opens_in_default_app;
 use crate::mode::{Mode, PaneType};
 use crate::paste::ConflictChoice;
@@ -122,6 +124,8 @@ pub enum Command {
     MakeDirCommit,
     /// Sort by the highlighted option.
     SortConfirm,
+    /// Reverse the current sort order (`r` in the sort menu).
+    SortReverse,
     /// Type a character into the search query or rename buffer.
     InsertChar(char),
     /// Delete the last character of the search query or rename buffer.
@@ -340,15 +344,20 @@ impl App {
                     if selected == DIRS_FIRST_ROW {
                         pane.dirs_first = !pane.dirs_first;
                         pane.resort();
-                    } else {
-                        let by = match selected {
-                            0 => SortBy::Modified,
-                            1 => SortBy::Created,
-                            2 => SortBy::Size,
-                            _ => SortBy::Name,
-                        };
+                    } else if selected == REVERSE_ROW {
+                        pane.reverse = !pane.reverse;
+                        pane.resort();
+                    } else if let Some(&(by, _)) = SORT_OPTIONS.get(selected) {
                         apply_sort(pane, by);
                     }
+                }
+            }
+            Command::SortReverse => {
+                if matches!(self.mode, Mode::Sort { .. }) {
+                    self.mode = Mode::Filer;
+                    let pane = self.current_pane_mut();
+                    pane.reverse = !pane.reverse;
+                    pane.resort();
                 }
             }
             Command::InsertChar(c) => match &mut self.mode {
@@ -752,6 +761,7 @@ fn diff_target(pane: &Pane) -> diff::Target {
 mod tests {
     use super::*;
     use crate::app::MessageLevel;
+    use crate::fs_utils::SortBy;
     use crate::text_view::{PreviewContent, Renderer};
     use ratatui_image::picker::Picker;
     use std::fs;
@@ -1213,7 +1223,7 @@ mod tests {
                 selected: DIRS_FIRST_ROW
             }
         ));
-        let _ = app.apply(Command::MoveUp(2));
+        let _ = app.apply(Command::MoveUp(DIRS_FIRST_ROW - 2));
         let _ = app.apply(Command::SortConfirm); // 2 = File size
         assert!(matches!(app.mode, Mode::Filer));
         assert_eq!(app.current_pane().sort, Some(SortBy::Size));
@@ -1363,6 +1373,76 @@ mod tests {
         let _ = app.apply(Command::Open); // sub
         assert_eq!(app.current_pane().sort, Some(SortBy::Size));
         assert_eq!(names(&app), ["big", "small"]);
+    }
+
+    #[test]
+    fn sort_menu_sorts_by_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["b.txt", "a.rs", "Makefile", ".gitignore", "c.TXT"] {
+            fs::write(tmp.path().join(name), "").unwrap();
+        }
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::MoveDown(4));
+        let _ = app.apply(Command::SortConfirm); // Extension
+        assert_eq!(app.current_pane().sort, Some(SortBy::Extension));
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(
+            names(&app),
+            [".gitignore", "Makefile", "a.rs", "b.txt", "c.TXT"]
+        );
+    }
+
+    #[test]
+    fn reverse_toggles_from_the_menu_row_and_the_r_key_and_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("x")).unwrap();
+        fs::create_dir(tmp.path().join("y")).unwrap();
+        fs::write(tmp.path().join("x/small"), "x").unwrap();
+        fs::write(tmp.path().join("x/big"), "xxxxxxxx").unwrap();
+        fs::write(tmp.path().join("a"), "").unwrap();
+        fs::write(tmp.path().join("b"), "").unwrap();
+        let mut app = app_in(tmp.path());
+        assert!(!app.current_pane().reverse);
+        assert_eq!(names(&app), ["x", "y", "a", "b"]);
+
+        // The "Reverse order" row, just above "Directories first" (the
+        // last row). Directories and files are each reversed.
+        let _ = app.apply(Command::GoBottom); // b
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::MoveUp(2));
+        assert!(matches!(app.mode, Mode::Sort { selected } if selected == REVERSE_ROW));
+        let _ = app.apply(Command::SortConfirm);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert!(app.current_pane().reverse);
+        assert_eq!(names(&app), ["y", "x", "b", "a"]);
+        assert_eq!(selected_name(&app), "b");
+
+        // Kept by refresh, by changing the sort and in other directories.
+        app.current_pane_mut().refresh().unwrap();
+        assert_eq!(names(&app), ["y", "x", "b", "a"]);
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::MoveDown(2));
+        let _ = app.apply(Command::SortConfirm); // File size
+        assert!(app.current_pane().reverse);
+        let _ = app.apply(Command::GoTop);
+        let _ = app.apply(Command::MoveDown(1)); // x
+        assert_eq!(selected_name(&app), "x");
+        let _ = app.apply(Command::Open);
+        assert_eq!(names(&app), ["small", "big"]); // smallest first
+
+        // `r` in the menu flips it back from any row and closes the menu.
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::SortReverse);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert!(!app.current_pane().reverse);
+        assert_eq!(names(&app), ["big", "small"]);
+        // Only the active pane changes.
+        assert!(!app.left.reverse && !app.right.reverse);
+
+        // Outside the sort menu it does nothing.
+        let _ = app.apply(Command::SortReverse);
+        assert!(!app.current_pane().reverse);
     }
 
     #[test]
