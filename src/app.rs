@@ -608,6 +608,45 @@ impl App {
         };
     }
 
+    /// `<` (`send` = false): open the opposite pane's directory in the
+    /// active pane; `>` (`send` = true): open the active pane's directory
+    /// in the opposite pane. A directory on an ssh host is listed on the
+    /// same session. The pane that moves puts its cursor on the entry
+    /// under the other pane's cursor (the first entry if it is not
+    /// listed). The focus stays.
+    pub fn sync_panes(&mut self, send: bool) {
+        // The preview hides the opposite pane (like `D` and `c` / `m`).
+        if self.text_preview.is_some() {
+            self.notify_info("Close the preview first");
+            return;
+        }
+        let (current, other) = match self.active {
+            PaneType::Left => (&mut self.left, &mut self.right),
+            PaneType::Right => (&mut self.right, &mut self.left),
+        };
+        let (from, to) = if send {
+            (current, other)
+        } else {
+            (other, current)
+        };
+        if from.location == to.location {
+            self.notify_info("Already in the same directory");
+            return;
+        }
+        let location = from.location.clone();
+        let cursor = from.selected_path();
+        match to.open(from.fs.clone(), location) {
+            Ok(()) => {
+                let found = cursor.and_then(|p| to.items.iter().position(|e| e.path() == p));
+                to.selected = found.unwrap_or(0);
+            }
+            Err(e) => {
+                let text = fs_error_message(&e, from.location.path());
+                self.notify_error(text);
+            }
+        }
+    }
+
     pub fn on_up(&mut self) {
         let pane = self.current_pane_mut();
         if pane.selected > 0 {

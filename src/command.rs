@@ -73,6 +73,10 @@ pub enum Command {
     /// Move the marked entries (or the one under the cursor) to the
     /// directory of the opposite pane (`m` / `F6`).
     MoveToOther,
+    /// Open the opposite pane's directory in the active pane (`<`).
+    SyncFromOther,
+    /// Open the active pane's directory in the opposite pane (`>`).
+    SyncToOther,
     /// Hand the marked entries (or the one under the cursor) to a coding
     /// agent as `@path` references: typed into an agent pane in herdr,
     /// copied to the system clipboard elsewhere.
@@ -291,6 +295,8 @@ impl App {
             Command::Paste if filer => paste(self),
             Command::CopyToOther if filer => transfer_to_other_pane(self, false),
             Command::MoveToOther if filer => transfer_to_other_pane(self, true),
+            Command::SyncFromOther if filer => self.sync_panes(false),
+            Command::SyncToOther if filer => self.sync_panes(true),
             Command::CopyAtPaths if filer || changes => crate::ade::send_at_paths(self),
             Command::SendConfirm => crate::ade::confirm_send_target(self),
             Command::Delete(kind) if filer => {
@@ -1408,6 +1414,74 @@ mod tests {
     }
 
     #[test]
+    fn angle_brackets_sync_the_folders_of_the_panes() {
+        let tmp = abcd();
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("x"), "x").unwrap();
+        let mut app = app_in(tmp.path());
+        app.right.change_dir(other.path().to_path_buf()).unwrap();
+        let name_at = |pane: &Pane| pane.items[pane.selected].file_name().to_owned();
+
+        // `>` sends the left folder to the right pane, with the cursor on
+        // the same entry; the focus stays.
+        let _ = app.apply(Command::MoveDown(2));
+        let _ = app.apply(Command::SyncToOther);
+        assert!(matches!(app.active, PaneType::Left));
+        assert_eq!(app.right.current_dir(), tmp.path());
+        assert_eq!(name_at(&app.right), "c");
+        assert_eq!(selected_name(&app), "c");
+        for cmd in [Command::SyncToOther, Command::SyncFromOther] {
+            app.message = None;
+            let _ = app.apply(cmd);
+            assert_eq!(message(&app), "Already in the same directory");
+        }
+
+        // The move is in the folder history: `Ctrl-o` goes back.
+        app.switch_pane();
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.right.current_dir(), other.path());
+
+        // `<` takes the left folder into the right pane.
+        let _ = app.apply(Command::MoveLeft); // focus the left pane
+        let _ = app.apply(Command::MoveDown(1));
+        let _ = app.apply(Command::MoveRight);
+        assert!(matches!(app.active, PaneType::Right));
+        let _ = app.apply(Command::SyncFromOther);
+        assert!(matches!(app.active, PaneType::Right));
+        assert_eq!(app.right.current_dir(), tmp.path());
+        assert_eq!(selected_name(&app), "d");
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.right.current_dir(), other.path());
+
+        // An entry the moving pane does not list puts its cursor first.
+        fs::write(tmp.path().join(".h"), "").unwrap();
+        app.left.refresh().unwrap();
+        app.left.selected = 0;
+        assert_eq!(name_at(&app.left), ".h");
+        app.right.show_hidden = false;
+        let _ = app.apply(Command::SyncFromOther);
+        assert_eq!(app.right.current_dir(), tmp.path());
+        assert_eq!(app.right.selected, 0);
+        assert_eq!(selected_name(&app), "a");
+    }
+
+    #[test]
+    fn angle_brackets_report_a_folder_that_cannot_be_read() {
+        let tmp = abcd();
+        let other = tempfile::tempdir().unwrap();
+        let gone = other.path().join("gone");
+        fs::create_dir(&gone).unwrap();
+        let mut app = app_in(tmp.path());
+        app.right.change_dir(gone.clone()).unwrap();
+        fs::remove_dir(&gone).unwrap();
+        let _ = app.apply(Command::SyncFromOther);
+        assert!(app.message.as_ref().unwrap().level == MessageLevel::Error);
+        assert!(message(&app).contains("gone"), "{}", message(&app));
+        assert_eq!(app.left.current_dir(), tmp.path());
+        assert_eq!(app.right.current_dir(), gone);
+    }
+
+    #[test]
     fn c_to_the_same_local_folder_is_refused() {
         let tmp = abcd();
         let mut app = app_in(tmp.path());
@@ -1910,8 +1984,13 @@ mod tests {
         let _ = app.apply(Command::Diff);
         assert!(matches!(app.mode, Mode::Filer));
         assert_eq!(message(&app), "Close the preview first");
-        // So do `c` / `m`: the destination is hidden.
-        for cmd in [Command::CopyToOther, Command::MoveToOther] {
+        // So do `c` / `m` (the destination is hidden) and `<` / `>`.
+        for cmd in [
+            Command::CopyToOther,
+            Command::MoveToOther,
+            Command::SyncFromOther,
+            Command::SyncToOther,
+        ] {
             app.message = None;
             let _ = app.apply(cmd);
             assert_eq!(message(&app), "Close the preview first");
@@ -3981,6 +4060,30 @@ mod tests {
             app.switch_pane();
             let _ = app.apply(Command::Paste);
             assert_eq!(info(&app), "Cannot copy from one ssh host to another");
+        }
+
+        #[test]
+        fn angle_brackets_share_the_ssh_session() {
+            let tmp = abcd();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = app.apply(Command::MoveDown(1)); // a.txt
+            let _ = app.apply(Command::MoveRight); // focus the local pane
+            let _ = app.apply(Command::SyncFromOther);
+            assert_eq!(app.right.location, remote("/r"));
+            assert!(Arc::ptr_eq(&app.left.fs, &app.right.fs));
+            assert_eq!(selected_name(&app), "a.txt");
+            assert_eq!(app.right.local_dir(), None);
+            assert!(app.right.git.is_none());
+
+            // `>` from a local pane brings the remote one back home.
+            let local = tempfile::tempdir().unwrap();
+            app.right
+                .change_dir_local(local.path().to_path_buf())
+                .unwrap();
+            let _ = app.apply(Command::SyncToOther);
+            assert_eq!(app.left.location, Location::Local(local.path().into()));
+            assert!(matches!(app.active, PaneType::Right));
         }
 
         /// `/r` with `sub/b`, `a.txt` and an empty `dst`; the left pane
