@@ -120,6 +120,12 @@ fn from_query(
         let info = describe(&picker, note);
         return (picker, info, None);
     }
+    if forced == Some(ProtocolType::Halfblocks) && cell_env.or(q.cell_size).is_none() {
+        // Half blocks need no cell size.
+        let picker = Picker::halfblocks();
+        let info = describe(&picker, Some(forced_note()));
+        return (picker, info, None);
+    }
     match cell_env.or(q.cell_size) {
         Some(cell) => {
             let picker = picker_for(cell, q.replied, forced);
@@ -725,6 +731,21 @@ mod tests {
         let (picker, info) = retry.unwrap().with_cell_size((12, 32));
         assert_eq!(picker.protocol_type(), ProtocolType::Sixel);
         assert_eq!(info, format!("Sixel 12x32px (forced by {PROTOCOL_ENV})"));
+    }
+
+    #[test]
+    fn forced_halfblocks_need_no_cell_size() {
+        let (picker, info, retry) = from_query(
+            &query(None, Some(ProtocolType::Kitty)),
+            Some(ProtocolType::Halfblocks),
+            None,
+        );
+        assert_eq!(picker.protocol_type(), ProtocolType::Halfblocks);
+        assert_eq!(
+            info,
+            format!("Halfblocks 10x20px (forced by {PROTOCOL_ENV})")
+        );
+        assert_eq!(retry, None);
     }
 
     #[test]

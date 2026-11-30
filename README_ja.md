@@ -177,7 +177,7 @@ cargo run
 
 動画プレビューと HEIC/AVIF 画像の表示には `ffmpeg` が必要です（[ffmpeg（任意）](#ffmpeg任意) を参照）。PDF と Office 文書には poppler と LibreOffice が必要です（[PDF と Office 文書（任意）](#pdf-と-office-文書任意) を参照）。
 
-画像の表示方式は自動判定され、プレビュー下部に表示されます。強制したい場合は環境変数 `KURA_IMAGE_PROTOCOL` に `kitty` / `sixel` / `iterm2` / `halfblocks` を指定してください。端末が文字のピクセルサイズを教えてくれないときは、ハーフブロックで表示し、下部にその旨を出します。ペインの大きさを変えると直ります。`KURA_CELL_SIZE`（例 `12x32`）で指定することもできます。herdr のプラグインで開いたペインがこれに当たります（herdr 0.9.5 は、最初にリサイズするまでピクセルサイズを渡しません）。Windows Terminal は Sixel の画像を 10x20 の仮想セルで描くため、Kitty の画像プロトコルの端末より粗く見えます。
+画像の表示方式は自動判定され、プレビュー下部に表示されます。強制したい場合は環境変数 `KURA_IMAGE_PROTOCOL` に `kitty` / `sixel` / `iterm2` / `halfblocks` を指定してください。端末が文字のピクセルサイズを教えてくれないときは、ハーフブロックで表示し、下部にその旨を出します。ペインの大きさを変えると直ります。`KURA_CELL_SIZE`（例 `12x32`）で指定することもできます。herdr のプラグインで開いたペインがこれに当たります（herdr 0.9.5 は、最初にリサイズするまでピクセルサイズを渡しません）。プラグインのペインは herdr サーバの環境を引き継ぐので、`KURA_CELL_SIZE` はシェルの設定で export してから、サーバを起動し直してください（`herdr server stop` のあと `herdr`）。popup はそれだけでは大きさを変えられないので、端末のウィンドウの大きさを変えるか、`KURA_CELL_SIZE` を使ってください。Windows Terminal は Sixel の画像を 10x20 の仮想セルで描くため、Kitty の画像プロトコルの端末より粗く見えます。
 
 ### コマンドライン引数
 
