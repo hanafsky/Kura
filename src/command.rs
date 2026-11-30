@@ -4078,6 +4078,30 @@ mod tests {
         }
 
         #[test]
+        fn a_file_over_the_limit_is_reported_in_the_status_line_once() {
+            let tmp = abcd();
+            let memfs = MemFs::with(&[], &[("/r/a.png", "")]);
+            put(&memfs, "/r/b.png", &png(32, 8));
+            let mut app = app_with(tmp.path(), &memfs);
+            app.preview.set_remote_max(10);
+            let _ = app.apply(Command::MoveDown(1)); // b.png
+            let _ = app.apply(Command::Open);
+            app.preview.wait_idle();
+            app.report_fetch_error();
+            let m = app.message.take().unwrap();
+            assert!(matches!(m.level, crate::app::MessageLevel::Error));
+            assert!(
+                m.text.starts_with("Too large to preview over ssh (")
+                    && m.text.ends_with("; limit 10 B): b.png"),
+                "{}",
+                m.text
+            );
+            // Not again on the next draws.
+            app.report_fetch_error();
+            assert!(app.message.is_none());
+        }
+
+        #[test]
         fn documents_on_a_host_get_the_install_hint_of_this_machine() {
             let tmp = abcd();
             let memfs = MemFs::with(&["/r/dir.pdf"], &[("/r/d.pdf", "")]);

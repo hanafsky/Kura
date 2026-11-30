@@ -232,6 +232,7 @@ columns = true
 | `[general] input_source` | macOS input source ID (default `"com.apple.keylayout.ABC"`), or `"off"` to not switch | — |
 | `[preview] image_protocol` | `"auto"` (default) · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` |
 | `[preview] cell_size` | `"12x32"` (pixels) | `KURA_CELL_SIZE` |
+| `[preview] remote_max_size` | largest file fetched from an ssh host for a preview: `"64MiB"` (default), `"200MB"` or a number of bytes (above 0) | — |
 | `[agent] clipboard` | `"auto"` (default) · `"osc52"` · `"native"` | `KURA_CLIPBOARD` |
 | `[agent] at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` |
 | `[agent] send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` |
@@ -362,7 +363,7 @@ The directories shown in the two panes are watched, and the listing updates by i
 
 `S` lists the `Host` names of `~/.ssh/config` (following `Include`, without wildcard patterns). Choosing one runs `ssh -s <host> sftp` with your own `ssh`, so `ProxyJump`, keys, the agent and `ControlMaster` work as usual. kura leaves the screen while `ssh` connects, so you can type a password or accept the host key, and comes back once SFTP is ready; failures (unknown host, authentication, no SFTP subsystem) are shown in the status line. The pane title shows `<host>:<path>`; both panes on the same host share one connection. Directories on a host go into the pane's history too: `Ctrl-o` / `Ctrl-i` and the `H` list return to them, connecting again if the connection was closed. `b` bookmarks a directory on a host as `host:/path`, and choosing it in the `B` list connects the same way.
 
-On a host you can move around, view and preview text, rename (`r`), create folders (`F`), delete (`x` / `X`, always permanent) and copy with `y` / `p` (or copy and move with `c` / `m`) to and from a local pane; `c` / `m` also work between two hosts. Copies show `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel` in the status line; `Esc` stops, removing the file being copied and keeping those already done. Images, videos, PDFs and Office documents (up to 64 MiB) are fetched into a temporary directory in the background and previewed with `Enter` / `P` like local ones; the copies are removed when kura exits. git status, diff, the editor and file watching are local only for now. See the [docs](https://hanafsky.com/Kura/docs/ssh/) for details.
+On a host you can move around, view and preview text, rename (`r`), create folders (`F`), delete (`x` / `X`, always permanent) and copy with `y` / `p` (or copy and move with `c` / `m`) to and from a local pane; `c` / `m` also work between two hosts. Copies show `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel` in the status line; `Esc` stops, removing the file being copied and keeping those already done. Images, videos, PDFs and Office documents (up to 64 MiB, `[preview] remote_max_size`) are fetched into a temporary directory in the background and previewed with `Enter` / `P` like local ones; the copies are removed when kura exits. git status, diff, the editor and file watching are local only for now. See the [docs](https://hanafsky.com/Kura/docs/ssh/) for details.
 
 ### Bookmarks
 

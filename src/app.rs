@@ -1059,6 +1059,21 @@ impl App {
         }
     }
 
+    /// Put why the shown file on an ssh host could not be fetched for the
+    /// preview (too large, connection lost, ...) in the status line, once
+    /// per file shown. Called before every draw.
+    pub fn report_fetch_error(&mut self) {
+        if let Some(reason) = self.preview.take_fetch_error() {
+            let name = self
+                .preview
+                .current()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.notify_error(format!("{reason}: {name}"));
+        }
+    }
+
     /// Leave the `Enter` gallery. With `P` on, the pane preview keeps the
     /// loader and cache and goes on showing the entry under the cursor.
     pub fn close_preview(&mut self) {

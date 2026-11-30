@@ -32,7 +32,8 @@
 //!
 //! Files on an ssh host ([`Origin::Remote`], shown with
 //! [`Previewer::show_from`]) are first fetched over SFTP by the worker into
-//! the session directory (up to [`REMOTE_PREVIEW_MAX`]), then decoded or
+//! the session directory (up to `[preview] remote_max_size`, by default
+//! [`REMOTE_PREVIEW_MAX`]), then decoded or
 //! converted like local ones. The fetched copies are keyed by host, path,
 //! modification time and size, and removed with the directory when kura
 //! exits. Cached previews are keyed by host and path too, so a file on a
@@ -61,8 +62,9 @@ use ratatui_image::{
 use crate::vfs::Fs;
 use crate::{document, media};
 
-/// Largest file fetched from an ssh host for a preview. Local files have
-/// no limit; over ssh the whole file is copied first.
+/// Largest file fetched from an ssh host for a preview, unless the config
+/// file sets `[preview] remote_max_size`. Local files have no limit; over
+/// ssh the whole file is copied first.
 pub const REMOTE_PREVIEW_MAX: u64 = 64 << 20;
 
 /// Media entries prefetched on each side of the shown one.
@@ -224,6 +226,8 @@ struct Fetch {
     fs: Arc<dyn Fs>,
     /// From the listing (see [`Listed`]); None: ask the host.
     stamp: Stamp,
+    /// Largest size fetched.
+    max: u64,
 }
 
 /// Name of the directory a fetched file is kept in, under the session
@@ -238,11 +242,26 @@ fn fetch_key(host: &str, path: &Path, modified: Option<SystemTime>, len: u64) ->
     format!("ssh-{:016x}", h.finish())
 }
 
-fn too_large(len: u64) -> String {
+/// `bytes` in binary units, as the limit is usually given: `64.0 MiB`.
+fn binary_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut v = bytes as f64 / 1024.0;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    format!("{v:.1} {}", UNITS[i])
+}
+
+fn too_large(len: u64, max: u64) -> String {
     format!(
         "Too large to preview over ssh ({}; limit {})",
-        media::human_size(len),
-        media::human_size(REMOTE_PREVIEW_MAX)
+        binary_size(len),
+        binary_size(max)
     )
 }
 
@@ -259,8 +278,8 @@ fn fetch(fetch: &Fetch, host: &str, path: &Path, cache: &Path) -> Result<PathBuf
             (m.modified, m.len)
         }
     };
-    if len > REMOTE_PREVIEW_MAX {
-        return Err(too_large(len));
+    if len > fetch.max {
+        return Err(too_large(len, fetch.max));
     }
     let name = path
         .file_name()
@@ -283,13 +302,13 @@ fn fetch(fetch: &Fetch, host: &str, path: &Path, cache: &Path) -> Result<PathBuf
     let copied = (|| {
         let reader = fetch.fs.open_read(path)?;
         let mut out = std::fs::File::create(&part)?;
-        let n = io::copy(&mut reader.take(REMOTE_PREVIEW_MAX + 1), &mut out)?;
+        let n = io::copy(&mut reader.take(fetch.max.saturating_add(1)), &mut out)?;
         out.flush()?;
         Ok(n)
     })();
     let result = match copied {
         // Grew past the limit since it was listed.
-        Ok(n) if n > REMOTE_PREVIEW_MAX => Err(too_large(n)),
+        Ok(n) if n > fetch.max => Err(too_large(n, fetch.max)),
         Ok(_) => std::fs::rename(&part, &local).map_err(failed),
         Err(e) => Err(failed(e)),
     };
@@ -337,6 +356,8 @@ struct Entry {
     info: Vec<String>,
     /// Number of pages of a document (see [`media::Loaded::pages`]).
     pages: Option<usize>,
+    /// Why the file could not be fetched from its host (also in `info`).
+    fetch_error: Option<String>,
     image: Image,
     /// Estimated memory: decoded pixels plus about as much for the encoding.
     bytes: usize,
@@ -497,6 +518,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                 (Some(f), Some(host)) => (f.stamp, fetch(f, host, &target.path, cache)),
                 _ => (stamp(&target.path), Ok(target.path.clone())),
             };
+            let fetch_error = source.as_ref().err().cloned();
             let loaded = match source {
                 Ok(local) => media::load(&local, target.page, cache),
                 Err(reason) => Some(media::Loaded {
@@ -537,6 +559,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     title: loaded.title,
                     info,
                     pages: loaded.pages,
+                    fetch_error,
                     image,
                     bytes,
                     generation,
@@ -578,6 +601,11 @@ pub struct Previewer {
     /// Modification time and size of the wanted files from the listing
     /// (used for files on a host).
     listed: HashMap<PathBuf, Stamp>,
+    /// Largest file fetched from a host (`[preview] remote_max_size`).
+    remote_max: u64,
+    /// The shown file whose fetch error was last reported (see
+    /// [`Previewer::take_fetch_error`]).
+    reported: Option<Target>,
     next_token: u64,
     /// Converted documents; removed with the previewer (at exit), not by
     /// [`Previewer::close`], so opening a document again is quick.
@@ -602,6 +630,8 @@ impl Previewer {
             hidden: false,
             origin: Origin::Local,
             listed: HashMap::new(),
+            remote_max: crate::config::settings().remote_preview_max(),
+            reported: None,
             next_token: 0,
             _cache: cache,
         }
@@ -678,6 +708,34 @@ impl Previewer {
         self.set_wanted(wanted);
     }
 
+    /// Fetch files up to `max` bytes from hosts (as if set in the config).
+    #[cfg(test)]
+    pub fn set_remote_max(&mut self, max: u64) {
+        self.remote_max = max;
+    }
+
+    /// Why the shown file could not be fetched from its host, once per
+    /// file shown: None again until another file has been shown, so that
+    /// the status line is not told the same thing on every draw.
+    pub fn take_fetch_error(&mut self) -> Option<String> {
+        let Some(shown) = self.wanted.first().filter(|_| !self.hidden) else {
+            self.reported = None;
+            return None;
+        };
+        if self.reported.as_ref().is_some_and(|r| r.same_file(shown)) {
+            return None;
+        }
+        self.reported = None;
+        let reason = self
+            .entries
+            .iter()
+            .find(|e| e.target.same_file(shown))?
+            .fetch_error
+            .clone()?;
+        self.reported = Some(shown.clone());
+        Some(reason)
+    }
+
     /// The current modification time and size of `target`'s file.
     fn stamp_of(&self, target: &Target) -> Stamp {
         match target.host {
@@ -713,6 +771,7 @@ impl Previewer {
                     (Origin::Remote { fs, .. }, Some(_)) => Some(Fetch {
                         fs: fs.clone(),
                         stamp: self.stamp_of(t),
+                        max: self.remote_max,
                     }),
                     _ => None,
                 };
@@ -1475,6 +1534,7 @@ mod tests {
         let f = Fetch {
             fs: fs.clone(),
             stamp: None,
+            max: REMOTE_PREVIEW_MAX,
         };
         let copy = fetch(&f, "web", path, dir.path()).unwrap();
         // Fetched once: no need to read the host again.
@@ -1482,6 +1542,7 @@ mod tests {
         let f = Fetch {
             fs: fs.clone(),
             stamp: Some((None, png_bytes(32, 8).len() as u64)),
+            max: REMOTE_PREVIEW_MAX,
         };
         assert_eq!(fetch(&f, "web", path, dir.path()).unwrap(), copy);
         // A new size in the listing means a new file: fetched again.
@@ -1532,15 +1593,65 @@ mod tests {
             modified: None,
             len: 100 << 20,
         };
-        p.show_from(on("web", &fs), huge, vec![]);
+        p.show_from(on("web", &fs), huge.clone(), vec![]);
         p.wait_idle();
         assert_eq!(
             p.shown_info().unwrap(),
-            ["Too large to preview over ssh (100.0 MB; limit 64.0 MB)"]
+            ["Too large to preview over ssh (100.0 MiB; limit 64.0 MiB)"]
         );
+        // Also for the status line, once while the file is shown.
+        assert_eq!(
+            p.take_fetch_error().as_deref(),
+            Some("Too large to preview over ssh (100.0 MiB; limit 64.0 MiB)")
+        );
+        assert_eq!(p.take_fetch_error(), None);
+        p.show_from(on("web", &fs), huge.clone(), vec![]);
+        assert_eq!(p.take_fetch_error(), None);
         assert_eq!(p.title().as_deref(), Some("huge.png"));
         let e = p.entries.iter().find(|e| e.target.path == path).unwrap();
         assert!(matches!(e.image, Image::None));
+    }
+
+    #[test]
+    fn the_limit_comes_from_the_config_and_applies_while_fetching() {
+        let small = Path::new("/srv/small.png");
+        let big = Path::new("/srv/big.png");
+        let fs = host_fs(&[(small, &png_bytes(4, 4)), (big, &[7u8; 2000])]);
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.set_remote_max(1000);
+        p.show_from(on("web", &fs), listed(&fs, small), vec![]);
+        p.wait_idle();
+        assert!(p.shown_info().unwrap()[0].starts_with("4x4  PNG"));
+        assert_eq!(p.take_fetch_error(), None);
+        // The listing said it was small, but it grew: stopped at the limit.
+        let grown = Listed {
+            len: 10,
+            ..listed(&fs, big)
+        };
+        p.show_from(on("web", &fs), grown, vec![]);
+        p.wait_idle();
+        let reason = "Too large to preview over ssh (1001 B; limit 1000 B)";
+        assert_eq!(p.shown_info().unwrap(), [reason]);
+        assert_eq!(p.take_fetch_error().as_deref(), Some(reason));
+        // Another file in between: told again when it is shown again.
+        p.show_from(on("web", &fs), listed(&fs, small), vec![]);
+        assert_eq!(p.take_fetch_error(), None);
+        p.show_from(on("web", &fs), listed(&fs, big), vec![]);
+        p.wait_idle();
+        assert_eq!(
+            p.take_fetch_error().as_deref(),
+            Some("Too large to preview over ssh (2.0 KiB; limit 1000 B)")
+        );
+    }
+
+    #[test]
+    fn sizes_are_shown_in_binary_units() {
+        assert_eq!(binary_size(0), "0 B");
+        assert_eq!(binary_size(1023), "1023 B");
+        assert_eq!(binary_size(1536), "1.5 KiB");
+        assert_eq!(binary_size(64 << 20), "64.0 MiB");
+        assert_eq!(binary_size(200_000_000), "190.7 MiB");
+        assert_eq!(binary_size(3 << 30), "3.0 GiB");
     }
 
     #[test]
@@ -1594,6 +1705,7 @@ mod tests {
                 title: String::new(),
                 info: vec![],
                 pages: None,
+                fetch_error: None,
                 image: Image::None,
                 bytes: 1,
                 generation: 0,

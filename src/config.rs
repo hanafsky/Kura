@@ -39,6 +39,9 @@ pub enum Kind {
     OneOf(&'static [&'static str]),
     /// `WIDTHxHEIGHT` in pixels, e.g. `"12x32"`.
     CellSize,
+    /// A size in bytes above 0: an integer, or a string with a unit such
+    /// as `"64MiB"` or `"200MB"` (see [`parse_size`]).
+    Size,
     /// A list of strings (paths or patterns).
     List,
 }
@@ -111,6 +114,13 @@ pub const SETTINGS: &[Setting] = &[
         Kind::CellSize,
         Some("KURA_CELL_SIZE"),
         "Cell size in pixels for terminals that do not report it, e.g. \"12x32\"",
+    ),
+    setting(
+        "preview",
+        "remote_max_size",
+        Kind::Size,
+        None,
+        "Largest file on an ssh host fetched for an image / video / document preview, e.g. \"64MiB\" (default), \"200MB\" or a number of bytes",
     ),
     setting(
         "agent",
@@ -259,6 +269,14 @@ impl Settings {
             Some((_, Value::List(l))) => l.clone(),
             _ => Vec::new(),
         }
+    }
+
+    /// `[preview] remote_max_size` in bytes (default
+    /// [`crate::preview::REMOTE_PREVIEW_MAX`]).
+    pub fn remote_preview_max(&self) -> u64 {
+        self.text("preview", "remote_max_size")
+            .and_then(|t| parse_size(t).ok())
+            .unwrap_or(crate::preview::REMOTE_PREVIEW_MAX)
     }
 
     /// `[ai] claude_settings` (default true).
@@ -477,6 +495,17 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::List),
             (Kind::List, v) => Err(format!("must be a list of strings, not {}", type_name(v))),
+            // Kept as text, as it is read again by `parse_size`.
+            (Kind::Size, DeValue::Integer(i)) => u64::from_str_radix(i.as_str(), i.radix())
+                .ok()
+                .filter(|&n| n > 0)
+                .map(|n| Value::Text(n.to_string()))
+                .ok_or_else(|| SIZE_ABOVE_ZERO.to_string()),
+            (Kind::Size, DeValue::String(t)) => parse_size(t).map(|_| Value::Text(t.to_string())),
+            (Kind::Size, v) => Err(format!(
+                "must be a size such as \"64MiB\" or a number of bytes, not {}",
+                type_name(v)
+            )),
             (_, DeValue::String(t)) => check_text(s.kind, t).map(|()| Value::Text(t.to_string())),
             (_, v) => Err(format!("must be a string, not {}", type_name(v))),
         };
@@ -486,6 +515,49 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
             }
             Err(reason) => ck.error(value, item, reason),
         }
+    }
+}
+
+const SIZE_ABOVE_ZERO: &str =
+    "must be more than 0 bytes (there is no unlimited: give a large size such as \"100GiB\")";
+
+/// Units of [`Kind::Size`] (case-insensitive), with their bytes.
+const SIZE_UNITS: &[(&str, u64)] = &[
+    ("B", 1),
+    ("KB", 1000),
+    ("MB", 1000 * 1000),
+    ("GB", 1000 * 1000 * 1000),
+    ("KiB", 1 << 10),
+    ("MiB", 1 << 20),
+    ("GiB", 1 << 30),
+];
+
+/// A size: a whole number of bytes, optionally followed by a unit of
+/// [`SIZE_UNITS`] (`"64MiB"`, `"200 MB"`, `"1048576"`). The error is the
+/// reason for `kura config check`.
+pub fn parse_size(t: &str) -> Result<u64, String> {
+    let t = t.trim();
+    let digits = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    let (number, unit) = t.split_at(digits);
+    let unit = unit.trim_start();
+    let invalid = || {
+        format!("\"{t}\" is not a size such as \"64MiB\", \"200MB\" or a number of bytes (units: B, KB, MB, GB, KiB, MiB, GiB)")
+    };
+    let n: u64 = number.parse().map_err(|_| invalid())?;
+    let scale = match unit {
+        "" => 1,
+        u => {
+            SIZE_UNITS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(u))
+                .ok_or_else(invalid)?
+                .1
+        }
+    };
+    match n.checked_mul(scale) {
+        Some(0) => Err(SIZE_ABOVE_ZERO.into()),
+        Some(bytes) => Ok(bytes),
+        None => Err(format!("\"{t}\" is too large")),
     }
 }
 
@@ -1488,6 +1560,66 @@ run = "tar --files={files}"
         Settings::default().apply_startup(&mut pane).unwrap();
         assert_eq!(pane.sort, None);
         assert!(pane.show_hidden && pane.dirs_first && !pane.show_columns && !pane.reverse);
+    }
+
+    #[test]
+    fn sizes_take_an_integer_or_a_unit() {
+        for (text, bytes) in [
+            ("64MiB", 64 << 20),
+            ("200MB", 200_000_000),
+            ("200 mb", 200_000_000),
+            ("1GiB", 1 << 30),
+            ("3kb", 3000),
+            ("2KiB", 2048),
+            ("512B", 512),
+            ("1048576", 1 << 20),
+        ] {
+            assert_eq!(parse_size(text), Ok(bytes), "{text}");
+        }
+        for text in ["", "MiB", "64M", "1.5GiB", "-1", "64 MiBs", "0", "0MiB"] {
+            assert!(parse_size(text).is_err(), "{text}");
+        }
+        assert!(parse_size("99999999999GiB")
+            .unwrap_err()
+            .contains("too large"));
+        assert!(parse_size("0").unwrap_err().contains("no unlimited"));
+    }
+
+    #[test]
+    fn remote_max_size_is_checked_with_its_line() {
+        let (config, errs) = parse("[preview]\nremote_max_size = \"200MB\"\n");
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(config.settings.remote_preview_max(), 200_000_000);
+        let (config, _) = parse("[preview]\nremote_max_size = 1048576\n");
+        assert_eq!(config.settings.remote_preview_max(), 1 << 20);
+        assert_eq!(
+            Settings::default().remote_preview_max(),
+            crate::preview::REMOTE_PREVIEW_MAX
+        );
+        for (value, reason) in [
+            ("0", "must be more than 0 bytes"),
+            ("-5", "must be more than 0 bytes"),
+            ("\"0MiB\"", "must be more than 0 bytes"),
+            ("\"64M\"", "is not a size such as"),
+            (
+                "1.5",
+                "must be a size such as \"64MiB\" or a number of bytes, not a number",
+            ),
+            ("true", "not true / false"),
+        ] {
+            let text =
+                format!("[general]\nwatch = \"poll\"\n[preview]\nremote_max_size = {value}\n");
+            let (config, errs) = parse(&text);
+            assert_eq!(errs.len(), 1, "{value}: {errs:?}");
+            assert_eq!(errs[0].line, Some(4), "{value}");
+            assert_eq!(errs[0].item, "preview.remote_max_size");
+            assert!(errs[0].reason.contains(reason), "{value}: {}", errs[0]);
+            // The default stays.
+            assert_eq!(
+                config.settings.remote_preview_max(),
+                crate::preview::REMOTE_PREVIEW_MAX
+            );
+        }
     }
 
     #[test]
