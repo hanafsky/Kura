@@ -121,6 +121,10 @@
       <a class="btn" href="{{ get_url(path='@/docs/_index.md', lang=lang) }}">{{ section.extra.docs_cta }} →</a>
       <a class="btn btn-ghost" href="{{ config.extra.repo }}">{{ trans(key="github", lang=lang) }} ↗</a>
     </p>
+    <p class="docs-play">{{ section.extra.adventure_lede }}</p>
+    <p class="docs-links">
+      <a class="btn btn-ghost" href="{{ get_url(path='@/adventure.md', lang=lang) }}"><span aria-hidden="true">蔵</span> {{ section.extra.adventure_cta }} →</a>
+    </p>
   </section>
 </main>
 {% endblock main %}

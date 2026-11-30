@@ -16,6 +16,8 @@ install_alt = "Or take a prebuilt binary for macOS, Linux or WSL2 from [GitHub R
 docs_title = "Read the docs"
 docs_lede = "Getting started, every key, the preview, agent terminals, WSL2 and what to do when something looks wrong."
 docs_cta = "Read the docs"
+adventure_lede = "New to Vim-like keys? Learn them in a game: tidy up a storehouse whose two shelves mirror each other."
+adventure_cta = "Play kura adventure"
 install_md = '''
 Prebuilt binaries for macOS (Apple Silicon, Intel) and Linux / WSL2 (x86_64, aarch64) are on [GitHub Releases](https://github.com/hanafsky/Kura/releases), each with a SHA-256 checksum:
 

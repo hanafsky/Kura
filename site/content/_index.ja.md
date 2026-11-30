@@ -16,6 +16,8 @@ install_alt = "macOS・Linux・WSL2 向けのビルド済みバイナリは [Git
 docs_title = "ドキュメント"
 docs_lede = "はじめかた、すべてのキー、プレビュー、エージェント用ターミナルとの連携、WSL2、困ったときの対処。"
 docs_cta = "ドキュメントを読む"
+adventure_lede = "Vim 風のキーに慣れていなくても大丈夫。左右の棚が鏡合わせになった蔵を整理整頓するゲームで覚えられる。"
+adventure_cta = "kura adventure で遊ぶ"
 install_md = '''
 macOS（Apple Silicon・Intel）と Linux / WSL2（x86_64・aarch64）向けのビルド済みバイナリが、SHA-256 のチェックサム付きで [GitHub Releases](https://github.com/hanafsky/Kura/releases) にあります。
 

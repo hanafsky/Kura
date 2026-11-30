@@ -1,13 +1,17 @@
 name: Pages
 
 # The site in site/ (Zola), published at https://hanafsky.com/Kura/.
-# Pull requests: build and check links. main: build and deploy.
+# Pull requests: test kura adventure, build and check links. main: the
+# same, then deploy.
 
 on:
   pull_request:
     paths:
       - "site/**"
       - ".github/workflows/pages.yml"
+      # kura adventure's keys are checked against these (site/tests/).
+      - "src/input.rs"
+      - "src/delete_confirm.rs"
   push:
     branches: [main]
     paths:
@@ -33,6 +37,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      # kura adventure: its keys against kura's (src/input.rs, docs/keys.md)
+      # and every level cleared by its solution. Node of the runner, no
+      # dependencies.
+      - name: Test kura adventure
+        run: |
+          node --version
+          node --test site/tests/*.test.mjs
 
       - name: Install Zola
         run: |

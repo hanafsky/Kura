@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{#- kura adventure: a small kura in the browser (static/adventure/).
+
+    The levels come from static/adventure/levels.json, read here too, so
+    that without JavaScript the page still lists every level with its task
+    and keys. With JavaScript, game.mjs shows the screen above the list and
+    the list picks the level. Texts of the page are in content/adventure*.md. -#}
+{% block title %}kura adventure{% endblock title %}
+{% block head %}<link rel="stylesheet" href="{{ get_url(path='adventure/adventure.css', cachebust=true) }}">{% endblock head %}
+{% block body_class %}adventure{% endblock body_class %}
+{% block main %}
+{%- set data = load_data(path="static/adventure/levels.json") -%}
+{%- set x = page.extra -%}
+<main id="main" tabindex="-1" class="adv" data-adventure data-lang="{{ lang }}"
+      data-src="{{ get_url(path='adventure/levels.json', cachebust=true) }}">
+  <header class="adv-head">
+    <h1><span class="adv-kanji" aria-hidden="true">蔵</span> kura adventure</h1>
+    <p class="adv-lede">{{ x.lede }}</p>
+  </header>
+
+  <section class="adv-stage" data-stage hidden aria-labelledby="adv-level-title">
+    <div class="adv-bar">
+      <h2 id="adv-level-title" data-title></h2>
+      <div class="adv-ctl">
+        <button type="button" class="ctl" data-act="prev">← {{ x.prev }}</button>
+        <button type="button" class="ctl" data-act="restart">{{ x.restart }}</button>
+        <button type="button" class="ctl" data-act="next">{{ x.next }} →</button>
+      </div>
+    </div>
+    <p class="adv-task" data-task></p>
+    <div class="adv-board">
+      <div class="adv-main">
+        <div class="adv-screen" data-screen-box tabindex="0" role="application"
+             aria-label="{{ x.screen_label }}" aria-describedby="adv-help">
+          <pre class="term" data-screen aria-hidden="true"></pre>
+          <div class="adv-clear" data-clear role="dialog" aria-labelledby="adv-level-title" hidden></div>
+        </div>
+        <p class="adv-note" data-note role="status"></p>
+        <input class="adv-input" data-input hidden type="text" autocomplete="off" autocapitalize="off"
+               autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="{{ x.input_label }}">
+        <div class="adv-pad" data-pad role="group" aria-label="{{ x.pad_label }}"></div>
+        <p id="adv-help" class="adv-help">{{ x.help }}</p>
+      </div>
+      <div class="adv-side">
+        <h3>{{ x.goal }}</h3>
+        <ul class="adv-goal" data-goal></ul>
+        <p class="adv-count" data-count></p>
+        <h3>{{ x.keys }}</h3>
+        <ul class="adv-keys" data-keys></ul>
+        <p class="adv-vim">{{ x.vim_note }}</p>
+        <details class="adv-hints">
+          <summary>{{ x.hints }}</summary>
+          <ul data-hints></ul>
+        </details>
+      </div>
+    </div>
+    <p class="sr-only" aria-live="polite" data-live></p>
+  </section>
+
+  <section class="adv-levels" aria-labelledby="adv-levels-title">
+    <h2 id="adv-levels-title">{{ x.levels }}</h2>
+    <ol>
+      {%- for l in data.levels %}
+      <li id="level-{{ l.id }}">
+        <a href="#level-{{ l.id }}" data-level="{{ l.id }}"><span class="num" aria-hidden="true">{{ loop.index }}</span>{{ l.title[lang] }} <span class="adv-best" data-best></span></a>
+        <p>{{ l.task[lang] }}</p>
+        <p class="adv-level-keys">{% for k in l.keys %}<kbd>{{ k.key | replace(from="Escape", to="Esc") }}</kbd> {% endfor %}</p>
+      </li>
+      {%- endfor %}
+    </ol>
+    <p class="adv-reset"><button type="button" class="ctl" data-act="reset">{{ x.reset }}</button> <span>{{ x.reset_note }}</span></p>
+  </section>
+
+  <section class="prose adv-about" aria-labelledby="adv-about-title">
+    <h2 id="adv-about-title">{{ x.about }}</h2>
+    {{ page.content | safe }}
+  </section>
+</main>
+{% endblock main %}
+{% block scripts %}
+<script type="module" src="{{ get_url(path='adventure/game.mjs', cachebust=true) }}"></script>
+{% endblock scripts %}

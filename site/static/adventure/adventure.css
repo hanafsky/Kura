@@ -1,0 +1,182 @@
+/* kura adventure (templates/adventure.html). The screen is drawn like the
+   landing page's player (lp.css): a <pre> of rows, one box per double-width
+   character. Colours of kura's screen: the terminal palette of
+   site/tools/capture.py. */
+
+:root {
+  --t-fg: #e6e1d6;
+  --t-bg: #16140f;
+  --t-dim: #6e685c;
+  --t-blue: #7fa7d9;
+  --t-yellow: #e3b85e;
+  --t-magenta: #c99ad6;
+  --t-green: #9cc57a;
+  --t-red: #e0675b;
+  --t-cyan: #78c3bd;
+  --t-white: #d9d4c8;
+}
+
+.adv { padding: 0 clamp(16px, 4vw, 40px); max-width: 84rem; margin: 0 auto; }
+.adv-head { margin: 32px 0 20px; }
+.adv-head h1 { font: 700 clamp(1.6rem, 4vw, 2.4rem)/1.2 var(--mono); margin: 0 0 10px; }
+.adv-kanji { color: var(--accent); }
+.adv-lede { max-width: 46rem; margin: 0; font-size: 1.05rem; }
+
+.sr-only {
+  position: absolute !important; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+}
+
+/* ── the bar above the screen ── */
+
+.adv-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+  border-top: 2px solid var(--line); padding-top: 16px;
+}
+.adv-bar h2 { font: 700 1.25rem/1.4 var(--mono); margin: 0; }
+.adv-ctl { display: flex; flex-wrap: wrap; gap: 8px; }
+.ctl {
+  font: 0.95rem/1 var(--mono); padding: 8px 12px; min-height: 40px;
+  background: transparent; color: var(--ink); border: 2px solid var(--line); cursor: pointer;
+}
+.ctl:hover { color: var(--accent); }
+.adv-task { max-width: 52rem; margin: 10px 0 16px; font-size: 1.05rem; }
+
+/* ── the screen and the side column ── */
+
+.adv-board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 20rem); gap: 20px; align-items: start; }
+.adv-main { min-width: 0; }
+.adv-screen {
+  position: relative; background: var(--t-bg); padding: 10px; border: 2px solid #000;
+  overflow: hidden; cursor: text;
+}
+.adv-screen:focus { outline: none; }
+.adv-screen:focus-visible, .adv-screen:focus { box-shadow: 0 0 0 3px var(--focus); }
+/* Until the screen has the focus, say how to give it. */
+.adv-screen:not(:focus-within)::after {
+  content: attr(data-focus-hint);
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+  padding: 6px 12px; background: var(--t-fg); color: var(--t-bg);
+  font: 700 0.9rem/1.3 var(--mono); white-space: nowrap; pointer-events: none;
+}
+.adv-screen:not([data-focus-hint])::after { content: none; }
+/* Touch screens play with the buttons; the hint would only cover the screen. */
+@media (pointer: coarse) { .adv-screen::after { content: none !important; } }
+
+.term {
+  margin: 0; font-size: 16px; line-height: 20px; font-family: var(--mono);
+  white-space: pre; color: var(--t-fg); background: var(--t-bg);
+  width: max-content; zoom: var(--fit, 1);
+  font-variant-ligatures: none; font-kerning: none;
+}
+.term > div { height: 20px; }
+.term .w, .term .n { display: inline-block; overflow: hidden; vertical-align: top; text-align: center; }
+.term .w { width: 2ch; }
+.term .n { width: 1ch; }
+.term [class^="s-"] { display: inline-block; height: 20px; vertical-align: top; }
+.term .s-d { color: var(--t-fg); }
+.term .s-b { font-weight: 700; }
+.term .s-hm { color: var(--t-magenta); font-weight: 700; }
+.term .s-ta { color: var(--t-yellow); font-weight: 700; }
+.term .s-ti { color: var(--t-white); font-weight: 700; }
+.term .s-dir { color: var(--t-blue); }
+.term .s-mk { color: var(--t-fg); font-weight: 700; }
+.term .s-cur { color: var(--t-bg); background: var(--t-fg); }
+.term .s-cdir { color: var(--t-bg); background: var(--t-blue); }
+.term .s-inf { color: var(--t-green); }
+.term .s-err { color: var(--t-red); font-weight: 700; }
+.term .s-dim { color: var(--t-dim); }
+.term .s-yb { color: var(--t-yellow); }
+.term .s-add { color: var(--t-green); }
+.term .s-del { color: var(--t-red); }
+.term .s-hunk { color: var(--t-cyan); }
+
+.adv-note { min-height: 1.6em; margin: 6px 0 0; font: 0.95rem/1.6 var(--mono); color: var(--accent); }
+.adv-note:empty { min-height: 0; margin: 0; }
+.adv-help { margin: 10px 0 0; font-size: 0.9rem; color: var(--ink-2); }
+
+.adv-input {
+  display: block; width: 100%; margin: 10px 0 0; padding: 10px 12px;
+  font: 1.1rem/1.2 var(--mono); color: var(--ink); background: var(--plaster);
+  border: 2px solid var(--line);
+}
+.adv-input[hidden] { display: none; }
+
+/* The buttons for touch screens; on a desk they are there too, smaller. */
+.adv-pad { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.adv-btn {
+  min-width: 48px; min-height: 48px; padding: 0 12px;
+  font: 700 1.05rem/1 var(--mono); color: var(--ink); background: var(--code-bg);
+  border: 2px solid var(--line); cursor: pointer; touch-action: manipulation;
+}
+.adv-btn:active { background: var(--ink); color: var(--plaster); }
+@media (pointer: fine) {
+  .adv-btn { min-width: 40px; min-height: 36px; font-size: 0.95rem; }
+}
+
+.adv-side h3 { font: 700 1rem/1.4 var(--mono); margin: 0 0 8px; }
+.adv-side h3 + * { margin-top: 0; }
+.adv-goal, .adv-keys { list-style: none; margin: 0 0 18px; padding: 0; }
+.adv-goal > li { padding: 4px 0; border-bottom: 1px solid var(--code-bg); }
+.adv-goal > li.ok { color: var(--ink-2); }
+.adv-mark { display: inline-block; width: 1.4em; font-weight: 700; }
+.adv-goal > li.ok .adv-mark { color: var(--accent); }
+.adv-names { list-style: none; margin: 4px 0 0 1.4em; padding: 0; font: 0.9rem/1.5 var(--mono); }
+.adv-names li.ok { color: var(--ink-2); text-decoration: line-through; text-decoration-thickness: 1px; }
+.adv-count { font: 1rem/1.5 var(--mono); margin: 0 0 18px; }
+.adv-rank { font-weight: 700; color: var(--accent); margin-left: 4px; }
+.adv-keys li { display: grid; grid-template-columns: 7.5em 1fr; gap: 8px; padding: 3px 0; }
+.adv-keys kbd, .adv-level-keys kbd {
+  display: inline-block; min-width: 1.8em; padding: 1px 5px; text-align: center;
+  border: 1px solid var(--line); border-bottom-width: 2px; background: var(--code-bg);
+}
+.adv-vim { font-size: 0.9rem; color: var(--ink-2); margin: 0 0 14px; }
+.adv-hints summary { cursor: pointer; font: 700 1rem/1.6 var(--mono); }
+.adv-hints ul { padding-left: 1.2em; margin: 6px 0 0; }
+.adv-hints li + li { margin-top: 6px; }
+
+/* The level is cleared: a box over the screen. */
+.adv-clear {
+  position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%);
+  width: min(26rem, calc(100% - 24px)); padding: 18px 20px;
+  background: var(--plaster); color: var(--ink); border: 3px solid var(--accent);
+  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.5);
+  font-family: var(--text);
+}
+.adv-clear[hidden] { display: none; }
+.adv-clear p { margin: 0 0 10px; }
+.adv-clear-title { font: 700 1.4rem/1.3 var(--mono); }
+.adv-clear-mark { color: var(--accent); font-size: 1.6em; vertical-align: middle; margin-right: 6px; }
+.adv-clear-act { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 0 !important; }
+@media (prefers-reduced-motion: no-preference) {
+  .adv-clear:not([hidden]) { animation: adv-in 260ms ease-out; }
+  @keyframes adv-in { from { opacity: 0; transform: translate(-50%, -40%); } }
+}
+
+.btn {
+  display: inline-block; padding: 10px 16px; font: 700 1rem/1 var(--mono); text-decoration: none; cursor: pointer;
+  background: var(--accent); color: var(--accent-ink); border: 2px solid var(--accent);
+}
+.btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+
+/* ── the list of levels ── */
+
+.adv-levels { margin-top: 40px; }
+.adv-levels h2, .adv-about h2 { font: 700 1.25rem/1.4 var(--mono); padding-bottom: 4px; border-bottom: 2px solid var(--line); }
+.adv-levels ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 12px; }
+.adv-levels li { border: 2px solid var(--line); padding: 10px 14px; }
+.adv-levels li a { font: 700 1.05rem/1.4 var(--mono); text-decoration: none; display: block; }
+.adv-levels li a .num { display: inline-block; min-width: 1.8em; color: var(--ink-2); }
+.adv-levels li a[aria-current="true"] { color: var(--accent); }
+.adv-levels li a[aria-current="true"]::after { content: " ←"; }
+.adv-levels li p { margin: 6px 0 0; font-size: 0.95rem; }
+.adv-best { color: var(--accent); margin-left: 4px; }
+.adv-level-keys { line-height: 2; }
+.adv-reset { margin-top: 16px; font-size: 0.9rem; color: var(--ink-2); }
+/* Without JavaScript there is no progress to forget. */
+.adv:not(.has-game) .adv-reset { display: none; }
+.adv-about { margin-top: 40px; }
+
+@media (max-width: 900px) {
+  .adv-board { grid-template-columns: minmax(0, 1fr); }
+}
