@@ -404,7 +404,10 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
                         return Ok(());
                     }
                 }
-                Event::Resize(..) => dirty = true,
+                Event::Resize(..) => {
+                    app.on_resize();
+                    dirty = true;
+                }
                 _ => {}
             }
         }

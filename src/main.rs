@@ -61,6 +61,7 @@ fn run(
     let detected = graphics::detect();
     let mut app = App::with_panes(detected.picker, left, right, launch_dir)?;
     app.graphics_info = detected.info;
+    app.graphics_retry = detected.retry;
     app.ade = ade::Ade::from_env();
     app.progress = Box::new(progress::TerminalProgress::default());
     if let Some(e) = ipc_error {

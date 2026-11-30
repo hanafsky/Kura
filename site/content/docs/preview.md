@@ -71,7 +71,9 @@ Converting runs in the background ("Converting…" meanwhile), so keys keep work
 
 ### Graphics protocols
 
-kura asks the terminal at start-up which graphics protocol it supports and uses Kitty, Sixel or iTerm2 when it can, otherwise half blocks (coloured character cells). The protocol in use is shown in the preview footer, with `(no reply)` when the terminal did not answer. WezTerm and Konsole get iTerm2, because their Kitty / Sixel support is incomplete. To force a protocol, set `KURA_IMAGE_PROTOCOL` to `kitty`, `sixel`, `iterm2` or `halfblocks`.
+kura asks the terminal at start-up which graphics protocol it supports and uses Kitty, Sixel or iTerm2 when it can, otherwise half blocks (coloured character cells). The protocol in use is shown in the preview footer, with `no reply` when the terminal did not answer. WezTerm and Konsole get iTerm2, because their Kitty / Sixel support is incomplete. To force a protocol, set `KURA_IMAGE_PROTOCOL` to `kitty`, `sixel`, `iterm2` or `halfblocks`.
+
+Images are scaled with the cell size in pixels, which kura asks the terminal for (or reads from the window size). Without it kura stays with half blocks, even when a protocol is forced, and the footer says `no cell size`: a made-up size would blur the image and cut it off. Resizing the pane brings the size, and kura then switches to the real protocol; or set `KURA_CELL_SIZE`, e.g. `12x32`. herdr 0.9.5 gives panes opened by a plugin no pixel size until their first resize, so this is what you see when kura is opened with the herdr plugin. Plugin panes inherit the environment of the herdr server, so export `KURA_CELL_SIZE` in your shell profile and restart the server (`herdr server stop`, then `herdr`). A popup cannot be resized on its own: resize the terminal window, or use `KURA_CELL_SIZE`.
 
 ## Diffs (`D`)
 

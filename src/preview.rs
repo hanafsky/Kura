@@ -203,6 +203,8 @@ struct Entry {
     image: Image,
     /// Estimated memory: decoded pixels plus about as much for the encoding.
     bytes: usize,
+    /// [`Queue::picker`] generation the image was made with.
+    generation: u64,
 }
 
 enum Job {
@@ -240,13 +242,39 @@ struct Jobs {
     closed: bool,
 }
 
-#[derive(Default)]
 struct Queue {
     jobs: Mutex<Jobs>,
     ready: Condvar,
+    /// The picker loads use, and its generation (bumped by
+    /// [`Previewer::set_picker`]).
+    picker: Mutex<(Picker, u64)>,
 }
 
 impl Queue {
+    fn new(picker: Picker) -> Self {
+        Queue {
+            jobs: Mutex::default(),
+            ready: Condvar::new(),
+            picker: Mutex::new((picker, 0)),
+        }
+    }
+
+    fn picker(&self) -> (Picker, u64) {
+        self.picker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn generation(&self) -> u64 {
+        self.picker.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+
+    fn set_picker(&self, picker: Picker) {
+        let mut current = self.picker.lock().unwrap_or_else(|e| e.into_inner());
+        *current = (picker, current.1 + 1);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Jobs> {
         self.jobs.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -307,9 +335,9 @@ impl Queue {
     }
 }
 
-fn worker(queue: Arc<Queue>, picker: Picker, cache: PathBuf, tx: mpsc::Sender<Done>) {
+fn worker(queue: Arc<Queue>, cache: PathBuf, tx: mpsc::Sender<Done>) {
     while let Some(job) = queue.take() {
-        let (target, done) = run_job(job, &picker, &queue, &cache);
+        let (target, done) = run_job(job, &queue, &cache);
         match done {
             // Finished by the receiver, so the job counts as busy until
             // its result can be picked up.
@@ -323,9 +351,10 @@ fn worker(queue: Arc<Queue>, picker: Picker, cache: PathBuf, tx: mpsc::Sender<Do
     }
 }
 
-fn run_job(job: Job, picker: &Picker, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
+fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
     match job {
         Job::Load(target) => {
+            let (picker, generation) = queue.picker();
             let stamp = stamp(&target.path);
             let done = media::load(&target.path, target.page, cache).map(|loaded| {
                 let bytes = loaded.image.as_ref().map_or(0, |i| i.as_bytes().len() * 2);
@@ -356,6 +385,7 @@ fn run_job(job: Job, picker: &Picker, queue: &Queue, cache: &Path) -> (Target, O
                     pages: loaded.pages,
                     image,
                     bytes,
+                    generation,
                 }))
             });
             (target, done)
@@ -397,13 +427,13 @@ pub struct Previewer {
 
 impl Previewer {
     pub fn new(picker: Picker) -> Self {
-        let queue = Arc::new(Queue::default());
+        let queue = Arc::new(Queue::new(picker));
         let (tx, results) = mpsc::channel();
         let cache = SessionCache::new();
         for _ in 0..WORKERS {
-            let (queue, picker, tx) = (queue.clone(), picker.clone(), tx.clone());
+            let (queue, tx) = (queue.clone(), tx.clone());
             let dir = cache.0.clone();
-            std::thread::spawn(move || worker(queue, picker, dir, tx));
+            std::thread::spawn(move || worker(queue, dir, tx));
         }
         Self {
             queue,
@@ -521,6 +551,16 @@ impl Previewer {
         self.hidden = true;
     }
 
+    /// Make images with `picker` from now on (the cell size became known
+    /// after startup, see [`crate::graphics::Retry`]): the cached images are
+    /// dropped and the wanted ones load again.
+    pub fn set_picker(&mut self, picker: Picker) {
+        self.queue.set_picker(picker);
+        self.entries.clear();
+        self.queue.clear();
+        self.set_wanted(self.wanted.clone());
+    }
+
     /// Stop showing and drop the cache and pending work.
     pub fn close(&mut self) {
         self.hidden = false;
@@ -538,6 +578,7 @@ impl Previewer {
     /// Take finished work from the workers; true if anything arrived.
     pub fn poll(&mut self) -> bool {
         let mut any = false;
+        let mut stale = false;
         while let Ok(done) = self.results.try_recv() {
             any = true;
             match &done {
@@ -545,6 +586,10 @@ impl Previewer {
                 Done::Encoded { .. } => self.queue.finish(None),
             }
             match done {
+                // Made with a picker replaced since: load it again.
+                Done::Loaded(entry) if entry.generation != self.queue.generation() => {
+                    stale = true;
+                }
                 Done::Loaded(entry) => {
                     // Results nobody waits for any more are dropped.
                     if self.wanted.contains(&entry.target) {
@@ -576,6 +621,9 @@ impl Previewer {
                     }
                 }
             }
+        }
+        if stale {
+            self.set_wanted(self.wanted.clone());
         }
         any
     }
@@ -862,6 +910,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_picker_reloads_the_wanted_images_with_it() {
+        use ratatui_image::{picker::ProtocolType, protocol::StatefulProtocolType};
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_png(dir.path(), "a.png");
+        let b = write_png(dir.path(), "b.png");
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show(a.clone(), vec![b.clone()]);
+        wait_loaded(&mut p, &a);
+
+        #[allow(deprecated)]
+        let mut kitty = Picker::from_fontsize(ratatui_image::FontSize::new(12, 32));
+        kitty.set_protocol_type(ProtocolType::Kitty);
+        p.set_picker(kitty);
+        // Images made with the old picker are gone, and both load again.
+        assert!(p.entries.is_empty());
+        assert_eq!(p.current(), Some(a.as_path()));
+        p.wait_idle();
+        for path in [&a, &b] {
+            let e = p.entries.iter().find(|e| &e.target.path == path).unwrap();
+            assert_eq!(e.generation, 1);
+            let Image::Ready(protocol) = &e.image else {
+                panic!("no image");
+            };
+            assert!(matches!(
+                protocol.protocol_type(),
+                StatefulProtocolType::Kitty(_)
+            ));
+        }
+    }
+
+    #[test]
     fn hidden_loads_finish_into_the_cache() {
         let dir = tempfile::tempdir().unwrap();
         let a = write_png(dir.path(), "a.png");
@@ -1009,7 +1088,7 @@ mod tests {
 
     #[test]
     fn new_request_replaces_pending_loads() {
-        let q = Queue::default();
+        let q = Queue::new(Picker::halfblocks());
         let paths: Vec<Target> = ["a", "b", "c"]
             .iter()
             .map(|p| Target::first(PathBuf::from(p)))
@@ -1034,6 +1113,7 @@ mod tests {
                 pages: None,
                 image: Image::None,
                 bytes: 1,
+                generation: 0,
             });
         }
         p.evict();

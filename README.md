@@ -178,7 +178,7 @@ cargo run
 
 Video previews and HEIC/AVIF images need `ffmpeg` (see [ffmpeg (optional)](#ffmpeg-optional)); PDF and Office documents need poppler and LibreOffice (see [PDF and Office documents (optional)](#pdf-and-office-documents-optional)).
 
-The graphics protocol is detected automatically and shown in the preview footer. To force one, set `KURA_IMAGE_PROTOCOL` to `kitty`, `sixel`, `iterm2`, or `halfblocks`.
+The graphics protocol is detected automatically and shown in the preview footer. To force one, set `KURA_IMAGE_PROTOCOL` to `kitty`, `sixel`, `iterm2`, or `halfblocks`. If the terminal does not tell the cell size in pixels, kura uses half blocks and says so in the footer; resizing the pane fixes it, or set `KURA_CELL_SIZE` (e.g. `12x32`). This happens in panes opened by the herdr plugin (herdr 0.9.5 gives them no pixel size until their first resize). Plugin panes inherit the environment of the herdr server, so export `KURA_CELL_SIZE` in your shell profile and restart the server (`herdr server stop`, then `herdr`). A popup cannot be resized on its own: resize the terminal window, or use `KURA_CELL_SIZE`. Windows Terminal draws Sixel images on a fixed 10x20 virtual cell, so they look coarser there than in Kitty-protocol terminals.
 
 ### Command-line arguments
 
