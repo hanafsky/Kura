@@ -24,9 +24,17 @@ type Bindings = &'static [(KeyCode, Command)];
 /// File list.
 const FILER_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
     (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
     (KeyCode::Char('h'), Command::MoveLeft),
+    (KeyCode::Left, Command::MoveLeft),
     (KeyCode::Char('l'), Command::MoveRight),
+    (KeyCode::Right, Command::MoveRight),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::PageDown, Command::PageDown(1)),
+    (KeyCode::PageUp, Command::PageUp(1)),
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char('o'), Command::OpenExternal),
     (KeyCode::Char('e'), Command::OpenEditor),
@@ -56,7 +64,13 @@ const FILER_KEYS: Bindings = &[
 /// Agent changes list (`A`).
 const CHANGES_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
     (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::PageDown, Command::PageDown(1)),
+    (KeyCode::PageUp, Command::PageUp(1)),
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char('e'), Command::OpenEditor),
     (KeyCode::Char('Y'), Command::CopyAtPaths),
@@ -82,7 +96,9 @@ const WORKTREE_KEYS: Bindings = &[
 /// Visual (range) selection.
 const VISUAL_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
     (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
     (KeyCode::Char('V'), Command::Back),
     (KeyCode::Esc, Command::Back),
 ];
@@ -90,7 +106,11 @@ const VISUAL_KEYS: Bindings = &[
 /// Text viewer.
 const VIEWER_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
     (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
     (KeyCode::PageDown, Command::PageDown(1)),
     (KeyCode::PageUp, Command::PageUp(1)),
     (KeyCode::Char('m'), Command::ToggleMarkdown),
@@ -109,7 +129,11 @@ const VIEWER_CTRL_KEYS: Bindings = &[
 /// Diff viewer (`D`): like the text viewer, but `q` / `Esc` also close it.
 const DIFF_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
     (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
     (KeyCode::PageDown, Command::PageDown(1)),
     (KeyCode::PageUp, Command::PageUp(1)),
     (KeyCode::Enter, Command::Back),
@@ -120,7 +144,11 @@ const DIFF_KEYS: Bindings = &[
 /// Image / video preview.
 const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
     (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
     (KeyCode::Enter, Command::Back),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
@@ -577,7 +605,75 @@ mod tests {
             assert_eq!(run(&search(), &[ch(c)]), [Command::InsertChar(c)]);
         }
         assert_eq!(run(&f, &[ch('z')]), []);
-        assert_eq!(run(&f, &[KeyCode::Down]), []);
+        assert_eq!(run(&f, &[KeyCode::Tab]), []);
+    }
+
+    #[test]
+    fn arrow_and_navigation_keys_in_the_file_list() {
+        let f = Mode::Filer;
+        for (arrow, letter) in [
+            (KeyCode::Down, ch('j')),
+            (KeyCode::Up, ch('k')),
+            (KeyCode::Left, ch('h')),
+            (KeyCode::Right, ch('l')),
+        ] {
+            assert_eq!(run(&f, &[arrow]), run(&f, &[letter]), "{arrow:?}");
+        }
+        assert_eq!(run(&f, &[KeyCode::Home]), [Command::GoTop]);
+        assert_eq!(run(&f, &[KeyCode::End]), [Command::GoBottom]);
+        assert_eq!(
+            run(&f, &[KeyCode::PageDown, KeyCode::PageUp]),
+            [Command::PageDown(1), Command::PageUp(1)]
+        );
+        // A count works as with the letters.
+        assert_eq!(run(&f, &[ch('3'), KeyCode::Down]), [Command::MoveDown(3)]);
+        assert_eq!(run(&f, &[ch('2'), KeyCode::Up]), [Command::MoveUp(2)]);
+        assert_eq!(
+            run(&f, &[ch('2'), KeyCode::PageDown]),
+            [Command::PageDown(2)]
+        );
+        // Text input keeps its keys: arrows search again / do nothing.
+        assert_eq!(run(&search(), &[KeyCode::Down]), [Command::SearchNext]);
+        assert_eq!(run(&search(), &[KeyCode::Home]), [Command::SearchNext]);
+        assert_eq!(run(&rename(), &[KeyCode::Up, KeyCode::End]), []);
+    }
+
+    #[test]
+    fn arrow_keys_in_the_lists_viewers_and_preview() {
+        let changes = || Mode::Changes {
+            items: vec![PathBuf::from("/x")],
+            selected: 0,
+        };
+        for mode in [viewer(), diff_viewer(), Mode::Preview, changes()] {
+            assert_eq!(run(&mode, &[KeyCode::Down]), [Command::MoveDown(1)]);
+            assert_eq!(run(&mode, &[KeyCode::Up]), [Command::MoveUp(1)]);
+            assert_eq!(
+                run(&mode, &[ch('4'), KeyCode::Down]),
+                [Command::MoveDown(4)]
+            );
+        }
+        for mode in [viewer(), diff_viewer(), Mode::Preview, changes()] {
+            assert_eq!(run(&mode, &[KeyCode::Home]), [Command::GoTop]);
+            assert_eq!(run(&mode, &[KeyCode::End]), [Command::GoBottom]);
+        }
+        // The agent changes list pages like the file list (with a count).
+        assert_eq!(
+            run(&changes(), &[KeyCode::PageDown, KeyCode::PageUp]),
+            [Command::PageDown(1), Command::PageUp(1)]
+        );
+        assert_eq!(
+            run(&changes(), &[ch('2'), KeyCode::PageDown]),
+            [Command::PageDown(2)]
+        );
+        // Visual selection extends the range with the arrows too.
+        let visual = Mode::Visual {
+            anchor: PathBuf::new(),
+        };
+        assert_eq!(run(&visual, &[KeyCode::Down]), [Command::MoveDown(1)]);
+        assert_eq!(run(&visual, &[KeyCode::Up]), [Command::MoveUp(1)]);
+        assert!(run(&visual, &[KeyCode::Home, KeyCode::PageDown]).is_empty());
+        // Left / right have no meaning there.
+        assert!(run(&viewer(), &[KeyCode::Left, KeyCode::Right]).is_empty());
     }
 
     #[test]
@@ -669,10 +765,7 @@ mod tests {
         // Another character key breaks the sequence ...
         assert_eq!(run(&f, &[ch('g'), ch('v'), ch('g')]), [Command::ToggleMark]);
         // ... but non-character keys and digits do not.
-        assert_eq!(
-            run(&f, &[ch('g'), KeyCode::Down, ch('g')]),
-            [Command::GoTop]
-        );
+        assert_eq!(run(&f, &[ch('g'), KeyCode::Tab, ch('g')]), [Command::GoTop]);
         assert_eq!(run(&f, &[ch('g'), ch('3'), ch('g')]), [Command::GoTop]);
         // g / G are swallowed in dialogs and menus too.
         assert_eq!(run(&confirm(), &[ch('G')]), [Command::GoBottom]);
@@ -838,9 +931,10 @@ mod tests {
             run(&viewer(), &[ch('2'), KeyCode::PageDown]),
             [Command::PageDown(2)]
         );
-        // Not in the file list or the preview (out of scope there).
+        // Not in the preview; the file list has the page keys but no Ctrl
+        // keys (see `arrow_and_navigation_keys_in_the_file_list`).
+        assert!(run(&Mode::Preview, &[KeyCode::PageDown, KeyCode::PageUp]).is_empty());
         for mode in [Mode::Filer, Mode::Preview] {
-            assert!(run(&mode, &[KeyCode::PageDown, KeyCode::PageUp]).is_empty());
             assert!(run_keys(&mode, &[ctrl('f'), ctrl('b'), ctrl('d'), ctrl('u')]).is_empty());
         }
         // Other Ctrl keys still act as the plain key.
