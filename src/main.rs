@@ -13,6 +13,7 @@ mod editor;
 mod fs_utils;
 mod git;
 mod graphics;
+mod history;
 mod home;
 mod input;
 mod input_source;

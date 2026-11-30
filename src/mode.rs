@@ -75,6 +75,13 @@ pub enum Mode {
         items: Vec<String>,
         selected: usize,
     },
+    /// A list of directories, in the active pane: the folder history
+    /// (`H`); see [`crate::history`].
+    Dirs {
+        kind: crate::history::DirListKind,
+        items: Vec<crate::history::DirRow>,
+        selected: usize,
+    },
     /// Choose the agent pane to send `@path` references to (`Y` in herdr
     /// with several agents).
     SendTarget {

@@ -10,6 +10,7 @@ use ratatui_image::picker::Picker;
 
 use crate::fs_utils::{sort_entries, SortBy};
 use crate::git::{self, FileStatus, GitStatus};
+use crate::history::DirHistory;
 use crate::media;
 use crate::mode::{Mode, PaneType};
 use crate::preview::{self, Previewer};
@@ -48,6 +49,8 @@ pub struct Pane {
     /// The last local directory the pane listed, where "Local" in the
     /// host list (`S`) brings a remote pane back to.
     pub last_local: Option<PathBuf>,
+    /// Directories the pane showed, for `Ctrl-o` / `Ctrl-i` and `H`.
+    pub history: DirHistory,
 }
 
 /// Read a directory's entries in the given order. Entries that cannot be
@@ -136,6 +139,7 @@ impl Pane {
             hide_ignored: false,
             show_columns: false,
             last_local: location.local_path().map(Path::to_path_buf),
+            history: DirHistory::new(location.clone()),
             location,
             fs,
         })
@@ -294,6 +298,7 @@ impl Pane {
             self.last_local = Some(dir.to_path_buf());
         }
         self.fs = fs;
+        self.history.record(&location);
         self.location = location;
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
         self.selected = 0;
@@ -483,6 +488,12 @@ pub struct App {
     /// Host to connect the active pane to once the event loop gets control
     /// back (the loop owns the terminal, which `ssh` needs meanwhile).
     pub pending_connect: Option<String>,
+    /// Directory to list on [`App::pending_connect`] instead of the home:
+    /// a folder history entry on a host that was not connected.
+    pub pending_dir: Option<PathBuf>,
+    /// History entry that [`App::pending_dir`] is, made the current one
+    /// once it is listed.
+    pub pending_history: Option<usize>,
     /// Open SFTP sessions, reused when another pane opens the same host.
     pub connections: Vec<Connection>,
     /// The `~/.ssh/config` the host list (`S`) reads.
@@ -528,6 +539,8 @@ impl App {
             agent_log: crate::agent_changes::log_path_from_env(),
             homes: crate::home::home_dirs_from_env(),
             pending_connect: None,
+            pending_dir: None,
+            pending_history: None,
             connections: Vec::new(),
             ssh_config: SshConfig::from_env(),
             progress: Box::new(crate::progress::Silent),

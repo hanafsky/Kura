@@ -77,22 +77,27 @@ impl App {
     /// the clipboard) still uses, or else through `ssh` once the event
     /// loop gets the terminal back ([`App::pending_connect`]).
     pub fn connect_host(&mut self, host: &str) {
-        // A session that broke (or whose ssh ended) is not reused; a new
-        // one replaces it.
-        self.connections.retain(|c| c.fs.strong_count() > 0);
-        let open = self
-            .connections
-            .iter()
-            .find(|c| c.host == host)
-            .and_then(|c| Some((c.fs.upgrade()?, c.home.clone())))
-            .filter(|(fs, _)| fs.is_alive());
-        match open {
+        match self.live_session(host) {
             Some((fs, home)) => self.open_remote(host, fs, home),
             None => self.pending_connect = Some(host.to_string()),
         }
     }
 
-    /// List `home` of the connected `host` in the active pane.
+    /// The open session on `host` and its home, if it still works.
+    pub fn live_session(&mut self, host: &str) -> Option<(Arc<dyn Fs>, PathBuf)> {
+        // A session that broke (or whose ssh ended) is not reused; a new
+        // one replaces it.
+        self.connections.retain(|c| c.fs.strong_count() > 0);
+        self.connections
+            .iter()
+            .find(|c| c.host == host)
+            .and_then(|c| Some((c.fs.upgrade()?, c.home.clone())))
+            .filter(|(fs, _)| fs.is_alive())
+    }
+
+    /// List `home` of the connected `host` in the active pane, or the
+    /// directory of the folder history it was connected for
+    /// ([`App::pending_dir`]).
     pub fn open_remote(&mut self, host: &str, fs: Arc<dyn Fs>, home: PathBuf) {
         self.connections.retain(|c| c.host != host);
         self.connections.push(Connection {
@@ -100,6 +105,12 @@ impl App {
             fs: Arc::downgrade(&fs),
             home: home.clone(),
         });
+        if let Some(dir) = self.pending_dir.take() {
+            if self.open_pending_dir(fs, host, &dir) {
+                self.notify_info(format!("Connected to {host}"));
+            }
+            return;
+        }
         let location = Location::Remote {
             host: host.to_string(),
             path: home.clone(),
@@ -168,7 +179,11 @@ pub fn connect<B: Backend<Error = io::Error>>(
     terminal.clear()?;
     match result {
         Ok((fs, home)) => app.open_remote(host, Arc::new(fs), home),
-        Err(msg) => app.notify_error(msg),
+        Err(msg) => {
+            app.pending_dir = None;
+            app.pending_history = None;
+            app.notify_error(msg);
+        }
     }
     Ok(())
 }
