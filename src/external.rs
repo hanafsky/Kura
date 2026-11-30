@@ -507,7 +507,9 @@ impl App {
         ext: &External,
     ) -> Result<Prepared, (String, bool)> {
         let name = &ext.name;
-        if self.text_preview.is_some() {
+        let uses_other = ext.run.uses(Var::OtherDir) || ext.run.uses(Var::OtherFile);
+        // The preview hides the other pane (like `D` and `c` / `m`).
+        if self.text_preview.is_some() && uses_other {
             return Err(("Close the preview first".into(), false));
         }
         let pane = self.current_pane();
@@ -521,7 +523,6 @@ impl App {
             crate::mode::PaneType::Right => &self.left,
         };
         let other_dir = other.local_dir().map(Path::to_path_buf);
-        let uses_other = ext.run.uses(Var::OtherDir) || ext.run.uses(Var::OtherFile);
         if other_dir.is_none() && uses_other {
             return Err((format!("{name}: the other pane is on an ssh host"), false));
         }
@@ -1018,6 +1019,25 @@ mod tests {
         let _ = app.apply(Command::RunExternal(1));
         // Not refused for the host: there is just no file here.
         assert_eq!(message(&app).1, "List: No entry under the cursor");
+    }
+
+    #[test]
+    fn the_preview_refuses_only_commands_that_use_the_other_pane() {
+        let exts = vec![
+            external("Copy", "cp {file} {other_dir}", RunMode::Terminal),
+            external("Zip", "zip x.zip {files}", RunMode::Terminal),
+        ];
+        let (_tmp, mut app) = setup(exts);
+        let _ = app.apply(Command::ToggleTextPreview);
+        assert!(app.text_preview.is_some());
+        let _ = app.apply(Command::RunExternal(0));
+        assert!(app.pending_run.is_none());
+        assert_eq!(
+            message(&app),
+            (MessageLevel::Info, "Close the preview first")
+        );
+        let _ = app.apply(Command::RunExternal(1));
+        assert!(app.pending_run.is_some());
     }
 
     #[test]
