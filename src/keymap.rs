@@ -277,6 +277,7 @@ impl KeyMode {
             Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
+            | Mode::ConfirmQuit { .. }
             | Mode::SendTarget { .. }
             | Mode::Search { .. }
             | Mode::Rename { .. }

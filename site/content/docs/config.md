@@ -141,7 +141,8 @@ run = "nvim -d {file} {other_file}"
 | `name` | a string (required) | Shown in the menu (`:`), the key help (`?`) and the status line. |
 | `run` | a string or a list of strings (required) | The program and its arguments, see below. |
 | `key` | a key, written as in [`[keys.filer]`](#writing-keys) | Runs it in the file list. It replaces a default key; a key that `[keys.filer]` or another command already uses is a mistake. |
-| `mode` | `"terminal"` (default) · `"background"` | `terminal`: kura leaves the screen to the command and comes back when you press Enter after it ended. `background`: it runs without input while you go on; the status line shows how it ended (its last line of output, or the exit status and the last line of its errors). |
+| `mode` | `"terminal"` (default) · `"background"` | `terminal`: kura leaves the screen to the command and comes back when it ends (see `wait`). `background`: it runs without input while you go on; the status line shows how it ended (its last line of output, or the exit status and the last line of its errors). Only the last 64 KB of its output are kept. |
+| `wait` | `"on_error"` (default) · `"always"` · `"never"` | For `terminal`: when kura waits for Enter before it comes back, so that you can read the output. `on_error`: only when the command failed (exit status not 0, a signal, or it could not be started). `never`: a failure is only shown in the status line. |
 | `remote` | `"refuse"` (default) | In a pane on an ssh host the command is not run. |
 
 ### Arguments and placeholders
@@ -177,6 +178,8 @@ The command runs in the active pane's folder. Afterwards both panes are read aga
 ### The command menu
 
 `:` lists the commands of the config file in the active pane: `j` / `k` move, `Enter` runs the highlighted one, `:`, `q` or `Esc` closes the menu. Its keys are the mode `commands`.
+
+Quitting (`q`) while background commands still run asks first: `N command(s) still running. Quit anyway? (y/n)`. `y` quits and leaves them running; any other key cancels.
 
 Only your keys and the menu run commands; requests from an AI (`kura msg`) cannot run them.
 

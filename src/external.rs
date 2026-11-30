@@ -48,6 +48,67 @@ impl RunMode {
     }
 }
 
+/// When a [`RunMode::Terminal`] command waits for Enter before kura
+/// comes back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// Only when it failed (exit status not 0, a signal, or it could not
+    /// be started), so that its output can be read.
+    OnError,
+    /// Always.
+    Always,
+    /// Never: a failure is only shown in the status line.
+    Never,
+}
+
+impl Wait {
+    pub const NAMES: &'static [&'static str] = &["on_error", "always", "never"];
+
+    pub fn from_name(name: &str) -> Option<Wait> {
+        match name {
+            "on_error" => Some(Wait::OnError),
+            "always" => Some(Wait::Always),
+            "never" => Some(Wait::Never),
+            _ => None,
+        }
+    }
+
+    /// Whether to wait after a run that failed or not.
+    pub fn waits(self, failed: bool) -> bool {
+        match self {
+            Wait::OnError => failed,
+            Wait::Always => true,
+            Wait::Never => false,
+        }
+    }
+}
+
+/// How much of a background command's output is kept: the last 64 KB.
+pub const OUTPUT_LIMIT: usize = 64 * 1024;
+
+/// Read `r` to the end, keeping only its last `limit` bytes.
+pub fn read_tail(mut r: impl io::Read, limit: usize) -> io::Result<Vec<u8>> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        kept.extend_from_slice(&buf[..n]);
+        // Drop the front now and then, not on every read.
+        if kept.len() > limit.saturating_mul(2) {
+            kept.drain(..kept.len() - limit);
+        }
+    }
+    if kept.len() > limit {
+        kept.drain(..kept.len() - limit);
+    }
+    Ok(kept)
+}
+
 /// What a command does in a pane on an ssh host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Remote {
@@ -127,6 +188,8 @@ pub struct External {
     /// The key in the file list, if any.
     pub key: Option<Key>,
     pub mode: RunMode,
+    /// For [`RunMode::Terminal`]: when to wait for Enter.
+    pub wait: Wait,
     pub remote: Remote,
 }
 
@@ -404,6 +467,7 @@ pub struct Prepared {
     pub env: Vec<(&'static str, OsString)>,
     pub dir: PathBuf,
     pub mode: RunMode,
+    pub wait: Wait,
 }
 
 impl Prepared {
@@ -424,11 +488,43 @@ impl Prepared {
     }
 }
 
+/// What a background command left: how it ended and the last
+/// [`OUTPUT_LIMIT`] bytes of its output and errors.
+#[derive(Debug)]
+pub struct Output {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
 /// How a background command ended.
 #[derive(Debug)]
 pub struct Finished {
     pub name: String,
-    pub result: Result<std::process::Output, String>,
+    pub result: Result<Output, String>,
+}
+
+/// Wait for a background command, keeping the end of its output.
+fn wait_tail(mut child: std::process::Child) -> Result<Output, String> {
+    let tail = |r: Option<Box<dyn io::Read + Send>>| {
+        std::thread::spawn(move || match r {
+            Some(r) => read_tail(r, OUTPUT_LIMIT),
+            None => Ok(Vec::new()),
+        })
+    };
+    let out = tail(child.stdout.take().map(|r| Box::new(r) as _));
+    let err = tail(child.stderr.take().map(|r| Box::new(r) as _));
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let join = |h: std::thread::JoinHandle<io::Result<Vec<u8>>>| {
+        h.join()
+            .map_err(|_| "output reader failed".to_string())?
+            .map_err(|e| e.to_string())
+    };
+    Ok(Output {
+        status,
+        stdout: join(out)?,
+        stderr: join(err)?,
+    })
 }
 
 /// The status line text for a finished command: `Err` for an error.
@@ -543,6 +639,7 @@ impl App {
             env: ctx.env(),
             dir: ctx.dir,
             mode: ext.mode,
+            wait: ext.wait,
         })
     }
 
@@ -587,7 +684,7 @@ impl App {
         let tx = self.jobs.tx.clone();
         let name = p.name;
         std::thread::spawn(move || {
-            let result = child.wait_with_output().map_err(|e| e.to_string());
+            let result = wait_tail(child);
             let _ = tx.send(Finished { name, result });
         });
     }
@@ -652,13 +749,19 @@ pub fn run_in_terminal<B: Backend<Error = io::Error>>(
 ) -> io::Result<()> {
     crate::terminal::restore();
     let result = p.command().status();
-    if let Ok(status) = &result {
+    let (failed, how) = match &result {
+        Ok(status) if status.success() => (false, "done".to_string()),
+        Ok(status) => (
+            true,
+            match status.code() {
+                Some(code) => format!("exited with status {code}"),
+                None => "terminated by a signal".to_string(),
+            },
+        ),
+        Err(e) => (true, fs_error_message(e, Path::new(&p.program()))),
+    };
+    if p.wait.waits(failed) {
         let mut out = io::stdout();
-        let how = match status.code() {
-            Some(0) => "done".to_string(),
-            Some(code) => format!("exited with status {code}"),
-            None => "terminated by a signal".to_string(),
-        };
         let _ = write!(
             out,
             "\r\n[kura] {}: {how}. Press Enter to return to kura ",
@@ -735,6 +838,50 @@ mod tests {
         let shown = join_words(&list);
         assert_eq!(shown, r#"sh -c "echo \"$1\" >&2; exit 4" "" "a\\b" {file}"#);
         assert_eq!(split_words(&shown).unwrap(), list);
+    }
+
+    #[test]
+    fn only_the_end_of_the_output_is_kept() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(read_tail(&data[..], 10).unwrap(), &data[data.len() - 10..]);
+        assert_eq!(read_tail(&data[..], 1 << 20).unwrap(), data);
+        assert_eq!(read_tail(&b""[..], 10).unwrap(), b"");
+    }
+
+    #[test]
+    fn terminal_commands_wait_as_told() {
+        assert!(Wait::OnError.waits(true));
+        assert!(!Wait::OnError.waits(false));
+        assert!(Wait::Always.waits(false) && Wait::Always.waits(true));
+        assert!(!Wait::Never.waits(true) && !Wait::Never.waits(false));
+        for name in Wait::NAMES {
+            assert!(Wait::from_name(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn quitting_asks_while_background_commands_run() {
+        let (_tmp, mut app) = setup(Vec::new());
+        app.jobs.running = 2;
+        assert!(app.apply(Command::Quit).is_continue());
+        assert!(matches!(app.mode, Mode::ConfirmQuit { running: 2, .. }));
+        // Any other key cancels, back to where it was.
+        let _ = app.apply(Command::Back);
+        assert!(matches!(app.mode, Mode::Filer));
+        let _ = app.apply(Command::VisualStart);
+        let _ = app.apply(Command::Quit);
+        let _ = app.apply(Command::Back);
+        assert!(matches!(app.mode, Mode::Visual { .. }));
+        let _ = app.apply(Command::Back);
+        // `y` quits.
+        let _ = app.apply(Command::Quit);
+        assert!(app.apply(Command::ConfirmQuit).is_break());
+        // `y` outside the dialog does nothing.
+        app.mode = Mode::Filer;
+        assert!(app.apply(Command::ConfirmQuit).is_continue());
+        // Nothing running: quit at once.
+        app.jobs.running = 0;
+        assert!(app.apply(Command::Quit).is_break());
     }
 
     #[test]
@@ -911,6 +1058,7 @@ mod tests {
             run_text: run.into(),
             key: None,
             mode,
+            wait: Wait::OnError,
             remote: Remote::Refuse,
         }
     }
@@ -1188,6 +1336,11 @@ mod tests {
             ),
             external("Fail", "sh -c 'echo oops >&2; exit 3'", RunMode::Background),
             external("Missing", "kura-no-such-program-x", RunMode::Background),
+            external(
+                "Loud",
+                "sh -c 'head -c 300000 /dev/zero | tr \"\\000\" a; echo; echo last'",
+                RunMode::Background,
+            ),
         ];
         let (tmp, mut app) = setup(exts);
         let (left, right) = (tmp.path().join("left"), tmp.path().join("right"));
@@ -1221,5 +1374,17 @@ mod tests {
         let (level, text) = message(&app);
         assert_eq!(level, MessageLevel::Error);
         assert!(text.starts_with("Missing: "), "{text}");
+
+        // A lot of output: only its end is kept.
+        let _ = app.apply(Command::RunExternal(4));
+        wait(&mut app);
+        assert_eq!(message(&app), (MessageLevel::Info, "Loud: last"));
+
+        // A command still running: quitting asks first.
+        app.externals
+            .push(external("Slow", "sleep 5", RunMode::Background));
+        let _ = app.apply(Command::RunExternal(5));
+        let _ = app.apply(Command::Quit);
+        assert!(matches!(app.mode, Mode::ConfirmQuit { running: 1, .. }));
     }
 }

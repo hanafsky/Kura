@@ -84,6 +84,9 @@ pub enum Command {
     /// agent as `@path` references: typed into an agent pane in herdr,
     /// copied to the system clipboard elsewhere.
     CopyAtPaths,
+    /// Quit although external commands still run in the background (`y`
+    /// in the quit dialog; other keys cancel).
+    ConfirmQuit,
     /// Send to the agent highlighted in the target dialog.
     SendConfirm,
     /// Ask for confirmation to delete the marked entries (or the one under the cursor).
@@ -218,7 +221,16 @@ impl App {
         let local = self.current_pane().local_dir().is_some();
         let both_local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
         match cmd {
-            Command::Quit => return ControlFlow::Break(()),
+            Command::Quit if !matches!(self.mode, Mode::ConfirmQuit { .. }) => {
+                if self.ask_before_quit() {
+                    return ControlFlow::Break(());
+                }
+            }
+            Command::Quit | Command::ConfirmQuit
+                if matches!(self.mode, Mode::ConfirmQuit { .. }) =>
+            {
+                return ControlFlow::Break(())
+            }
             // Features that work on local files only (`x` uses the OS trash).
             Command::OpenEditor | Command::CopyAtPaths | Command::ToggleWorktrees
                 if filer && !local =>
@@ -472,6 +484,13 @@ impl App {
                     }
                 }
                 Mode::Help { .. } => self.close_help(),
+                Mode::ConfirmQuit { .. } => {
+                    if let Mode::ConfirmQuit { back, .. } =
+                        std::mem::replace(&mut self.mode, Mode::Filer)
+                    {
+                        self.mode = *back;
+                    }
+                }
                 _ => self.mode = Mode::Filer,
             },
             Command::Help => self.open_help(),
@@ -612,11 +631,28 @@ impl App {
             | Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
+            | Mode::ConfirmQuit { .. }
             | Mode::SendTarget { .. } => {
                 self.notify_error(format!("Cannot {what}: finish the current prompt first"));
                 false
             }
         }
+    }
+
+    /// `q`: whether to quit now. With external commands still running in
+    /// the background, the quit dialog opens instead.
+    fn ask_before_quit(&mut self) -> bool {
+        self.collect_external();
+        let running = self.jobs.running;
+        if running == 0 {
+            return true;
+        }
+        let back = std::mem::replace(&mut self.mode, Mode::Filer);
+        self.mode = Mode::ConfirmQuit {
+            running,
+            back: Box::new(back),
+        };
+        false
     }
 
     /// `?`: list the keys of the current mode, with the config file's

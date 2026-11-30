@@ -348,6 +348,10 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             KeyCode::Char('y' | 'Y') => Command::ConfirmTransfer,
             _ => Command::Back,
         }),
+        Mode::ConfirmQuit { .. } => Some(match code {
+            KeyCode::Char('y' | 'Y') => Command::ConfirmQuit,
+            _ => Command::Back,
+        }),
     }
 }
 
@@ -468,6 +472,7 @@ impl KeyState {
             Mode::ConfirmDelete { .. }
                 | Mode::PasteConflict { .. }
                 | Mode::ConfirmTransfer { .. }
+                | Mode::ConfirmQuit { .. }
                 | Mode::SendTarget { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
@@ -1558,6 +1563,19 @@ mod tests {
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::from(KeyCode::Char(c))
+    }
+
+    #[test]
+    fn only_y_quits_from_the_quit_dialog() {
+        let m = Mode::ConfirmQuit {
+            running: 1,
+            back: Box::new(Mode::Filer),
+        };
+        assert_eq!(run(&m, &[ch('y')]), [Command::ConfirmQuit]);
+        assert_eq!(run(&m, &[ch('Y')]), [Command::ConfirmQuit]);
+        for k in [ch('q'), ch('n'), KeyCode::Esc, KeyCode::Enter] {
+            assert_eq!(run(&m, &[k]), [Command::Back], "{k:?}");
+        }
     }
 
     #[test]

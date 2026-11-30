@@ -547,7 +547,7 @@ fn check_keys(ck: &mut Checker, table: &DeTable, keymap: &mut Keymap) {
 }
 
 /// The fields of a `[[commands]]` entry.
-const COMMAND_FIELDS: &[&str] = &["name", "run", "key", "mode", "remote"];
+const COMMAND_FIELDS: &[&str] = &["name", "run", "key", "mode", "wait", "remote"];
 
 /// `[[commands]]`: the external commands ([`crate::external`]). A command
 /// with a mistake is left out. Its key is bound in the file list, unless
@@ -694,6 +694,9 @@ fn check_command(
     let mode = one_of(ck, "mode", RunMode::NAMES)
         .and_then(|m| RunMode::from_name(&m))
         .unwrap_or(RunMode::Terminal);
+    let wait = one_of(ck, "wait", crate::external::Wait::NAMES)
+        .and_then(|w| crate::external::Wait::from_name(&w))
+        .unwrap_or(crate::external::Wait::OnError);
     let remote = one_of(ck, "remote", crate::external::Remote::NAMES)
         .and_then(|r| crate::external::Remote::from_name(&r))
         .unwrap_or(crate::external::Remote::Refuse);
@@ -707,6 +710,7 @@ fn check_command(
         run_text,
         key,
         mode,
+        wait,
         remote,
     })
 }
@@ -1081,6 +1085,7 @@ name = "Zip"
 run = "zip -r 'my archive.zip' {files}"
 key = "ctrl-z"
 mode = "background"
+wait = "always"
 
 [[commands]]
 name = "Shell"
@@ -1107,6 +1112,8 @@ remote = "refuse"
                 .lookup(KeyMode::Filer, Key::ctrl(KeyCode::Char('z'))),
             Some(Some(Command::RunExternal(0)))
         );
+        assert_eq!(zip.wait, crate::external::Wait::Always);
+        assert_eq!(shell.wait, crate::external::Wait::OnError);
         assert_eq!(shell.mode, RunMode::Terminal);
         assert_eq!(shell.key, None);
         assert_eq!(shell.run.args.len(), 5);

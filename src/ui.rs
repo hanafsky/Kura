@@ -214,6 +214,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         draw_confirm_transfer(f, pending, reason);
     }
 
+    if let Mode::ConfirmQuit { running, .. } = &app.mode {
+        draw_confirm_quit(f, *running);
+    }
+
     if let Mode::Sort { selected } = &app.mode {
         // Tall enough for every row (borders included), within the screen.
         let area = f.area();
@@ -329,6 +333,29 @@ fn draw_confirm_transfer(f: &mut Frame, pending: &crate::paste::PendingPaste, re
     let popup = centered_rect(60, 40, f.area());
     let block = Block::default()
         .title(format!(" {verb} into the agent's folder? "))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let paragraph = Paragraph::new(lines)
+        .block(block)
+        .alignment(Alignment::Center)
+        .wrap(ratatui::widgets::Wrap { trim: false });
+    f.render_widget(Clear, popup);
+    f.render_widget(paragraph, popup);
+}
+
+/// Quitting while external commands run in the background.
+fn draw_confirm_quit(f: &mut Frame, running: usize) {
+    let lines = vec![
+        Line::from(Span::styled(
+            format!("{running} command(s) still running. Quit anyway? (y/n)"),
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from("They keep running after kura quits."),
+    ];
+    let popup = centered_rect(60, 30, f.area());
+    let block = Block::default()
+        .title(" Quit? ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
