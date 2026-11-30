@@ -47,7 +47,7 @@ hidden = false
 columns = true
 
 [keys.filer]
-"Q" = "quit"          # quit with Q ...
+"Q" = "quit"          # in the file list, quit with Q ...
 "q" = "none"          # ... and not with q
 "ctrl-n" = "move_down"
 "F2" = "rename_start"
@@ -141,7 +141,8 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 
 - A key written in the file wins over its default in that mode, also over `q`, `G`, the `g` of `gg` and the digits of a count: binding `"g"` to something else turns `gg` off there, binding `"5"` makes `5` no count there.
 - A count still applies to a changed key that takes one (`move_down`, `page_down`, `history_back`, …): with `"J" = "move_down"`, `3J` moves 3 rows.
-- Each mode is separate: changing `x` in `[keys.filer]` changes nothing in the viewer.
+- Each mode is separate: changing `x` in `[keys.filer]` changes nothing in the viewer, and `"q" = "none"` in `[keys.filer]` leaves `q` quitting in `visual` and `sort`.
+- `Ctrl` with a key that has no `Ctrl` binding of its own acts as the key (as without a config), so it follows the key's change: with `"x" = "none"`, `Ctrl-x` does nothing too.
 - Only actions that do something in a mode can be bound there (see the table below); binding `paste` in `[keys.viewer]` is a mistake.
 
 ### Actions

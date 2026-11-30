@@ -362,6 +362,19 @@ pub fn default_bindings(mode: KeyMode) -> Vec<(Key, Command)> {
     out
 }
 
+/// Whether `Ctrl` + `code` does something other than `code` in `mode`
+/// (the `Ctrl` tables, and the viewer's page keys that the file list and
+/// the directory lists ignore).
+fn ctrl_has_own_meaning(mode: &Mode, code: KeyCode) -> bool {
+    match mode {
+        Mode::Viewer { .. } | Mode::Dirs { .. } => lookup(VIEWER_CTRL_KEYS, code).is_some(),
+        Mode::Filer => {
+            lookup(FILER_CTRL_KEYS, code).is_some() || lookup(VIEWER_CTRL_KEYS, code).is_some()
+        }
+        _ => false,
+    }
+}
+
 /// Whether `gg` and `G` move to the top and bottom in `mode`.
 pub fn has_gg(mode: KeyMode) -> bool {
     !matches!(mode, KeyMode::Visual | KeyMode::Sort)
@@ -399,9 +412,16 @@ impl KeyState {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         // A key changed by the config file wins over every default,
         // including `q`, `gg` / `G` and the digits of a count.
-        if let Some(bound) =
-            KeyMode::of(mode).and_then(|m| self.keymap.lookup(m, Key { code, ctrl }))
-        {
+        // `Ctrl` with a key that means nothing of its own acts as the
+        // plain key (see below), so it follows that key's change too.
+        let changed = KeyMode::of(mode).and_then(|m| {
+            self.keymap.lookup(m, Key { code, ctrl }).or_else(|| {
+                (ctrl && !ctrl_has_own_meaning(mode, code))
+                    .then(|| self.keymap.lookup(m, Key::plain(code)))
+                    .flatten()
+            })
+        });
+        if let Some(bound) = changed {
             let count = std::mem::take(&mut self.prefix).max(1);
             self.last_key_g = false;
             return bound.map(|cmd| cmd.with_count(count));
@@ -1502,6 +1522,28 @@ mod tests {
         );
         assert_eq!(run_with(&km, &f, &[key('m')]), [Command::MoveToOther]);
         assert_eq!(run_with(&km, &f, &[ctrl('o')]), [Command::HistoryBack(1)]);
+    }
+
+    #[test]
+    fn ctrl_with_a_plain_key_follows_its_change() {
+        let km = keymap(
+            KeyMode::Filer,
+            &[("x", "none"), ("e", "yank"), ("o", "none")],
+        );
+        let f = Mode::Filer;
+        assert!(run_with(&km, &f, &[ctrl('x')]).is_empty());
+        assert_eq!(run_with(&km, &f, &[ctrl('e')]), [Command::Yank]);
+        // `Ctrl` keys with a meaning of their own keep it.
+        assert_eq!(run_with(&km, &f, &[ctrl('o')]), [Command::HistoryBack(1)]);
+        let km = keymap(KeyMode::Filer, &[("b", "yank")]);
+        assert!(run_with(&km, &f, &[ctrl('b')]).is_empty());
+        let km = keymap(KeyMode::Viewer, &[("f", "back")]);
+        assert_eq!(
+            run_with(&km, &viewer(), &[ctrl('f')]),
+            [Command::PageDown(1)]
+        );
+        let km = keymap(KeyMode::Preview, &[("o", "none")]);
+        assert!(run_with(&km, &Mode::Preview, &[ctrl('o')]).is_empty());
     }
 
     #[test]

@@ -586,10 +586,21 @@ pub fn env_or(env: &str) -> Option<String> {
 
 /// [`env_or`] for a path.
 pub fn env_os_or(env: &str) -> Option<OsString> {
-    std::env::var_os(env).filter(|v| !v.is_empty()).or_else(|| {
-        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-        settings().env_value(env, home.as_deref())
-    })
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    pick(env, std::env::var_os(env), settings(), home.as_deref())
+}
+
+/// The value of `env` (the variable's value `from_env`) or else the
+/// setting for it. An empty variable counts as unset.
+fn pick(
+    env: &str,
+    from_env: Option<OsString>,
+    settings: &Settings,
+    home: Option<&OsStr>,
+) -> Option<OsString> {
+    from_env
+        .filter(|v| !v.is_empty())
+        .or_else(|| settings.env_value(env, home))
 }
 
 #[cfg(test)]
@@ -913,6 +924,21 @@ filer2 = "quit"
                 }
             }
         }
+    }
+
+    #[test]
+    fn environment_variables_win_over_the_file() {
+        let (config, _) = parse("[general]\nopener = \"zed\"\n[agent]\nlog = \"~/a.log\"\n");
+        let s = &config.settings;
+        let home = Some(OsStr::new("/home/u"));
+        let pick = |env, value: Option<&str>| pick(env, value.map(OsString::from), s, home);
+        assert_eq!(pick("KURA_OPENER", Some("code")), Some("code".into()));
+        assert_eq!(pick("KURA_OPENER", Some("")), Some("zed".into()));
+        assert_eq!(pick("KURA_OPENER", None), Some("zed".into()));
+        assert_eq!(pick("KURA_WATCH", None), None);
+        assert_eq!(pick("KURA_WATCH", Some("off")), Some("off".into()));
+        assert_eq!(pick("KURA_AGENT_LOG", None), Some("/home/u/a.log".into()));
+        assert_eq!(pick("KURA_AGENT_LOG", Some("/x")), Some("/x".into()));
     }
 
     #[test]
