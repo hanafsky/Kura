@@ -14,7 +14,8 @@
 //! - reads stdin from a thread that stays blocked after its timeout when the
 //!   terminal never answers, swallowing the next key press.
 //!
-//! An explicit override is possible via `KURA_IMAGE_PROTOCOL`.
+//! An explicit override is possible via `KURA_IMAGE_PROTOCOL`, and the cell
+//! size via `KURA_CELL_SIZE`.
 
 use crossterm::event::KeyCode;
 use ratatui_image::picker::{Picker, ProtocolType};
@@ -23,6 +24,9 @@ use ratatui_image::FontSize;
 
 /// Environment variable to force a protocol: kitty | sixel | iterm2 | halfblocks.
 pub const PROTOCOL_ENV: &str = "KURA_IMAGE_PROTOCOL";
+/// Environment variable to set the cell size in pixels (`12x32`), for
+/// terminals that do not tell it.
+pub const CELL_SIZE_ENV: &str = "KURA_CELL_SIZE";
 
 /// Result of [`detect`].
 pub struct Detected {
@@ -31,36 +35,168 @@ pub struct Detected {
     pub info: String,
     /// Keys typed while the terminal was being queried, oldest first.
     pub typeahead: Vec<KeyCode>,
+    /// The cell size was unknown, so `picker` is a stand-in; see [`Retry`].
+    pub retry: Option<Retry>,
+}
+
+/// What detection learned when the cell size was missing, to build the real
+/// picker once the window size in pixels becomes known.
+///
+/// herdr (0.9.5) starts plugin panes with no pixel size in their window size
+/// and does not answer `CSI 16 t` for them until the pane is first resized,
+/// although it does answer the Kitty query. A resize is the only moment the
+/// size can appear, and the window size is read with an ioctl, so nothing
+/// is sent to the terminal and no reply can be mixed with the user's keys.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Retry {
+    /// Protocol the replies pointed to.
+    pub(crate) replied: Option<ProtocolType>,
+    /// Protocol forced by [`PROTOCOL_ENV`].
+    pub(crate) forced: Option<ProtocolType>,
+}
+
+impl Retry {
+    /// The picker and its description for a cell size of `cell` (width,
+    /// height) in pixels.
+    pub fn with_cell_size(&self, cell: (u16, u16)) -> (Picker, String) {
+        let picker = picker_for(cell, self.replied, self.forced);
+        let note = self.forced.map(|_| forced_note());
+        let info = describe(&picker, note);
+        (picker, info)
+    }
+
+    /// The picker for the current window size, if it now has pixels.
+    pub fn on_resize(&self) -> Option<(Picker, String)> {
+        cell_size_from_winsize().map(|cell| self.with_cell_size(cell))
+    }
 }
 
 /// Detect the graphics protocol. Must be called after raw mode is enabled and
 /// before the event loop starts reading input. Takes at most about a second
 /// even if the terminal never answers.
 pub fn detect() -> Detected {
-    let (mut picker, mut note, typeahead) = query_picker();
-
-    if let Some(forced) = std::env::var(PROTOCOL_ENV)
+    let forced = std::env::var(PROTOCOL_ENV)
         .ok()
-        .and_then(|v| parse_protocol(&v))
-    {
-        picker.set_protocol_type(forced);
-        note = Some(format!("forced by {PROTOCOL_ENV}"));
+        .and_then(|v| parse_protocol(&v));
+    let cell_env = std::env::var(CELL_SIZE_ENV)
+        .ok()
+        .and_then(|v| parse_cell_size(&v));
+    let query = query_terminal();
+    let (picker, info, retry) = from_query(&query, forced, cell_env);
+    Detected {
+        picker,
+        info,
+        typeahead: query.typeahead,
+        retry,
     }
+}
 
+/// What the terminal query found out.
+struct Query {
+    /// Cell size (width, height) in pixels, from the reply or the window size.
+    cell_size: Option<(u16, u16)>,
+    /// Protocol the replies point to.
+    replied: Option<ProtocolType>,
+    /// The terminal did not answer at all.
+    no_reply: bool,
+    typeahead: Vec<KeyCode>,
+    /// A picker made by ratatui-image (other platforms), used as is, with
+    /// a note on why its query failed.
+    picker: Option<(Picker, Option<String>)>,
+}
+
+/// The picker, its description and, when the cell size is unknown, what is
+/// needed to retry later.
+fn from_query(
+    q: &Query,
+    forced: Option<ProtocolType>,
+    cell_env: Option<(u16, u16)>,
+) -> (Picker, String, Option<Retry>) {
+    if let Some((mut picker, failed)) = q.picker.clone() {
+        if let Some(p) = forced {
+            picker.set_protocol_type(p);
+        }
+        let note = forced.map(|_| forced_note()).or(failed);
+        let info = describe(&picker, note);
+        return (picker, info, None);
+    }
+    match cell_env.or(q.cell_size) {
+        Some(cell) => {
+            let picker = picker_for(cell, q.replied, forced);
+            let mut notes = Vec::new();
+            if cell_env.is_some() {
+                notes.push(format!("cell size from {CELL_SIZE_ENV}"));
+            }
+            if forced.is_some() {
+                notes.push(forced_note());
+            } else if picker.protocol_type() == ProtocolType::Halfblocks {
+                let why = if q.no_reply {
+                    "no reply"
+                } else {
+                    "no image protocol"
+                };
+                notes.push(format!("{why}; set {PROTOCOL_ENV} to force one"));
+            }
+            let note = (!notes.is_empty()).then(|| notes.join("; "));
+            let info = describe(&picker, note);
+            (picker, info, None)
+        }
+        None => {
+            // Without the cell size an image would be scaled with a made-up
+            // font size (blurred, and cut off where it is too big), so stay
+            // with halfblocks even if a protocol is forced, until the size
+            // is known.
+            let retry = Retry {
+                replied: q.replied,
+                forced,
+            };
+            (Picker::halfblocks(), no_cell_size_info(), Some(retry))
+        }
+    }
+}
+
+/// Description when the cell size is unknown: why, and what helps.
+fn no_cell_size_info() -> String {
+    format!("Halfblocks: no cell size; resize the pane or set e.g. {CELL_SIZE_ENV}=12x32")
+}
+
+/// `KURA_CELL_SIZE`: the cell size in pixels as `WIDTHxHEIGHT`.
+fn parse_cell_size(s: &str) -> Option<(u16, u16)> {
+    let (w, h) = s.trim().split_once(['x', 'X'])?;
+    let (w, h) = (w.trim().parse::<u16>().ok()?, h.trim().parse::<u16>().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn forced_note() -> String {
+    format!("forced by {PROTOCOL_ENV}")
+}
+
+fn describe(picker: &Picker, note: Option<String>) -> String {
     let fs = picker.font_size();
     let mut info = format!("{:?} {}x{}px", picker.protocol_type(), fs.width, fs.height);
     if let Some(n) = note {
         info.push_str(&format!(" ({n})"));
     }
-    Detected {
-        picker,
-        info,
-        typeahead,
+    info
+}
+
+/// The picker for a known cell size: the forced protocol, else the one the
+/// replies point to, else ratatui-image's guess from the environment.
+fn picker_for(
+    (w, h): (u16, u16),
+    replied: Option<ProtocolType>,
+    forced: Option<ProtocolType>,
+) -> Picker {
+    #[allow(deprecated)]
+    let mut picker = Picker::from_fontsize(ratatui_image::FontSize::new(w, h));
+    if let Some(p) = forced.or(replied) {
+        picker.set_protocol_type(p);
     }
+    picker
 }
 
 #[cfg(unix)]
-fn query_picker() -> (Picker, Option<String>, Vec<KeyCode>) {
+fn query_terminal() -> Query {
     use ratatui_image::picker::cap_parser::{Parser, QueryStdioOptions};
     use std::io::Write;
 
@@ -90,31 +226,33 @@ fn query_picker() -> (Picker, Option<String>, Vec<KeyCode>) {
         Scan::default()
     };
 
-    let typeahead = crate::input::typeahead_keys(&replies.input);
-    let note = (!replies.replies.status).then(|| "no reply".to_string());
-    let Some((w, h)) = replies.replies.cell_size.or_else(cell_size_from_winsize) else {
-        // Without the cell size images would be scaled with a made-up font
-        // size, so stay with halfblocks.
-        return (Picker::halfblocks(), note, typeahead);
-    };
-    #[allow(deprecated)]
-    let mut picker = Picker::from_fontsize(FontSize::new(w, h));
-    if let Some(p) = choose_protocol(&replies.replies) {
-        picker.set_protocol_type(p);
+    Query {
+        cell_size: replies.replies.cell_size.or_else(cell_size_from_winsize),
+        replied: choose_protocol(&replies.replies),
+        no_reply: !replies.replies.status,
+        typeahead: crate::input::typeahead_keys(&replies.input),
+        picker: None,
     }
-    (picker, note, typeahead)
 }
 
 #[cfg(not(unix))]
-fn query_picker() -> (Picker, Option<String>, Vec<KeyCode>) {
-    match Picker::from_query_stdio() {
-        Ok(p) => (p, None, Vec::new()),
-        Err(e) => (
-            Picker::halfblocks(),
-            Some(format!("query failed: {e:?}")),
-            Vec::new(),
-        ),
+fn query_terminal() -> Query {
+    let picker = match Picker::from_query_stdio() {
+        Ok(p) => (p, None),
+        Err(e) => (Picker::halfblocks(), Some(format!("query failed: {e:?}"))),
+    };
+    Query {
+        cell_size: None,
+        replied: None,
+        no_reply: false,
+        typeahead: Vec::new(),
+        picker: Some(picker),
     }
+}
+
+#[cfg(not(unix))]
+fn cell_size_from_winsize() -> Option<(u16, u16)> {
+    None
 }
 
 /// Give up on the terminal after this long, answered or not.
@@ -510,6 +648,113 @@ mod tests {
         // A trailing Esc after the DSR reply does not hold things up.
         let esc = split_replies(&cat(&[KITTY_OK, DSR, b"\x1b"]));
         assert!(query_done(&esc, true, Some(Duration::ZERO)));
+    }
+
+    fn query(cell_size: Option<(u16, u16)>, replied: Option<ProtocolType>) -> Query {
+        Query {
+            cell_size,
+            replied,
+            no_reply: false,
+            typeahead: Vec::new(),
+            picker: None,
+        }
+    }
+
+    #[test]
+    fn known_cell_size_uses_the_replied_protocol() {
+        let kitty = query(Some((12, 32)), Some(ProtocolType::Kitty));
+        let (picker, info, retry) = from_query(&kitty, None, None);
+        assert_eq!(picker.protocol_type(), ProtocolType::Kitty);
+        assert_eq!(info, "Kitty 12x32px");
+        assert_eq!(retry, None);
+
+        let (picker, info, _) = from_query(&kitty, Some(ProtocolType::Sixel), None);
+        assert_eq!(picker.protocol_type(), ProtocolType::Sixel);
+        assert_eq!(info, format!("Sixel 12x32px (forced by {PROTOCOL_ENV})"));
+    }
+
+    #[test]
+    fn halfblocks_with_a_known_cell_size_says_why_and_what_helps() {
+        let silent = Query {
+            no_reply: true,
+            ..query(Some((10, 20)), None)
+        };
+        let (picker, info, _) = from_query(&silent, None, None);
+        assert_eq!(picker.protocol_type(), ProtocolType::Halfblocks);
+        assert_eq!(
+            info,
+            format!("Halfblocks 10x20px (no reply; set {PROTOCOL_ENV} to force one)")
+        );
+        let (_, info, _) = from_query(&query(Some((10, 20)), None), None, None);
+        assert!(info.contains("(no image protocol; set"), "{info}");
+    }
+
+    #[test]
+    fn unknown_cell_size_falls_back_to_halfblocks_and_says_why() {
+        // herdr's plugin panes: Kitty answered, but no `CSI 16 t` reply and
+        // no pixels in the window size.
+        let (picker, info, retry) = from_query(&query(None, Some(ProtocolType::Kitty)), None, None);
+        assert_eq!(picker.protocol_type(), ProtocolType::Halfblocks);
+        assert!(info.starts_with("Halfblocks: no cell size"), "{info}");
+        assert!(
+            info.contains("resize the pane") && info.contains(CELL_SIZE_ENV),
+            "{info}"
+        );
+
+        // Once the size is known, the replied protocol is used.
+        let (picker, info) = retry.unwrap().with_cell_size((12, 32));
+        assert_eq!(picker.protocol_type(), ProtocolType::Kitty);
+        assert_eq!(
+            (picker.font_size().width, picker.font_size().height),
+            (12, 32)
+        );
+        assert_eq!(info, "Kitty 12x32px");
+    }
+
+    #[test]
+    fn a_forced_protocol_waits_for_the_cell_size() {
+        // A made-up cell size would blur the image and cut it off.
+        let (picker, info, retry) = from_query(
+            &query(None, Some(ProtocolType::Kitty)),
+            Some(ProtocolType::Sixel),
+            None,
+        );
+        assert_eq!(picker.protocol_type(), ProtocolType::Halfblocks);
+        assert!(info.contains(CELL_SIZE_ENV), "{info}");
+
+        let (picker, info) = retry.unwrap().with_cell_size((12, 32));
+        assert_eq!(picker.protocol_type(), ProtocolType::Sixel);
+        assert_eq!(info, format!("Sixel 12x32px (forced by {PROTOCOL_ENV})"));
+    }
+
+    #[test]
+    fn cell_size_from_the_env_wins_over_the_terminal() {
+        let (picker, info, retry) = from_query(
+            &query(None, Some(ProtocolType::Kitty)),
+            None,
+            Some((12, 32)),
+        );
+        assert_eq!(picker.protocol_type(), ProtocolType::Kitty);
+        assert_eq!(
+            info,
+            format!("Kitty 12x32px (cell size from {CELL_SIZE_ENV})")
+        );
+        assert_eq!(retry, None);
+
+        let (picker, _, _) = from_query(&query(Some((10, 20)), None), None, Some((9, 18)));
+        assert_eq!(
+            (picker.font_size().width, picker.font_size().height),
+            (9, 18)
+        );
+    }
+
+    #[test]
+    fn cell_size_parsing() {
+        assert_eq!(parse_cell_size("12x32"), Some((12, 32)));
+        assert_eq!(parse_cell_size(" 9 X 18 "), Some((9, 18)));
+        for bad in ["", "12", "12x", "x32", "0x32", "12x0", "axb", "12x32x1"] {
+            assert_eq!(parse_cell_size(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -443,6 +443,9 @@ pub struct App {
     pub preview: Previewer,
     /// Detected graphics protocol / font size (for the preview footer).
     pub graphics_info: String,
+    /// The terminal gave no cell size at startup: try again on a resize
+    /// (see [`crate::graphics::Retry`]).
+    pub graphics_retry: Option<crate::graphics::Retry>,
     /// Message shown in the status line (errors, result counts).
     pub message: Option<Message>,
     /// Working directory kura was started in (the agent's project root);
@@ -511,6 +514,7 @@ impl App {
             clipboard: Clipboard::default(),
             preview: Previewer::new(picker),
             graphics_info: String::new(),
+            graphics_retry: None,
             message: None,
             launch_dir,
             last_search: None,
@@ -531,6 +535,22 @@ impl App {
     }
 
     /// Show an informational message in the status line.
+    /// The terminal was resized: if the cell size was unknown at startup and
+    /// the window size now has pixels, switch to the real image protocol.
+    pub fn on_resize(&mut self) {
+        let upgraded = self.graphics_retry.as_ref().and_then(|r| r.on_resize());
+        if let Some((picker, info)) = upgraded {
+            self.set_picker(picker, info);
+        }
+    }
+
+    /// Make preview images with `picker` from now on, described by `info`.
+    pub fn set_picker(&mut self, picker: Picker, info: String) {
+        self.preview.set_picker(picker);
+        self.graphics_info = info;
+        self.graphics_retry = None;
+    }
+
     pub fn notify_info(&mut self, text: impl Into<String>) {
         self.message = Some(Message {
             level: MessageLevel::Info,
@@ -956,6 +976,22 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_new_picker_replaces_the_graphics_info_and_the_retry() {
+        let dir = temp_dir("set-picker");
+        let mut app = App::with_dir(Picker::halfblocks(), dir.clone()).unwrap();
+        app.graphics_info = "Halfblocks: no cell size".into();
+        app.graphics_retry = Some(crate::graphics::Retry {
+            replied: Some(ratatui_image::picker::ProtocolType::Kitty),
+            forced: None,
+        });
+        let (picker, info) = app.graphics_retry.clone().unwrap().with_cell_size((12, 32));
+        app.set_picker(picker, info);
+        assert_eq!(app.graphics_info, "Kitty 12x32px");
+        assert!(app.graphics_retry.is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

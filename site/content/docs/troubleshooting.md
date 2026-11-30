@@ -16,7 +16,7 @@ kura reports problems in the status line at the bottom. Here is what the common 
 
 ## Previews
 
-**Images look blocky.** The terminal does not support the Kitty, Sixel or iTerm2 graphics protocol, or did not answer kura's query (the preview footer then shows `(no reply)`), so half blocks are used. If you know your terminal supports one, force it with `KURA_IMAGE_PROTOCOL=kitty` (or `sixel`, `iterm2`).
+**Images look blocky.** The terminal does not support the Kitty, Sixel or iTerm2 graphics protocol, or did not answer kura's query (the preview footer then shows `(no reply)`), so half blocks are used. If you know your terminal supports one, force it with `KURA_IMAGE_PROTOCOL=kitty` (or `sixel`, `iterm2`). If the footer says `no cell size` (e.g. in a pane opened by the herdr plugin), resize the pane once, or set `KURA_CELL_SIZE=12x32` (your font's cell size in pixels). In Windows Terminal, Sixel images are drawn on a fixed 10x20 virtual cell, so they are coarser than in terminals with the Kitty protocol.
 
 **Videos and HEIC / AVIF images do not preview.** Install `ffmpeg` (it includes `ffprobe`) and make sure it is on `PATH`.
 

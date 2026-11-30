@@ -221,10 +221,16 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     Some((_, total)) if total > 1 => "]/[: page   ",
                     _ => "",
                 };
-                format!(
-                    "j/k: next/prev   {pages}Enter/Esc: close preview   o: open in default app   [{}]",
-                    app.graphics_info
-                )
+                let keys = format!(
+                    "j/k: next/prev   {pages}Enter/Esc: close preview   o: open in default app"
+                );
+                // What to do about the missing cell size goes first, where a
+                // narrow pane does not cut it off.
+                if app.graphics_retry.is_some() {
+                    format!("[{}]   {keys}", app.graphics_info)
+                } else {
+                    format!("{keys}   [{}]", app.graphics_info)
+                }
             }
             _ => String::new(),
         };
