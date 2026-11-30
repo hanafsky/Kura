@@ -230,6 +230,8 @@ columns = true
 | `[agent] at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` |
 | `[agent] send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` |
 | `[agent] log` | パス（`~/` はホーム）。フックも同じファイルに書くこと | `KURA_AGENT_LOG` |
+| `[ai] allow` / `deny` | フォルダ / パターンのリスト（ssh は `"host:/path"`）。[AI と安全](#ai-と安全)を参照 | — |
+| `[ai] claude_settings` | `true`（既定） · `false`：Claude Code の `Read(...)` の禁止も使う | — |
 | `[startup] sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"`（未設定なら名前のバイト順） | — |
 | `[startup] reverse` / `dirs_first` / `hidden` / `columns` | `true` / `false`（既定は `false` / `true` / `true` / `false`） | — |
 
@@ -354,6 +356,21 @@ kura msg cd ~/project         # アクティブなペインをそのディレク
 3. 実行中の kura のうち、最後に起動したもの
 
 各 kura は `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR` が未設定なら `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`）で待ち受け、終了時にソケットを削除します。ビューア・プレビュー・ソートメニュー・エージェントの変更一覧は閉じてから実行します。検索・リネーム・削除確認などの入力中は実行しません。kura は命令を実行してから応答し、失敗したときや実行しなかったときは、`kura msg` が理由を表示して 0 以外で終了します。3 秒以内に受け取れなかった命令（`e` で開いたエディタの使用中など）は破棄し、タイムアウトとして報告します。プロトコルは 1 行 1 つの JSON（`{"cmd":"reveal","path":"/abs/path"}`）で、`{"ok":true}` または `{"ok":false,"error":"..."}` を返します。`msg` という名前のディレクトリを開くときは `kura ./msg` と書いてください。
+
+`kura msg` は AI から届いた操作として、AI ガードで検査します（[AI と安全](#ai-と安全)を参照）。
+
+### AI と安全
+
+kura はあなたの権限で、エージェントのサンドボックスの外で動きます。AI から届いた操作（`kura msg`）で、AI が読めないファイルを読める場所へ運ばせないよう、kura の **AI ガード**が範囲を制限します。**kura はエージェントのサンドボックスの代わりにはなりません。** エージェント自身の制限（Claude Code の権限ルールやサンドボックス）は別に必要です。
+
+- AI が触れてよいのは、kura を起動したフォルダ、その git worktree、`[ai] allow` のフォルダの中だけです。ssh の接続先は `[ai] allow` に `host:/path` で書いたときだけ。
+- その中でも、`[ai] deny` と、Claude Code の `permissions.deny` の `Read(...)`（`~/.claude/settings.json`、起動フォルダの `.claude/settings.json` と `.claude/settings.local.json`）に当たる場所は断ります。
+- パスは symlink と `..` を解決した実体と、指定されたままの両方で照らします。
+- 断ったときは何もせず、`kura msg` が理由を表示して 0 以外で終わります。理由に場所の名前は出しません。
+- AI からの操作は、許可・拒否とも `$XDG_STATE_HOME/kura/ai-actions.log` に記録します。
+- キー操作でも、禁止のパスを `Y` で送るときは送り先を確認し、禁止の場所から許可するフォルダへ `c` / `m` / `p` するときは警告します（`y` で実行）。
+
+詳しくは [AI と安全](https://hanafsky.com/Kura/ja/docs/ai-safety/) を参照してください。
 
 ## Herdr プラグイン
 

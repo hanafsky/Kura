@@ -270,6 +270,7 @@ impl KeyMode {
             Mode::Sort { .. } => KeyMode::Sort,
             Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
+            | Mode::ConfirmTransfer { .. }
             | Mode::SendTarget { .. }
             | Mode::Search { .. }
             | Mode::Rename { .. }

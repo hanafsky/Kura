@@ -121,7 +121,8 @@ pub fn paste(app: &mut App) {
         (&pane.location, &pane.fs),
         Transfer::Paste,
     );
-    continue_paste(app, pending);
+    let reason = denied_transfer(app, &clip.paths, &clip.location, &pane.location);
+    start_transfer(app, pending, reason);
 }
 
 /// `c` / `m`: copy or move the marked entries (or the one under the
@@ -175,7 +176,62 @@ pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
         (&dst.location, &dst.fs),
         transfer,
     );
-    continue_paste(app, pending);
+    let reason = denied_transfer(app, &items, &src.location, &dst.location);
+    start_transfer(app, pending, reason);
+}
+
+/// Why copying `paths` (in `src`) into `dst` needs a confirmation: `dst`
+/// is a folder AI may use ([`crate::guard`]) and an entry is, or holds, a
+/// place denied to AI. `None` when it does not.
+fn denied_transfer(app: &App, paths: &[PathBuf], src: &Location, dst: &Location) -> Option<String> {
+    // Only local entries are matched against the deny rules.
+    src.local_path()?;
+    if !app.guard.allows(dst) {
+        return None;
+    }
+    // A destination that is denied itself stays out of the agent's reach.
+    if dst
+        .local_path()
+        .is_some_and(|d| app.guard.denied(d).is_some())
+    {
+        return None;
+    }
+    paths.iter().find_map(|p| match app.guard.denied_inside(p) {
+        Ok(Some(rule)) => Some(format!(
+            "{} is denied to AI by {} ({})",
+            display_name(p),
+            rule.text,
+            rule.source.label()
+        )),
+        Ok(None) => None,
+        Err(()) => Some(format!(
+            "{} is too large to check for places denied to AI",
+            display_name(p)
+        )),
+    })
+}
+
+/// Go on with a planned copy, after asking when `reason` says it brings a
+/// place denied to AI into a folder AI may use.
+fn start_transfer(app: &mut App, pending: PendingPaste, reason: Option<String>) {
+    match reason {
+        Some(reason) => app.mode = Mode::ConfirmTransfer { pending, reason },
+        None => continue_paste(app, pending),
+    }
+}
+
+/// `y` in the dialog of [`start_transfer`]: carry out the copy; `cancel`
+/// (any other key) drops it.
+pub fn confirm_transfer(app: &mut App, cancel: bool) {
+    let Mode::ConfirmTransfer { pending, .. } = std::mem::replace(&mut app.mode, Mode::Filer)
+    else {
+        return;
+    };
+    if cancel {
+        app.notify_info(format!("{} cancelled", pending.transfer.verb()));
+    } else {
+        continue_paste(app, pending);
+    }
 }
 
 /// Inspect the entries `paths` (on `src`) for copying into the directory

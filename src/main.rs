@@ -15,6 +15,7 @@ mod editor;
 mod fs_utils;
 mod git;
 mod graphics;
+mod guard;
 mod history;
 mod home;
 mod input;
@@ -76,11 +77,35 @@ fn run(
         }
     }
     app.keymap = config.keys;
+    let mut sources = guard_sources(&app.launch_dir);
+    sources.config_unsure = config.ai_unsure;
+    let (policy, guard_errors) = guard::Policy::build(&sources);
+    app.guard = policy;
+    errors.extend(guard_errors);
     if !errors.is_empty() {
         app.notify_error(errors.join("; "));
     }
     run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx)?;
     Ok(app.exit_dir())
+}
+
+/// What the AI guard is built from: the start folder, its worktrees, the
+/// config file's `[ai]` and Claude Code's settings files.
+fn guard_sources(launch_dir: &Path) -> guard::Sources {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let settings = config::settings();
+    guard::Sources {
+        launch_dir: launch_dir.to_path_buf(),
+        worktrees: worktrees::other_worktrees(launch_dir),
+        allow: settings.list("ai", "allow"),
+        deny: settings.list("ai", "deny"),
+        claude_settings: settings.ai_claude_settings(),
+        claude_files: guard::claude_files(home.as_deref(), launch_dir),
+        home,
+        config_unsure: None,
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

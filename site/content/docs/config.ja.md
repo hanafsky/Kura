@@ -40,6 +40,10 @@ image_protocol = "kitty"
 [agent]
 send_confirm = "always"
 
+[ai]
+allow = ["~/notes"]
+deny = ["~/.ssh", "*.pem", ".env"]
+
 [startup]
 sort = "mtime"
 reverse = true
@@ -83,6 +87,16 @@ columns = true
 | `at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` | `Y` で書くパス。kura を起動したディレクトリからの相対パスか、絶対パスか。 |
 | `send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` | herdr の中で `always` にすると、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
 | `log` | パス（`~/` はホームディレクトリ） | `KURA_AGENT_LOG` | `A` が読む、エージェントが編集したファイルのログ。ログを書くフックはこのファイルを読まないので、フックにも同じパスを渡してください（[エージェント](@/docs/agents.ja.md) を参照）。 |
+
+### `[ai]`
+
+AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と安全](@/docs/ai-safety.ja.md)を参照してください。
+
+| 設定 | 値 | 効果 |
+| --- | --- | --- |
+| `allow` | フォルダのリスト：絶対パス、`~/…`、起動フォルダからの相対パス、ssh の接続先は `"host:/path"` | 起動フォルダとその git worktree のほかに、AI が使ってよいフォルダ。 |
+| `deny` | パターンのリスト（例：`["~/.ssh", "*.pem", ".env"]`）、ssh の接続先は `"host:/path"` | 許可するフォルダの中でも、AI が触れてはいけない場所。 |
+| `claude_settings` | `true`（既定） · `false` | Claude Code の `permissions.deny` の `Read(...)` で禁止された場所も禁止にする。 |
 
 ### `[startup]`
 

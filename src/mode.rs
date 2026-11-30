@@ -57,6 +57,13 @@ pub enum Mode {
     PasteConflict {
         pending: crate::paste::PendingPaste,
     },
+    /// `c` / `m` / `p` would bring a place denied to AI into a folder AI
+    /// may use ([`crate::guard`]): `y` goes on, any other key cancels.
+    ConfirmTransfer {
+        pending: crate::paste::PendingPaste,
+        /// Which rule the entry falls under, for the dialog.
+        reason: String,
+    },
     /// Files the coding agent changed (`A`), listed in the active pane
     /// newest first; see [`crate::agent_changes`].
     Changes {

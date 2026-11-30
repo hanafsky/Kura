@@ -17,6 +17,7 @@ use crate::diff;
 use crate::fs_utils::{
     apply_sort, find_match, SearchFrom, DIRS_FIRST_ROW, REVERSE_ROW, SORT_MENU_ROWS, SORT_OPTIONS,
 };
+use crate::guard::Origin;
 use crate::media::opens_in_default_app;
 use crate::mode::{Mode, PaneType};
 use crate::paste::ConflictChoice;
@@ -89,6 +90,9 @@ pub enum Command {
     ConfirmDelete,
     /// Answer the current paste collision.
     ResolvePaste(ConflictChoice),
+    /// Go on with a copy that brings a place denied to AI into a folder
+    /// AI may use (`y` in its dialog; other keys cancel).
+    ConfirmTransfer,
     /// Start renaming the entry under the cursor.
     RenameStart,
     /// Rename to the edited name.
@@ -321,6 +325,7 @@ impl App {
                 }
             }
             Command::ResolvePaste(choice) => resolve_paste_conflict(self, choice),
+            Command::ConfirmTransfer => crate::actions::confirm_transfer(self, false),
             Command::RenameStart if filer => {
                 let pane = self.current_pane();
                 if let Some(entry) = pane.items.get(pane.selected) {
@@ -442,6 +447,7 @@ impl App {
                     self.notify_info("Delete cancelled");
                 }
                 Mode::PasteConflict { .. } => resolve_paste_conflict(self, ConflictChoice::Cancel),
+                Mode::ConfirmTransfer { .. } => crate::actions::confirm_transfer(self, true),
                 Mode::Search { .. } => self.end_search(),
                 Mode::SendTarget { .. } => {
                     if let Mode::SendTarget { back, .. } =
@@ -470,11 +476,94 @@ impl App {
     /// never quit kura.
     pub fn apply_external(&mut self, cmd: Command) -> Result<(), String> {
         self.message = None;
-        let _ = self.apply(cmd);
+        let _ = self.apply_from(Origin::Agent, cmd);
         match &self.message {
             Some(m) if m.level == crate::app::MessageLevel::Error => Err(m.text.clone()),
             _ => Ok(()),
         }
+    }
+
+    /// Carry out a command from `origin`. A command from an AI is first
+    /// checked by the AI guard ([`crate::guard`]) and logged; a refused
+    /// one is not carried out and the reason (which never names the
+    /// place) goes to the status line.
+    pub fn apply_from(&mut self, origin: Origin, cmd: Command) -> ControlFlow<()> {
+        match origin {
+            Origin::User => self.apply(cmd),
+            Origin::Agent => match self.authorize_agent(cmd) {
+                Ok(cmd) => self.apply(cmd),
+                Err(text) => {
+                    self.notify_error(text);
+                    ControlFlow::Continue(())
+                }
+            },
+        }
+    }
+
+    /// Check a command from an AI against [`App::guard`] and log it. On
+    /// success, the command to run, with the checked (resolved) path.
+    fn authorize_agent(&mut self, cmd: Command) -> Result<Command, String> {
+        let (op, path) = match &cmd {
+            Command::Reveal(p) => ("reveal", p.clone()),
+            Command::ChangeDir(p) => ("cd", p.clone()),
+            // Nothing else comes from an AI yet; refuse what is not checked.
+            _ => {
+                let refused = Err(crate::guard::Refusal::Unresolvable);
+                let _ = self.log_agent("other", Path::new(""), &refused);
+                return Err("AI guard refused the request: not an operation AI may use".into());
+            }
+        };
+        let result = self.guard.check_local(&path).and_then(|r| {
+            // `reveal` lists the folder the entry is in: it must be allowed too.
+            match (&cmd, r.apparent.parent()) {
+                (Command::Reveal(_), Some(parent)) if !self.guard.allowed(parent) => {
+                    Err(crate::guard::Refusal::Outside)
+                }
+                (Command::Reveal(_), None) => Err(crate::guard::Refusal::Outside),
+                _ => Ok(r),
+            }
+        });
+        let logged = self.log_agent(
+            op,
+            &path,
+            &result.as_ref().map(|_| ()).map_err(Clone::clone),
+        );
+        if let (Ok(_), Err(e)) = (&result, logged) {
+            // Nothing from an AI runs unrecorded.
+            return Err(format!(
+                "AI guard refused {op}: cannot write the AI log ({e})"
+            ));
+        }
+        match result {
+            Ok(r) => Ok(match cmd {
+                Command::Reveal(_) => Command::Reveal(r.apparent),
+                _ => Command::ChangeDir(r.real),
+            }),
+            Err(refusal) => Err(refusal.message(op)),
+        }
+    }
+
+    /// Append a request from an AI to [`App::ai_log`] (nothing without
+    /// one). The error says why the log could not be written.
+    fn log_agent(
+        &self,
+        op: &str,
+        path: &Path,
+        result: &Result<(), crate::guard::Refusal>,
+    ) -> Result<(), String> {
+        let Some(log) = &self.ai_log else {
+            return Ok(());
+        };
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let line = crate::guard::log_line(
+            &crate::guard::utc_timestamp(secs),
+            op,
+            &path.to_string_lossy(),
+            result,
+        );
+        crate::guard::append_log(log, &line).map_err(|e| e.to_string())
     }
 
     /// Get back to the file list for a command sent from outside
@@ -506,6 +595,7 @@ impl App {
             | Mode::MakeDir { .. }
             | Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
+            | Mode::ConfirmTransfer { .. }
             | Mode::SendTarget { .. } => {
                 self.notify_error(format!("Cannot {what}: finish the current prompt first"));
                 false
@@ -2171,6 +2261,29 @@ mod tests {
         assert_eq!(last_copy(), None);
     }
 
+    /// Only `dir` allowed to AI, with these `[ai] deny` entries.
+    fn deny_policy(dir: &Path, deny: &[&str]) -> crate::guard::Policy {
+        let src = crate::guard::Sources {
+            launch_dir: dir.to_path_buf(),
+            deny: deny.iter().map(|d| d.to_string()).collect(),
+            ..Default::default()
+        };
+        crate::guard::Policy::build(&src).0
+    }
+
+    #[test]
+    fn copying_a_path_denied_to_ai_warns() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        app.guard = deny_policy(tmp.path(), &["a"]);
+        let _ = app.apply(Command::CopyAtPaths);
+        assert_eq!(last_copy().as_deref(), Some("@a"));
+        assert!(message(&app).contains(crate::ade::DENIED_WARNING));
+        let _ = app.apply(Command::MoveDown(1));
+        let _ = app.apply(Command::CopyAtPaths);
+        assert_eq!(message(&app), "Copied 1 path(s)");
+    }
+
     #[test]
     fn copy_at_paths_in_herdr_core_uses_the_clipboard() {
         let tmp = abcd();
@@ -2304,6 +2417,34 @@ mod tests {
             assert_eq!(
                 sent_texts(&fake),
                 [json!({"pane_id": "w1:p2", "text": "@a "})]
+            );
+        }
+
+        #[test]
+        fn a_path_denied_to_ai_asks_even_for_the_only_agent() {
+            let tmp = abcd();
+            let Some(fake) = FakeHerdr::with_agents(json!([agent("w1:p2", tmp.path())])) else {
+                return;
+            };
+            let mut app = app_in(tmp.path());
+            app.guard = deny_policy(tmp.path(), &["a"]);
+            app.ade = Ade::Herdr(fake.env());
+            // `a` (the cursor) is denied: the dialog opens with a warning.
+            let _ = app.apply(Command::CopyAtPaths);
+            assert!(matches!(
+                &app.mode,
+                Mode::SendTarget { targets, .. } if targets.len() == 1
+            ));
+            assert!(message(&app).contains(crate::ade::DENIED_WARNING));
+            assert!(sent_texts(&fake).is_empty());
+            let _ = app.apply(Command::Back);
+            // `b` is not: sent at once, as before.
+            let _ = app.apply(Command::MoveDown(1));
+            let _ = app.apply(Command::CopyAtPaths);
+            assert!(matches!(app.mode, Mode::Filer));
+            assert_eq!(
+                sent_texts(&fake),
+                [json!({"pane_id": "w1:p2", "text": "@b "})]
             );
         }
 
@@ -4482,6 +4623,233 @@ mod tests {
             let _ = app.apply(Command::Paste);
             assert_eq!(info(&app), "Pasted 1 item(s)");
             assert!(seen.lock().unwrap().is_empty());
+        }
+    }
+
+    mod ai_guard {
+        use super::*;
+        use crate::guard::Origin;
+
+        /// The start folder `proj` (with `a.txt`, `.env`, `secrets/key`), a
+        /// folder `out` outside it, and an app started in `proj` whose AI
+        /// log is `log`.
+        struct Setup {
+            _tmp: tempfile::TempDir,
+            proj: PathBuf,
+            out: PathBuf,
+            log: PathBuf,
+            app: App,
+        }
+
+        fn setup() -> Setup {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let (proj, out) = (root.join("proj"), root.join("out"));
+            fs::create_dir_all(proj.join("secrets")).unwrap();
+            fs::create_dir_all(&out).unwrap();
+            fs::write(proj.join("a.txt"), "a").unwrap();
+            fs::write(proj.join(".env"), "e").unwrap();
+            fs::write(proj.join("secrets/key"), "k").unwrap();
+            fs::write(out.join("o.txt"), "o").unwrap();
+            fs::write(out.join("id.pem"), "p").unwrap();
+            let mut app = app_in(&proj);
+            app.guard = deny_policy(&proj, &[".env", "secrets", "*.pem"]);
+            let log = root.join("state/ai-actions.log");
+            app.ai_log = Some(log.clone());
+            Setup {
+                _tmp: tmp,
+                proj,
+                out,
+                log,
+                app,
+            }
+        }
+
+        fn log_lines(log: &Path) -> Vec<serde_json::Value> {
+            fs::read_to_string(log)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        }
+
+        #[test]
+        fn kura_msg_is_refused_outside_the_allowed_folders() {
+            let mut s = setup();
+            let err = s
+                .app
+                .apply_external(Command::Reveal(s.out.join("o.txt")))
+                .unwrap_err();
+            assert!(err.starts_with("AI guard refused reveal:"), "{err}");
+            assert!(!err.contains("o.txt") && !err.contains(s.out.to_str().unwrap()));
+            assert_eq!(message(&s.app), err);
+            assert_eq!(s.app.current_pane().current_dir(), s.proj);
+            let err = s
+                .app
+                .apply_external(Command::ChangeDir(s.out.clone()))
+                .unwrap_err();
+            assert!(err.starts_with("AI guard refused cd:"), "{err}");
+            // `..` and a link do not get out.
+            let up = s.proj.join("../out");
+            assert!(s.app.apply_external(Command::ChangeDir(up)).is_err());
+            std::os::unix::fs::symlink(&s.out, s.proj.join("door")).unwrap();
+            let door = s.proj.join("door");
+            assert!(s.app.apply_external(Command::ChangeDir(door)).is_err());
+            assert_eq!(s.app.current_pane().current_dir(), s.proj);
+            // Revealing the start folder lists the folder above it.
+            let proj = s.proj.clone();
+            assert!(s.app.apply_external(Command::Reveal(proj)).is_err());
+        }
+
+        #[test]
+        fn kura_msg_is_refused_in_denied_places_without_naming_them() {
+            let mut s = setup();
+            for path in [s.proj.join(".env"), s.proj.join("secrets/key")] {
+                let err = s.app.apply_external(Command::Reveal(path)).unwrap_err();
+                assert!(err.contains("[ai] deny"), "{err}");
+                assert!(!err.contains(".env") && !err.contains("secrets"), "{err}");
+            }
+            let secrets = s.proj.join("secrets");
+            assert!(s.app.apply_external(Command::ChangeDir(secrets)).is_err());
+            // A link with a harmless name to a denied file.
+            std::os::unix::fs::symlink(s.proj.join(".env"), s.proj.join("notes")).unwrap();
+            let notes = s.proj.join("notes");
+            assert!(s.app.apply_external(Command::Reveal(notes)).is_err());
+            assert_eq!(s.app.current_pane().current_dir(), s.proj);
+        }
+
+        #[test]
+        fn allowed_requests_run_and_everything_is_logged() {
+            let mut s = setup();
+            let a = s.proj.join("a.txt");
+            assert_eq!(s.app.apply_external(Command::Reveal(a.clone())), Ok(()));
+            assert_eq!(selected_name(&s.app), "a.txt");
+            let _ = s.app.apply_external(Command::Reveal(s.out.join("o.txt")));
+            let lines = log_lines(&s.log);
+            assert_eq!(lines.len(), 2);
+            assert_eq!(lines[0]["op"], "reveal");
+            assert_eq!(lines[0]["path"], a.to_str().unwrap());
+            assert_eq!(lines[0]["result"], "allowed");
+            assert_eq!(lines[1]["result"], "refused");
+            assert!(lines[1]["reason"].as_str().unwrap().contains("outside"));
+            assert!(lines[0]["time"].as_str().unwrap().ends_with('Z'));
+            // The log names the rule that matched.
+            let _ = s.app.apply_external(Command::Reveal(s.proj.join(".env")));
+            let last = log_lines(&s.log).pop().unwrap();
+            assert!(last["reason"].as_str().unwrap().contains(".env"), "{last}");
+        }
+
+        #[test]
+        fn nothing_from_ai_runs_unrecorded() {
+            let mut s = setup();
+            // The log's folder is a file: the log cannot be written.
+            fs::write(s.log.parent().unwrap(), "").unwrap();
+            let a = s.proj.join("a.txt");
+            let err = s.app.apply_external(Command::Reveal(a)).unwrap_err();
+            assert!(err.contains("cannot write the AI log"), "{err}");
+            assert_ne!(selected_name(&s.app), "a.txt");
+        }
+
+        #[test]
+        fn keys_are_not_checked() {
+            let mut s = setup();
+            let out = s.out.clone();
+            let _ = s
+                .app
+                .apply_from(Origin::User, Command::ChangeDir(out.clone()));
+            assert_eq!(s.app.current_pane().current_dir(), out);
+            assert!(log_lines(&s.log).is_empty());
+        }
+
+        #[test]
+        fn copying_a_denied_place_into_the_agents_folder_asks() {
+            let mut s = setup();
+            let out = s.out.clone();
+            s.app.left.change_dir(out.clone()).unwrap();
+            // `id.pem` (denied) from `out` to `proj` (allowed).
+            while selected_name(&s.app) != "id.pem" {
+                let _ = s.app.apply(Command::MoveDown(1));
+            }
+            let _ = s.app.apply(Command::CopyToOther);
+            let Mode::ConfirmTransfer { reason, .. } = &s.app.mode else {
+                panic!("no warning");
+            };
+            assert!(
+                reason.contains("id.pem") && reason.contains("*.pem"),
+                "{reason}"
+            );
+            let _ = s.app.apply(Command::Back);
+            assert!(matches!(s.app.mode, Mode::Filer));
+            assert_eq!(message(&s.app), "Copy cancelled");
+            assert!(!s.proj.join("id.pem").exists());
+            let _ = s.app.apply(Command::CopyToOther);
+            let _ = s.app.apply(Command::ConfirmTransfer);
+            assert!(s.proj.join("id.pem").exists());
+            // `m` asks too.
+            fs::remove_file(s.proj.join("id.pem")).unwrap();
+            let _ = s.app.apply(Command::MoveToOther);
+            assert!(matches!(s.app.mode, Mode::ConfirmTransfer { .. }));
+            let _ = s.app.apply(Command::Back);
+            assert!(out.join("id.pem").exists());
+            // A file that is not denied is copied at once.
+            while selected_name(&s.app) != "o.txt" {
+                let _ = s.app.apply(Command::MoveDown(1));
+            }
+            let _ = s.app.apply(Command::CopyToOther);
+            assert!(matches!(s.app.mode, Mode::Filer));
+            assert!(s.proj.join("o.txt").exists());
+        }
+
+        #[test]
+        fn a_folder_holding_a_denied_place_asks_and_p_asks_too() {
+            let mut s = setup();
+            let out = s.out.clone();
+            fs::create_dir_all(out.join("box/deep")).unwrap();
+            fs::write(out.join("box/deep/.env"), "e").unwrap();
+            s.app.left.change_dir(out.clone()).unwrap();
+            let _ = s.app.apply(Command::GoTop);
+            assert_eq!(selected_name(&s.app), "box");
+            let _ = s.app.apply(Command::CopyToOther);
+            assert!(matches!(s.app.mode, Mode::ConfirmTransfer { .. }));
+            let _ = s.app.apply(Command::Back);
+            // `y` then `p` in the agent's folder.
+            let _ = s.app.apply(Command::Yank);
+            s.app.switch_pane();
+            let _ = s.app.apply(Command::Paste);
+            assert!(matches!(s.app.mode, Mode::ConfirmTransfer { .. }));
+            let _ = s.app.apply(Command::ConfirmTransfer);
+            assert!(s.proj.join("box/deep/.env").exists());
+        }
+
+        #[test]
+        fn copying_out_of_the_agents_folders_does_not_ask() {
+            let mut s = setup();
+            let out = s.out.clone();
+            s.app.right.change_dir(out.clone()).unwrap();
+            // `.env` from `proj` to `out` (not allowed to AI).
+            while selected_name(&s.app) != ".env" {
+                let _ = s.app.apply(Command::MoveDown(1));
+            }
+            let _ = s.app.apply(Command::CopyToOther);
+            assert!(matches!(s.app.mode, Mode::Filer));
+            assert!(out.join(".env").exists());
+        }
+
+        #[test]
+        fn a_prompt_open_refuses_ai_requests_while_a_warning_is_shown() {
+            let mut s = setup();
+            let out = s.out.clone();
+            s.app.left.change_dir(out).unwrap();
+            while selected_name(&s.app) != "id.pem" {
+                let _ = s.app.apply(Command::MoveDown(1));
+            }
+            let _ = s.app.apply(Command::CopyToOther);
+            let a = s.proj.join("a.txt");
+            assert_eq!(
+                s.app.apply_external(Command::Reveal(a)),
+                Err("Cannot reveal: finish the current prompt first".into())
+            );
+            assert!(matches!(s.app.mode, Mode::ConfirmTransfer { .. }));
         }
     }
 }

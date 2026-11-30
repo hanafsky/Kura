@@ -231,6 +231,8 @@ columns = true
 | `[agent] at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` |
 | `[agent] send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` |
 | `[agent] log` | a path (`~/` is the home); the hook must write the same file | `KURA_AGENT_LOG` |
+| `[ai] allow` / `deny` | lists of folders / patterns (`"host:/path"` for ssh); see [AI and safety](#ai-and-safety) | — |
+| `[ai] claude_settings` | `true` (default) · `false`: also deny Claude Code's `Read(...)` deny rules | — |
 | `[startup] sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"` (unset: name, byte order) | — |
 | `[startup] reverse` / `dirs_first` / `hidden` / `columns` | `true` / `false` (defaults `false` / `true` / `true` / `false`) | — |
 
@@ -355,6 +357,21 @@ Relative paths are resolved against the sender's working directory. The message 
 3. the most recently started kura that is still running.
 
 Each kura listens on `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock` (or `<temp dir>/kura-<uid>/kura-<pid>.sock` when `XDG_RUNTIME_DIR` is unset); the socket is removed on exit. Views (text viewer, preview, sort menu, agent changes list) are closed first; while a prompt or dialog is open (search, rename, delete confirmation) the command is refused. kura answers after carrying out the command: when it failed or was refused, `kura msg` prints the reason and exits with a non-zero status. A command that kura cannot take within 3 seconds (e.g. while the editor started with `e` is open) is dropped and reported as timed out. The protocol is one JSON object per line (`{"cmd":"reveal","path":"/abs/path"}`), answered with `{"ok":true}` or `{"ok":false,"error":"..."}`. To open a directory named `msg`, write `kura ./msg`.
+
+`kura msg` counts as a request from an AI and is checked by the AI guard (see [AI and safety](#ai-and-safety)).
+
+### AI and safety
+
+kura runs with your rights, outside any agent sandbox. So that an AI cannot use kura (`kura msg`) to carry files it may not read to where it can, kura's **AI guard** limits what requests from an AI may touch. **kura is not a sandbox for your agent:** the agent still needs its own limits (Claude Code's permission rules, its sandbox).
+
+- An AI may only touch the folder kura was started in, its git worktrees and the folders of `[ai] allow`. ssh hosts only when `[ai] allow` names them as `host:/path`.
+- Inside them, places matching `[ai] deny` or the `Read(...)` rules of Claude Code's `permissions.deny` (`~/.claude/settings.json`, `.claude/settings.json` and `.claude/settings.local.json` of the start folder) are refused.
+- Paths are checked as given and as their real target (links and `..` resolved).
+- A refused request does nothing; `kura msg` prints the reason and exits non-zero. The reason never names the place.
+- Every request from an AI, allowed or refused, is logged to `$XDG_STATE_HOME/kura/ai-actions.log`.
+- For your keys: `Y` with a denied path asks which agent to send to, and `c` / `m` / `p` from a denied place into an allowed folder warn first (`y` goes on).
+
+See [AI and safety](https://hanafsky.com/Kura/docs/ai-safety/) for the rules.
 
 ## Herdr plugin
 

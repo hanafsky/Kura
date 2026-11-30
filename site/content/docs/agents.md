@@ -136,5 +136,6 @@ Each kura listens on `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock` (or `<temp dir>/kur
 
 - Views (text viewer, preview, sort menu, agent changes list) are closed first. While a prompt or dialog is open (search, rename, delete confirmation) the command is refused.
 - kura answers after carrying out the command. When it failed or was refused, `kura msg` prints the reason and exits with a non-zero status.
+- `kura msg` counts as a request from an AI: it may only touch the start folder, its worktrees and `[ai] allow`, and never the places that `[ai] deny` or Claude Code's `Read(...)` deny rules deny. See [AI and safety](@/docs/ai-safety.md).
 - A command kura cannot take within 3 seconds (for example while the editor started with `e` is open) is dropped and reported as timed out.
 - The protocol is one JSON object per line, `{"cmd":"reveal","path":"/abs/path"}`, answered with `{"ok":true}` or `{"ok":false,"error":"..."}`.

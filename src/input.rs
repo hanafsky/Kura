@@ -326,6 +326,11 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             ConfirmAction::Ignore => None,
         },
         Mode::PasteConflict { .. } => conflict_choice(code).map(Command::ResolvePaste),
+        // Only `y` goes on; any other key cancels.
+        Mode::ConfirmTransfer { .. } => Some(match code {
+            KeyCode::Char('y' | 'Y') => Command::ConfirmTransfer,
+            _ => Command::Back,
+        }),
     }
 }
 
@@ -439,7 +444,10 @@ impl KeyState {
         // treat it as cancel).
         let in_dialog = matches!(
             mode,
-            Mode::ConfirmDelete { .. } | Mode::PasteConflict { .. } | Mode::SendTarget { .. }
+            Mode::ConfirmDelete { .. }
+                | Mode::PasteConflict { .. }
+                | Mode::ConfirmTransfer { .. }
+                | Mode::SendTarget { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
         // agent changes, worktree, host and directory lists 'q' closes them
@@ -622,7 +630,7 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
     // A status message stays until the next key press.
     app.message = None;
     if let Some(cmd) = keys.translate(&app.mode, key) {
-        if app.apply(cmd).is_break() {
+        if app.apply_from(crate::guard::Origin::User, cmd).is_break() {
             return Ok(ControlFlow::Break(()));
         }
         if let Some(path) = app.pending_edit.take() {
@@ -1099,6 +1107,28 @@ mod tests {
         assert_eq!(run(&t, &[ch('q')]), [Command::Back]);
         // Filer keys do nothing in the dialog.
         assert_eq!(run(&t, &[ch('Y'), ch('x')]), []);
+    }
+
+    #[test]
+    fn the_ai_guard_warning_goes_on_only_with_y() {
+        let m = Mode::ConfirmTransfer {
+            pending: crate::paste::PendingPaste {
+                planner: crate::paste::Planner::new(vec![], PathBuf::from("/")),
+                failures: vec![],
+                src_fs: std::sync::Arc::new(crate::vfs::LocalFs),
+                dst_fs: std::sync::Arc::new(crate::vfs::LocalFs),
+                same_fs: true,
+                ssh: false,
+                transfer: crate::paste::Transfer::Paste,
+            },
+            reason: "secret is denied".into(),
+        };
+        assert_eq!(run(&m, &[ch('y')]), [Command::ConfirmTransfer]);
+        assert_eq!(run(&m, &[ch('Y')]), [Command::ConfirmTransfer]);
+        // Every other key cancels; `q` does not quit.
+        for k in [ch('n'), ch('q'), ch('j'), KeyCode::Enter, KeyCode::Esc] {
+            assert_eq!(run(&m, &[k]), [Command::Back], "{k:?}");
+        }
     }
 
     #[test]
