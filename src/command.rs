@@ -11,7 +11,9 @@ use crate::actions::{
     copy_selection, delete_items, paste, rename_selected, resolve_paste_conflict, target_paths,
     toggle_mark, transfer_to_other_pane,
 };
-use crate::app::{fs_error_message, media_flags, prefetch_paths, App, Pane, LOCAL_ONLY};
+use crate::app::{
+    fs_error_message, listed, media_flags, media_origin, prefetch_paths, App, Pane, LOCAL_ONLY,
+};
 use crate::delete_confirm::DeleteKind;
 use crate::diff;
 use crate::fs_utils::{
@@ -869,9 +871,10 @@ impl App {
         let (idx, steps) = step_media(&flags, pane.selected, n, down);
         if steps > 0 {
             pane.selected = idx;
-            let path = pane.items[idx].path().to_path_buf();
+            let shown = listed(&pane.items[idx]);
             let prefetch = prefetch_paths(pane, prefetch_around(&flags, idx, down));
-            self.preview.show(path, prefetch);
+            let origin = media_origin(pane);
+            self.preview.show_from(origin, shown, prefetch);
         }
         steps
     }
@@ -3409,7 +3412,7 @@ mod tests {
         let app = app_in(tmp.path());
         let names: Vec<String> = prefetch_paths(&app.left, (0..5).collect())
             .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["a.png", "c.pdf", "e.mp4"]);
     }
@@ -4013,25 +4016,83 @@ mod tests {
             assert_eq!(info(&app), LOCAL_ONLY);
             app.switch_pane();
 
-            // Only the local pane is watched; no media preview elsewhere.
+            // Only the local pane is watched.
             assert_eq!(app.watch_targets(), vec![tmp.path().to_path_buf()]);
-            // Documents neither (and no hint to install anything).
-            assert_eq!(media_flags(&app.left), [false, false, false]);
-            let _ = app.apply(Command::MoveDown(1)); // d.pdf
-            assert_eq!(app.missing_preview_hint(Path::new("/r/d.pdf")), None);
-            let _ = app.apply(Command::Open);
-            assert!(!matches!(app.mode, Mode::Preview));
-            let _ = app.apply(Command::Back);
-            let _ = app.apply(Command::MoveDown(1)); // p.png
-            let _ = app.apply(Command::Open);
-            assert!(!matches!(app.mode, Mode::Preview));
             // A watcher event never re-reads it; `R` does.
-            let _ = app.apply(Command::Back);
             memfs.open_write(Path::new("/r/new")).unwrap();
             app.handle_fs_event(&FsEvent::Rescan);
             assert_eq!(names(&app), ["a.txt", "d.pdf", "p.png"]);
             let _ = app.apply(Command::Refresh);
             assert_eq!(names(&app), ["a.txt", "d.pdf", "new", "p.png"]);
+        }
+
+        /// PNG bytes of a `w` x `h` image.
+        fn png(w: u32, h: u32) -> Vec<u8> {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(w, h)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        }
+
+        fn put(fs: &MemFs, path: &str, bytes: &[u8]) {
+            let mut w = fs.open_write(Path::new(path)).unwrap();
+            std::io::Write::write_all(&mut w, bytes).unwrap();
+            std::io::Write::flush(&mut w).unwrap();
+        }
+
+        #[test]
+        fn images_on_a_host_are_fetched_and_previewed_with_enter_and_p() {
+            let tmp = abcd();
+            let memfs = MemFs::with(&[], &[("/r/a.txt", "a")]);
+            put(&memfs, "/r/p.png", &png(32, 8));
+            put(&memfs, "/r/q.png", &png(12, 6));
+            let mut app = app_with(tmp.path(), &memfs);
+            assert_eq!(media_flags(&app.left), [false, true, true]);
+
+            // Enter: the gallery, fetched in the background.
+            let _ = app.apply(Command::MoveDown(1)); // p.png
+            let _ = app.apply(Command::Open);
+            assert!(matches!(app.mode, Mode::Preview));
+            assert_eq!(app.preview.current(), Some(Path::new("/r/p.png")));
+            app.preview.wait_idle();
+            assert!(app.preview.shown_info().unwrap()[0].starts_with("32x8  PNG"));
+            // j steps to the next image on the host (prefetched).
+            let _ = app.apply(Command::MoveDown(1));
+            assert_eq!(app.preview.current(), Some(Path::new("/r/q.png")));
+            app.preview.wait_idle();
+            assert!(app.preview.shown_info().unwrap()[0].starts_with("12x6  PNG"));
+            let _ = app.apply(Command::Back);
+            assert!(matches!(app.mode, Mode::Filer));
+
+            // `P`: the pane preview shows it too.
+            let _ = app.apply(Command::MoveUp(1)); // p.png
+            let _ = app.apply(Command::ToggleTextPreview);
+            assert!(app.pane_preview_shows_media());
+            assert_eq!(app.preview.current(), Some(Path::new("/r/p.png")));
+            app.preview.wait_idle();
+            assert!(app.preview.shown_info().unwrap()[0].starts_with("32x8  PNG"));
+            // `o` still needs a local file.
+            let _ = app.apply(Command::OpenExternal);
+            assert_eq!(info(&app), LOCAL_ONLY);
+        }
+
+        #[test]
+        fn documents_on_a_host_get_the_install_hint_of_this_machine() {
+            let tmp = abcd();
+            let memfs = MemFs::with(&["/r/dir.pdf"], &[("/r/d.pdf", "")]);
+            let mut app = app_with(tmp.path(), &memfs);
+            assert_eq!(names(&app), ["dir.pdf", "d.pdf"]);
+            // A folder is never previewed, whatever its name.
+            assert!(!media_flags(&app.left)[0]);
+            assert_eq!(app.missing_preview_hint(Path::new("/r/dir.pdf")), None);
+            let _ = app.apply(Command::MoveDown(1)); // d.pdf
+            let tools = crate::document::Tools::get();
+            let kind = crate::document::DocKind::Pdf;
+            let expected = crate::document::choose_backend(kind, tools)
+                .is_none()
+                .then(|| crate::document::missing_hint(kind, tools));
+            assert_eq!(app.missing_preview_hint(Path::new("/r/d.pdf")), expected);
         }
 
         #[test]
