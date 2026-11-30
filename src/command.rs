@@ -11,7 +11,7 @@ use crate::actions::{
     copy_selection, delete_items, paste, rename_selected, resolve_paste_conflict, target_paths,
     toggle_mark,
 };
-use crate::app::{fs_error_message, media_flags, App, Pane};
+use crate::app::{fs_error_message, media_flags, App, Pane, LOCAL_ONLY};
 use crate::delete_confirm::DeleteKind;
 use crate::diff;
 use crate::fs_utils::{apply_sort, find_match, SearchFrom, SortBy, DIRS_FIRST_ROW, SORT_MENU_ROWS};
@@ -150,8 +150,23 @@ impl App {
         let filer = matches!(self.mode, Mode::Filer);
         let changes = matches!(self.mode, Mode::Changes { .. });
         let worktrees = matches!(self.mode, Mode::Worktrees { .. });
+        let local = self.current_pane().local_dir().is_some();
+        let both_local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
         match cmd {
             Command::Quit => return ControlFlow::Break(()),
+            // Features that work on local files only (`x` uses the OS trash).
+            Command::OpenEditor
+            | Command::CopyAtPaths
+            | Command::ToggleWorktrees
+            | Command::Delete(DeleteKind::Normal)
+                if filer && !local =>
+            {
+                self.notify_info(LOCAL_ONLY)
+            }
+            Command::OpenExternal if (filer || matches!(self.mode, Mode::Preview)) && !local => {
+                self.notify_info(LOCAL_ONLY)
+            }
+            Command::Diff if filer && !both_local => self.notify_info(LOCAL_ONLY),
             Command::MoveDown(n) => self.move_by(n, true),
             Command::MoveUp(n) => self.move_by(n, false),
             Command::PageDown(n) => self.scroll_pages(n, false, true),
@@ -410,8 +425,8 @@ impl App {
             return;
         }
         let pane = self.current_pane_mut();
-        if pane.current_dir() != parent {
-            if let Err(e) = pane.change_dir(parent.to_path_buf()) {
+        if pane.local_dir() != Some(parent) {
+            if let Err(e) = pane.change_dir_local(parent.to_path_buf()) {
                 self.notify_error(fs_error_message(&e, parent));
                 return;
             }
@@ -429,10 +444,10 @@ impl App {
     /// [`Command::ChangeDir`]: move the active pane to the directory `path`.
     fn change_dir_to(&mut self, path: &Path) {
         let pane = self.current_pane_mut();
-        if pane.current_dir() == path {
+        if pane.local_dir() == Some(path) {
             return;
         }
-        if let Err(e) = pane.change_dir(path.to_path_buf()) {
+        if let Err(e) = pane.change_dir_local(path.to_path_buf()) {
             self.notify_error(fs_error_message(&e, path));
         }
     }
@@ -2522,5 +2537,141 @@ mod tests {
         let _ = app.apply(Command::Open);
         assert!(matches!(app.mode, Mode::Filer));
         assert_eq!(app.current_pane().current_dir(), tmp.path().join("dir.png"));
+    }
+
+    /// A pane on a filesystem other than the local one (a stand-in for the
+    /// remote one of #90): listing and file operations go through its
+    /// `Fs`, local-only features refuse.
+    mod elsewhere {
+        use super::*;
+        use crate::vfs::{mem::MemFs, Location};
+        use crate::watch::FsEvent;
+        use std::sync::Arc;
+
+        /// `app.left` lists `/r` on `fs`; the right pane is the local `dir`.
+        fn app_with(dir: &Path, fs: &Arc<MemFs>) -> App {
+            let mut app = app_in(dir);
+            app.left = Pane::with_fs(fs.clone(), Location::Elsewhere("/r".into())).unwrap();
+            app
+        }
+
+        fn fake() -> Arc<MemFs> {
+            MemFs::with(&["/r/sub"], &[("/r/a.txt", "hello"), ("/r/sub/b", "b")])
+        }
+
+        fn info(app: &App) -> &str {
+            app.message.as_ref().map_or("", |m| m.text.as_str())
+        }
+
+        #[test]
+        fn lists_moves_and_opens_files_through_the_pane_fs() {
+            let tmp = abcd();
+            let mut app = app_with(tmp.path(), &fake());
+            assert_eq!(names(&app), ["sub", "a.txt"]);
+            assert!(app.left.git.is_none());
+            assert_eq!(app.left.local_dir(), None);
+
+            let _ = app.apply(Command::Open);
+            assert_eq!(app.left.current_dir(), Path::new("/r/sub"));
+            assert_eq!(names(&app), ["b"]);
+            let _ = app.apply(Command::MoveLeft);
+            assert_eq!(app.left.current_dir(), Path::new("/r"));
+            assert_eq!(selected_name(&app), "sub");
+
+            let _ = app.apply(Command::MoveDown(1));
+            let _ = app.apply(Command::Open);
+            let Mode::Viewer { doc, .. } = &app.mode else {
+                panic!(
+                    "viewer expected, got {:?}",
+                    app.message.as_ref().map(|m| &m.text)
+                );
+            };
+            assert_eq!(doc.title, "a.txt");
+            assert_eq!(doc.lines[0].to_string(), "hello");
+        }
+
+        #[test]
+        fn renames_deletes_and_pastes_on_the_pane_fs() {
+            let tmp = abcd();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = app.apply(Command::MoveDown(1)); // a.txt
+            let _ = app.apply(Command::RenameStart);
+            for _ in 0.."a.txt".len() {
+                let _ = app.apply(Command::DeleteChar);
+            }
+            for c in "z.txt".chars() {
+                let _ = app.apply(Command::InsertChar(c));
+            }
+            let _ = app.apply(Command::RenameCommit);
+            assert_eq!(fs.read("/r/z.txt").as_deref(), Some("hello"));
+            assert!(!fs.exists("/r/a.txt"));
+            assert_eq!(selected_name(&app), "z.txt");
+
+            // Pasting onto itself keeps both, copied by streaming.
+            let _ = app.apply(Command::Yank);
+            let _ = app.apply(Command::Paste);
+            assert_eq!(fs.read("/r/z (copy).txt").as_deref(), Some("hello"));
+            let _ = app.apply(Command::GoTop); // sub
+            let _ = app.apply(Command::Yank);
+            let _ = app.apply(Command::Paste);
+            assert_eq!(fs.read("/r/sub (copy)/b").as_deref(), Some("b"));
+
+            let _ = app.apply(Command::GoTop);
+            let _ = app.apply(Command::Delete(DeleteKind::Permanent));
+            let _ = app.apply(Command::ConfirmDelete);
+            assert!(!fs.exists("/r/sub"));
+            assert!(fs.exists("/r/sub (copy)/b"));
+            assert_eq!(info(&app), "Deleted 1 item(s)");
+            // The local files were not touched.
+            assert!(tmp.path().join("a").exists());
+        }
+
+        #[test]
+        fn local_only_features_refuse() {
+            let tmp = abcd();
+            fs::write(tmp.path().join("p.png"), "").unwrap();
+            let memfs = MemFs::with(&[], &[("/r/a.txt", "a"), ("/r/p.png", "")]);
+            let mut app = app_with(tmp.path(), &memfs);
+            for cmd in [
+                Command::OpenEditor,
+                Command::OpenExternal,
+                Command::CopyAtPaths,
+                Command::Diff,
+                Command::ToggleWorktrees,
+                Command::Delete(DeleteKind::Normal),
+            ] {
+                app.message = None;
+                let _ = app.apply(cmd);
+                assert_eq!(info(&app), LOCAL_ONLY);
+                assert!(matches!(app.mode, Mode::Filer));
+            }
+            assert_eq!(app.pending_edit, None);
+            // Diff needs both panes local, whichever is active.
+            app.switch_pane();
+            app.message = None;
+            let _ = app.apply(Command::Diff);
+            assert_eq!(info(&app), LOCAL_ONLY);
+            app.switch_pane();
+
+            // Only the local pane is watched; no media preview elsewhere.
+            assert_eq!(app.watch_targets(), vec![tmp.path().to_path_buf()]);
+            assert_eq!(media_flags(&app.left), [false, false]);
+            let _ = app.apply(Command::MoveDown(1)); // p.png
+            let _ = app.apply(Command::Open);
+            assert!(!matches!(app.mode, Mode::Preview));
+            // A watcher event never re-reads it.
+            app.handle_fs_event(&FsEvent::Rescan);
+            assert_eq!(app.left.current_dir(), Path::new("/r"));
+        }
+
+        #[test]
+        fn a_local_path_from_outside_switches_back_to_the_local_fs() {
+            let tmp = abcd();
+            let mut app = app_with(tmp.path(), &fake());
+            let _ = app.apply(Command::ChangeDir(tmp.path().to_path_buf()));
+            assert_eq!(app.left.local_dir(), Some(tmp.path()));
+            assert_eq!(names(&app), ["a", "b", "c", "d"]);
+        }
     }
 }

@@ -105,14 +105,19 @@ fn filter_entries(entries: Vec<Entry>, git: Option<&GitStatus>, filter: ListFilt
 }
 
 impl Pane {
+    /// A pane listing the local directory `path`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
-        let fs: Arc<dyn Fs> = Arc::new(LocalFs);
-        let entries = read_entries(&*fs, &path, None, true)?;
-        let git = git::read_status(&path);
+        Self::with_fs(Arc::new(LocalFs), Location::Local(path))
+    }
+
+    /// A pane listing `location` through `fs`.
+    pub fn with_fs(fs: Arc<dyn Fs>, location: Location) -> io::Result<Self> {
+        let entries = read_entries(&*fs, location.path(), None, true)?;
+        let git = location.local_path().and_then(git::read_status);
         Ok(Self {
             items: entries,
             selected: 0,
-            location: Location::Local(path),
+            location,
             marked: HashSet::new(),
             sort: None,
             dirs_first: true,
@@ -145,7 +150,7 @@ impl Pane {
     /// Re-read the directory. The cursor stays on the same file (or the
     /// same row if that file is gone) and marks on files that still exist.
     pub fn refresh(&mut self) -> io::Result<()> {
-        self.git = git::read_status(self.current_dir());
+        self.git = self.local_dir().and_then(git::read_status);
         self.reload()
     }
 
@@ -238,13 +243,32 @@ impl Pane {
         }
     }
 
-    /// Move to `path`. The pane is only updated if the directory can be read;
-    /// on error the current directory and listing are left untouched.
+    /// Move to `path` on the pane's filesystem. The pane is only updated if
+    /// the directory can be read; on error the current directory and
+    /// listing are left untouched.
     pub fn change_dir(&mut self, path: PathBuf) -> io::Result<()> {
-        let entries = read_entries(&*self.fs, &path, self.sort, self.dirs_first)?;
-        self.git = git::read_status(&path);
+        let location = self.location.with_path(path);
+        self.open(self.fs.clone(), location)
+    }
+
+    /// Move to the local directory `path` (a path from outside the pane:
+    /// `kura msg`, the agent changes list, the worktree list). A pane on
+    /// another filesystem switches back to the local one.
+    pub fn change_dir_local(&mut self, path: PathBuf) -> io::Result<()> {
+        if self.local_dir().is_some() {
+            return self.change_dir(path);
+        }
+        self.open(Arc::new(LocalFs), Location::Local(path))
+    }
+
+    /// List `location` through `fs`, keeping the sort and filter settings.
+    /// Nothing changes if the directory cannot be read.
+    pub fn open(&mut self, fs: Arc<dyn Fs>, location: Location) -> io::Result<()> {
+        let entries = read_entries(&*fs, location.path(), self.sort, self.dirs_first)?;
+        self.git = location.local_path().and_then(git::read_status);
+        self.fs = fs;
+        self.location = location;
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
-        self.location = self.location.with_path(path);
         self.selected = 0;
         self.marked.clear();
         Ok(())
@@ -290,12 +314,25 @@ pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
     format!("{reason}: {name}")
 }
 
-/// For each listed entry, whether it is an image or a video (folders are not).
+/// For each listed entry, whether it is an image or a video (folders are
+/// not). Media is previewed only from the local filesystem.
 pub fn media_flags(pane: &Pane) -> Vec<bool> {
+    let local = pane.local_dir().is_some();
     pane.items
         .iter()
-        .map(|e| !e.is_dir && media::is_media(e.path()))
+        .map(|e| local && !e.is_dir && media::is_media(e.path()))
         .collect()
+}
+
+/// Status line text for a feature that needs a local directory (git,
+/// diff, the editor, the ADE integration) used on another location.
+pub const LOCAL_ONLY: &str = "Only available for local directories";
+
+/// Whether the watcher's changed `paths` touch the directory `pane` lists
+/// (only local panes are watched).
+fn affects_pane(paths: &[PathBuf], pane: &Pane) -> bool {
+    pane.local_dir()
+        .is_some_and(|d| watch::affects_dir(paths, &watch::dir_keys(d)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -512,7 +549,11 @@ impl App {
     /// not keep reporting it (it is watched again once it exists). While
     /// the agent changes are listed (`A`), the log's directory is watched too.
     pub fn watch_targets(&self) -> Vec<PathBuf> {
-        let mut targets = watch::watch_targets(self.left.current_dir(), self.right.current_dir());
+        let mut targets = match (self.left.local_dir(), self.right.local_dir()) {
+            (Some(l), Some(r)) => watch::watch_targets(l, r),
+            (Some(d), None) | (None, Some(d)) => vec![d.to_path_buf()],
+            (None, None) => Vec::new(),
+        };
         targets.retain(|d| d.is_dir());
         if let Some(dir) = self.agent_log_watch_dir() {
             if !targets.contains(&dir) {
@@ -528,10 +569,13 @@ impl App {
     pub fn handle_fs_event(&mut self, event: &FsEvent) {
         let (left, right) = match event {
             FsEvent::Changed(paths) => (
-                watch::affects_dir(paths, &watch::dir_keys(self.left.current_dir())),
-                watch::affects_dir(paths, &watch::dir_keys(self.right.current_dir())),
+                affects_pane(paths, &self.left),
+                affects_pane(paths, &self.right),
             ),
-            FsEvent::Rescan => (true, true),
+            FsEvent::Rescan => (
+                self.left.local_dir().is_some(),
+                self.right.local_dir().is_some(),
+            ),
             FsEvent::Error(e) => {
                 self.notify_error(format!("Watch error: {e}"));
                 return;
@@ -649,7 +693,8 @@ impl App {
     /// around the cursor. False if `path` is not an image / video. Cheap to
     /// repeat: cached entries are reused unless their file changed.
     fn show_media(&mut self, path: &std::path::Path) -> bool {
-        if !media::is_media(path) || path.is_dir() {
+        let local = self.current_pane().local_dir().is_some();
+        if !local || !media::is_media(path) || path.is_dir() {
             return false;
         }
         let pane = self.current_pane();

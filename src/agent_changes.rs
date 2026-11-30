@@ -237,7 +237,7 @@ impl App {
             }
         };
         let pane = self.current_pane_mut();
-        if let Err(e) = pane.change_dir(dir.clone()) {
+        if let Err(e) = pane.change_dir_local(dir.clone()) {
             self.notify_error(fs_error_message(&e, &dir));
             return;
         }

@@ -23,6 +23,10 @@ use std::{
 pub enum Location {
     /// A directory on the local filesystem.
     Local(PathBuf),
+    /// A directory somewhere else, for tests until a remote location
+    /// exists (#90); see [`mem::MemFs`].
+    #[cfg(test)]
+    Elsewhere(PathBuf),
 }
 
 impl Location {
@@ -30,6 +34,8 @@ impl Location {
     pub fn path(&self) -> &Path {
         match self {
             Location::Local(p) => p,
+            #[cfg(test)]
+            Location::Elsewhere(p) => p,
         }
     }
 
@@ -38,6 +44,8 @@ impl Location {
     pub fn local_path(&self) -> Option<&Path> {
         match self {
             Location::Local(p) => Some(p),
+            #[cfg(test)]
+            Location::Elsewhere(_) => None,
         }
     }
 
@@ -45,6 +53,8 @@ impl Location {
     pub fn with_path(&self, path: PathBuf) -> Location {
         match self {
             Location::Local(_) => Location::Local(path),
+            #[cfg(test)]
+            Location::Elsewhere(_) => Location::Elsewhere(path),
         }
     }
 }
@@ -121,6 +131,8 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// An entry at `path` (named after its last component).
+    #[cfg_attr(not(test), allow(dead_code))] // for backends other than LocalFs (#90)
     pub fn new(path: PathBuf, meta: Option<Metadata>, is_dir: bool) -> Self {
         let name = path.file_name().unwrap_or_default().to_os_string();
         Self {
@@ -316,6 +328,229 @@ fn ensure_rename_target_free(old: &Path, new: &Path) -> io::Result<()> {
         io::ErrorKind::AlreadyExists,
         "already exists",
     ))
+}
+
+/// An in-memory filesystem for tests: a stand-in for a remote backend.
+#[cfg(test)]
+pub mod mem {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Debug)]
+    enum Node {
+        Dir,
+        File(Vec<u8>),
+    }
+
+    /// Paths are absolute; `/` always exists.
+    #[derive(Debug, Default)]
+    pub struct MemFs {
+        nodes: Arc<Mutex<BTreeMap<PathBuf, Node>>>,
+    }
+
+    fn not_found() -> io::Error {
+        io::Error::new(io::ErrorKind::NotFound, "No such file")
+    }
+
+    impl MemFs {
+        /// A filesystem holding `files` (`(path, contents)`); `dirs` and
+        /// the parents of every file are directories.
+        pub fn with(dirs: &[&str], files: &[(&str, &str)]) -> Arc<Self> {
+            let fs = MemFs::default();
+            {
+                let mut nodes = fs.nodes.lock().unwrap();
+                nodes.insert(PathBuf::from("/"), Node::Dir);
+                let mut add_dirs = |p: &Path| {
+                    for a in p.ancestors() {
+                        nodes.insert(a.to_path_buf(), Node::Dir);
+                    }
+                };
+                for d in dirs {
+                    add_dirs(Path::new(d));
+                }
+                for (f, _) in files {
+                    add_dirs(Path::new(f).parent().unwrap());
+                }
+                for (f, text) in files {
+                    nodes.insert(PathBuf::from(f), Node::File(text.as_bytes().to_vec()));
+                }
+            }
+            Arc::new(fs)
+        }
+
+        /// Contents of the file at `path`, if there is one.
+        pub fn read(&self, path: &str) -> Option<String> {
+            match self.nodes.lock().unwrap().get(Path::new(path)) {
+                Some(Node::File(b)) => Some(String::from_utf8_lossy(b).into_owned()),
+                _ => None,
+            }
+        }
+
+        pub fn exists(&self, path: &str) -> bool {
+            self.nodes.lock().unwrap().contains_key(Path::new(path))
+        }
+
+        fn meta(node: &Node) -> Metadata {
+            let (kind, len) = match node {
+                Node::Dir => (FileKind::Dir, 0),
+                Node::File(b) => (FileKind::File, b.len() as u64),
+            };
+            Metadata {
+                kind,
+                len,
+                modified: None,
+                created: None,
+                mode: Some(0o644),
+            }
+        }
+
+        fn has_parent_dir(nodes: &BTreeMap<PathBuf, Node>, path: &Path) -> bool {
+            path.parent()
+                .is_some_and(|p| matches!(nodes.get(p), Some(Node::Dir)))
+        }
+    }
+
+    /// Stores what was written into the file on flush (and drop).
+    struct MemWriter {
+        nodes: Arc<Mutex<BTreeMap<PathBuf, Node>>>,
+        path: PathBuf,
+        buf: Vec<u8>,
+    }
+
+    impl io::Write for MemWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.buf.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            let file = Node::File(self.buf.clone());
+            self.nodes.lock().unwrap().insert(self.path.clone(), file);
+            Ok(())
+        }
+    }
+
+    impl Drop for MemWriter {
+        fn drop(&mut self) {
+            let _ = io::Write::flush(self);
+        }
+    }
+
+    impl Fs for MemFs {
+        fn read_dir(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+            let nodes = self.nodes.lock().unwrap();
+            match nodes.get(dir) {
+                Some(Node::Dir) => {}
+                Some(Node::File(_)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "Not a directory",
+                    ))
+                }
+                None => return Err(not_found()),
+            }
+            Ok(nodes
+                .iter()
+                .filter(|(p, _)| p.parent() == Some(dir))
+                .map(|(p, n)| Entry::new(p.clone(), Some(MemFs::meta(n)), matches!(n, Node::Dir)))
+                .collect())
+        }
+        fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+            self.symlink_metadata(path)
+        }
+        fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+            let nodes = self.nodes.lock().unwrap();
+            nodes.get(path).map(MemFs::meta).ok_or_else(not_found)
+        }
+        fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+            self.symlink_metadata(path).map(|_| path.to_path_buf())
+        }
+        fn read_link(&self, _: &Path) -> io::Result<PathBuf> {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "Not a link"))
+        }
+        fn symlink(&self, _: &Path, _: &Path) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "No links"))
+        }
+        fn create_dir(&self, path: &Path) -> io::Result<()> {
+            let mut nodes = self.nodes.lock().unwrap();
+            if nodes.contains_key(path) {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "File exists"));
+            }
+            if !MemFs::has_parent_dir(&nodes, path) {
+                return Err(not_found());
+            }
+            nodes.insert(path.to_path_buf(), Node::Dir);
+            Ok(())
+        }
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            let mut nodes = self.nodes.lock().unwrap();
+            match nodes.get(path) {
+                Some(Node::File(_)) => {
+                    nodes.remove(path);
+                    Ok(())
+                }
+                Some(Node::Dir) => Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "Is a directory",
+                )),
+                None => Err(not_found()),
+            }
+        }
+        fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+            let mut nodes = self.nodes.lock().unwrap();
+            if !nodes.contains_key(path) {
+                return Err(not_found());
+            }
+            nodes.retain(|p, _| !p.starts_with(path));
+            Ok(())
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            let mut nodes = self.nodes.lock().unwrap();
+            if !nodes.contains_key(from) {
+                return Err(not_found());
+            }
+            if nodes.contains_key(to) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "already exists",
+                ));
+            }
+            let moved: Vec<_> = nodes
+                .keys()
+                .filter(|p| p.starts_with(from))
+                .cloned()
+                .collect();
+            for p in moved {
+                let node = nodes.remove(&p).unwrap();
+                nodes.insert(to.join(p.strip_prefix(from).unwrap()), node);
+            }
+            Ok(())
+        }
+        fn open_read(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+            match self.nodes.lock().unwrap().get(path) {
+                Some(Node::File(b)) => Ok(Box::new(io::Cursor::new(b.clone()))),
+                Some(Node::Dir) => Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "Is a directory",
+                )),
+                None => Err(not_found()),
+            }
+        }
+        fn open_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+            {
+                let mut nodes = self.nodes.lock().unwrap();
+                if !MemFs::has_parent_dir(&nodes, path) {
+                    return Err(not_found());
+                }
+                nodes.insert(path.to_path_buf(), Node::File(Vec::new()));
+            }
+            Ok(Box::new(MemWriter {
+                nodes: Arc::clone(&self.nodes),
+                path: path.to_path_buf(),
+                buf: Vec::new(),
+            }))
+        }
+    }
 }
 
 #[cfg(test)]
