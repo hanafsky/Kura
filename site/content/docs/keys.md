@@ -31,6 +31,8 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `V` | Start a range selection ([Visual](#visual-selection)) |
 | `y` | Copy the selection to kura's clipboard |
 | `p` | Paste (copy) into this directory |
+| `c` / `F5` | Copy the selection to the other pane's directory (no confirmation) |
+| `m` / `F6` | Move the selection to the other pane's directory (no confirmation) |
 | `Y` | Copy the selection as `@path` references, or send them to an agent in herdr |
 | `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` |
 | `X` | Delete the selection permanently (asks first) |
@@ -40,7 +42,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `n` / `N` | Next / previous match of the last search |
 | `s` | Sort menu |
 | `P` | Toggle the preview of the entry under the cursor in the other pane |
-| `m` | Switch a Markdown preview (`P`) between rendered and source |
+| `T` | Switch a Markdown preview (`P`) between rendered and source (was `m`) |
 | `.` | Toggle hidden entries |
 | `i` | Toggle entries ignored by git |
 | `M` | Toggle "changed only" (git) |
@@ -207,11 +209,11 @@ After `x` or `X`.
 
 ## Paste conflict
 
-When a pasted name already exists.
+When a name pasted (`p`), copied (`c`) or moved (`m`) already exists.
 
 | Key | Action |
 | --- | --- |
 | `o` / `O` | Overwrite this item / all remaining |
 | `s` / `S` | Skip this item / all remaining |
 | `b` / `B` | Keep both: this item / all remaining |
-| `Esc` | Cancel the paste |
+| `Esc` | Cancel the paste (copy / move) |

@@ -19,7 +19,7 @@ weight = 4
 
 ## Markdown
 
-`.md` and `.markdown` files open rendered, in the viewer and in the `P` preview. `m` switches between the rendered view and the highlighted source; the frame's bottom left shows which one is on. In the preview the choice is kept as the cursor moves to other files; with nothing to switch the status line says `No Markdown shown`.
+`.md` and `.markdown` files open rendered, in the viewer and in the `P` preview. `m` in the viewer, `T` in the file list for the `P` preview, switches between the rendered view and the highlighted source; the frame's bottom left shows which one is on. In the preview the choice is kept as the cursor moves to other files; with nothing to switch the status line says `No Markdown shown`.
 
 The rendered view:
 

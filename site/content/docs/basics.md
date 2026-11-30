@@ -36,8 +36,9 @@ Marks and the cursor stay on the same files when the list is reloaded or re-sort
 
 ## Copying, renaming, deleting
 
-- `y` copies the selection to kura's clipboard; `p` pastes (copies) it into the active pane's directory. There is no cut / move command: `p` always copies.
-- When a name already exists, a dialog asks what to do: `o` overwrite, `s` skip, `b` keep both. The capitals `O` / `S` / `B` apply the choice to all remaining items; `Esc` cancels the paste.
+- `c` (or `F5`) copies the selection to the directory open in the other pane; `m` (or `F6`) moves it there. Neither asks first. Within one filesystem a move is a rename; across filesystems (and to or from an ssh host) the entries are copied and a source is removed only after it was copied completely — a folder only if everything in it was. The status line says what happened (`Moved 3 item(s) to ~/proj/docs`; with failures the first one and `(moved 2, failed 1)`), both panes are re-read and the marks cleared. With both panes in the same directory you get `Source and destination are the same`; a folder cannot be copied or moved into itself.
+- `y` copies the selection to kura's clipboard; `p` pastes (copies) it into the active pane's directory. `p` always copies.
+- When a name already exists (`p`, `c` or `m`), a dialog asks what to do: `o` overwrite, `s` skip, `b` keep both. The capitals `O` / `S` / `B` apply the choice to all remaining items; `Esc` cancels the paste (copy / move) without changing anything.
 - `r` renames the entry under the cursor in a prompt at the bottom (`Enter` renames, `Esc` cancels).
 - `x` moves the selection to the OS trash after a confirmation; `X` deletes it permanently after a "Confirm Permanent Deletion" dialog. In both dialogs `y` confirms, and `n`, `Esc`, `Enter` or `q` cancel. kura cannot list or restore the trash; on macOS use the Trash in Finder ("Put Back").
 - If the trash is not available (for example on WSL or some Linux setups), `x` shows an error in the status line and deletes nothing.

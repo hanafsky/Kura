@@ -35,12 +35,13 @@ A server that stops answering for 30 seconds ends the connection; the pane then 
 | Size and date columns (`L`), as read with the listing | yes |
 | Text viewer (`Enter`, files up to 8 MiB) and preview (`P`) | yes |
 | Copy with `y` / `p` between the host and a local pane, both ways (files and folders) | yes, with progress |
+| Copy (`c`) and move (`m`) to the other pane: between the host and a local pane, within the host, or to another host | yes, with progress |
 | Copy within the host | yes |
 | Rename (`r`), new folder (`F`), delete (`x` / `X`) | yes |
-| Copy from one host to another | no |
+| Copy from one host to another with `y` / `p` | no (use `c` / `m`) |
 | git status, `M` / `i`, diff (`D`), image and video previews, `e`, `o`, `Y`, `W`, file watching | not yet: `Only available for local directories` |
 
-Copies to or from a host show their progress in the status line (`Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`). `Esc` stops: the file being copied is removed, the ones already copied stay, and an overwrite that was stopped leaves the original. Permissions are copied along.
+Copies to or from a host show their progress in the status line (`Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`). `Esc` stops: the file being copied is removed, the ones already copied stay, and an overwrite that was stopped leaves the original. Permissions are copied along. A move (`m`) removes a source only after it was copied completely; within one host it is a rename.
 
 A host has no trash, so `x` asks for permanent deletion like `X` (the dialog says `no Trash on <host>`).
 

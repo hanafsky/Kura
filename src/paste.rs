@@ -200,6 +200,41 @@ impl Planner {
     }
 }
 
+/// What a batch of entries is copied for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    /// `p`: paste the clipboard into the active pane.
+    Paste,
+    /// `c`: copy to the opposite pane's directory (`to`, as shown).
+    Copy { to: String },
+    /// `m`: move to the opposite pane's directory (`to`, as shown).
+    Move { to: String },
+}
+
+impl Transfer {
+    pub fn is_move(&self) -> bool {
+        matches!(self, Transfer::Move { .. })
+    }
+
+    /// Past tense, lower case: `pasted` / `copied` / `moved`.
+    fn done(&self) -> &'static str {
+        match self {
+            Transfer::Paste => "pasted",
+            Transfer::Copy { .. } => "copied",
+            Transfer::Move { .. } => "moved",
+        }
+    }
+
+    /// The action, capitalized: `Paste` / `Copy` / `Move`.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Transfer::Paste => "Paste",
+            Transfer::Copy { .. } => "Copy",
+            Transfer::Move { .. } => "Move",
+        }
+    }
+}
+
 /// A paste waiting for the user's answers in the collision dialog.
 pub struct PendingPaste {
     pub planner: Planner,
@@ -207,10 +242,13 @@ pub struct PendingPaste {
     pub failures: Vec<(PathBuf, io::Error)>,
     /// The filesystem the entries are copied from.
     pub src_fs: std::sync::Arc<dyn Fs>,
-    /// It is the destination's filesystem too.
+    /// The filesystem the entries are copied to.
+    pub dst_fs: std::sync::Arc<dyn Fs>,
+    /// Both are the same filesystem.
     pub same_fs: bool,
     /// An ssh host is involved (the copy shows its progress).
     pub ssh: bool,
+    pub transfer: Transfer,
 }
 
 /// What a key press in the collision dialog means.
@@ -249,9 +287,18 @@ pub struct PasteReport {
 }
 
 impl PasteReport {
-    /// Status line text. On failure: `reason: item (pasted N, failed M)`,
-    /// naming the first item that failed.
+    /// Status line text of a paste (`p`).
+    #[cfg(test)]
     pub fn message(&self) -> (bool, String) {
+        self.message_for(&Transfer::Paste)
+    }
+
+    /// Status line text. On success `Pasted N item(s)` (`Copied N item(s)
+    /// to <dir>` / `Moved …` for `c` / `m`); on failure
+    /// `reason: item (pasted N, failed M)`, naming the first item that
+    /// failed.
+    pub fn message_for(&self, transfer: &Transfer) -> (bool, String) {
+        let done = transfer.done();
         let skipped = if self.skipped > 0 {
             format!(", skipped {}", self.skipped)
         } else {
@@ -260,15 +307,27 @@ impl PasteReport {
         if self.cancelled {
             return (
                 false,
-                format!("Paste cancelled (pasted {}{skipped})", self.pasted),
+                format!(
+                    "{} cancelled ({done} {}{skipped})",
+                    transfer.verb(),
+                    self.pasted
+                ),
             );
         }
         match self.failures.first() {
-            None => (true, format!("Pasted {} item(s){skipped}", self.pasted)),
+            None => {
+                let to = match transfer {
+                    Transfer::Paste => String::new(),
+                    Transfer::Copy { to } | Transfer::Move { to } => format!(" to {to}"),
+                };
+                let mut text = format!("{done} {} item(s){to}{skipped}", self.pasted);
+                text[..1].make_ascii_uppercase();
+                (true, text)
+            }
             Some((src, err)) => (
                 false,
                 format!(
-                    "{} (pasted {}, failed {}{skipped})",
+                    "{} ({done} {}, failed {}{skipped})",
                     fs_error_message(err, src),
                     self.pasted,
                     self.failures.len()
@@ -279,11 +338,14 @@ impl PasteReport {
 }
 
 /// Run a plan with `copier`. Every step is attempted; failures are
-/// collected per item. A cancelled copy stops the rest.
+/// collected per item. A cancelled copy stops the rest. With `moving`,
+/// each entry is moved instead (see [`move_to_free`] and
+/// [`move_overwriting`]).
 pub fn execute(
     copier: &mut Copier,
     steps: Vec<Step>,
     mut failures: Vec<(PathBuf, io::Error)>,
+    moving: bool,
 ) -> PasteReport {
     let mut report = PasteReport::default();
     copier.items = steps
@@ -299,12 +361,20 @@ pub fn execute(
             }
             Step::Copy { src, dst } => {
                 copier.item += 1;
-                let res = copy_to_free(copier, &src, &dst);
+                let res = if moving {
+                    move_to_free(copier, &src, &dst)
+                } else {
+                    copy_to_free(copier, &src, &dst)
+                };
                 (src, res)
             }
             Step::Overwrite { src, dst } => {
                 copier.item += 1;
-                let res = overwrite_entry(copier, &src, &dst);
+                let res = if moving {
+                    move_overwriting(copier, &src, &dst)
+                } else {
+                    overwrite_entry(copier, &src, &dst)
+                };
                 (src, res)
             }
         };
@@ -331,6 +401,62 @@ fn copy_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
         ));
     }
     copier.copy(src, dst)
+}
+
+/// Whether a failed rename should be done as a copy and a removal
+/// instead: the destination is on another device (`EXDEV`), or the server
+/// could not rename (SFTP reports only a generic failure).
+fn rename_needs_copy(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::CrossesDevices | io::ErrorKind::Unsupported | io::ErrorKind::Other
+    )
+}
+
+/// Move `src` to a destination that was free when planned. On one
+/// filesystem this is a rename; across filesystems (or when the rename
+/// cannot cross devices) the entry is copied and the source removed only
+/// if the whole copy succeeded.
+pub fn move_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
+    if copier.same_fs {
+        if copier.dst.exists_no_follow(dst) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "already exists",
+            ));
+        }
+        match copier.dst.rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(e) if !rename_needs_copy(&e) => return Err(e),
+            Err(_) => {}
+        }
+    }
+    copy_to_free(copier, src, dst)?;
+    remove_entry(copier.src, src)
+}
+
+/// Move `src` onto the existing entry at `dst`, replacing it. On one
+/// filesystem the old entry is renamed aside, `src` renamed into place and
+/// the old entry removed (put back if the rename fails). Otherwise it is
+/// [`overwrite_entry`] followed by removing the source.
+pub fn move_overwriting(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
+    if copier.same_fs {
+        let fs = copier.dst;
+        check_overwrite(fs, src, dst)?;
+        let backup = staging_name(fs, dst, "old");
+        fs.rename(dst, &backup)?;
+        match fs.rename(src, dst) {
+            Ok(()) => return remove_entry(fs, &backup),
+            Err(e) => {
+                let _ = fs.rename(&backup, dst);
+                if !rename_needs_copy(&e) {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    overwrite_entry(copier, src, dst)?;
+    remove_entry(copier.src, src)
 }
 
 /// Absolute form of `path` without resolving its last component, so a
@@ -363,6 +489,26 @@ fn remove_entry(fs: &dyn Fs, path: &Path) -> io::Result<()> {
     }
 }
 
+/// On one filesystem, refuse to replace `dst` with `src` when they are the
+/// same entry or `dst` contains `src`.
+fn check_overwrite(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
+    let src_abs = absolute_no_follow(fs, src)?;
+    let dst_abs = absolute_no_follow(fs, dst)?;
+    if src_abs == dst_abs {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cannot overwrite an item with itself",
+        ));
+    }
+    if src_abs.starts_with(&dst_abs) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cannot overwrite a folder that contains the source",
+        ));
+    }
+    Ok(())
+}
+
 /// Replace the existing entry at `dst` with a copy of `src`.
 ///
 /// A directory is replaced as a whole (its old contents are not merged).
@@ -371,20 +517,7 @@ fn remove_entry(fs: &dyn Fs, path: &Path) -> io::Result<()> {
 pub fn overwrite_entry(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
     let fs = copier.dst;
     if copier.same_fs {
-        let src_abs = absolute_no_follow(fs, src)?;
-        let dst_abs = absolute_no_follow(fs, dst)?;
-        if src_abs == dst_abs {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cannot overwrite an item with itself",
-            ));
-        }
-        if src_abs.starts_with(&dst_abs) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cannot overwrite a folder that contains the source",
-            ));
-        }
+        check_overwrite(fs, src, dst)?;
     }
 
     let staged = staging_name(fs, dst, "new");
@@ -629,6 +762,71 @@ mod tests {
     }
 
     #[test]
+    fn report_message_for_copy_and_move() {
+        let to = "~/proj/docs".to_string();
+        let ok = PasteReport {
+            pasted: 3,
+            ..PasteReport::default()
+        };
+        assert_eq!(
+            ok.message_for(&Transfer::Move { to: to.clone() }),
+            (true, "Moved 3 item(s) to ~/proj/docs".to_string())
+        );
+        assert_eq!(
+            ok.message_for(&Transfer::Copy { to: to.clone() }),
+            (true, "Copied 3 item(s) to ~/proj/docs".to_string())
+        );
+        let failed = PasteReport {
+            pasted: 1,
+            failures: vec![(
+                PathBuf::from("/s/x"),
+                io::Error::new(io::ErrorKind::PermissionDenied, "Permission denied"),
+            )],
+            ..PasteReport::default()
+        };
+        assert_eq!(
+            failed.message_for(&Transfer::Move { to: to.clone() }),
+            (
+                false,
+                "Permission denied: x (moved 1, failed 1)".to_string()
+            )
+        );
+        let stopped = PasteReport {
+            cancelled: true,
+            ..PasteReport::default()
+        };
+        assert_eq!(
+            stopped.message_for(&Transfer::Copy { to }),
+            (false, "Copy cancelled (copied 0)".to_string())
+        );
+    }
+
+    #[test]
+    fn move_renames_and_refuses_to_replace_a_folder_holding_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("sub/inner/sub")).unwrap();
+        fs::write(tmp.path().join("sub/inner/sub/f"), "keep").unwrap();
+        fs::write(tmp.path().join("x"), "x").unwrap();
+        let mut copier = Copier::within(&LocalFs);
+        let err = move_overwriting(
+            &mut copier,
+            &tmp.path().join("sub/inner/sub"),
+            &tmp.path().join("sub"),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(tmp.path().join("sub/inner/sub/f").exists());
+
+        move_to_free(&mut copier, &tmp.path().join("x"), &tmp.path().join("y")).unwrap();
+        assert!(!tmp.path().join("x").exists());
+        assert_eq!(fs::read_to_string(tmp.path().join("y")).unwrap(), "x");
+        // A destination that appeared meanwhile is not replaced.
+        fs::write(tmp.path().join("x"), "new").unwrap();
+        assert!(move_to_free(&mut copier, &tmp.path().join("x"), &tmp.path().join("y")).is_err());
+        assert_eq!(fs::read_to_string(tmp.path().join("y")).unwrap(), "x");
+    }
+
+    #[test]
     fn execute_overwrites_skips_and_reports_each_item() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
@@ -653,7 +851,7 @@ mod tests {
                 dst: dst.join("missing.txt"),
             },
         ];
-        let report = execute(&mut Copier::within(&LocalFs), steps, vec![]);
+        let report = execute(&mut Copier::within(&LocalFs), steps, vec![], false);
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
         assert_eq!(fs::read_to_string(dst.join("b.txt")).unwrap(), "old");
         assert_eq!((report.pasted, report.skipped), (1, 1));
@@ -675,6 +873,7 @@ mod tests {
                 dst: tmp.path().join("d"),
             }],
             vec![],
+            false,
         );
         assert_eq!(report.failures.len(), 1);
         assert_eq!(fs::read_to_string(tmp.path().join("d")).unwrap(), "old");

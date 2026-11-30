@@ -37,7 +37,7 @@ Or build it: `cargo install --git https://github.com/hanafsky/Kura`. Native Wind
 {% <feature id="readme" name="README.md"> %}
 The left pane lists a git repository — `?` untracked, `+` has changes, `!` ignored — and the right pane is a second directory, or a preview of the entry under the cursor.
 
-- **Two panes.** `h` / `l` move between them and up to the parent directory, `y` / `p` copy from one to the other.
+- **Two panes.** `h` / `l` move between them and up to the parent directory, `c` / `m` (or `F5` / `F6`) copy or move to the other one, `y` / `p` copy and paste.
 - **Vim-like keys.** `j` / `k` with counts (`4j`), `gg` / `G`, `/` search, `V` range selection.
 - **Single binary.** Rust, ratatui and crossterm. macOS, Linux and WSL2.
 {% </feature> %}
@@ -46,7 +46,7 @@ The left pane lists a git repository — `?` untracked, `+` has changes, `!` ign
 `P` keeps a preview of the entry under the cursor in the other pane and follows the cursor.
 
 - **Code** with syntax highlighting, the language detected from the name or the shebang.
-- **Markdown** rendered — headings, lists, tables, code blocks; `m` shows the source.
+- **Markdown** rendered — headings, lists, tables, code blocks; `T` (`m` in the viewer) shows the source.
 - **Images** through the Kitty, Sixel or iTerm2 graphics protocols (half blocks elsewhere).
 - **Video** as a thumbnail with duration, codec and resolution (needs `ffmpeg`).
 - **PDF and Office documents** page by page (needs poppler, and LibreOffice for Office files).
@@ -82,6 +82,7 @@ See [Agent terminals](@/docs/agents.md).
 | `Enter` | open: directory, text viewer, image preview |
 | `P` | preview beside the list |
 | `v` `V` | mark / mark a range |
+| `c` `m` | copy / move to the other pane (`F5` `F6`) |
 | `y` `p` | copy / paste |
 | `x` `X` | to the trash / delete for good |
 | `/` `n` `N` | search |

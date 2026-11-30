@@ -183,7 +183,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     }
 
     if let Mode::PasteConflict { pending } = &app.mode {
-        draw_paste_conflict(f, &pending.planner);
+        draw_paste_conflict(f, pending);
     }
 
     if let Mode::Sort { selected } = &app.mode {
@@ -280,9 +280,15 @@ fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usiz
     f.render_stateful_widget(List::new(items).block(block), popup, &mut state);
 }
 
-/// Collision dialog shown while pasting: names the colliding entry and
-/// lists the answers.
-fn draw_paste_conflict(f: &mut Frame, planner: &crate::paste::Planner) {
+/// Collision dialog shown while pasting (or copying / moving to the other
+/// pane): names the colliding entry and lists the answers.
+fn draw_paste_conflict(f: &mut Frame, pending: &crate::paste::PendingPaste) {
+    let planner = &pending.planner;
+    let (place, verb) = match &pending.transfer {
+        crate::paste::Transfer::Paste => ("here", "paste"),
+        crate::paste::Transfer::Copy { .. } => ("in the other pane", "copy"),
+        crate::paste::Transfer::Move { .. } => ("in the other pane", "move"),
+    };
     let Some(item) = planner.current() else {
         return;
     };
@@ -295,11 +301,11 @@ fn draw_paste_conflict(f: &mut Frame, planner: &crate::paste::Planner) {
             name.into_owned(),
             Style::default().add_modifier(Modifier::BOLD),
         )),
-        Line::from("already exists here."),
+        Line::from(format!("already exists {place}.")),
         Line::from(""),
         Line::from("o: Overwrite   s: Skip   b: Keep both"),
         Line::from("O / S / B: apply to all remaining"),
-        Line::from("Esc: cancel paste"),
+        Line::from(format!("Esc: cancel {verb}")),
     ];
     let popup = centered_rect(50, 40, f.area());
     let block = Block::default()
