@@ -795,4 +795,65 @@ mod tests {
             "search"
         );
     }
+
+    /// On a Japanese screen the answers to an AI stay English: every
+    /// `message` and `error` a request gives back is ASCII here (the
+    /// test's paths are).
+    #[test]
+    fn answers_stay_english_on_a_japanese_screen() {
+        let _ja = crate::i18n::use_lang(crate::i18n::Lang::Ja);
+        let mut s = setup();
+        s.app.externals = vec![
+            command("Other", "cat {other_file}", true),
+            command("File", "cat {file}", true),
+        ];
+        let mut answers = Vec::new();
+        let mut keep = |o: Outcome| match o {
+            Ok(data) => answers.extend(data.get("message").map(|m| m.to_string())),
+            Err(f) => answers.push(f.error.clone()),
+        };
+        for _ in 0..2 {
+            for action in crate::keymap::AI_ACTIONS {
+                keep(act(&mut s.app, action));
+            }
+        }
+        // Copying onto what is there, and from an emptied folder.
+        let _ = s.app.apply(Command::Back);
+        select(&mut s.app, "a.txt");
+        fs::write(s.proj.join("sub/a.txt"), "x").unwrap();
+        keep(act(&mut s.app, "copy_to_other"));
+        let _ = s.app.apply(Command::Back);
+        for path in [s.proj.join("gone"), s.proj.join("sub/gone"), s.out.clone()] {
+            keep(s.app.handle_request(Request::Cd { path: path.clone() }));
+            keep(s.app.handle_request(Request::Reveal { path }));
+        }
+        // Hidden by a filter.
+        let _ = s.app.apply(Command::ToggleHidden);
+        keep(s.app.handle_request(Request::Reveal {
+            path: s.proj.join("box/.env"),
+        }));
+        keep(s.app.handle_request(Request::Reveal {
+            path: s.proj.join(".hidden"),
+        }));
+        fs::write(s.proj.join(".hidden"), "").unwrap();
+        keep(s.app.handle_request(Request::Reveal {
+            path: s.proj.join(".hidden"),
+        }));
+        // Commands that cannot run here.
+        for name in ["Other", "File", "None"] {
+            keep(s.app.handle_request(Request::Run { name: name.into() }));
+        }
+        s.app.current_pane_mut().items.clear();
+        keep(s.app.handle_request(Request::Run {
+            name: "File".into(),
+        }));
+        assert!(answers.len() > 20, "{answers:?}");
+        // ... while the screen says it in Japanese.
+        let answer = act(&mut s.app, "refresh").unwrap();
+        assert_eq!(answer["message"], "Refreshed");
+        let shown = s.app.message.as_ref().map(|m| m.text.as_str());
+        assert_eq!(shown, Some("読み直した"));
+        let japanese: Vec<&String> = answers.iter().filter(|a| !a.is_ascii()).collect();
+        assert_eq!(japanese, Vec::<&String>::new());
+    }
 }

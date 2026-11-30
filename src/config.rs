@@ -924,11 +924,8 @@ pub fn errors_summary(path: Option<&Path>, errors: &[ConfigError]) -> Option<Str
     }
     text.push_str(&first.reason);
     if errors.len() > 1 {
-        text.push_str(&crate::i18n::tf!(
-            " (+{} more)",
-            " (ほか {} 件)",
-            errors.len() - 1
-        ));
+        // English like the rest of the line (and `kura config check`).
+        text.push_str(&format!(" (+{} more)", errors.len() - 1));
     }
     Some(text)
 }
