@@ -40,6 +40,8 @@ pub struct Pane {
     pub show_hidden: bool,
     /// Hide entries ignored by git (toggled with `i`; only inside a repository).
     pub hide_ignored: bool,
+    /// Show the size and modified-time columns (toggled with `L`; off by default).
+    pub show_columns: bool,
     /// The filesystem `location` is on; every file operation of the
     /// pane goes through it.
     pub fs: Arc<dyn Fs>,
@@ -132,6 +134,7 @@ impl Pane {
             git_filter: false,
             show_hidden: true,
             hide_ignored: false,
+            show_columns: false,
             last_local: location.local_path().map(Path::to_path_buf),
             location,
             fs,
@@ -611,6 +614,18 @@ impl App {
             "Showing hidden files"
         } else {
             "Hiding hidden files"
+        };
+        self.notify_info(text);
+    }
+
+    /// Toggle the size and modified-time columns in the active pane (`L`).
+    pub fn toggle_columns(&mut self) {
+        let pane = self.current_pane_mut();
+        pane.show_columns = !pane.show_columns;
+        let text = if pane.show_columns {
+            "Showing size and date"
+        } else {
+            "Hiding size and date"
         };
         self.notify_info(text);
     }

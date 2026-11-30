@@ -53,6 +53,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('M'), Command::ToggleGitFilter),
     (KeyCode::Char('.'), Command::ToggleHidden),
     (KeyCode::Char('i'), Command::ToggleIgnored),
+    (KeyCode::Char('L'), Command::ToggleColumns),
     (KeyCode::Char('n'), Command::SearchNext),
     (KeyCode::Char('N'), Command::SearchPrev),
     (KeyCode::Char('D'), Command::Diff),
@@ -636,10 +637,11 @@ mod tests {
         );
         assert_eq!(run(&search(), &[ch('M')]), [Command::InsertChar('M')]);
         assert_eq!(run(&f, &[ch('.')]), [Command::ToggleHidden]);
+        assert_eq!(run(&f, &[ch('L')]), [Command::ToggleColumns]);
         assert_eq!(run(&f, &[ch('i')]), [Command::ToggleIgnored]);
         assert_eq!(run(&f, &[ch('n')]), [Command::SearchNext]);
         assert_eq!(run(&f, &[ch('N')]), [Command::SearchPrev]);
-        for c in ['.', 'i', 'n', 'N'] {
+        for c in ['.', 'i', 'L', 'n', 'N'] {
             assert_eq!(run(&search(), &[ch(c)]), [Command::InsertChar(c)]);
         }
         assert_eq!(run(&f, &[ch('z')]), []);

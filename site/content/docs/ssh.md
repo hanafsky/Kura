@@ -30,6 +30,7 @@ A server that stops answering for 30 seconds ends the connection; the pane then 
 | | |
 | --- | --- |
 | Moving around, sorting, search, hidden files (`.`) | yes |
+| Size and date columns (`L`), as read with the listing | yes |
 | Text viewer (`Enter`, files up to 8 MiB) and preview (`P`) | yes |
 | Copy with `y` / `p` between the host and a local pane, both ways (files and folders) | yes, with progress |
 | Copy within the host | yes |

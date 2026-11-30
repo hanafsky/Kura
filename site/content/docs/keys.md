@@ -44,6 +44,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `.` | Toggle hidden entries |
 | `i` | Toggle entries ignored by git |
 | `M` | Toggle "changed only" (git) |
+| `L` | Toggle the size and modified-time columns |
 | `D` | Diff the files under the two cursors (or one file against `HEAD`) |
 | `R` | Reload both panes |
 | `A` | List the files the coding agent changed |
