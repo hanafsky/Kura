@@ -16,7 +16,7 @@ The pane title shows `<host>:<path>`, starting in the remote home directory. If 
 
 To go back, press `S` and choose the first row, `Local`: the pane returns to the local directory it was in. `kura msg cd`, the agent changes list (`A`) and the worktree list (`W`) also bring the pane back to the local disk.
 
-Directories on a host go into the pane's history like local ones. `Ctrl-o` / `Ctrl-i` and the history list (`H`, rows shown as `<host>:<path>`) take the pane back to them: on the open connection, or by connecting again (asking for a password as above) if it was closed.
+Directories on a host go into the pane's history like local ones. `Ctrl-o` / `Ctrl-i` and the history list (`H`, rows shown as `<host>:<path>`) take the pane back to them: on the open connection, or by connecting again (asking for a password as above) if it was closed. They can be bookmarked with `b` too (saved as `<host>:<path>`); choosing one in the `B` list opens it the same way.
 
 If connecting fails, the status line says why, for example:
 

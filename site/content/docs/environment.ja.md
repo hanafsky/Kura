@@ -30,7 +30,7 @@ weight = 6
 
 | 変数 | 効果 |
 | --- | --- |
-| `XDG_STATE_HOME` | 既定のエージェントのログの置き場所（`$XDG_STATE_HOME/kura/agent-changes.log`）。未設定なら `~/.local/state`。 |
+| `XDG_STATE_HOME` | 既定のエージェントのログ（`$XDG_STATE_HOME/kura/agent-changes.log`）とお気に入り（`$XDG_STATE_HOME/kura/bookmarks`）の置き場所。未設定なら `~/.local/state`。 |
 | `HOME`（なければ `USERPROFILE`） | 既定のエージェントのログの場所に使います。`HOME` は `W` の一覧でパスを `~` に縮めるのにも使います。 |
 | `XDG_RUNTIME_DIR` | `kura msg` のソケットの置き場所：`$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`。未設定なら `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`（一時ディレクトリは `$TMPDIR`、なければ `/tmp`）。 |
 

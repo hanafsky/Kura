@@ -10,8 +10,8 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 | Key | Action |
 | --- | --- |
-| `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document) and the `A` / `W` / `S` / `H` lists it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
-| `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` / `H` lists. |
+| `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document) and the `A` / `W` / `S` / `H` / `B` lists it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
+| `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` / `H` / `B` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
 | `G` | Go to the bottom. In the text viewer the last line then stays on the bottom row when the terminal is resized, until you scroll up. |
 
@@ -53,6 +53,8 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `Ctrl-o` | Back to the previous directory of this pane, skipping local ones that no longer exist (see [Moving](@/docs/basics.md#moving)) |
 | `Ctrl-i`, `Tab` | Forward again (in a terminal `Ctrl-i` and `Tab` are the same key) |
 | `H` | List this pane's directory history, to go back to one |
+| `b` | Bookmark this pane's directory, or remove its bookmark (see [Moving](@/docs/basics.md#moving)) |
+| `B` | List the bookmarks, to go to one |
 | `q` | Quit |
 
 ## Visual selection
@@ -142,6 +144,17 @@ After `H`. The directories this pane showed, newest first; `*` marks where the p
 | `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
 | `Enter` | Go to the directory in the current pane (closes the list). Like `Ctrl-o` / `Ctrl-i` pressed that many times: the directories ahead are kept. A host that is no longer connected is connected again |
 | `H` / `q` / `Esc` | Back to the file list |
+
+## Bookmark list
+
+After `B`. The bookmarked directories in the order they were added; `*` marks the one the pane is in. Directories on an ssh host show as `host:/path`; local ones that no longer exist are dimmed and marked `(gone)`.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
+| `Enter` | Go to the directory in the current pane (closes the list). A host that is no longer connected is connected again |
+| `d` | Remove the highlighted bookmark |
+| `B` / `q` / `Esc` | Back to the file list |
 
 ## New folder
 
