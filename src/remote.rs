@@ -138,6 +138,13 @@ impl App {
         let pane = self.current_pane_mut();
         let path = pane.current_dir().join(name);
         let result = pane.fs.create_dir(&path);
+        if result.is_ok() {
+            let local = pane.local_dir().is_some();
+            if let Some(a) = crate::undo::Action::created(&path, &pane.fs.clone(), local) {
+                self.undo.push(format!("Created {name}"), vec![a]);
+            }
+        }
+        let pane = self.current_pane_mut();
         let _ = pane.refresh();
         if let Some(pos) = pane.items.iter().position(|e| e.path() == path) {
             pane.selected = pos;

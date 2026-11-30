@@ -121,6 +121,14 @@ pub enum Mode {
         /// changes list), restored when it closes.
         back: Box<Mode>,
     },
+    /// A plan from an AI waiting for the user's approval, or running; the
+    /// plan is [`crate::app::App::plan`]. See [`crate::plan`].
+    Plan,
+    /// `u`: undo the last operation? `y` undoes it, any other key keeps it.
+    ConfirmUndo {
+        /// What would be undone, as the question shown.
+        question: String,
+    },
     /// The keys of the mode it was opened from (`?`), listed in the
     /// active pane; see [`crate::keymap::help_rows`].
     Help {

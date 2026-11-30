@@ -1,7 +1,7 @@
 +++
 title = "AI に設定を書いてもらう"
 description = "コーディングエージェントに kura の設定を書いてもらう：AI 向けの説明、Claude Code の skill、kura config check、読み直し。"
-weight = 13
+weight = 14
 +++
 
 kura の設定を変えるのに、[設定ファイル](@/docs/config.ja.md)の書き方を覚える必要はありません。コーディングエージェント（Claude Code など）に「jpg を選んで z を押したら縮小版を作って」のように普通の言葉で頼めば、ファイルを書いてもらえます。そのために kura は次のものを用意しています。

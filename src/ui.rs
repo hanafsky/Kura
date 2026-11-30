@@ -58,7 +58,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         (chunks[1], None)
     };
 
-    if let Mode::Viewer {
+    if matches!(app.mode, Mode::Plan) {
+        app.list_height = Some(content_area.height.saturating_sub(4));
+        draw_plan(f, content_area, app);
+    } else if let Mode::Viewer {
         doc,
         offset,
         at_end,
@@ -222,6 +225,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         draw_confirm_reload(f, changes);
     }
 
+    if let Mode::ConfirmUndo { question } = &app.mode {
+        draw_confirm_undo(f, question);
+    }
+
     if let Mode::Sort { selected } = &app.mode {
         // Tall enough for every row (borders included), within the screen.
         let area = f.area();
@@ -370,6 +377,240 @@ fn draw_confirm_quit(f: &mut Frame, running: usize) {
     f.render_widget(paragraph, popup);
 }
 
+/// `u`: what would be undone; `y` undoes it.
+fn draw_confirm_undo(f: &mut Frame, question: &str) {
+    let lines = vec![
+        Line::from(Span::styled(
+            question,
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from("Moves go back; copies and new folders go to the Trash."),
+    ];
+    let popup = centered_rect(70, 30, f.area());
+    let block = Block::default()
+        .title(" Undo? ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let paragraph = Paragraph::new(lines)
+        .block(block)
+        .alignment(Alignment::Center)
+        .wrap(ratatui::widgets::Wrap { trim: false });
+    f.render_widget(Clear, popup);
+    f.render_widget(paragraph, popup);
+}
+
+/// A path of a plan for the screen: relative to the start folder when it
+/// is inside it, else with `~`; control characters replaced.
+fn plan_path(path: Option<&std::path::Path>, app: &App) -> String {
+    let Some(path) = path else {
+        return String::new();
+    };
+    let shown = match path.strip_prefix(&app.launch_dir) {
+        Ok(rest) if !rest.as_os_str().is_empty() => rest.display().to_string(),
+        _ => crate::home::tilde_path(path, &app.homes),
+    };
+    crate::plan::clean(&shown)
+}
+
+/// The approval screen of a plan from an AI: the title and sender on
+/// top, the steps on one side, the folder of the step under the cursor as
+/// it will be on the other.
+fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
+    use crate::plan::{Change, Outcome2};
+    let Some(review) = app.plan.as_deref() else {
+        return;
+    };
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(0)])
+        .split(area);
+    let (chosen, refused, warned) = review.counts();
+    let title = if review.title.is_empty() {
+        "(no title)".to_string()
+    } else {
+        review.title.clone()
+    };
+    let from = review
+        .sender
+        .as_deref()
+        .map_or("an AI (sender unknown)".to_string(), |s| {
+            format!("{s} (as it says)")
+        });
+    let state = match review.running {
+        Some(i) => format!(
+            "Running step {}/{}...   Esc: stop",
+            (i + 1).min(review.rows.len()),
+            review.rows.len()
+        ),
+        None => format!(
+            "{} step(s): {chosen} chosen, {refused} refused by the AI guard, {warned} with warnings",
+            review.rows.len()
+        ),
+    };
+    let header = vec![
+        Line::from(vec![
+            Span::styled(
+                "Plan from AI: ",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(title, Style::default().add_modifier(Modifier::BOLD)),
+            Span::styled(format!("   from {from}"), Style::default().fg(Color::Gray)),
+        ]),
+        Line::from(Span::styled(state, Style::default().fg(Color::Gray))),
+    ];
+    f.render_widget(Paragraph::new(header), rows[0]);
+    let halves = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(rows[1]);
+
+    let items: Vec<ListItem> = review
+        .rows
+        .iter()
+        .map(|row| {
+            let mark = match (&row.outcome, row.chosen) {
+                (Some(Outcome2::Done), _) => "[✓]",
+                (Some(Outcome2::Failed(_) | Outcome2::Refused(..)), _) => "[✗]",
+                (Some(Outcome2::Cancelled), _) => "[-]",
+                (_, true) => "[x]",
+                (_, false) => "[ ]",
+            };
+            let step = &row.step;
+            let what = match step.op {
+                crate::plan::Op::Mkdir | crate::plan::Op::Trash => {
+                    plan_path(step.dst.as_deref().or(step.src.as_deref()), app)
+                }
+                _ => format!(
+                    "{} → {}",
+                    plan_path(step.src.as_deref(), app),
+                    plan_path(step.dst.as_deref(), app)
+                ),
+            };
+            let mut spans = vec![
+                Span::raw(format!("{mark} ")),
+                Span::styled(
+                    format!("{:<6} ", step.op.name()),
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+            ];
+            let note = match (&row.outcome, &row.refusal, row.problem) {
+                (Some(Outcome2::Failed(e)), _, _) => Some((format!("  ✗ {e}"), Color::Red)),
+                (Some(Outcome2::Refused(_, e)), _, _) => Some((format!("  ✗ {e}"), Color::Red)),
+                (_, Some(r), _) => Some((format!("  ✗ AI guard: {}", r.reason()), Color::Red)),
+                (_, None, Some(p)) => Some((format!("  ! {}", p.text()), Color::Yellow)),
+                _ => None,
+            };
+            match &note {
+                Some((_, Color::Red)) => {
+                    spans.push(Span::styled(what, Style::default().fg(Color::Red)))
+                }
+                _ => spans.push(Span::raw(what)),
+            }
+            if let Some((text, color)) = note {
+                spans.push(Span::styled(
+                    text,
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                ));
+            }
+            if !row.chosen && row.outcome.is_none() {
+                for s in &mut spans {
+                    s.style = s.style.add_modifier(Modifier::DIM);
+                }
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let keys = if review.running.is_some() {
+        " Esc: stop "
+    } else {
+        " Space: choose  y/Enter: run  n/Esc: reject "
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow))
+        .title(" Steps ")
+        .title_bottom(Line::from(keys).right_aligned());
+    let mut state = ListState::default();
+    state.select(Some(review.selected));
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(">> ");
+    f.render_stateful_widget(list, halves[0], &mut state);
+
+    // The folder of the step under the cursor, as it will be.
+    let Some(dir) = review.shown_dir() else {
+        let block = Block::default().borders(Borders::ALL).title(" After ");
+        let text = Span::styled(
+            "Not shown: the AI guard refused this step",
+            Style::default().fg(Color::Gray),
+        );
+        f.render_widget(Paragraph::new(text).block(block), halves[1]);
+        return;
+    };
+    // What is in it now, without what the AI guard keeps from AI (the
+    // screen can be read by an agent in the same terminal).
+    let names: Vec<(String, bool)> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .take(5000)
+                .filter(|e| app.guard.check_local(&e.path()).is_ok())
+                .map(|e| {
+                    let is_dir = e.path().is_dir();
+                    (e.file_name().to_string_lossy().into_owned(), is_dir)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let world = review.world();
+    let after = crate::plan::after_listing(dir, &names, &world, &crate::plan::on_disk);
+    let step = &review.rows[review.selected].step;
+    let involved = |name: &str| {
+        [&step.src, &step.dst]
+            .into_iter()
+            .flatten()
+            .any(|p| p.parent() == Some(dir) && p.file_name().is_some_and(|n| n == name))
+    };
+    let lines: Vec<ListItem> = after
+        .iter()
+        .map(|(name, is_dir, change)| {
+            let (sign, color) = match change {
+                Change::Same => ("  ", None),
+                Change::New => ("+ ", Some(Color::Green)),
+                Change::Gone => ("- ", Some(Color::Red)),
+                Change::Replaced => ("~ ", Some(Color::Yellow)),
+            };
+            let mut style = Style::default();
+            if let Some(c) = color {
+                style = style.fg(c);
+            }
+            if *is_dir {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            if involved(name) {
+                style = style.add_modifier(Modifier::UNDERLINED);
+            }
+            let slash = if *is_dir { "/" } else { "" };
+            ListItem::new(Line::from(Span::styled(
+                format!("{sign}{}{slash}", crate::plan::clean(name)),
+                style,
+            )))
+        })
+        .collect();
+    let first = after.iter().position(|(n, _, _)| involved(n)).unwrap_or(0);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" After: {} ", plan_path(Some(dir), app)))
+        .title_bottom(Line::from(" +new  -gone  ~replaced ").right_aligned());
+    let mut state = ListState::default();
+    state.select(Some(first));
+    let list = List::new(lines).block(block);
+    f.render_stateful_widget(list, halves[1], &mut state);
+}
+
 /// The config file read again changes `[ai]` or the external commands:
 /// list the changes; `y` uses it.
 fn draw_confirm_reload(f: &mut Frame, changes: &[String]) {
@@ -454,6 +695,10 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         } => (*selected, items.len()),
         Mode::Help { rows, selected, .. } => (*selected, rows.len()),
         Mode::Commands { selected } => (*selected, app.externals.len()),
+        Mode::Plan => app
+            .plan
+            .as_ref()
+            .map_or((0, 0), |r| (r.selected, r.rows.len())),
         _ => (pane.selected, pane.items.len()),
     };
     let mut info = if len == 0 {

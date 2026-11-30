@@ -128,6 +128,7 @@ kura msg do move_down --count 3    # carry out an action (the list is below)
 kura msg do copy_to_other          # c: copy the marked entries to the other pane
 kura msg run "Zip into the other pane"   # run a [[commands]] entry that has ai = true
 kura msg state                     # what the panes show, as JSON
+kura msg plan plan.json            # propose file operations for you to approve (see Approving AI plans)
 kura msg list                      # the running kura, as JSON
 ```
 

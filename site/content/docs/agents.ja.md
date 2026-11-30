@@ -128,6 +128,7 @@ kura msg do move_down --count 3    # 操作を実行する（一覧は下）
 kura msg do copy_to_other          # c: 印を付けたエントリを反対のペインへコピーする
 kura msg run "Zip into the other pane"   # ai = true の [[commands]] を実行する
 kura msg state                     # ペインの状態を JSON で出す
+kura msg plan plan.json            # ファイル操作の計画を送り、承認してもらう（AI の計画を承認する、を参照）
 kura msg list                      # 動いている kura を JSON で出す
 ```
 

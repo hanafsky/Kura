@@ -155,6 +155,7 @@ pub const ACTIONS: &[(&str, Command, &str)] = &[
         "Remove the bookmark",
     ),
     ("make_dir_start", Command::MakeDirStart, "New folder"),
+    ("undo", Command::Undo, "Undo the last file operation"),
     ("command_menu", Command::CommandMenu, "External commands"),
     (
         "reload_config",
@@ -331,6 +332,8 @@ impl KeyMode {
             | Mode::ConfirmQuit { .. }
             | Mode::ConfirmReload { .. }
             | Mode::SendTarget { .. }
+            | Mode::Plan
+            | Mode::ConfirmUndo { .. }
             | Mode::Search { .. }
             | Mode::Rename { .. }
             | Mode::MakeDir { .. }
@@ -634,6 +637,7 @@ mod tests {
             "open_editor",
             "open_external",
             "make_dir_start",
+            "undo",
             "command_menu",
             "remove_bookmark",
             "toggle_bookmark",

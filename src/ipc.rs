@@ -21,7 +21,9 @@
 //! background thread and handed to the event loop through a channel, like
 //! file changes; the result goes back through another channel. Only
 //! `info` (who this kura is, for picking one) is answered by the
-//! background thread itself.
+//! background thread itself. A `plan` is answered when the user has
+//! approved or rejected it (the event loop keeps its [`Responder`]), so
+//! its sender waits without a time limit.
 
 use std::{
     ffi::OsStr,
@@ -49,8 +51,9 @@ use crate::command::Command;
 /// it for the programs it starts.
 pub const SOCKET_ENV: &str = "KURA_SOCKET";
 
-/// Longest request line accepted; longer ones are refused.
-const MAX_LINE: usize = 64 * 1024;
+/// Longest request or answer line accepted; longer ones are refused (a
+/// plan of [`crate::plan::MAX_STEPS`] steps and its answer fit).
+const MAX_LINE: usize = 1024 * 1024;
 
 /// How long either side waits for the other to send or receive.
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -84,6 +87,16 @@ pub enum Request {
     Run { name: String },
     /// What the panes show, as far as the AI guard lets an AI see it.
     State,
+    /// A plan of file operations ([`crate::plan`]) for the user to
+    /// approve. With `wait`, the answer comes once the user has decided.
+    Plan {
+        plan: Value,
+        #[serde(default)]
+        wait: bool,
+        /// Who sends it, as the sender says (`herdr pane w1:p2`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<String>,
+    },
     /// Who this kura is ([`Info`]); answered without the event loop.
     Info,
 }
@@ -152,13 +165,55 @@ const ABANDONED: u8 = 2;
 impl Incoming {
     /// Carry out the request with `run` and send its result back, unless
     /// the sender has already been told that it timed out.
+    #[cfg(test)]
     pub fn run(self, run: impl FnOnce(Request) -> Outcome) {
-        if self
-            .state
+        if let Some((request, responder)) = self.take() {
+            responder.send(run(request));
+        }
+    }
+
+    /// Take the request to carry out, with the way to answer it (now or
+    /// later), unless the sender has already been told that it timed out.
+    pub fn take(self) -> Option<(Request, Responder)> {
+        self.state
             .compare_exchange(PENDING, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            let _ = self.reply.send(run(self.request));
+            .ok()?;
+        Some((
+            self.request,
+            Responder {
+                reply: Some(self.reply),
+            },
+        ))
+    }
+}
+
+/// The way back to the sender of a request taken by the event loop. Once
+/// taken, the sender waits for it without a time limit; dropped without an
+/// answer (kura quits), it tells the sender so.
+#[derive(Debug)]
+pub struct Responder {
+    reply: Option<Sender<Outcome>>,
+}
+
+impl Responder {
+    pub fn send(mut self, outcome: Outcome) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(outcome);
+        }
+    }
+
+    /// A responder whose answer arrives at the receiver (tests).
+    #[cfg(test)]
+    pub fn channel() -> (Responder, mpsc::Receiver<Outcome>) {
+        let (tx, rx) = mpsc::channel();
+        (Responder { reply: Some(tx) }, rx)
+    }
+}
+
+impl Drop for Responder {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Err(Failure::new("kura closed without an answer", "closed")));
         }
     }
 }
@@ -830,9 +885,10 @@ fn send_in(dir: &Path, target: &Target, request: &Request) -> Result<Reply, Unre
 /// Send one request on `stream` and read the answer.
 fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Reply, String> {
     let io_err = |e: io::Error| format!("cannot talk to kura: {e}");
-    stream
-        .set_read_timeout(Some(REPLY_TIMEOUT + IO_TIMEOUT))
-        .map_err(io_err)?;
+    // A plan is answered once the user has decided.
+    let waits = matches!(request, Request::Plan { wait: true, .. });
+    let timeout = (!waits).then_some(REPLY_TIMEOUT + IO_TIMEOUT);
+    stream.set_read_timeout(timeout).map_err(io_err)?;
     stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(io_err)?;
     stream
         .write_all(json_line(request).as_bytes())

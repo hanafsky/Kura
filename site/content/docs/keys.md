@@ -41,6 +41,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `X` | Delete the selection permanently (asks first) |
 | `r` | Rename |
 | `F` | New folder (type its name, `Enter`) |
+| `u` | Undo the last file operation (asks first; see [Undo](#undo)) |
 | `/` | Search |
 | `n` / `N` | Next / previous match of the last search |
 | `s` | Sort menu |
@@ -172,6 +173,27 @@ After `:`. The [external commands](@/docs/config.md#external-commands) of the co
 | `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
 | `Enter` | Run the highlighted command (closes the menu) |
 | `:` / `q` / `Esc` | Back to the file list |
+
+## Undo
+
+After `u` the status of what would be undone is shown (`Undo: Moved 3 item(s) to ~/docs? (y/n)`). `y` undoes it, any other key keeps it. kura remembers its own file operations while it runs (the last 100): `c`, `m`, `p`, `r`, `F`, `x` and plans from an AI, each as one step.
+
+- Moves and renames are moved back, unless something took the old place meanwhile.
+- Copies and new folders go to the Trash, unless they changed since (their entries, size or the times of the files in them). On an ssh host, which has no Trash, they are kept.
+- Entries moved to the Trash come back where the OS lets kura do it (Linux, Windows). On macOS kura cannot take things out of the Trash: use Finder's Put Back.
+- An entry that replaced another (overwrite in the paste dialog) can be undone, but the replaced one is gone: the question says so.
+- What cannot be undone is reported and dropped from the list, so older steps can still be undone.
+
+## Plan approval screen
+
+A plan sent by an AI (`kura msg plan`, see [Approving AI plans](@/docs/ai-plans.md)).
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `↓` / `↑`, `gg` / `G`, `PageDown` / `PageUp` | Move between the steps |
+| `Space` | Choose the step / leave it out (refused steps cannot be chosen) |
+| `y` / `Enter` | Run the chosen steps |
+| `n` / `q` / `Esc` | Reject the plan; while it runs, stop it |
 
 ## New folder
 

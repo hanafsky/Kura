@@ -530,6 +530,13 @@ pub struct App {
     /// The config file, read again by `Ctrl-r` ([`crate::reload`]); no
     /// file in tests unless they set one.
     pub config_file: crate::config::InUse,
+    /// What kura did to files, for `u` ([`crate::undo`]).
+    pub undo: crate::undo::UndoLog,
+    /// The OS trash (replaced in tests).
+    pub bin: std::sync::Arc<dyn crate::undo::Bin>,
+    /// The plan from an AI waiting for the user, or being carried out
+    /// ([`crate::plan`]).
+    pub plan: Option<Box<crate::plan::Review>>,
 }
 
 impl App {
@@ -592,6 +599,9 @@ impl App {
             pending_run: None,
             jobs: crate::external::Jobs::default(),
             config_file: crate::config::InUse::default(),
+            undo: crate::undo::UndoLog::default(),
+            bin: std::sync::Arc::new(crate::undo::OsBin),
+            plan: None,
         })
     }
 

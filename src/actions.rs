@@ -7,6 +7,7 @@ use crate::fs_utils::Copier;
 use crate::mode::{Mode, PaneType};
 use crate::paste::{execute, prepare, ConflictChoice, PendingPaste, Planner, Transfer};
 use crate::progress::Silent;
+use crate::undo::Action;
 use crate::vfs::{Fs, Location};
 
 /// Toggle mark on the selected entry in the given pane.
@@ -76,6 +77,15 @@ pub fn rename_selected(app: &mut App, new_name: &str) {
         {
             pane.selected = pos;
         }
+    }
+    if result.is_ok() {
+        let fs = pane.fs.clone();
+        let what = format!(
+            "Renamed {} to {new_name}",
+            old.file_name().unwrap_or_default().to_string_lossy()
+        );
+        app.undo
+            .push(what, vec![Action::moved(&old, &newp, &fs, &fs, true)]);
     }
     match result {
         Ok(()) => app.notify_info(format!("Renamed to {new_name}")),
@@ -243,6 +253,7 @@ fn plan_transfer(
     transfer: Transfer,
 ) -> PendingPaste {
     let dst_dir = dst.0.path().to_path_buf();
+    let dst_local = dst.0.local_path().is_some();
     let same_fs = src.0.same_fs(dst.0);
     let ssh = src.0.host().is_some() || dst.0.host().is_some();
     let src_fs = if same_fs {
@@ -266,6 +277,7 @@ fn plan_transfer(
         dst_fs: dst.1.clone(),
         same_fs,
         ssh,
+        dst_local,
         transfer,
     }
 }
@@ -323,6 +335,29 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         moving,
     );
     app.progress = progress;
+    let actions: Vec<Action> = report
+        .done
+        .iter()
+        .filter_map(|(src, dst, replaced)| {
+            let action = if moving {
+                Some(Action::moved(
+                    src,
+                    dst,
+                    &pending.src_fs,
+                    &fs,
+                    pending.same_fs,
+                ))
+            } else {
+                Action::created(dst, &fs, pending.dst_local)
+            };
+            action.map(|a| if *replaced { a.replacing() } else { a })
+        })
+        .collect();
+    let what = match report.message_for(&pending.transfer) {
+        (true, text) => text,
+        (false, _) => format!("{} of {} item(s)", pending.transfer.verb(), actions.len()),
+    };
+    app.undo.push(what, actions);
     if pending.transfer == Transfer::Paste {
         let _ = app.current_pane_mut().refresh();
     } else {
@@ -346,23 +381,35 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
     let mut done = 0;
     let mut failed = 0;
     let mut first_err: Option<String> = None;
-    let trash_ctx = trash_context();
+    let bin = app.bin.clone();
     let fs = app.current_pane().fs.clone();
+    let mut trashed = Vec::new();
     for path in items {
+        let at = std::time::SystemTime::now();
         let res = match kind {
-            DeleteKind::Normal => move_to_trash(&trash_ctx, path),
+            DeleteKind::Normal => bin.trash(path),
             DeleteKind::Permanent => {
                 remove_from_disk(&*fs, path).map_err(|e| fs_error_message(&e, path))
             }
         };
         match res {
-            Ok(()) => done += 1,
+            Ok(()) => {
+                done += 1;
+                if kind == DeleteKind::Normal {
+                    trashed.push(Action::Trashed {
+                        path: path.clone(),
+                        at,
+                    });
+                }
+            }
             Err(msg) => {
                 failed += 1;
                 first_err.get_or_insert(msg);
             }
         }
     }
+    let what = format!("Moved {} item(s) to Trash", trashed.len());
+    app.undo.push(what, trashed);
     let _ = app.current_pane_mut().refresh();
     match removal_message(kind, done, failed, first_err) {
         (true, text) => app.notify_info(text),
@@ -383,7 +430,7 @@ fn remove_from_disk(fs: &dyn Fs, path: &Path) -> std::io::Result<()> {
 /// On macOS the `NSFileManager` method is used instead of the default Finder
 /// (AppleScript) method: it needs no Automation permission, is silent and does
 /// not start one `osascript` per item.
-fn trash_context() -> trash::TrashContext {
+pub(crate) fn trash_context() -> trash::TrashContext {
     #[allow(unused_mut)]
     let mut ctx = trash::TrashContext::default();
     #[cfg(target_os = "macos")]
@@ -395,7 +442,7 @@ fn trash_context() -> trash::TrashContext {
 }
 
 /// Move one entry to the trash, returning a status line message on failure.
-fn move_to_trash(ctx: &trash::TrashContext, path: &Path) -> Result<(), String> {
+pub(crate) fn move_to_trash(ctx: &trash::TrashContext, path: &Path) -> Result<(), String> {
     // Report a missing / inaccessible entry the same way `X` does.
     std::fs::symlink_metadata(path).map_err(|e| fs_error_message(&e, path))?;
     ctx.delete(path).map_err(|e| trash_error_message(&e, path))

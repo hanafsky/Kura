@@ -1,7 +1,7 @@
 +++
 title = "Let an AI write it"
 description = "Ask a coding agent to write kura's config: the agent guide, the Claude Code skill, kura config check and reloading."
-weight = 13
+weight = 14
 +++
 
 You do not have to learn the [config file](@/docs/config.md) to change kura. Ask your coding agent (Claude Code or another) in plain words — "select jpg files, press z and get half-size copies" — and let it write the file. kura gives the agent what it needs:
