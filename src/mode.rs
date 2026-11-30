@@ -76,7 +76,7 @@ pub enum Mode {
         selected: usize,
     },
     /// A list of directories, in the active pane: the folder history
-    /// (`H`); see [`crate::history`].
+    /// (`H`) or the bookmarks (`B`); see [`crate::history`].
     Dirs {
         kind: crate::history::DirListKind,
         items: Vec<crate::history::DirRow>,

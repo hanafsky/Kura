@@ -130,6 +130,12 @@ pub enum Command {
     /// List the active pane's folder history (`H`), or go back to the
     /// file list.
     ToggleHistory,
+    /// Bookmark the active pane's directory, or remove its bookmark (`b`).
+    ToggleBookmark,
+    /// List the bookmarked folders (`B`), or go back to the file list.
+    ToggleBookmarks,
+    /// Remove the highlighted bookmark in the bookmark list (`d`).
+    RemoveBookmark,
     /// Ask for the name of a new folder in the active pane (`F`).
     MakeDirStart,
     /// Create the folder with the typed name.
@@ -354,6 +360,10 @@ impl App {
             Command::HistoryForward(n) if filer => self.history_step(n, false),
             Command::ToggleHistory if filer => self.open_history(),
             Command::ToggleHistory if dirs => self.mode = Mode::Filer,
+            Command::ToggleBookmark if filer => self.toggle_bookmark(),
+            Command::ToggleBookmarks if filer => self.open_bookmarks(),
+            Command::ToggleBookmarks if dirs => self.mode = Mode::Filer,
+            Command::RemoveBookmark if dirs => self.remove_selected_bookmark(),
             Command::MakeDirStart if filer => self.start_make_dir(),
             Command::MakeDirCommit => {
                 if let Mode::MakeDir { buffer } = &mut self.mode {
@@ -3171,6 +3181,208 @@ mod tests {
         assert_eq!(app.left.current_dir(), root);
     }
 
+    /// `app_in(dir)` keeping its bookmarks in `state/kura/bookmarks`.
+    fn app_with_bookmarks(dir: &Path, state: &Path) -> App {
+        let mut app = app_in(dir);
+        app.bookmarks_file = Some(state.join("kura").join("bookmarks"));
+        app
+    }
+
+    fn bookmark_file(app: &App) -> String {
+        fs::read_to_string(app.bookmarks_file.as_ref().unwrap()).unwrap_or_default()
+    }
+
+    fn bookmark_rows(app: &App) -> Vec<(PathBuf, bool)> {
+        let Mode::Dirs {
+            kind: crate::history::DirListKind::Bookmarks,
+            items,
+            ..
+        } = &app.mode
+        else {
+            panic!("bookmark list expected");
+        };
+        items
+            .iter()
+            .map(|r| (r.location.path().to_path_buf(), r.missing))
+            .collect()
+    }
+
+    #[test]
+    fn b_bookmarks_the_folder_and_removes_it_again() {
+        let tmp = three_dirs();
+        let state = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut app = app_with_bookmarks(root, state.path());
+        let _ = app.apply(Command::ChangeDir(root.join("b")));
+        let _ = app.apply(Command::ToggleBookmark);
+        assert!(
+            message(&app).starts_with("Bookmarked "),
+            "{}",
+            message(&app)
+        );
+        let _ = app.apply(Command::ChangeDir(root.join("a")));
+        let _ = app.apply(Command::ToggleBookmark);
+        let b = root.join("b").display().to_string();
+        let a = root.join("a").display().to_string();
+        assert_eq!(bookmark_file(&app), format!("{b}\n{a}\n"));
+        // Again on b: removed, a stays.
+        let _ = app.apply(Command::ChangeDir(root.join("b")));
+        let _ = app.apply(Command::ToggleBookmark);
+        assert!(message(&app).starts_with("Removed bookmark "));
+        assert_eq!(bookmark_file(&app), format!("{a}\n"));
+        assert!(matches!(app.mode, Mode::Filer));
+    }
+
+    #[test]
+    fn folders_under_the_home_are_saved_as_a_tilde() {
+        let tmp = three_dirs();
+        let state = tempfile::tempdir().unwrap();
+        // Pane paths are canonical, like the home kura expands `~` to.
+        let root = &tmp.path().canonicalize().unwrap();
+        let mut app = app_with_bookmarks(root, state.path());
+        app.homes = crate::home::home_dirs(Some(root.as_os_str()));
+        let _ = app.apply(Command::ChangeDir(root.join("a")));
+        let _ = app.apply(Command::ToggleBookmark);
+        assert_eq!(message(&app), "Bookmarked ~/a");
+        assert_eq!(bookmark_file(&app), "~/a\n");
+        // A hand-written `~/b` is read as the folder, and `b` removes it.
+        let file = app.bookmarks_file.clone().unwrap();
+        fs::write(&file, "~/a\n~/b\n").unwrap();
+        let _ = app.apply(Command::ToggleBookmarks);
+        assert_eq!(
+            bookmark_rows(&app),
+            [(root.join("a"), false), (root.join("b"), false)]
+        );
+        let _ = app.apply(Command::Back);
+        let _ = app.apply(Command::ChangeDir(root.join("b")));
+        let _ = app.apply(Command::ToggleBookmark);
+        assert_eq!(message(&app), "Removed bookmark ~/b");
+        assert_eq!(bookmark_file(&app), "~/a\n");
+    }
+
+    #[test]
+    fn without_a_place_for_the_file_b_and_capital_b_report_it() {
+        let tmp = three_dirs();
+        let mut app = app_in(tmp.path());
+        assert_eq!(app.bookmarks_file, None);
+        let _ = app.apply(Command::ToggleBookmark);
+        assert_eq!(message(&app), crate::bookmarks::NO_FILE);
+        app.message = None;
+        let _ = app.apply(Command::ToggleBookmarks);
+        assert_eq!(message(&app), crate::bookmarks::NO_FILE);
+        assert!(matches!(app.mode, Mode::Filer));
+    }
+
+    #[test]
+    fn the_bookmark_list_jumps_and_removes_in_the_order_added() {
+        let tmp = three_dirs();
+        let state = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut app = app_with_bookmarks(root, state.path());
+        let _ = app.apply(Command::ToggleBookmarks);
+        assert_eq!(message(&app), "No bookmarks (b adds the current folder)");
+        assert!(matches!(app.mode, Mode::Filer));
+        for d in ["c", "a"] {
+            let _ = app.apply(Command::ChangeDir(root.join(d)));
+            let _ = app.apply(Command::ToggleBookmark);
+        }
+        // Another kura (or the user) adds one: read when the list opens.
+        let file = app.bookmarks_file.clone().unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            format!("{text}# note\n{}\n", root.join("b").display()),
+        )
+        .unwrap();
+
+        let _ = app.apply(Command::ToggleBookmarks);
+        assert_eq!(
+            bookmark_rows(&app),
+            [
+                (root.join("c"), false),
+                (root.join("a"), false),
+                (root.join("b"), false)
+            ]
+        );
+        // It opens on the current folder, marked `*`.
+        let Mode::Dirs { selected, .. } = &app.mode else {
+            unreachable!()
+        };
+        assert_eq!(*selected, 1);
+        assert_eq!(
+            app.dir_list_current(crate::history::DirListKind::Bookmarks, 3),
+            Some(1)
+        );
+        let _ = app.apply(Command::MoveDown(1));
+        let _ = app.apply(Command::Open);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(app.left.current_dir(), root.join("b"));
+        // The jump is in the history like any other move.
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.left.current_dir(), root.join("a"));
+
+        // `d` removes the highlighted one from the file, keeping the note.
+        let _ = app.apply(Command::ToggleBookmarks);
+        let _ = app.apply(Command::GoTop);
+        let _ = app.apply(Command::RemoveBookmark);
+        assert!(message(&app).starts_with("Removed bookmark "));
+        assert_eq!(
+            bookmark_rows(&app),
+            [(root.join("a"), false), (root.join("b"), false)]
+        );
+        assert_eq!(
+            bookmark_file(&app),
+            format!(
+                "{}\n# note\n{}\n",
+                root.join("a").display(),
+                root.join("b").display()
+            )
+        );
+        // The last row removed: the cursor stays on the new last row.
+        let _ = app.apply(Command::GoBottom);
+        let _ = app.apply(Command::RemoveBookmark);
+        let _ = app.apply(Command::RemoveBookmark);
+        assert!(bookmark_rows(&app).is_empty());
+        let _ = app.apply(Command::RemoveBookmark); // nothing left
+        assert_eq!(bookmark_file(&app), "# note\n");
+        // B closes it.
+        let _ = app.apply(Command::ToggleBookmarks);
+        assert!(matches!(app.mode, Mode::Filer));
+    }
+
+    #[test]
+    fn a_bookmarked_folder_that_is_gone_is_dimmed_and_reports_an_error() {
+        let tmp = three_dirs();
+        let state = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut app = app_with_bookmarks(root, state.path());
+        let _ = app.apply(Command::ChangeDir(root.join("a")));
+        let _ = app.apply(Command::ToggleBookmark);
+        let _ = app.apply(Command::ChangeDir(root.into()));
+        fs::remove_dir(root.join("a")).unwrap();
+        let _ = app.apply(Command::ToggleBookmarks);
+        assert_eq!(bookmark_rows(&app), [(root.join("a"), true)]);
+        let _ = app.apply(Command::Open);
+        assert_eq!(app.left.current_dir(), root);
+        let msg = app.message.as_ref().unwrap();
+        assert_eq!(msg.level, MessageLevel::Error);
+        assert!(msg.text.ends_with(": a"), "{}", msg.text);
+    }
+
+    #[test]
+    fn remove_bookmark_does_nothing_in_the_history_list() {
+        let tmp = three_dirs();
+        let state = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut app = app_with_bookmarks(root, state.path());
+        let _ = app.apply(Command::ToggleBookmark);
+        let before = bookmark_file(&app);
+        let _ = app.apply(Command::ToggleHistory);
+        let _ = app.apply(Command::RemoveBookmark);
+        assert_eq!(bookmark_file(&app), before);
+        assert!(matches!(app.mode, Mode::Dirs { .. }));
+    }
+
     /// A pane on an ssh host (an in-memory stand-in for the SFTP
     /// filesystem): listing and file operations go through its `Fs`,
     /// local-only features refuse.
@@ -3531,6 +3743,47 @@ mod tests {
                 Some(crate::app::MessageLevel::Error)
             );
             assert_eq!(app.left.history.index(), 3);
+        }
+
+        #[test]
+        fn a_bookmark_on_a_host_is_host_path_and_reconnects() {
+            let tmp = abcd();
+            let state = tempfile::tempdir().unwrap();
+            let mut app = app_with_bookmarks(tmp.path(), state.path());
+            let fs = fake();
+            app.open_remote("web", fs.clone(), "/r".into());
+            let _ = app.apply(Command::Open); // /r/sub
+            let _ = app.apply(Command::ToggleBookmark);
+            assert_eq!(info(&app), "Bookmarked web:/r/sub");
+            assert_eq!(bookmark_file(&app), "web:/r/sub\n");
+            let _ = app.apply(Command::ToggleHosts);
+            let _ = app.apply(Command::Open); // Local
+
+            // On the open session.
+            let _ = app.apply(Command::ToggleBookmarks);
+            assert_eq!(bookmark_rows(&app), [(PathBuf::from("/r/sub"), false)]);
+            let _ = app.apply(Command::Open);
+            assert_eq!(app.left.location, remote("/r/sub"));
+            assert_eq!(app.pending_connect, None);
+            let _ = app.apply(Command::ToggleHosts);
+            let _ = app.apply(Command::Open); // Local
+
+            // The session ended: connect again, then list the folder.
+            fs.kill();
+            let _ = app.apply(Command::ToggleBookmarks);
+            let _ = app.apply(Command::Open);
+            assert_eq!(app.pending_connect.as_deref(), Some("web"));
+            assert_eq!(app.left.local_dir(), Some(tmp.path()));
+            app.pending_connect = None;
+            app.open_remote("web", fake(), "/r".into());
+            assert_eq!(app.left.location, remote("/r/sub"));
+            assert_eq!(info(&app), "Connected to web");
+            assert_eq!(app.pending_dir, None);
+
+            // b on the host again removes it.
+            let _ = app.apply(Command::ToggleBookmark);
+            assert_eq!(info(&app), "Removed bookmark web:/r/sub");
+            assert_eq!(bookmark_file(&app), "");
         }
 
         #[test]

@@ -494,6 +494,9 @@ pub struct App {
     /// History entry that [`App::pending_dir`] is, made the current one
     /// once it is listed.
     pub pending_history: Option<usize>,
+    /// File of the bookmarked folders (`b`, `B`); `None` if no location
+    /// could be worked out (and always in tests, which set their own).
+    pub bookmarks_file: Option<PathBuf>,
     /// Open SFTP sessions, reused when another pane opens the same host.
     pub connections: Vec<Connection>,
     /// The `~/.ssh/config` the host list (`S`) reads.
@@ -541,6 +544,11 @@ impl App {
             pending_connect: None,
             pending_dir: None,
             pending_history: None,
+            bookmarks_file: if cfg!(test) {
+                None
+            } else {
+                crate::bookmarks::bookmarks_path_from_env()
+            },
             connections: Vec::new(),
             ssh_config: SshConfig::from_env(),
             progress: Box::new(crate::progress::Silent),

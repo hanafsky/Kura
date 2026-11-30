@@ -14,6 +14,7 @@ use std::{io, io::Write};
 use crate::app::App;
 use crate::command::Command;
 use crate::delete_confirm::{confirm_key, ConfirmAction, DeleteKind};
+use crate::history::DirListKind;
 use crate::ipc;
 use crate::mode::Mode;
 use crate::paste::conflict_choice;
@@ -63,6 +64,8 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('S'), Command::ToggleHosts),
     (KeyCode::Char('F'), Command::MakeDirStart),
     (KeyCode::Char('H'), Command::ToggleHistory),
+    (KeyCode::Char('b'), Command::ToggleBookmark),
+    (KeyCode::Char('B'), Command::ToggleBookmarks),
     // `Ctrl-i` arrives as `Tab` in a terminal.
     (KeyCode::Tab, Command::HistoryForward(1)),
 ];
@@ -120,7 +123,8 @@ const HOSTS_KEYS: Bindings = &[
     (KeyCode::Char('q'), Command::Back),
 ];
 
-/// Directory list: the folder history (`H`).
+/// Directory lists: the folder history (`H`) and the bookmarks (`B`),
+/// after the keys of the kind of list below.
 const DIRS_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
     (KeyCode::Down, Command::MoveDown(1)),
@@ -129,9 +133,17 @@ const DIRS_KEYS: Bindings = &[
     (KeyCode::Home, Command::GoTop),
     (KeyCode::End, Command::GoBottom),
     (KeyCode::Enter, Command::Open),
-    (KeyCode::Char('H'), Command::ToggleHistory),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
+];
+
+/// Folder history list (`H`).
+const HISTORY_KEYS: Bindings = &[(KeyCode::Char('H'), Command::ToggleHistory)];
+
+/// Bookmark list (`B`).
+const BOOKMARK_KEYS: Bindings = &[
+    (KeyCode::Char('B'), Command::ToggleBookmarks),
+    (KeyCode::Char('d'), Command::RemoveBookmark),
 ];
 
 /// Visual (range) selection.
@@ -243,7 +255,13 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         Mode::Changes { .. } => lookup(CHANGES_KEYS, code),
         Mode::Worktrees { .. } => lookup(WORKTREE_KEYS, code),
         Mode::Hosts { .. } => lookup(HOSTS_KEYS, code),
-        Mode::Dirs { .. } => lookup(DIRS_KEYS, code),
+        Mode::Dirs { kind, .. } => {
+            let own = match kind {
+                DirListKind::History => HISTORY_KEYS,
+                DirListKind::Bookmarks => BOOKMARK_KEYS,
+            };
+            lookup(own, code).or_else(|| lookup(DIRS_KEYS, code))
+        }
         Mode::Sort { .. } => lookup(SORT_KEYS, code),
         Mode::SendTarget { .. } => lookup(SEND_TARGET_KEYS, code),
         Mode::Search { .. } => Some(match code {
@@ -350,6 +368,16 @@ impl KeyState {
         if filer_ctrl {
             self.last_key_g = false;
             return lookup(FILER_CTRL_KEYS, code).map(|cmd| cmd.with_count(count));
+        }
+        // The viewer's page keys (`Ctrl-b` ...) do nothing in the file list
+        // and the directory lists, rather than acting as the plain letter
+        // (`b` bookmarks, `d` removes a bookmark).
+        if matches!(mode, Mode::Filer | Mode::Dirs { .. })
+            && ctrl
+            && lookup(VIEWER_CTRL_KEYS, code).is_some()
+        {
+            self.last_key_g = false;
+            return None;
         }
 
         // Vim-style 'gg' (go to top) and 'G' (go to bottom), in every
@@ -1198,6 +1226,35 @@ mod tests {
         assert!(run(&list, &[KeyCode::Tab]).is_empty());
         assert!(run_keys(&list, &[ctrl('o')]).is_empty());
         assert_eq!(run(&search(), &[ch('H')]), [Command::InsertChar('H')]);
+        // Keys of the bookmark list do not apply either.
+        assert!(run(&list, &[ch('d')]).is_empty());
+        assert!(run(&list, &[ch('B')]).is_empty());
+    }
+
+    #[test]
+    fn bookmark_keys() {
+        let list = Mode::Dirs {
+            kind: crate::history::DirListKind::Bookmarks,
+            items: Vec::new(),
+            selected: 0,
+        };
+        assert_eq!(run(&Mode::Filer, &[ch('b')]), [Command::ToggleBookmark]);
+        assert_eq!(run(&Mode::Filer, &[ch('B')]), [Command::ToggleBookmarks]);
+        assert_eq!(run(&list, &[ch('B')]), [Command::ToggleBookmarks]);
+        assert_eq!(run(&list, &[ch('d')]), [Command::RemoveBookmark]);
+        assert_eq!(run(&list, &[KeyCode::Enter]), [Command::Open]);
+        assert_eq!(run(&list, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&list, &[ch('2'), ch('k')]), [Command::MoveUp(2)]);
+        assert_eq!(run(&list, &[ch('g'), ch('g')]), [Command::GoTop]);
+        assert_eq!(run(&list, &[ch('G')]), [Command::GoBottom]);
+        assert_eq!(run(&list, &[ch('q')]), [Command::Back]);
+        assert_eq!(run(&list, &[KeyCode::Esc]), [Command::Back]);
+        // The history and file-list keys do not apply.
+        assert!(run(&list, &[ch('H')]).is_empty());
+        assert!(run(&list, &[ch('b')]).is_empty());
+        assert!(run(&list, &[ch('x')]).is_empty());
+        assert!(run_keys(&list, &[ctrl('d'), ctrl('b')]).is_empty());
+        assert_eq!(run(&search(), &[ch('b')]), [Command::InsertChar('b')]);
     }
 
     #[test]

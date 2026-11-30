@@ -2,6 +2,7 @@ mod actions;
 mod ade;
 mod agent_changes;
 mod app;
+mod bookmarks;
 mod cli;
 mod clipboard;
 mod columns;

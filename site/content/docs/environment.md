@@ -30,7 +30,7 @@ Values are read when kura starts. Unless noted, an unknown value means the defau
 
 | Variable | Effect |
 | --- | --- |
-| `XDG_STATE_HOME` | Base directory of the default agent log (`$XDG_STATE_HOME/kura/agent-changes.log`). Falls back to `~/.local/state`. |
+| `XDG_STATE_HOME` | Base directory of the default agent log (`$XDG_STATE_HOME/kura/agent-changes.log`) and of the bookmarks (`$XDG_STATE_HOME/kura/bookmarks`). Falls back to `~/.local/state`. |
 | `HOME` (else `USERPROFILE`) | Used for the default agent log; `HOME` also shortens paths to `~` in the `W` list. |
 | `XDG_RUNTIME_DIR` | Directory of the `kura msg` sockets: `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`, or `<temp dir>/kura-<uid>/kura-<pid>.sock` when unset (the temp dir is `$TMPDIR`, else `/tmp`). |
 
