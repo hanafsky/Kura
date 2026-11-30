@@ -14,8 +14,10 @@ use crate::actions::{
 use crate::app::{fs_error_message, media_flags, App, Pane, LOCAL_ONLY};
 use crate::delete_confirm::DeleteKind;
 use crate::diff;
-use crate::fs_utils::{apply_sort, find_match, SearchFrom, SortBy, DIRS_FIRST_ROW, SORT_MENU_ROWS};
-use crate::media::open_external;
+use crate::fs_utils::{
+    apply_sort, find_match, SearchFrom, DIRS_FIRST_ROW, REVERSE_ROW, SORT_MENU_ROWS, SORT_OPTIONS,
+};
+use crate::media::opens_in_default_app;
 use crate::mode::{Mode, PaneType};
 use crate::paste::ConflictChoice;
 use crate::preview::{prefetch_around, step_media};
@@ -124,6 +126,8 @@ pub enum Command {
     MakeDirCommit,
     /// Sort by the highlighted option.
     SortConfirm,
+    /// Reverse the current sort order (`r` in the sort menu).
+    SortReverse,
     /// Type a character into the search query or rename buffer.
     InsertChar(char),
     /// Delete the last character of the search query or rename buffer.
@@ -152,6 +156,10 @@ impl Command {
         }
     }
 }
+
+/// Status line text after `e` opened a document with the default app
+/// instead of the editor.
+pub const OPENED_WITH_DEFAULT_APP: &str = "Opened with the default app";
 
 impl App {
     /// Carry out a command. Returns `Break` when kura should exit.
@@ -233,12 +241,12 @@ impl App {
             Command::Open if hosts => self.open_selected_host(),
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
-                    if let Err(e) = open_external(&p) {
+                    if let Err(e) = (self.open_external)(&p) {
                         self.notify_error(fs_error_message(&e, &p));
                     }
                 }
             }
-            Command::OpenEditor if filer => self.pending_edit = self.selected_path(),
+            Command::OpenEditor if filer => self.edit_selected(),
             Command::OpenEditor if changes => self.edit_change(),
             Command::ToggleMark if filer => toggle_mark(self.current_pane_mut()),
             Command::VisualStart if filer => {
@@ -339,15 +347,20 @@ impl App {
                     if selected == DIRS_FIRST_ROW {
                         pane.dirs_first = !pane.dirs_first;
                         pane.resort();
-                    } else {
-                        let by = match selected {
-                            0 => SortBy::Modified,
-                            1 => SortBy::Created,
-                            2 => SortBy::Size,
-                            _ => SortBy::Name,
-                        };
+                    } else if selected == REVERSE_ROW {
+                        pane.reverse = !pane.reverse;
+                        pane.resort();
+                    } else if let Some(&(by, _)) = SORT_OPTIONS.get(selected) {
                         apply_sort(pane, by);
                     }
+                }
+            }
+            Command::SortReverse => {
+                if matches!(self.mode, Mode::Sort { .. }) {
+                    self.mode = Mode::Filer;
+                    let pane = self.current_pane_mut();
+                    pane.reverse = !pane.reverse;
+                    pane.resort();
                 }
             }
             Command::InsertChar(c) => match &mut self.mode {
@@ -626,6 +639,31 @@ impl App {
         }
     }
 
+    /// `e` on the file list: Office documents and PDFs (see
+    /// [`opens_in_default_app`]) open with the default application like
+    /// `o`; anything else, directories included, in `$EDITOR`.
+    fn edit_selected(&mut self) {
+        let pane = self.current_pane();
+        let Some(entry) = pane.items.get(pane.selected) else {
+            return;
+        };
+        let (path, is_dir) = (entry.path().to_path_buf(), entry.is_dir);
+        self.edit_or_open(path, is_dir);
+    }
+
+    /// `e` on `path`: queue it for `$EDITOR`, or open an Office document /
+    /// PDF with the default application right away.
+    pub(crate) fn edit_or_open(&mut self, path: PathBuf, is_dir: bool) {
+        if is_dir || !opens_in_default_app(&path) {
+            self.pending_edit = Some(path);
+            return;
+        }
+        match (self.open_external)(&path) {
+            Ok(()) => self.notify_info(OPENED_WITH_DEFAULT_APP),
+            Err(e) => self.notify_error(fs_error_message(&e, &path)),
+        }
+    }
+
     /// Enter on the file list: media preview, else directory / text viewer.
     fn open_selected(&mut self) {
         let previewed = self.selected_path().is_some_and(|p| self.open_preview(&p));
@@ -726,6 +764,7 @@ fn diff_target(pane: &Pane) -> diff::Target {
 mod tests {
     use super::*;
     use crate::app::MessageLevel;
+    use crate::fs_utils::SortBy;
     use crate::text_view::{PreviewContent, Renderer};
     use ratatui_image::picker::Picker;
     use std::fs;
@@ -789,6 +828,68 @@ mod tests {
         let _ = app.apply(Command::MoveDown(1));
         let _ = app.apply(Command::OpenEditor);
         assert_eq!(app.pending_edit, Some(tmp.path().join("a")));
+    }
+
+    thread_local! {
+        /// Paths given to [`record_open`] on this test's thread.
+        static OPENED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Stand-in for `media::open_external` that launches nothing.
+    fn record_open(path: &Path) -> std::io::Result<()> {
+        OPENED.with(|o| o.borrow_mut().push(path.to_path_buf()));
+        Ok(())
+    }
+
+    fn opened() -> Vec<PathBuf> {
+        OPENED.with(|o| o.borrow_mut().drain(..).collect())
+    }
+
+    #[test]
+    fn open_editor_opens_office_documents_and_pdf_with_the_default_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["b.PPTX", "c.pdf", "d.txt"] {
+            fs::write(tmp.path().join(name), "").unwrap();
+        }
+        // A directory with a document-like name is still edited.
+        fs::create_dir(tmp.path().join("a.docx")).unwrap();
+        let mut app = app_in(tmp.path());
+        app.open_external = record_open;
+        let mut cases = Vec::new();
+        for _ in 0..4 {
+            app.message = None;
+            let _ = app.apply(Command::OpenEditor);
+            cases.push((
+                selected_name(&app),
+                app.pending_edit.take().is_some(),
+                app.message.as_ref().map(|m| (m.level, m.text.clone())),
+                opened().len(),
+            ));
+            let _ = app.apply(Command::MoveDown(1));
+        }
+        let default_app = Some((MessageLevel::Info, OPENED_WITH_DEFAULT_APP.to_string()));
+        assert_eq!(
+            cases,
+            [
+                ("a.docx".to_string(), true, None, 0),
+                ("b.PPTX".to_string(), false, default_app.clone(), 1),
+                ("c.pdf".to_string(), false, default_app, 1),
+                ("d.txt".to_string(), true, None, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn open_editor_reports_a_failing_default_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.xlsx"), "").unwrap();
+        let mut app = app_in(tmp.path());
+        app.open_external = |_| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let _ = app.apply(Command::OpenEditor);
+        assert_eq!(app.pending_edit, None);
+        let msg = app.message.as_ref().unwrap();
+        assert_eq!(msg.level, MessageLevel::Error);
+        assert!(msg.text.contains("a.xlsx"), "{}", msg.text);
     }
 
     #[test]
@@ -1125,7 +1226,7 @@ mod tests {
                 selected: DIRS_FIRST_ROW
             }
         ));
-        let _ = app.apply(Command::MoveUp(2));
+        let _ = app.apply(Command::MoveUp(DIRS_FIRST_ROW - 2));
         let _ = app.apply(Command::SortConfirm); // 2 = File size
         assert!(matches!(app.mode, Mode::Filer));
         assert_eq!(app.current_pane().sort, Some(SortBy::Size));
@@ -1275,6 +1376,76 @@ mod tests {
         let _ = app.apply(Command::Open); // sub
         assert_eq!(app.current_pane().sort, Some(SortBy::Size));
         assert_eq!(names(&app), ["big", "small"]);
+    }
+
+    #[test]
+    fn sort_menu_sorts_by_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["b.txt", "a.rs", "Makefile", ".gitignore", "c.TXT"] {
+            fs::write(tmp.path().join(name), "").unwrap();
+        }
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::MoveDown(4));
+        let _ = app.apply(Command::SortConfirm); // Extension
+        assert_eq!(app.current_pane().sort, Some(SortBy::Extension));
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(
+            names(&app),
+            [".gitignore", "Makefile", "a.rs", "b.txt", "c.TXT"]
+        );
+    }
+
+    #[test]
+    fn reverse_toggles_from_the_menu_row_and_the_r_key_and_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("x")).unwrap();
+        fs::create_dir(tmp.path().join("y")).unwrap();
+        fs::write(tmp.path().join("x/small"), "x").unwrap();
+        fs::write(tmp.path().join("x/big"), "xxxxxxxx").unwrap();
+        fs::write(tmp.path().join("a"), "").unwrap();
+        fs::write(tmp.path().join("b"), "").unwrap();
+        let mut app = app_in(tmp.path());
+        assert!(!app.current_pane().reverse);
+        assert_eq!(names(&app), ["x", "y", "a", "b"]);
+
+        // The "Reverse order" row, just above "Directories first" (the
+        // last row). Directories and files are each reversed.
+        let _ = app.apply(Command::GoBottom); // b
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::MoveUp(2));
+        assert!(matches!(app.mode, Mode::Sort { selected } if selected == REVERSE_ROW));
+        let _ = app.apply(Command::SortConfirm);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert!(app.current_pane().reverse);
+        assert_eq!(names(&app), ["y", "x", "b", "a"]);
+        assert_eq!(selected_name(&app), "b");
+
+        // Kept by refresh, by changing the sort and in other directories.
+        app.current_pane_mut().refresh().unwrap();
+        assert_eq!(names(&app), ["y", "x", "b", "a"]);
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::MoveDown(2));
+        let _ = app.apply(Command::SortConfirm); // File size
+        assert!(app.current_pane().reverse);
+        let _ = app.apply(Command::GoTop);
+        let _ = app.apply(Command::MoveDown(1)); // x
+        assert_eq!(selected_name(&app), "x");
+        let _ = app.apply(Command::Open);
+        assert_eq!(names(&app), ["small", "big"]); // smallest first
+
+        // `r` in the menu flips it back from any row and closes the menu.
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::SortReverse);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert!(!app.current_pane().reverse);
+        assert_eq!(names(&app), ["big", "small"]);
+        // Only the active pane changes.
+        assert!(!app.left.reverse && !app.right.reverse);
+
+        // Outside the sort menu it does nothing.
+        let _ = app.apply(Command::SortReverse);
+        assert!(!app.current_pane().reverse);
     }
 
     #[test]
@@ -2808,6 +2979,17 @@ mod tests {
             let msg = app.message.as_ref().unwrap();
             assert_eq!(msg.level, MessageLevel::Error);
             assert_eq!(msg.text, "Permission denied: sub (pasted 0, failed 1)");
+        }
+
+        #[test]
+        fn open_editor_on_a_remote_document_is_refused() {
+            let tmp = abcd();
+            let memfs = MemFs::with(&[], &[("/r/a.pptx", "")]);
+            let mut app = app_with(tmp.path(), &memfs);
+            app.open_external = |_| panic!("must not open a remote file");
+            let _ = app.apply(Command::OpenEditor);
+            assert_eq!(info(&app), LOCAL_ONLY);
+            assert_eq!(app.pending_edit, None);
         }
 
         #[test]

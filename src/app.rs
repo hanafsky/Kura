@@ -26,6 +26,9 @@ pub struct Pane {
     pub marked: HashSet<PathBuf>,
     /// Chosen sort order (`None` = by name, byte order). Kept across refreshes.
     pub sort: Option<SortBy>,
+    /// Reverse the sort order (toggled from the sort menu). Kept across
+    /// refreshes, like `sort`.
+    pub reverse: bool,
     /// List directories before files (on by default).
     pub dirs_first: bool,
     /// Cached git status of the listed directory (`None` outside a repository).
@@ -53,10 +56,11 @@ fn read_entries(
     fs: &dyn Fs,
     path: &Path,
     sort: Option<SortBy>,
+    reverse: bool,
     dirs_first: bool,
 ) -> io::Result<Vec<Entry>> {
     let mut entries = fs.read_dir(path)?;
-    sort_entries(&mut entries, sort, dirs_first);
+    sort_entries(&mut entries, sort, reverse, dirs_first);
     Ok(entries)
 }
 
@@ -117,13 +121,14 @@ impl Pane {
 
     /// A pane listing `location` through `fs`.
     pub fn with_fs(fs: Arc<dyn Fs>, location: Location) -> io::Result<Self> {
-        let entries = read_entries(&*fs, location.path(), None, true)?;
+        let entries = read_entries(&*fs, location.path(), None, false, true)?;
         let git = location.local_path().and_then(git::read_status);
         Ok(Self {
             items: entries,
             selected: 0,
             marked: HashSet::new(),
             sort: None,
+            reverse: false,
             dirs_first: true,
             git,
             git_filter: false,
@@ -166,7 +171,13 @@ impl Pane {
     /// entries hidden by the git filter are never acted on.
     fn reload(&mut self) -> io::Result<()> {
         let cursor = self.selected_path();
-        let entries = read_entries(&*self.fs, self.current_dir(), self.sort, self.dirs_first)?;
+        let entries = read_entries(
+            &*self.fs,
+            self.current_dir(),
+            self.sort,
+            self.reverse,
+            self.dirs_first,
+        )?;
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
         self.restore_cursor(cursor);
         let present: HashSet<&Path> = self.items.iter().map(|e| e.path()).collect();
@@ -230,7 +241,7 @@ impl Pane {
     /// cursor on the same file.
     pub fn resort(&mut self) {
         let cursor = self.selected_path();
-        sort_entries(&mut self.items, self.sort, self.dirs_first);
+        sort_entries(&mut self.items, self.sort, self.reverse, self.dirs_first);
         self.restore_cursor(cursor);
     }
 
@@ -271,7 +282,13 @@ impl Pane {
     /// List `location` through `fs`, keeping the sort and filter settings.
     /// Nothing changes if the directory cannot be read.
     pub fn open(&mut self, fs: Arc<dyn Fs>, location: Location) -> io::Result<()> {
-        let entries = read_entries(&*fs, location.path(), self.sort, self.dirs_first)?;
+        let entries = read_entries(
+            &*fs,
+            location.path(),
+            self.sort,
+            self.reverse,
+            self.dirs_first,
+        )?;
         self.git = location.local_path().and_then(git::read_status);
         if let Some(dir) = location.local_path() {
             self.last_local = Some(dir.to_path_buf());
@@ -425,6 +442,10 @@ pub struct App {
     /// File to open in `$EDITOR` once the event loop gets control back
     /// (set by `e`; the loop owns the terminal, so it runs the editor).
     pub pending_edit: Option<PathBuf>,
+    /// Opens a file with the default application (`o`, and `e` on Office
+    /// documents / PDF). [`crate::media::open_external`]; tests swap it so
+    /// that no application is launched.
+    pub open_external: fn(&Path) -> io::Result<()>,
     /// When kura started; files changed after it are highlighted.
     pub session_start: SystemTime,
     /// Text preview of the entry under the cursor in the opposite pane
@@ -483,6 +504,7 @@ impl App {
             launch_dir,
             last_search: None,
             pending_edit: None,
+            open_external: crate::media::open_external,
             session_start: SystemTime::now(),
             text_preview: None,
             viewer_size: None,

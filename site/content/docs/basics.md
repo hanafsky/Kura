@@ -45,7 +45,7 @@ Marks and the cursor stay on the same files when the list is reloaded or re-sort
 ## Opening files elsewhere
 
 - `o` opens the entry with the default application (`open` on macOS, `explorer.exe` on WSL), for example a video in QuickTime. Set `KURA_OPENER` to use another program.
-- `e` opens the file or directory in your editor (`$VISUAL`, else `$EDITOR`, else `vi`). kura leaves the screen while the editor runs and comes back, reloaded, when it exits.
+- `e` opens the file or directory in your editor (`$VISUAL`, else `$EDITOR`, else `vi`). kura leaves the screen while the editor runs and comes back, reloaded, when it exits. Office documents (`pptx`, `docx`, `xlsx`, `key`, `pages`, `numbers`, `odt`, …) and PDFs are opened with the default application instead, like `o`.
 
 ## Filters
 
@@ -61,7 +61,11 @@ These toggle per pane and can be combined. Marks on entries a filter hides are c
 
 ## Sorting
 
-`s` opens the "Sort By" menu: modified, created, size or name (`j` / `k` or the arrow keys, `Enter` to choose, `Esc` to close). The order is kept per pane, also in other directories. The last row, `Directories first: on/off`, toggles listing directories before files (on by default).
+`s` opens the "Sort By" menu: modified, created, size, name or extension (`j` / `k` or the arrow keys, `Enter` to choose, `Esc` to close). Dates are oldest first and size is largest first. Extension order sorts by the part after the last `.` (case-insensitive), by name within the same extension; files without an extension, including names like `.gitignore`, come first.
+
+The row `Reverse order: on/off` (or `r` anywhere in the menu) reverses the order. The last row, `Directories first: on/off`, toggles listing directories before files (on by default); directories and files are each reversed. The order and the reverse setting are kept per pane, also in other directories.
+
+The right end of the pane title shows the current order and its direction, e.g. `mtime ↓` for newest first: `↑` is ascending (A to Z, old to new, small to large) and `↓` descending.
 
 ## Colours and marks
 

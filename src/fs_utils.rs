@@ -16,26 +16,76 @@ pub enum SortBy {
     Created,
     Size,
     Name,
+    Extension,
 }
 
-/// Labels for sort options in the popup.
-pub const SORT_OPTIONS: &[&str] = &[
-    "Last modified date",
-    "Creation date",
-    "File size",
-    "Alphabetical",
+impl SortBy {
+    /// Short name shown in the pane title.
+    pub fn label(self) -> &'static str {
+        match self {
+            SortBy::Modified => "mtime",
+            SortBy::Created => "ctime",
+            SortBy::Size => "size",
+            SortBy::Name => "name",
+            SortBy::Extension => "ext",
+        }
+    }
+
+    /// Whether the normal (not reversed) order is descending: largest
+    /// first for sizes, ascending (oldest / A first) for the rest.
+    fn descending(self) -> bool {
+        self == SortBy::Size
+    }
+}
+
+/// Sort options in the popup, in row order, with their labels.
+pub const SORT_OPTIONS: &[(SortBy, &str)] = &[
+    (SortBy::Modified, "Last modified date"),
+    (SortBy::Created, "Creation date"),
+    (SortBy::Size, "File size"),
+    (SortBy::Name, "Alphabetical"),
+    (SortBy::Extension, "Extension"),
 ];
 
-/// Rows of the sort popup: the sort options plus the "Directories first" toggle.
-pub const SORT_MENU_ROWS: usize = SORT_OPTIONS.len() + 1;
+/// Rows of the sort popup: the sort options plus the "Reverse order" and
+/// "Directories first" toggles.
+pub const SORT_MENU_ROWS: usize = SORT_OPTIONS.len() + 2;
 
-/// Row of the "Directories first" toggle in the sort popup.
-pub const DIRS_FIRST_ROW: usize = SORT_OPTIONS.len();
+/// Row of the "Reverse order" toggle in the sort popup.
+pub const REVERSE_ROW: usize = SORT_OPTIONS.len();
+
+/// Row of the "Directories first" toggle in the sort popup (the last row).
+pub const DIRS_FIRST_ROW: usize = SORT_OPTIONS.len() + 1;
+
+/// The order shown in the pane title, e.g. `mtime ↑` (oldest first) or
+/// `size ↓` (largest first). The arrow is the direction the list actually
+/// runs in: `↑` ascending (A to Z, old to new, small to large), `↓`
+/// descending. `None` (the default listing) is by name.
+pub fn sort_indicator(sort: Option<SortBy>, reverse: bool) -> String {
+    let by = sort.unwrap_or(SortBy::Name);
+    let arrow = if by.descending() != reverse {
+        '↓'
+    } else {
+        '↑'
+    };
+    format!("{} {arrow}", by.label())
+}
+
+/// The extension used by [`SortBy::Extension`]: the part after the last
+/// `.`, lowercased. Names without one (and names like `.gitignore` that
+/// only start with a `.`) give an empty string, so they come first.
+fn sort_extension(name: &OsStr) -> String {
+    Path::new(name)
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
 
 /// Order a directory listing. Entries are first ordered by name (byte
-/// order, the default listing), then stably by `sort`, then directories
-/// are moved before files if `dirs_first` is set.
-pub fn sort_entries(items: &mut [Entry], sort: Option<SortBy>, dirs_first: bool) {
+/// order, the default listing), then stably by `sort`, then reversed if
+/// `reverse` is set, then directories are moved before files if
+/// `dirs_first` is set (so directories and files are each reversed).
+pub fn sort_entries(items: &mut [Entry], sort: Option<SortBy>, reverse: bool, dirs_first: bool) {
     items.sort_by(|a, b| a.file_name().cmp(b.file_name()));
     match sort {
         None => {}
@@ -47,6 +97,13 @@ pub fn sort_entries(items: &mut [Entry], sort: Option<SortBy>, dirs_first: bool)
         }
         Some(SortBy::Size) => items.sort_by_key(|e| Reverse(e.len())),
         Some(SortBy::Name) => items.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase()),
+        Some(SortBy::Extension) => items.sort_by_cached_key(|e| {
+            let name = e.file_name();
+            (sort_extension(name), name.to_string_lossy().to_lowercase())
+        }),
+    }
+    if reverse {
+        items.reverse();
     }
     if dirs_first {
         // Follows symlinks, like opening an entry does.
@@ -444,6 +501,138 @@ mod tests {
     }
     use std::collections::HashSet;
     use std::os::unix::fs::symlink;
+
+    /// Entries named `names` (a trailing `/` makes a directory), with
+    /// sizes from `sizes` (0 when missing) and no times.
+    fn entries(names: &[&str], sizes: &[u64]) -> Vec<Entry> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let is_dir = n.ends_with('/');
+                let meta = Metadata {
+                    kind: if is_dir {
+                        FileKind::Dir
+                    } else {
+                        FileKind::File
+                    },
+                    len: sizes.get(i).copied().unwrap_or(0),
+                    modified: None,
+                    created: None,
+                    mode: None,
+                };
+                Entry::new(
+                    PathBuf::from("/x").join(n.trim_end_matches('/')),
+                    Some(meta),
+                    is_dir,
+                )
+            })
+            .collect()
+    }
+
+    fn sorted(
+        names: &[&str],
+        sizes: &[u64],
+        sort: Option<SortBy>,
+        reverse: bool,
+        dirs_first: bool,
+    ) -> Vec<String> {
+        let mut items = entries(names, sizes);
+        sort_entries(&mut items, sort, reverse, dirs_first);
+        items
+            .iter()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn sort_by_extension_groups_names_without_one_first() {
+        let names = [
+            "b.txt",
+            "a.RS",
+            "Makefile",
+            ".gitignore",
+            "c.rs",
+            "a.txt",
+            "x.tar.gz",
+            ".bashrc.bak",
+            "README",
+        ];
+        assert_eq!(
+            sorted(&names, &[], Some(SortBy::Extension), false, false),
+            [
+                // No extension (`.gitignore` only starts with a dot), by name.
+                ".gitignore",
+                "Makefile",
+                "README",
+                ".bashrc.bak",
+                "x.tar.gz",
+                // `RS` and `rs` are the same extension.
+                "a.RS",
+                "c.rs",
+                "a.txt",
+                "b.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn sort_by_extension_works_with_dirs_first_and_reverse() {
+        let names = ["b.txt", "conf.d/", "a.rs", "src/", "Makefile"];
+        let by = Some(SortBy::Extension);
+        assert_eq!(
+            sorted(&names, &[], by, false, true),
+            ["src", "conf.d", "Makefile", "a.rs", "b.txt"]
+        );
+        assert_eq!(
+            sorted(&names, &[], by, true, true),
+            ["conf.d", "src", "b.txt", "a.rs", "Makefile"]
+        );
+        assert_eq!(
+            sorted(&names, &[], by, true, false),
+            ["b.txt", "a.rs", "conf.d", "src", "Makefile"]
+        );
+    }
+
+    #[test]
+    fn reverse_flips_files_and_directories_separately() {
+        let names = ["a", "d/", "c", "b/", "e"];
+        let sizes = [1, 0, 3, 0, 2];
+        assert_eq!(
+            sorted(&names, &sizes, None, false, true),
+            ["b", "d", "a", "c", "e"]
+        );
+        assert_eq!(
+            sorted(&names, &sizes, None, true, true),
+            ["d", "b", "e", "c", "a"]
+        );
+        assert_eq!(
+            sorted(&names, &sizes, None, true, false),
+            ["e", "d", "c", "b", "a"]
+        );
+        // Size is largest first; reversed, smallest first.
+        let size = Some(SortBy::Size);
+        assert_eq!(
+            sorted(&names, &sizes, size, false, true),
+            ["b", "d", "c", "e", "a"]
+        );
+        assert_eq!(
+            sorted(&names, &sizes, size, true, true),
+            ["d", "b", "a", "e", "c"]
+        );
+    }
+
+    #[test]
+    fn sort_indicator_shows_the_direction_the_list_runs_in() {
+        assert_eq!(sort_indicator(None, false), "name ↑");
+        assert_eq!(sort_indicator(None, true), "name ↓");
+        assert_eq!(sort_indicator(Some(SortBy::Modified), false), "mtime ↑");
+        assert_eq!(sort_indicator(Some(SortBy::Modified), true), "mtime ↓");
+        assert_eq!(sort_indicator(Some(SortBy::Created), false), "ctime ↑");
+        assert_eq!(sort_indicator(Some(SortBy::Size), false), "size ↓");
+        assert_eq!(sort_indicator(Some(SortBy::Size), true), "size ↑");
+        assert_eq!(sort_indicator(Some(SortBy::Extension), true), "ext ↓");
+    }
 
     #[test]
     fn copy_name_variants() {

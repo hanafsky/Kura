@@ -178,6 +178,7 @@ const SORT_KEYS: Bindings = &[
     (KeyCode::Char('k'), Command::MoveUp(1)),
     (KeyCode::Up, Command::MoveUp(1)),
     (KeyCode::Enter, Command::SortConfirm),
+    (KeyCode::Char('r'), Command::SortReverse),
     (KeyCode::Esc, Command::Back),
 ];
 
@@ -878,6 +879,7 @@ mod tests {
         assert_eq!(run(&s, &[KeyCode::Down]), [Command::MoveDown(1)]);
         assert_eq!(run(&s, &[ch('k')]), [Command::MoveUp(1)]);
         assert_eq!(run(&s, &[KeyCode::Enter]), [Command::SortConfirm]);
+        assert_eq!(run(&s, &[ch('r')]), [Command::SortReverse]);
     }
 
     #[test]
