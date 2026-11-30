@@ -297,6 +297,7 @@ mode = "background"
 | `toggle_bookmarks` | お気に入り | filer, bookmarks |
 | `remove_bookmark` | お気に入りから外す | bookmarks |
 | `make_dir_start` | 新しいフォルダ | filer |
+| `undo` | 直前のファイル操作を取り消す（`u`） | filer |
 | `command_menu` | [外部コマンド](#external-commands)のメニュー（`:`） | filer, commands |
 | `reload_config` | [設定ファイルを読み直す](#reading-it-again)（`Ctrl-r`） | filer |
 | `sort_confirm` | 選んだ順で並べ替え | sort |

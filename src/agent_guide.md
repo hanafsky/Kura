@@ -104,6 +104,7 @@ kura msg do copy_to_other           # c: copy the marked entries (or the one und
 kura msg run "Half-size copies"     # run a [[commands]] entry that has ai = true
 kura msg cd src                     # move the active pane
 kura msg reveal src/main.rs         # show the entry, cursor on it
+kura msg plan plan.json             # propose file operations; the user approves them (below)
 kura msg list                       # the running kura
 ```
 
@@ -119,6 +120,40 @@ The actions AI may use (`kura msg do <action>`); every other action (deleting, r
 {{AI_ACTIONS}}
 
 Folders a pane would move to (`move_left` / `move_right` to the parent, `sync_*`, `history_*`) and, for `copy_to_other`, every entry copied (with what is inside it) and where it goes are checked by the AI guard first. While the preview (`toggle_text_preview`) is on, the entry it would show must be one AI may use too; otherwise the preview is closed and the request refused.
+
+## Plans: file operations the user approves (`kura msg plan`)
+
+To move, rename, copy, make folders or move to the Trash on the user's behalf, do not change the files yourself: write a **plan** and send it to kura. kura shows it to the user on an approval screen (the steps, what each folder will hold afterwards, warnings); **the user** chooses the steps and runs them with `y`, or rejects the plan. Everything that ran can be undone in kura with `u`. You cannot approve a plan or undo anything yourself.
+
+```sh
+kura msg plan plan.json             # waits for the user's answer, prints it as JSON
+kura msg plan - < plan.json         # the plan from stdin
+kura msg plan plan.json --no-wait   # returns once kura shows it (no result)
+```
+
+```json
+{
+  "version": 1,
+  "title": "Sort the photos by month",
+  "steps": [
+    {"op": "mkdir", "path": "photos/2024-05"},
+    {"op": "move", "from": "photos/IMG_0001.jpg", "to": "photos/2024-05/"},
+    {"op": "move", "from": "photos/IMG_0002.jpg", "to": "photos/2024-05/may-2.jpg"},
+    {"op": "rename", "path": "notes.txt", "to_name": "notes.md"},
+    {"op": "copy", "from": "report.pdf", "to": "backup/report.pdf"},
+    {"op": "trash", "path": "tmp/build.log"}
+  ]
+}
+```
+
+- `op` is one of `move`, `copy`, `rename`, `mkdir`, `trash`. Deleting for good is not possible in a plan (`delete` is refused: use `trash`). Steps run in order, so make a folder (`mkdir`, one level at a time) before moving into it.
+- `to` (move, copy) is the **new path** of the entry. Ending in `/`, it is the folder the entry goes into, keeping its name. `to_name` (rename) is a name, not a path.
+- Paths are absolute or relative to the folder **kura was started in** (not your working directory; `kura msg list` shows it), and may not contain `..`. Local paths only: ssh hosts are not supported in plans. At most 1000 steps.
+- Every step is checked by the AI guard: a step outside the folders AI may use, or touching a denied place (or a folder holding one), is shown as refused and cannot be chosen. Steps are checked again right before they run.
+- A step whose source is missing, whose folder is missing, or whose destination is taken is shown with a warning and left out unless the user takes it. A taken destination is moved to the Trash before it is replaced.
+- While the approval screen is open, other requests (`do`, `run`, `cd`, another plan) are refused with `reason` `prompt`.
+- The answer once the user has run the plan: `{"ok":true,"approved":true,"summary":{"done":4,"failed":0,"skipped":1,"refused":1,"cancelled":0},"steps":[{"step":1,"op":"mkdir","status":"done"},...]}`. `status` is `done`, `failed` (with `error`), `skipped` (the user left it out), `refused` (with `error` and `reason`) or `cancelled` (the user stopped the run). Rejected: `{"ok":false,"error":"The user rejected the plan","reason":"rejected"}` (exit status 1). A plan that does not parse: `reason` `invalid`, with the step named (`step 3: ...`).
+- Do not send the same plan again after a rejection or a refusal: ask the user what to change.
 
 ## Examples
 

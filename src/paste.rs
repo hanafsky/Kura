@@ -248,6 +248,9 @@ pub struct PendingPaste {
     pub same_fs: bool,
     /// An ssh host is involved (the copy shows its progress).
     pub ssh: bool,
+    /// The destination is on the local filesystem (for undo: it has a
+    /// Trash).
+    pub dst_local: bool,
     pub transfer: Transfer,
 }
 
@@ -284,6 +287,9 @@ pub struct PasteReport {
     pub failures: Vec<(PathBuf, io::Error)>,
     /// Stopped with `Esc`; the remaining entries were not pasted.
     pub cancelled: bool,
+    /// What was done, for undo: the source, where it went and whether it
+    /// replaced an entry there.
+    pub done: Vec<(PathBuf, PathBuf, bool)>,
 }
 
 impl PasteReport {
@@ -354,7 +360,7 @@ pub fn execute(
         .count();
     copier.item = 0;
     for step in steps {
-        let (src, res) = match step {
+        let (src, dst, replaced, res) = match step {
             Step::Skip { .. } => {
                 report.skipped += 1;
                 continue;
@@ -366,7 +372,7 @@ pub fn execute(
                 } else {
                     copy_to_free(copier, &src, &dst)
                 };
-                (src, res)
+                (src, dst, false, res)
             }
             Step::Overwrite { src, dst } => {
                 copier.item += 1;
@@ -375,11 +381,14 @@ pub fn execute(
                 } else {
                     overwrite_entry(copier, &src, &dst)
                 };
-                (src, res)
+                (src, dst, true, res)
             }
         };
         match res {
-            Ok(()) => report.pasted += 1,
+            Ok(()) => {
+                report.pasted += 1;
+                report.done.push((src, dst, replaced));
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 report.cancelled = true;
                 break;
@@ -733,6 +742,7 @@ mod tests {
                 io::Error::new(io::ErrorKind::NotFound, "No such file or directory"),
             )],
             cancelled: false,
+            done: vec![],
         };
         assert_eq!(
             report.message(),
@@ -746,6 +756,7 @@ mod tests {
             skipped: 1,
             failures: vec![],
             cancelled: false,
+            done: vec![],
         };
         assert_eq!(
             ok.message(),

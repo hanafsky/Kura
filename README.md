@@ -164,6 +164,7 @@ On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used
 - `:`: List the [external commands](#external-commands) of the config file in the current pane; `j` / `k` move, `Enter` runs the highlighted one, and `:`, `q` or `Esc` returns to the file list.
 - `r`: Rename the selected file; an inline prompt appears at the bottom.
 - `F`: Create a folder in the current directory; type its name at the bottom and press `Enter` (`Esc` cancels).
+- `u`: Undo the last file operation of kura (`c`, `m`, `p`, `r`, `F`, `x` and plans from an AI), newest first: it says what it would undo and waits for `y`. Moves and renames go back; copies and new folders go to the Trash (unless they changed since); entries moved to the Trash come back on Linux and Windows (on macOS use Finder's Put Back). Kept while kura runs, the last 100.
 - `s`: Open a sort popup to choose ordering (modified/created/size/alphabetical/extension). Modified and created dates are oldest first, size is largest first. Extension order sorts by the part after the last `.` (case-insensitive), by name within the same extension; files without an extension (including names like `.gitignore`) come first. The row `Reverse order: on/off` (or `r` in the popup) reverses the order, and the last row, `Directories first: on/off`, toggles listing directories before files (on by default); directories and files are each reversed. The order and the reverse setting are kept per pane, also when moving to another directory. The right end of the pane title shows the current order and its direction, e.g. `mtime ↓` (newest first): `↑` is ascending (A to Z, old to new, small to large), `↓` descending.
 - `x`: Move the selected entry or all marked entries to the OS trash, after confirmation (`y` confirms; `n` / `Esc` / `Enter` / `q` cancel). If the trash is not available (e.g. on WSL or some Linux setups), an error is shown in the status line and nothing is deleted.
   On an ssh host, which has no trash, `x` asks for permanent deletion like `X` (the dialog says `no Trash on <host>`).
@@ -247,7 +248,7 @@ An environment variable that is set (and not empty) wins over the file.
 
 | Mode (`[keys.<mode>]`) | Actions |
 | --- | --- |
-| `filer` (file list) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `command_menu` `reload_config` `help` |
+| `filer` (file list) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
 | `visual` (`V`) | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` (text viewer) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` (`D`) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
@@ -378,6 +379,7 @@ kura msg cd ~/project              # move the active pane to the directory
 kura msg do move_down --count 3    # carry out an action (only those an AI may use)
 kura msg run "Zip it"              # run a [[commands]] entry that has ai = true
 kura msg state                     # what the panes show, as JSON
+kura msg plan plan.json            # propose file operations for you to approve
 kura msg list                      # the running kura, as JSON
 ```
 
@@ -394,6 +396,10 @@ Relative paths are resolved against the sender's working directory. The message 
 Each kura listens on `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock` (or `<temp dir>/kura-<uid>/kura-<pid>.sock` when `XDG_RUNTIME_DIR` is unset); the socket is removed on exit. Views (text viewer, preview, sort menu, agent changes list) are closed first; while a prompt or dialog is open (search, rename, delete confirmation) the command is refused. kura answers after carrying out the command: when it failed or was refused, `kura msg` prints the reason and exits with a non-zero status. A command that kura cannot take within 3 seconds (e.g. while the editor started with `e` is open) is dropped and reported as timed out. The protocol is one JSON object per line (`{"cmd":"reveal","path":"/abs/path"}`), answered with `{"ok":true}` or `{"ok":false,"error":"..."}`. To open a directory named `msg`, write `kura ./msg`.
 
 `kura msg` counts as a request from an AI and is checked by the AI guard (see [AI and safety](#ai-and-safety)).
+
+### Approving plans from an AI (`kura msg plan`)
+
+Instead of letting an agent move, rename, copy or trash your files itself, have it send kura a **plan** (JSON: `move`, `copy`, `rename`, `mkdir`, `trash`; never a permanent delete). kura opens an approval screen: the steps on one side, what the folder of the step under the cursor will hold afterwards (`+` new, `-` gone, `~` replaced) on the other. Steps the AI guard refuses are red and cannot be chosen; steps with a missing source, a missing folder or a taken destination are yellow and left out unless you take them (`Space`). `y` / `Enter` runs the chosen steps, `n` / `Esc` rejects the plan, and the agent gets the result of each step. `u` undoes the whole plan. See [Approving AI plans](https://hanafsky.com/Kura/docs/ai-plans/); `kura agent-guide` tells agents how to write plans.
 
 ### AI and safety
 

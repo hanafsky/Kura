@@ -297,6 +297,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `toggle_bookmarks` | Bookmarks | filer, bookmarks |
 | `remove_bookmark` | Remove the bookmark | bookmarks |
 | `make_dir_start` | New folder | filer |
+| `undo` | Undo the last file operation (`u`) | filer |
 | `command_menu` | [External commands](#external-commands) (`:`) | filer, commands |
 | `reload_config` | [Read the config file again](#reading-it-again) (`Ctrl-r`) | filer |
 | `sort_confirm` | Sort by the highlighted order | sort |

@@ -100,6 +100,13 @@ pub enum Command {
     ConfirmTransfer,
     /// Read the config file again (`Ctrl-r`); see [`crate::reload`].
     ReloadConfig,
+    /// Ask to undo the last file operation (`u`); see [`crate::undo`].
+    Undo,
+    /// Undo it (`y` in its question; other keys keep it).
+    ConfirmUndo,
+    /// Run the chosen steps of the plan on the approval screen (`y` /
+    /// `Enter`); see [`crate::plan`].
+    ConfirmPlan,
     /// Use the config file read again although it changes `[ai]` or the
     /// external commands (`y` in its dialog; other keys cancel).
     ConfirmReload,
@@ -217,6 +224,14 @@ impl App {
     ///
     /// Commands that make no sense in the current mode are ignored.
     pub fn apply(&mut self, cmd: Command) -> ControlFlow<()> {
+        // The approval screen of a plan takes its own keys only.
+        // (`kura msg reveal` / `cd` are refused below while it is open.)
+        if matches!(self.mode, Mode::Plan)
+            && !matches!(cmd, Command::Reveal(_) | Command::ChangeDir(_))
+        {
+            self.apply_plan(cmd);
+            return ControlFlow::Continue(());
+        }
         let filer = matches!(self.mode, Mode::Filer);
         let changes = matches!(self.mode, Mode::Changes { .. });
         let worktrees = matches!(self.mode, Mode::Worktrees { .. });
@@ -421,6 +436,26 @@ impl App {
             Command::CommandMenu if commands => self.mode = Mode::Filer,
             Command::RunExternal(i) if filer => self.run_external(Origin::User, i),
             Command::ReloadConfig if filer => self.reload_config(),
+            Command::Undo if filer => match self.undo.last() {
+                Some(record) => {
+                    self.mode = Mode::ConfirmUndo {
+                        question: record.question(),
+                    }
+                }
+                None => self.notify_info("Nothing to undo"),
+            },
+            Command::ConfirmUndo if matches!(self.mode, Mode::ConfirmUndo { .. }) => {
+                self.mode = Mode::Filer;
+                if let Some(record) = self.undo.pop() {
+                    let (ok, text) = record.undo(&*self.bin);
+                    let _ = self.refresh_panes(true, true);
+                    if ok {
+                        self.notify_info(text);
+                    } else {
+                        self.notify_error(text);
+                    }
+                }
+            }
             Command::ConfirmReload => self.confirm_reload(),
             Command::MakeDirStart if filer => self.start_make_dir(),
             Command::MakeDirCommit => {
@@ -485,6 +520,10 @@ impl App {
                 Mode::ConfirmReload { .. } => {
                     self.mode = Mode::Filer;
                     self.notify_info(crate::reload::NOT_RELOADED);
+                }
+                Mode::ConfirmUndo { .. } => {
+                    self.mode = Mode::Filer;
+                    self.notify_info("Not undone");
                 }
                 Mode::Search { .. } => self.end_search(),
                 Mode::SendTarget { .. } => {
@@ -618,7 +657,7 @@ impl App {
     /// Get back to the file list for a command sent from outside
     /// (`kura msg`). Views and menus are closed; a prompt or dialog that
     /// holds the user's input is kept and the command is refused.
-    fn leave_for_external(&mut self, what: &str) -> bool {
+    pub(crate) fn leave_for_external(&mut self, what: &str) -> bool {
         match self.mode {
             Mode::Filer => true,
             Mode::Preview => {
@@ -648,7 +687,9 @@ impl App {
             | Mode::ConfirmTransfer { .. }
             | Mode::ConfirmReload { .. }
             | Mode::ConfirmQuit { .. }
-            | Mode::SendTarget { .. } => {
+            | Mode::SendTarget { .. }
+            | Mode::Plan
+            | Mode::ConfirmUndo { .. } => {
                 self.notify_error(format!("Cannot {what}: finish the current prompt first"));
                 false
             }

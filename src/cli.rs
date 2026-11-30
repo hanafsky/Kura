@@ -111,6 +111,17 @@ pub enum Message {
     /// Print what the panes show as JSON (places the AI guard keeps from AI
     /// are hidden)
     State,
+    /// Send a plan of file operations (JSON; `-` reads it from stdin) for
+    /// the user to approve in kura; waits for the answer and prints it as
+    /// JSON (`kura agent-guide` shows the format)
+    Plan {
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+        /// Return once kura has shown the plan, without waiting for the
+        /// user
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// List the running kura as JSON
     List,
 }
@@ -254,6 +265,21 @@ mod tests {
             }
         );
         assert_eq!(msg(&["msg", "state"]).3, Message::State);
+        assert_eq!(
+            msg(&["msg", "plan", "-"]).3,
+            Message::Plan {
+                file: "-".into(),
+                no_wait: false
+            }
+        );
+        assert_eq!(
+            msg(&["msg", "plan", "p.json", "--no-wait", "--pane", "p1"]).3,
+            Message::Plan {
+                file: "p.json".into(),
+                no_wait: true
+            }
+        );
+        assert!(parse(&["msg", "plan"]).is_err());
         assert_eq!(msg(&["msg", "list"]).3, Message::List);
         assert!(parse(&["msg", "do"]).is_err());
         assert!(parse(&["msg", "do", "move_down", "--count", "0"]).is_err());

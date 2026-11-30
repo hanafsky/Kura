@@ -11,6 +11,8 @@
 //! - `state`: the panes as far as the guard lets an AI see them: a pane in
 //!   a place it may not use shows nothing (`"hidden": true`), and entries
 //!   it may not use are left out.
+//! - `plan`: file operations for the user to approve ([`crate::plan`]);
+//!   every step is checked and logged, and checked again when it runs.
 //!
 //! While a prompt or dialog holds the user's input, `do` and `run` are
 //! refused, so that an AI never answers a question meant for the user.
@@ -28,7 +30,7 @@ use crate::app::{App, MessageLevel, Pane};
 use crate::command::Command;
 use crate::external::RunMode;
 use crate::guard::{Origin, Refusal};
-use crate::ipc::{Failure, Outcome, Request};
+use crate::ipc::{Failure, Outcome, Request, Responder};
 use crate::keymap::KeyMode;
 use crate::mode::{Mode, PaneType};
 use crate::vfs::Location;
@@ -72,6 +74,8 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         Mode::ConfirmQuit { .. } => "confirm_quit",
         Mode::SendTarget { .. } => "send_target",
         Mode::Help { .. } => "help",
+        Mode::Plan => "plan",
+        Mode::ConfirmUndo { .. } => "confirm_undo",
         // Covered by `KeyMode::of`.
         Mode::Filer
         | Mode::Visual { .. }
@@ -87,6 +91,20 @@ pub fn mode_name(mode: &Mode) -> &'static str {
 }
 
 impl App {
+    /// A request taken from the socket: answered now, or for a `plan`
+    /// that waits, once the user has decided.
+    pub fn handle_incoming(&mut self, request: Request, responder: Responder) {
+        let waits = matches!(request, Request::Plan { wait: true, .. });
+        let outcome = self.handle_request(request);
+        if waits && outcome.is_ok() {
+            if let Some(review) = self.plan.as_mut() {
+                review.reply = Some(responder);
+                return;
+            }
+        }
+        responder.send(outcome);
+    }
+
     /// Carry out a request of `kura msg` and say how it went. Like a key
     /// press, it replaces the status message (except `state`).
     pub fn handle_request(&mut self, request: Request) -> Outcome {
@@ -102,6 +120,14 @@ impl App {
         match request {
             Request::Do { action, count } => self.agent_do(&action, count)?,
             Request::Run { name } => self.agent_run(&name)?,
+            Request::Plan { plan, sender, .. } => {
+                self.no_prompt("send a plan")?;
+                if !self.leave_for_external("send a plan") {
+                    let text = self.message.as_ref().map(|m| m.text.clone());
+                    return Err(Failure::new(text.unwrap_or_default(), "prompt"));
+                }
+                return self.open_plan(plan, sender);
+            }
             other => {
                 let op = match other {
                     Request::Reveal { .. } => "reveal",
@@ -147,6 +173,8 @@ impl App {
                 | Mode::ConfirmReload { .. }
                 | Mode::ConfirmQuit { .. }
                 | Mode::SendTarget { .. }
+                | Mode::Plan
+                | Mode::ConfirmUndo { .. }
         )
     }
 

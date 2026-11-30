@@ -19,7 +19,7 @@ pub const SKILL_NAME: &str = "kura-config";
 /// The skill's frontmatter: when Claude Code should use it.
 const SKILL_HEADER: &str = "---
 name: kura-config
-description: Write or change the config file of kura, the two-pane TUI file manager (~/.config/kura/config.toml): settings, key bindings, external commands ([[commands]]) and the [ai] rules; and drive a running kura with kura msg. Use when the user asks to change kura's keys or settings, to add a key or menu entry to kura that runs a command on files, or to show, select or copy files in kura.
+description: Write or change the config file of kura, the two-pane TUI file manager (~/.config/kura/config.toml): settings, key bindings, external commands ([[commands]]) and the [ai] rules; and drive a running kura with kura msg. Use when the user asks to change kura's keys or settings, to add a key or menu entry to kura that runs a command on files, to show, select or copy files in kura, or to propose moving, renaming, copying or trashing files for the user to approve in kura (kura msg plan).
 ---
 
 ";
@@ -233,6 +233,12 @@ mod tests {
             "kura msg do",
             "kura msg run",
             "kura msg state",
+            "kura msg plan",
+            "--no-wait",
+            "\"version\": 1",
+            "the user approves",
+            "\"reason\":\"rejected\"",
+            "`u`",
             "--pane",
             "ai = true",
             "[ai] deny",
@@ -290,6 +296,20 @@ mod tests {
                 blocks += 1;
             }
             assert!(blocks >= 5, "{file}: {blocks}");
+        }
+    }
+
+    #[test]
+    fn the_example_plan_of_the_guide_parses() {
+        let g = guide();
+        let (_, rest) = g.split_once("```json\n").unwrap();
+        let block = rest.split("```").next().unwrap();
+        let value: serde_json::Value = serde_json::from_str(block).unwrap();
+        let plan = crate::plan::parse(value, std::path::Path::new("/p")).unwrap();
+        assert_eq!(plan.steps.len(), 6);
+        // Every operation is shown.
+        for op in ["move", "copy", "rename", "mkdir", "trash"] {
+            assert!(block.contains(&format!("\"op\": \"{op}\"")), "{op}");
         }
     }
 

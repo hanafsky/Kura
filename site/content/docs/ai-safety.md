@@ -4,7 +4,7 @@ description = "What requests from an AI may touch in kura: allowed folders, deny
 weight = 12
 +++
 
-kura runs with your rights, outside any agent sandbox. When a coding agent can drive kura (`kura msg`, including the external commands it may run; later plans), it could ask kura to fetch a file it is not allowed to read and put it where it can read it. kura's **AI guard** refuses that.
+kura runs with your rights, outside any agent sandbox. When a coding agent can drive kura (`kura msg`, including the external commands it may run and [plans](@/docs/ai-plans.md)), it could ask kura to fetch a file it is not allowed to read and put it where it can read it. kura's **AI guard** refuses that.
 
 > **kura is not a sandbox for your agent.** The guard only limits what kura does when an AI asks it to. The agent still needs its own limits (Claude Code's permission rules, its sandbox, the user it runs as): kura cannot stop an agent that reads files by other means.
 

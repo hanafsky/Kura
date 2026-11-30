@@ -70,6 +70,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('W'), Command::ToggleWorktrees),
     (KeyCode::Char('S'), Command::ToggleHosts),
     (KeyCode::Char('F'), Command::MakeDirStart),
+    (KeyCode::Char('u'), Command::Undo),
     (KeyCode::Char('H'), Command::ToggleHistory),
     (KeyCode::Char('b'), Command::ToggleBookmark),
     (KeyCode::Char('B'), Command::ToggleBookmarks),
@@ -287,6 +288,25 @@ const SEND_TARGET_KEYS: Bindings = &[
     (KeyCode::Char('q'), Command::Back),
 ];
 
+/// The approval screen of a plan from an AI ([`crate::plan`]). While it
+/// runs, `n` / `q` / `Esc` stop it.
+const PLAN_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::PageDown, Command::PageDown(1)),
+    (KeyCode::PageUp, Command::PageUp(1)),
+    (KeyCode::Char(' '), Command::ToggleMark),
+    (KeyCode::Char('y'), Command::ConfirmPlan),
+    (KeyCode::Enter, Command::ConfirmPlan),
+    (KeyCode::Char('n'), Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Esc, Command::Back),
+];
+
 fn lookup(table: Bindings, code: KeyCode) -> Option<Command> {
     table
         .iter()
@@ -358,6 +378,12 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             KeyCode::Char('y' | 'Y') => Command::ConfirmReload,
             _ => Command::Back,
         }),
+        // Only `y` undoes; any other key keeps it.
+        Mode::ConfirmUndo { .. } => Some(match code {
+            KeyCode::Char('y' | 'Y') => Command::ConfirmUndo,
+            _ => Command::Back,
+        }),
+        Mode::Plan => lookup(PLAN_KEYS, code),
     }
 }
 
@@ -488,6 +514,8 @@ impl KeyState {
                 | Mode::ConfirmQuit { .. }
                 | Mode::ConfirmReload { .. }
                 | Mode::SendTarget { .. }
+                | Mode::Plan
+                | Mode::ConfirmUndo { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
         // agent changes, worktree, host and directory lists 'q' closes them
@@ -629,7 +657,12 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         }
         let expiry = app.next_highlight_expiry(SystemTime::now());
         let started = Instant::now();
-        if event::poll(poll_timeout(expiry, app.preview.busy()))? {
+        let wait = if app.plan_running() {
+            Duration::ZERO
+        } else {
+            poll_timeout(expiry, app.preview.busy())
+        };
+        if event::poll(wait)? {
             match event::read()? {
                 Event::Key(key) => {
                     dirty = true;
@@ -646,7 +679,13 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         }
         while let Ok(incoming) = ipc_requests.try_recv() {
             dirty = true;
-            incoming.run(|request| app.handle_request(request));
+            if let Some((request, responder)) = incoming.take() {
+                app.handle_incoming(request, responder);
+            }
+        }
+        // A plan runs one step per turn, so that its progress is drawn.
+        if app.step_plan() {
+            dirty = true;
         }
         if app.collect_external() {
             dirty = true;
@@ -1168,6 +1207,7 @@ mod tests {
                 dst_fs: std::sync::Arc::new(crate::vfs::LocalFs),
                 same_fs: true,
                 ssh: false,
+                dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
             },
             reason: "secret is denied".into(),
@@ -1178,6 +1218,49 @@ mod tests {
         for k in [ch('n'), ch('q'), ch('j'), KeyCode::Enter, KeyCode::Esc] {
             assert_eq!(run(&m, &[k]), [Command::Back], "{k:?}");
         }
+    }
+
+    #[test]
+    fn u_asks_to_undo_and_only_y_undoes() {
+        assert_eq!(run(&Mode::Filer, &[ch('u')]), [Command::Undo]);
+        let m = Mode::ConfirmUndo {
+            question: "Undo: x? (y/n)".into(),
+        };
+        assert_eq!(run(&m, &[ch('y')]), [Command::ConfirmUndo]);
+        assert_eq!(run(&m, &[ch('Y')]), [Command::ConfirmUndo]);
+        for k in [ch('n'), ch('q'), ch('u'), KeyCode::Enter, KeyCode::Esc] {
+            assert_eq!(run(&m, &[k]), [Command::Back], "{k:?}");
+        }
+    }
+
+    #[test]
+    fn the_plan_screen_keys() {
+        let p = Mode::Plan;
+        assert_eq!(run(&p, &[ch(' ')]), [Command::ToggleMark]);
+        assert_eq!(run(&p, &[ch('y')]), [Command::ConfirmPlan]);
+        assert_eq!(run(&p, &[KeyCode::Enter]), [Command::ConfirmPlan]);
+        // `q` rejects (never quits), like `n` and `Esc`.
+        for k in [ch('n'), ch('q'), KeyCode::Esc] {
+            assert_eq!(run(&p, &[k]), [Command::Back], "{k:?}");
+        }
+        assert_eq!(run(&p, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&p, &[KeyCode::Up]), [Command::MoveUp(1)]);
+        assert_eq!(run(&p, &[ch('g'), ch('g')]), [Command::GoTop]);
+        assert_eq!(run(&p, &[ch('G')]), [Command::GoBottom]);
+        // Keys of the file list do nothing here.
+        for k in [
+            ch('x'),
+            ch('X'),
+            ch('m'),
+            ch('c'),
+            ch('u'),
+            ch('Y'),
+            ch('?'),
+        ] {
+            assert_eq!(run(&p, &[k]), [], "{k:?}");
+        }
+        // No count: digits do nothing.
+        assert_eq!(run(&p, &[ch('3'), ch('j')]), [Command::MoveDown(1)]);
     }
 
     #[test]
@@ -1195,6 +1278,7 @@ mod tests {
                 dst_fs: std::sync::Arc::new(crate::vfs::LocalFs),
                 same_fs: true,
                 ssh: false,
+                dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
             },
         };

@@ -30,6 +30,7 @@ mod markdown;
 mod media;
 mod mode;
 mod paste;
+mod plan;
 mod preview;
 mod progress;
 mod reload;
@@ -42,6 +43,7 @@ mod terminal;
 mod test_socket;
 mod text_view;
 mod ui;
+mod undo;
 mod vfs;
 mod watch;
 mod worktrees;
@@ -243,6 +245,23 @@ fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
     }
 }
 
+/// The plan of `kura msg plan`: the file, or stdin for `-`, as JSON.
+fn read_plan(file: &Path) -> Result<serde_json::Value, String> {
+    use std::io::Read;
+    let limit = plan::MAX_PLAN_BYTES as u64;
+    let mut text = String::new();
+    let read = if file == Path::new("-") {
+        io::stdin().take(limit + 1).read_to_string(&mut text)
+    } else {
+        std::fs::File::open(file).and_then(|f| f.take(limit + 1).read_to_string(&mut text))
+    };
+    read.map_err(|e| format!("{}: {e}", file.display()))?;
+    if text.len() as u64 > limit {
+        return Err(format!("{}: the plan is too large", file.display()));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("{}: not JSON: {e}", file.display()))
+}
+
 /// `kura msg ...`: send one request to a running kura. Returns the exit
 /// status: 0 when kura did it, 1 when it refused or failed, 2 when no kura
 /// could be reached (none, several to choose from, no answer).
@@ -268,6 +287,17 @@ fn send_message(target: &ipc::Target, message: Message, cwd: &Path) -> i32 {
         }),
         Message::Run { name } => Ok(ipc::Request::Run { name }),
         Message::State => Ok(ipc::Request::State),
+        Message::Plan { file, no_wait } => read_plan(&file).map(|plan| {
+            let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+            let sender = env("HERDR_PANE_ID")
+                .map(|id| format!("herdr pane {id}"))
+                .or_else(|| env("HC_TERMINAL_ID").map(|id| format!("hc terminal {id}")));
+            ipc::Request::Plan {
+                plan,
+                wait: !no_wait,
+                sender,
+            }
+        }),
         Message::List => {
             let all: Vec<serde_json::Value> = ipc::list().iter().map(|c| c.to_json()).collect();
             json_out(&serde_json::json!({ "ok": true, "kura": all }));
@@ -285,6 +315,9 @@ fn send_message(target: &ipc::Target, message: Message, cwd: &Path) -> i32 {
         request,
         ipc::Request::Reveal { .. } | ipc::Request::Cd { .. }
     );
+    if let ipc::Request::Plan { wait: true, .. } = request {
+        eprintln!("kura: waiting for the user to approve or reject the plan in kura");
+    }
     match ipc::send(target, &request) {
         Ok(reply) => {
             if !plain {

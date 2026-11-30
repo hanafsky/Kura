@@ -163,6 +163,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `:`: 設定ファイルの[外部コマンド](#外部コマンド)を今のペインに一覧で出します。`j` / `k` で動き、`Enter` で実行、`:`・`q`・`Esc` でファイル一覧に戻ります。
 - `r`: 選択中のファイル名を変更します。下部にリネーム用プロンプトが表示されます。
 - `F`: 現在のディレクトリにフォルダを作ります。下部に名前を入れて `Enter`（`Esc` でやめる）。
+- `u`: kura が行ったファイル操作（`c`・`m`・`p`・`r`・`F`・`x` と AI の計画）を、直近から順に取り消します。何を取り消すかを 1 行で見せ、`y` で実行します。移動と名前の変更は元に戻し、コピーと作ったフォルダはゴミ箱へ（作ってから変わっていたら断ります）、ゴミ箱へ移したものは Linux と Windows では戻します（macOS では Finder の「戻す」を使ってください）。記録は kura の起動中だけ、直近 100 件です。
 - `s`: ソートモードを開き、ポップアップで最終更新日、作成日、ファイル容量、名前順、拡張子順を選択できます。更新日・作成日は古い順、容量は大きい順です。拡張子順は最後の `.` より後ろ（大文字と小文字は区別しない）で並べ、同じ拡張子の中は名前順です。拡張子の無いファイル（`.gitignore` のように `.` で始まるだけの名前を含む）は先頭にまとめます。`Reverse order: on/off` の行（またはポップアップの中で `r`）で逆順に切り替え、最後の行の `Directories first: on/off` でディレクトリを先に並べるかを切り替えます（既定は on）。逆順はディレクトリとファイルの中でそれぞれ効きます。並べ方と逆順の設定はペインごとに保たれ、別のディレクトリに移っても変わりません。ペインのタイトルの右端に、今の並べ方と向きを `mtime ↓`（新しい順）のように出します。`↑` は昇順（A→Z、古い→新しい、小さい→大きい）、`↓` は降順です。
 - `x`: カーソル行またはマークされたすべてのエントリを OS のゴミ箱へ移します。確認ダイアログが表示されます（`y` で実行、`n` / `Esc` / `Enter` / `q` で取り消し）。ゴミ箱が使えない環境（WSL や一部の Linux など）ではステータスラインにエラーを表示し、削除は行いません。
   kura からゴミ箱の一覧表示や復元はできません。macOS では Finder でゴミ箱を開き、項目をドラッグして戻してください（「戻す」が表示される場合はそれも使えます）。
@@ -246,7 +247,7 @@ columns = true
 
 | モード（`[keys.<モード>]`） | 操作 |
 | --- | --- |
-| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `command_menu` `reload_config` `help` |
+| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
 | `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
@@ -377,6 +378,7 @@ kura msg cd ~/project              # アクティブなペインをそのディ�
 kura msg do move_down --count 3    # 操作を実行する（AI に許した操作だけ）
 kura msg run "Zip it"              # ai = true の [[commands]] を実行する
 kura msg state                     # ペインの状態を JSON で出す
+kura msg plan plan.json            # ファイル操作の計画を送り、承認してもらう
 kura msg list                      # 動いている kura を JSON で出す
 ```
 
@@ -393,6 +395,10 @@ kura msg list                      # 動いている kura を JSON で出す
 各 kura は `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR` が未設定なら `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`）で待ち受け、終了時にソケットを削除します。ビューア・プレビュー・ソートメニュー・エージェントの変更一覧は閉じてから実行します。検索・リネーム・削除確認などの入力中は実行しません。kura は命令を実行してから応答し、失敗したときや実行しなかったときは、`kura msg` が理由を表示して 0 以外で終了します。3 秒以内に受け取れなかった命令（`e` で開いたエディタの使用中など）は破棄し、タイムアウトとして報告します。プロトコルは 1 行 1 つの JSON（`{"cmd":"reveal","path":"/abs/path"}`）で、`{"ok":true}` または `{"ok":false,"error":"..."}` を返します。`msg` という名前のディレクトリを開くときは `kura ./msg` と書いてください。
 
 `kura msg` は AI から届いた操作として、AI ガードで検査します（[AI と安全](#ai-と安全)を参照）。
+
+### AI の計画を承認する（`kura msg plan`）
+
+エージェントにファイルの移動・名前の変更・コピー・ゴミ箱への移動を直接させる代わりに、**計画**（JSON。`move`・`copy`・`rename`・`mkdir`・`trash`。完全な削除は入れられません）として kura に送らせます。kura は承認画面を開き、片側に手順、もう片側にカーソルの手順のフォルダが実行後どうなるか（`+` 増える、`-` なくなる、`~` 置き換わる）を見せます。AI ガードが断る手順は赤で、選べません。元がない・フォルダがない・先が埋まっている手順は黄色で、外した状態で出します（`Space` で選べます）。`y` / `Enter` で選んだ手順を実行し、`n` / `Esc` で却下します。エージェントには手順ごとの結果が返ります。`u` で計画をまとめて取り消せます。詳しくは [AI の計画を承認する](https://hanafsky.com/Kura/ja/docs/ai-plans/) を、計画の書き方は `kura agent-guide` を参照してください。
 
 ### AI と安全
 
