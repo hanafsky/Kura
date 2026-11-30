@@ -12,6 +12,7 @@ use crate::{
     columns::{self, Columns},
     delete_confirm::{dialog_lines, dialog_title, DeleteKind},
     git::FileStatus,
+    i18n::{tf, Tr},
     mode::Mode,
     mode::PaneType,
     text_view::{self, PreviewContent},
@@ -236,14 +237,26 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let mut popup = centered_rect(40, 20, area);
         popup.height = (crate::fs_utils::SORT_MENU_ROWS as u16 + 2).min(area.height);
         popup.y = area.y + (area.height - popup.height) / 2;
-        let block = Block::default().title("Sort By").borders(Borders::ALL);
-        let on_off = |on: bool| if on { "on" } else { "off" };
+        let block = Block::default()
+            .title(Tr::new("Sort By", "ソート").get())
+            .borders(Borders::ALL);
+        let on_off = |on: bool| {
+            if on {
+                Tr::new("on", "オン").get()
+            } else {
+                Tr::new("off", "オフ").get()
+            }
+        };
         let pane = app.current_pane();
-        let reverse = format!("Reverse order: {}", on_off(pane.reverse));
-        let dirs_first = format!("Directories first: {}", on_off(pane.dirs_first));
+        let reverse = tf!("Reverse order: {}", "逆順: {}", on_off(pane.reverse));
+        let dirs_first = tf!(
+            "Directories first: {}",
+            "フォルダを先に: {}",
+            on_off(pane.dirs_first)
+        );
         let items: Vec<ListItem> = crate::fs_utils::SORT_OPTIONS
             .iter()
-            .map(|(_, label)| label.to_string())
+            .map(|(_, label)| label.get().to_string())
             .chain([reverse, dirs_first])
             .enumerate()
             .map(|(i, option)| {
@@ -272,8 +285,13 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     if let Some(footer) = footer_area {
         let prompt = match &app.mode {
             Mode::Search { query } => format!("/{query}"),
-            Mode::Rename { original, buffer } => format!("rename: {original} -> {buffer}"),
-            Mode::MakeDir { buffer } => format!("new folder: {buffer}"),
+            Mode::Rename { original, buffer } => {
+                tf!(
+                    "rename: {original} -> {buffer}",
+                    "名前を変更: {original} -> {buffer}"
+                )
+            }
+            Mode::MakeDir { buffer } => tf!("new folder: {buffer}", "新しいフォルダ: {buffer}"),
             Mode::Preview => {
                 // Page keys only for a document with more than one page.
                 let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
@@ -303,7 +321,13 @@ fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usiz
     popup.height = (targets.len() as u16).saturating_add(2).min(area.height);
     popup.y = area.y + (area.height - popup.height) / 2;
     let block = Block::default()
-        .title(" Send to (Enter: send, Esc/q: cancel) ")
+        .title(
+            Tr::new(
+                " Send to (Enter: send, Esc/q: cancel) ",
+                " 送り先 (Enter: 送る, Esc/q: やめる) ",
+            )
+            .get(),
+        )
         .borders(Borders::ALL);
     let items: Vec<ListItem> = targets
         .iter()
@@ -325,24 +349,40 @@ fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usiz
 /// Warning before `c` / `m` / `p` bring a place denied to AI into a
 /// folder AI may use.
 fn draw_confirm_transfer(f: &mut Frame, pending: &crate::paste::PendingPaste, reason: &str) {
-    let verb = pending.transfer.verb();
+    let verb = pending.transfer.verb_tr().get();
     let lines = vec![
         Line::from(Span::styled(
             reason.to_string(),
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
-        Line::from("The destination is a folder AI may use,"),
-        Line::from("so an agent could read it there."),
+        Line::from(
+            Tr::new(
+                "The destination is a folder AI may use,",
+                "送り先は AI が使えるフォルダなので、",
+            )
+            .get(),
+        ),
+        Line::from(
+            Tr::new(
+                "so an agent could read it there.",
+                "エージェントが読めるようになる。",
+            )
+            .get(),
+        ),
         Line::from(""),
-        Line::from(format!(
+        Line::from(tf!(
             "y: {} anyway   other keys: cancel",
+            "y: それでも{}   ほかのキー: やめる",
             verb.to_lowercase()
         )),
     ];
     let popup = centered_rect(60, 40, f.area());
     let block = Block::default()
-        .title(format!(" {verb} into the agent's folder? "))
+        .title(tf!(
+            " {verb} into the agent's folder? ",
+            " エージェントのフォルダへ{verb}? "
+        ))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
@@ -357,15 +397,24 @@ fn draw_confirm_transfer(f: &mut Frame, pending: &crate::paste::PendingPaste, re
 fn draw_confirm_quit(f: &mut Frame, running: usize) {
     let lines = vec![
         Line::from(Span::styled(
-            format!("{running} command(s) still running. Quit anyway? (y/n)"),
+            tf!(
+                "{running} command(s) still running. Quit anyway? (y/n)",
+                "{running} 個のコマンドが実行中。それでも終了? (y/n)"
+            ),
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
-        Line::from("They keep running after kura quits."),
+        Line::from(
+            Tr::new(
+                "They keep running after kura quits.",
+                "kura の終了後も動き続ける。",
+            )
+            .get(),
+        ),
     ];
     let popup = centered_rect(60, 30, f.area());
     let block = Block::default()
-        .title(" Quit? ")
+        .title(Tr::new(" Quit? ", " 終了? ").get())
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
@@ -384,11 +433,17 @@ fn draw_confirm_undo(f: &mut Frame, question: &str) {
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
-        Line::from("Moves go back; copies and new folders go to the Trash."),
+        Line::from(
+            Tr::new(
+                "Moves go back; copies and new folders go to the Trash.",
+                "移動は元に戻し、コピーと作ったフォルダはゴミ箱へ移す。",
+            )
+            .get(),
+        ),
     ];
     let popup = centered_rect(70, 30, f.area());
     let block = Block::default()
-        .title(" Undo? ")
+        .title(Tr::new(" Undo? ", " 取り消す? ").get())
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
@@ -426,37 +481,42 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
         .split(area);
     let (chosen, refused, warned) = review.counts();
     let title = if review.title.is_empty() {
-        "(no title)".to_string()
+        Tr::new("(no title)", "(題なし)").get().to_string()
     } else {
         review.title.clone()
     };
-    let from = review
-        .sender
-        .as_deref()
-        .map_or("an AI (sender unknown)".to_string(), |s| {
-            format!("{s} (as it says)")
-        });
+    let from = review.sender.as_deref().map_or(
+        Tr::new("an AI (sender unknown)", "AI (送り主は不明)")
+            .get()
+            .to_string(),
+        |s| tf!("{s} (as it says)", "{s} (自己申告)"),
+    );
     let state = match review.running {
-        Some(i) => format!(
+        Some(i) => tf!(
             "Running step {}/{}...   Esc: stop",
+            "手順 {}/{} を実行中...   Esc: 止める",
             (i + 1).min(review.rows.len()),
             review.rows.len()
         ),
-        None => format!(
+        None => tf!(
             "{} step(s): {chosen} chosen, {refused} refused by the AI guard, {warned} with warnings",
+            "手順 {}: 選択 {chosen}・AI ガードが拒否 {refused}・警告 {warned}",
             review.rows.len()
         ),
     };
     let header = vec![
         Line::from(vec![
             Span::styled(
-                "Plan from AI: ",
+                Tr::new("Plan from AI: ", "AI からの計画: ").get(),
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(title, Style::default().add_modifier(Modifier::BOLD)),
-            Span::styled(format!("   from {from}"), Style::default().fg(Color::Gray)),
+            Span::styled(
+                tf!("   from {from}", "   送り主: {from}"),
+                Style::default().fg(Color::Gray),
+            ),
         ]),
         Line::from(Span::styled(state, Style::default().fg(Color::Gray))),
     ];
@@ -498,8 +558,11 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
             let note = match (&row.outcome, &row.refusal, row.problem) {
                 (Some(Outcome2::Failed(e)), _, _) => Some((format!("  ✗ {e}"), Color::Red)),
                 (Some(Outcome2::Refused(_, e)), _, _) => Some((format!("  ✗ {e}"), Color::Red)),
-                (_, Some(r), _) => Some((format!("  ✗ AI guard: {}", r.reason()), Color::Red)),
-                (_, None, Some(p)) => Some((format!("  ! {}", p.text()), Color::Yellow)),
+                (_, Some(r), _) => Some((
+                    tf!("  ✗ AI guard: {}", "  ✗ AI ガード: {}", r.reason()),
+                    Color::Red,
+                )),
+                (_, None, Some(p)) => Some((format!("  ! {}", p.text().get()), Color::Yellow)),
                 _ => None,
             };
             match &note {
@@ -523,15 +586,20 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
     let keys = if review.running.is_some() {
-        " Esc: stop "
+        Tr::new(" Esc: stop ", " Esc: 止める ").get()
     } else {
-        " Space: choose  y/Enter: run  n/Esc: reject "
+        // Run first and reject last: they stay when the pane is narrow.
+        Tr::new(
+            " y/Enter: run  Space: choose  n/Esc: reject ",
+            " y/Enter: 実行  Space: 選ぶ  n/Esc: 却下 ",
+        )
+        .get()
     };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow))
-        .title(" Steps ")
-        .title_bottom(Line::from(keys).right_aligned());
+        .title(Tr::new(" Steps ", " 手順 ").get())
+        .title_bottom(hint_footer(keys, halves[0]));
     let mut state = ListState::default();
     state.select(Some(review.selected));
     let list = List::new(items)
@@ -542,9 +610,15 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
 
     // The folder of the step under the cursor, as it will be.
     let Some(dir) = review.shown_dir() else {
-        let block = Block::default().borders(Borders::ALL).title(" After ");
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(Tr::new(" After ", " 実行後 ").get());
         let text = Span::styled(
-            "Not shown: the AI guard refused this step",
+            Tr::new(
+                "Not shown: the AI guard refused this step",
+                "出さない: AI ガードがこの手順を拒否",
+            )
+            .get(),
             Style::default().fg(Color::Gray),
         );
         f.render_widget(Paragraph::new(text).block(block), halves[1]);
@@ -602,8 +676,15 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
     let first = after.iter().position(|(n, _, _)| involved(n)).unwrap_or(0);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(format!(" After: {} ", plan_path(Some(dir), app)))
-        .title_bottom(Line::from(" +new  -gone  ~replaced ").right_aligned());
+        .title(tf!(
+            " After: {} ",
+            " 実行後: {} ",
+            plan_path(Some(dir), app)
+        ))
+        .title_bottom(hint_footer(
+            Tr::new(" +new  -gone  ~replaced ", " +新規  -消える  ~置き換え ").get(),
+            halves[1],
+        ));
     let mut state = ListState::default();
     state.select(Some(first));
     let list = List::new(lines).block(block);
@@ -615,7 +696,7 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
 fn draw_confirm_reload(f: &mut Frame, changes: &[String]) {
     let mut lines = vec![
         Line::from(Span::styled(
-            "The config file now changes:",
+            Tr::new("The config file now changes:", "設定ファイルの変更:").get(),
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
@@ -623,7 +704,11 @@ fn draw_confirm_reload(f: &mut Frame, changes: &[String]) {
     lines.extend(changes.iter().map(|c| Line::from(c.as_str())));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Use it? (y: reload / other key: keep the current config)",
+        Tr::new(
+            "Use it? (y: reload / other key: keep the current config)",
+            "使う? (y: 読み直す / ほかのキー: 今の設定のまま)",
+        )
+        .get(),
         Style::default().add_modifier(Modifier::BOLD),
     )));
     let area = f.area();
@@ -632,7 +717,7 @@ fn draw_confirm_reload(f: &mut Frame, changes: &[String]) {
     popup.height = (lines.len() as u16 + 2).max(popup.height).min(area.height);
     popup.y = area.y + (area.height - popup.height) / 2;
     let block = Block::default()
-        .title(" Reload config? ")
+        .title(Tr::new(" Reload config? ", " 設定を読み直す? ").get())
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
@@ -646,32 +731,66 @@ fn draw_confirm_reload(f: &mut Frame, changes: &[String]) {
 /// pane): names the colliding entry and lists the answers.
 fn draw_paste_conflict(f: &mut Frame, pending: &crate::paste::PendingPaste) {
     let planner = &pending.planner;
-    let (place, verb) = match &pending.transfer {
-        crate::paste::Transfer::Paste => ("here", "paste"),
-        crate::paste::Transfer::Copy { .. } => ("in the other pane", "copy"),
-        crate::paste::Transfer::Move { .. } => ("in the other pane", "move"),
-    };
+    let place = match &pending.transfer {
+        crate::paste::Transfer::Paste => Tr::new("here", "ここ"),
+        _ => Tr::new("in the other pane", "反対のペイン"),
+    }
+    .get();
+    let verb = pending.transfer.verb_tr().get().to_lowercase();
     let Some(item) = planner.current() else {
         return;
     };
     let (pos, total) = planner.progress();
     let name = item.file_name.to_string_lossy();
-    let kind = if item.is_dir { "folder" } else { "file" };
-    let lines = vec![
-        Line::from(format!("A {kind} named")),
-        Line::from(Span::styled(
-            name.into_owned(),
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!("already exists {place}.")),
+    let kind = if item.is_dir {
+        Tr::new("folder", "フォルダ")
+    } else {
+        Tr::new("file", "ファイル")
+    }
+    .get();
+    let name = Line::from(Span::styled(
+        name.into_owned(),
+        Style::default().add_modifier(Modifier::BOLD),
+    ));
+    let mut lines = crate::i18n::pick(
+        || {
+            vec![
+                Line::from(format!("A {kind} named")),
+                name.clone(),
+                Line::from(format!("already exists {place}.")),
+            ]
+        },
+        || {
+            vec![
+                Line::from(format!("{place}に同じ名前の{kind}がある:")),
+                name.clone(),
+            ]
+        },
+    );
+    lines.extend([
         Line::from(""),
-        Line::from("o: Overwrite   s: Skip   b: Keep both"),
-        Line::from("O / S / B: apply to all remaining"),
-        Line::from(format!("Esc: cancel {verb}")),
-    ];
+        Line::from(
+            Tr::new(
+                "o: Overwrite   s: Skip   b: Keep both",
+                "o: 上書き   s: 飛ばす   b: 両方残す",
+            )
+            .get(),
+        ),
+        Line::from(
+            Tr::new(
+                "O / S / B: apply to all remaining",
+                "O / S / B: 残りすべてに同じ答え",
+            )
+            .get(),
+        ),
+        Line::from(tf!("Esc: cancel {verb}", "Esc: {verb}をやめる")),
+    ]);
     let popup = centered_rect(50, 40, f.area());
     let block = Block::default()
-        .title(format!(" Already exists ({pos}/{total}) "))
+        .title(tf!(
+            " Already exists ({pos}/{total}) ",
+            " 同じ名前がある ({pos}/{total}) "
+        ))
         .borders(Borders::ALL);
     let paragraph = Paragraph::new(lines)
         .block(block)
@@ -707,7 +826,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
     };
     let marked = pane.marked_count();
     if marked > 0 {
-        info = format!("{marked} selected  {info}");
+        info = tf!("{marked} selected  {info}", "{marked} 件選択  {info}");
     }
     if let Some(git) = &pane.git {
         let branch = git.branch.as_deref().unwrap_or("(detached)");
@@ -771,13 +890,13 @@ fn draw_pane(
     let now = SystemTime::now();
     let mut title = format!(" {} ", pane.location.display(homes));
     if pane.git_filter_active() {
-        title.push_str("[changed only] ");
+        title.push_str(Tr::new("[changed only] ", "[変更のみ] ").get());
     }
     if !pane.show_hidden {
-        title.push_str("[no hidden] ");
+        title.push_str(Tr::new("[no hidden] ", "[隠しなし] ").get());
     }
     if pane.ignore_filter_active() {
-        title.push_str("[no ignored] ");
+        title.push_str(Tr::new("[no ignored] ", "[無視なし] ").get());
     }
     let title_style = Style::default()
         .fg(if active { Color::Yellow } else { Color::White })
@@ -877,6 +996,39 @@ fn draw_pane(
     f.render_stateful_widget(list, area, &mut state);
 }
 
+/// A key hint line for the bottom border of a list `area` wide, on the
+/// right: the hints (separated by two spaces) that fit, measured in
+/// display cells, so that a narrow pane drops hints whole rather than
+/// cutting one in the middle (see [`fit_hints`]).
+fn hint_footer(line: &str, area: Rect) -> Line<'static> {
+    Line::from(fit_hints(line, area.width.saturating_sub(2) as usize)).right_aligned()
+}
+
+/// The hints of ` a  b  c ` that fit in `width` cells, framed the same way.
+/// The first (what `Enter` does) and the last (how to close or go back)
+/// stay longest: the ones before the last go first, then the first.
+/// Empty when not even the last fits.
+fn fit_hints(line: &str, width: usize) -> String {
+    let fits = |hints: &[&str]| {
+        let shown = format!(" {} ", hints.join("  "));
+        (UnicodeWidthStr::width(shown.as_str()) <= width).then_some(shown)
+    };
+    if UnicodeWidthStr::width(line) <= width {
+        return line.to_string();
+    }
+    let mut hints: Vec<&str> = line.trim().split("  ").map(str::trim).collect();
+    while hints.len() > 2 {
+        hints.remove(hints.len() - 2);
+        if let Some(shown) = fits(&hints) {
+            return shown;
+        }
+    }
+    if hints.len() == 2 {
+        hints.remove(0);
+    }
+    fits(&hints).unwrap_or_default()
+}
+
 /// Key hints under the agent changes list. `Y` sends to an agent inside
 /// TUI herdr and copies to the clipboard everywhere else
 /// ([`crate::ade::send_at_paths`]).
@@ -894,18 +1046,23 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            format!(
+            tf!(
                 " Agent changes: {} ",
+                " エージェントの変更: {} ",
                 crate::home::tilde_path(&app.launch_dir, &app.homes)
             ),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(changes_footer(&app.ade, &app.keymap)).right_aligned());
+        .title_bottom(hint_footer(&changes_footer(&app.ade, &app.keymap), area));
     if items.is_empty() {
         let text = Span::styled(
-            "No changes logged yet (see the README for the hook)",
+            Tr::new(
+                "No changes logged yet (see the README for the hook)",
+                "まだ変更の記録がない (フックは README を参照)",
+            )
+            .get(),
             Style::default().fg(Color::Gray),
         );
         f.render_widget(Paragraph::new(text).block(block), area);
@@ -930,7 +1087,10 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
                 }
                 Err(_) => Line::from(vec![
                     Span::styled(shown, Style::default().fg(Color::DarkGray)),
-                    Span::styled(" (deleted)", Style::default().fg(Color::DarkGray)),
+                    Span::styled(
+                        Tr::new(" (deleted)", " (削除済み)").get(),
+                        Style::default().fg(Color::DarkGray),
+                    ),
                 ]),
             };
             ListItem::new(line)
@@ -958,12 +1118,12 @@ fn draw_worktrees(
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            " Worktrees ",
+            Tr::new(" Worktrees ", " worktree ").get(),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(crate::hints::worktrees(&app.keymap)).right_aligned());
+        .title_bottom(hint_footer(&crate::hints::worktrees(&app.keymap), area));
     let width = items
         .iter()
         .map(|w| UnicodeWidthStr::width(w.checkout().as_str()))
@@ -987,7 +1147,10 @@ fn draw_worktrees(
                     Style::default().fg(Color::Blue),
                 ),
             ];
-            for (flag, text) in [(wt.locked, " (locked)"), (wt.prunable, " (prunable)")] {
+            for (flag, text) in [
+                (wt.locked, Tr::new(" (locked)", " (ロック中)").get()),
+                (wt.prunable, Tr::new(" (prunable)", " (prune できる)").get()),
+            ] {
                 if flag {
                     spans.push(Span::styled(text, Style::default().fg(Color::DarkGray)));
                 }
@@ -1018,12 +1181,12 @@ fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: 
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            " ssh hosts ",
+            Tr::new(" ssh hosts ", " ssh の接続先 ").get(),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(crate::hints::hosts(&app.keymap)).right_aligned());
+        .title_bottom(hint_footer(&crate::hints::hosts(&app.keymap), area));
     let local = pane
         .local_dir()
         .map(std::path::Path::to_path_buf)
@@ -1067,12 +1230,12 @@ fn draw_dirs(
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            kind.title(),
+            kind.title().get(),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(crate::hints::dirs(&app.keymap, kind)).right_aligned());
+        .title_bottom(hint_footer(&crate::hints::dirs(&app.keymap, kind), area));
     let rows: Vec<ListItem> = items
         .iter()
         .enumerate()
@@ -1089,7 +1252,7 @@ fn draw_dirs(
             let mut spans = vec![Span::raw(mark), Span::styled(label, style)];
             if row.missing {
                 spans.push(Span::styled(
-                    " (gone)",
+                    Tr::new(" (gone)", " (消えた)").get(),
                     Style::default().fg(Color::DarkGray),
                 ));
             }
@@ -1116,12 +1279,12 @@ fn draw_commands(
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            " Commands ",
+            Tr::new(" Commands ", " コマンド ").get(),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(crate::hints::commands(keymap)).right_aligned());
+        .title_bottom(hint_footer(&crate::hints::commands(keymap), area));
     let width = |s: &str| UnicodeWidthStr::width(s);
     let name_width = items.iter().map(|c| width(&c.name)).max().unwrap_or(0);
     let keys: Vec<String> = items
@@ -1147,7 +1310,7 @@ fn draw_commands(
             ];
             if c.mode == crate::external::RunMode::Background {
                 spans.push(Span::styled(
-                    "  (background)",
+                    Tr::new("  (background)", "  (バックグラウンド)").get(),
                     Style::default().fg(Color::DarkGray),
                 ));
             }
@@ -1175,12 +1338,15 @@ fn draw_help(
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            format!(" Keys: {} ", of.title()),
+            tf!(" Keys: {} ", " キー: {} ", of.title_tr().get()),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(" ?/q/Esc: close ").right_aligned());
+        .title_bottom(hint_footer(
+            Tr::new(" ?/q/Esc: close ", " ?/q/Esc: 閉じる ").get(),
+            area,
+        ));
     let width = rows
         .iter()
         .map(|r| UnicodeWidthStr::width(r.keys.as_str()))
@@ -1233,7 +1399,7 @@ fn draw_media_preview(f: &mut Frame, area: Rect, app: &mut App) {
                 .fg(Color::Magenta)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(crate::hints::pane_preview(keymap)).right_aligned());
+        .title_bottom(hint_footer(&crate::hints::pane_preview(keymap), area));
     let inner = block.inner(area);
     f.render_widget(block, area);
     app.preview.draw_body(f, inner);
@@ -1248,7 +1414,7 @@ fn draw_text_preview(
 ) {
     let title = match content {
         PreviewContent::Text(doc) => doc.title.as_str(),
-        PreviewContent::Message(_) => "Preview",
+        PreviewContent::Message(_) => Tr::new("Preview", "プレビュー").get(),
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1258,7 +1424,7 @@ fn draw_text_preview(
                 .fg(Color::Magenta)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(Line::from(crate::hints::pane_preview(keymap)).right_aligned());
+        .title_bottom(hint_footer(&crate::hints::pane_preview(keymap), area));
     match content {
         PreviewContent::Text(doc) => {
             text_view::draw(f, area, block, doc, 0);
@@ -1790,5 +1956,383 @@ mod tests {
             footer.trim_end(),
             "j/k: next/prev   Enter/Esc/q: close preview   x: open in default app   [Kitty 12x32px]"
         );
+    }
+
+    /// Japanese screens: every text of the main screens is translated, and
+    /// the key hints fit a pane half of 80 columns.
+    mod japanese {
+        use super::*;
+        use crate::command::Command;
+        use crate::i18n::{use_lang, Lang};
+
+        /// Words that stay English on a Japanese screen: key names, names
+        /// of things (`git`, `ssh`, `README`, ...), the test's file names
+        /// and the action names of the key help (added in `untranslated`).
+        const KEPT: &[&str] = &[
+            "kura",
+            "Enter",
+            "Esc",
+            "Space",
+            "Tab",
+            "BackTab",
+            "PageDown",
+            "PageUp",
+            "Home",
+            "End",
+            "Down",
+            "Left",
+            "Right",
+            "ctrl",
+            "git",
+            "ssh",
+            "HEAD",
+            "Markdown",
+            "README",
+            "worktree",
+            "path",
+            "Local",
+            "Halfblocks",
+            "txt",
+            "notes",
+            "sub",
+            "dir",
+            "plan",
+            "photos",
+            "herdr",
+            "pane",
+            "proj",
+            "prune",
+            "SFTP",
+            "zip",
+            "myhost",
+            "config",
+            "toml",
+            "commands",
+            "opener",
+            "true",
+            "general",
+            "Undo",
+            "Moved",
+            "item",
+            "Kitty",
+            "png",
+            "Quick",
+            "Look",
+            "Finder",
+            "name",
+            "gone",
+            "mkdir",
+            "move",
+            "copy",
+            "rename",
+            "trash",
+            "down",
+            "left",
+            "right",
+            "enter",
+            "home",
+            "end",
+            "pagedown",
+            "pageup",
+            "esc",
+            "space",
+            "tab",
+            "backtab",
+        ];
+
+        /// The English words left on `rows`, besides [`KEPT`] and the
+        /// action names.
+        fn untranslated(rows: &[String]) -> Vec<String> {
+            let actions: Vec<&str> = crate::keymap::ACTIONS.iter().map(|(n, _, _)| *n).collect();
+            let text = rows.join("\n");
+            let mut left: Vec<String> = text
+                .split(|c: char| !(c.is_ascii_alphabetic() || c == '_'))
+                .filter(|w| w.len() >= 3 && !w.contains('_'))
+                .filter(|w| !KEPT.contains(w) && !actions.contains(w))
+                .map(str::to_string)
+                .collect();
+            left.sort();
+            left.dedup();
+            left
+        }
+
+        fn app_with_files() -> (tempfile::TempDir, App) {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            std::fs::create_dir(root.join("sub")).unwrap();
+            std::fs::write(root.join("notes.txt"), "メモ\n").unwrap();
+            std::fs::write(root.join("sub/notes.txt"), "hello\n").unwrap();
+            let mut app = App::with_panes(
+                ratatui_image::picker::Picker::halfblocks(),
+                root.clone(),
+                root.join("sub"),
+                root.clone(),
+            )
+            .unwrap();
+            // Paths are shown from `~`, not the temp folder's name.
+            app.homes = vec![root];
+            app.current_pane_mut().selected = 1;
+            (tmp, app)
+        }
+
+        /// The rows of the screen 80x24, one char per character (the
+        /// cell after a wide one left out).
+        fn text_rows(app: &mut App) -> Vec<String> {
+            text_rows_w(app, 80)
+        }
+
+        /// [`text_rows`] `w` columns wide.
+        fn text_rows_w(app: &mut App, w: u16) -> Vec<String> {
+            let mut term = Terminal::new(TestBackend::new(w, 24)).unwrap();
+            term.draw(|f| ui(f, app)).unwrap();
+            let buf = term.backend().buffer();
+            (0..24)
+                .map(|y| {
+                    let mut out = String::new();
+                    let mut x = 0;
+                    while x < w {
+                        let s = buf[(x, y)].symbol();
+                        out.push_str(s);
+                        x += UnicodeWidthStr::width(s).max(1) as u16;
+                    }
+                    out
+                })
+                .collect()
+        }
+
+        /// The screen of `app` 80x24 in Japanese; fails on English left.
+        fn check(app: &mut App, what: &str) -> Vec<String> {
+            let rows = text_rows(app);
+            assert_eq!(
+                untranslated(&rows),
+                Vec::<String>::new(),
+                "{what}:\n{}",
+                rows.join("\n")
+            );
+            rows
+        }
+
+        #[test]
+        fn the_main_screens_are_in_japanese() {
+            let _ja = use_lang(Lang::Ja);
+            let (_tmp, mut app) = app_with_files();
+            // The file list with a message and the filters in the title.
+            let _ = app.apply(Command::ToggleHidden);
+            let rows = check(&mut app, "file list");
+            assert!(rows[23].contains("隠しファイルを隠す"), "{}", rows[23]);
+            assert!(rows[1].contains("[隠しなし]"), "{}", rows[1]);
+            let _ = app.apply(Command::ToggleHidden);
+            // Marks in the status line.
+            let _ = app.apply(Command::ToggleMark);
+            assert!(check(&mut app, "marks")[23].contains("1 件選択"));
+            let _ = app.apply(Command::ToggleMark);
+
+            // `?`: the key help, wide enough for the descriptions.
+            let _ = app.apply(Command::Help);
+            let rows = text_rows_w(&mut app, 160);
+            assert_eq!(
+                untranslated(&rows),
+                Vec::<String>::new(),
+                "{}",
+                rows.join("\n")
+            );
+            assert!(rows[1].contains("キー: ファイル一覧"), "{}", rows[1]);
+            assert!(rows.iter().any(|r| r.contains("kura を終了")));
+            let _ = app.apply(Command::Back);
+
+            // The delete dialogs.
+            for kind in [DeleteKind::Normal, DeleteKind::Permanent] {
+                let _ = app.apply(Command::Delete(kind));
+                let rows = check(&mut app, "delete");
+                assert!(rows.iter().any(|r| r.contains("やめる (y/N)")));
+                let _ = app.apply(Command::Back);
+            }
+            assert!(check(&mut app, "delete cancelled")[23].contains("削除をやめた"));
+
+            // The sort menu.
+            let _ = app.apply(Command::SortMenu);
+            let rows = check(&mut app, "sort");
+            assert!(rows.iter().any(|r| r.contains("更新日時")));
+            let _ = app.apply(Command::Back);
+
+            // Copying onto an entry that exists: the paste dialog.
+            let _ = app.apply(Command::CopyToOther);
+            assert!(matches!(app.mode, Mode::PasteConflict { .. }));
+            let rows = check(&mut app, "paste conflict");
+            assert!(rows.iter().any(|r| r.contains("o: 上書き")));
+            let _ = app.apply(Command::Back);
+            assert!(check(&mut app, "copy cancelled")[23].contains("コピーをやめた"));
+
+            // The text preview in the other pane.
+            app.toggle_text_preview();
+            let rows = check(&mut app, "preview");
+            assert!(rows[22].contains("P: プレビューを閉じる"), "{}", rows[22]);
+            app.toggle_text_preview();
+
+            // Prompts.
+            let _ = app.apply(Command::MakeDirStart);
+            assert!(check(&mut app, "mkdir")[22].contains("新しいフォルダ:"));
+            let _ = app.apply(Command::Back);
+        }
+
+        #[test]
+        fn lists_and_dialogs_are_in_japanese() {
+            let _ja = use_lang(Lang::Ja);
+            let (_tmp, mut app) = app_with_files();
+            let dir = app.current_pane().current_dir().to_path_buf();
+            let modes = [
+                Mode::Changes {
+                    items: vec![],
+                    selected: 0,
+                },
+                Mode::Hosts {
+                    items: vec!["myhost".into()],
+                    selected: 0,
+                },
+                Mode::Dirs {
+                    kind: crate::history::DirListKind::History,
+                    items: vec![crate::history::DirRow::new(crate::vfs::Location::Local(
+                        dir.join("gone"),
+                    ))],
+                    selected: 0,
+                },
+                Mode::Dirs {
+                    kind: crate::history::DirListKind::Bookmarks,
+                    items: vec![],
+                    selected: 0,
+                },
+                Mode::Worktrees {
+                    items: vec![],
+                    selected: 0,
+                },
+                Mode::ConfirmQuit {
+                    running: 2,
+                    back: Box::new(Mode::Filer),
+                },
+                Mode::ConfirmUndo {
+                    question: "取り消す: notes.txt を移動? (y/n)".into(),
+                },
+            ];
+            for mode in modes {
+                let what = format!("{:?}", std::mem::discriminant(&mode));
+                app.mode = mode;
+                check(&mut app, &what);
+            }
+            app.mode = Mode::Filer;
+        }
+
+        #[test]
+        fn the_plan_screen_is_in_japanese() {
+            let _ja = use_lang(Lang::Ja);
+            let (_tmp, mut app) = app_with_files();
+            let plan = serde_json::json!({
+                "version": 1,
+                "title": "整理",
+                "steps": [
+                    {"op": "mkdir", "path": "photos"},
+                    {"op": "move", "from": "notes.txt", "to": "sub/"},
+                ],
+            });
+            app.open_plan(plan, Some("herdr pane w1".into())).unwrap();
+            let rows = check(&mut app, "plan");
+            assert!(rows[1].contains("AI からの計画: 整理"), "{}", rows[1]);
+            assert!(rows.iter().any(|r| r.contains("y/Enter: 実行")));
+            assert!(rows[2].contains("警告 1"), "{}", rows[2]);
+        }
+
+        /// The bottom border of the list in the left half of 80 columns.
+        fn left_footer(app: &mut App) -> String {
+            let row = &text_rows(app)[22];
+            let mut out = String::new();
+            for c in row.chars() {
+                if UnicodeWidthStr::width(out.as_str()) >= 40 {
+                    break;
+                }
+                out.push(c);
+            }
+            out
+        }
+
+        #[test]
+        fn hints_fit_half_of_80_columns() {
+            let _ja = use_lang(Lang::Ja);
+            let (_tmp, mut app) = app_with_files();
+            let km = app.keymap.clone();
+            let cases = [
+                (
+                    Mode::Changes {
+                        items: vec![],
+                        selected: 0,
+                    },
+                    crate::hints::changes(&km, false),
+                ),
+                (
+                    Mode::Worktrees {
+                        items: vec![],
+                        selected: 0,
+                    },
+                    crate::hints::worktrees(&km),
+                ),
+                (
+                    Mode::Hosts {
+                        items: vec![],
+                        selected: 0,
+                    },
+                    crate::hints::hosts(&km),
+                ),
+                (
+                    Mode::Dirs {
+                        kind: crate::history::DirListKind::Bookmarks,
+                        items: vec![],
+                        selected: 0,
+                    },
+                    crate::hints::dirs(&km, crate::history::DirListKind::Bookmarks),
+                ),
+            ];
+            for (mode, full) in cases {
+                app.mode = mode;
+                let shown = left_footer(&mut app);
+                let hints: Vec<&str> = full.trim().split("  ").collect();
+                // The first and the last hint are there, and each one
+                // shown is whole.
+                let drawn = shown
+                    .trim_matches(|c| c == '─' || c == '└' || c == '┘')
+                    .trim();
+                assert!(drawn.starts_with(hints[0]), "{shown}");
+                assert!(drawn.ends_with(hints[hints.len() - 1]), "{shown}");
+                for part in drawn.split("  ") {
+                    assert!(hints.contains(&part), "cut in the middle: {shown}");
+                }
+                let width = UnicodeWidthStr::width(shown.as_str());
+                assert_eq!(width, 40, "{shown}");
+            }
+        }
+
+        #[test]
+        fn fit_hints_drops_whole_hints_by_display_width() {
+            let line = " Enter: 開く  e: 編集  R: 読み直す  W/q/Esc: 閉じる ";
+            assert_eq!(fit_hints(line, 100), line);
+            // The ones before the last go first, then the first one.
+            assert_eq!(
+                fit_hints(line, 40),
+                " Enter: 開く  e: 編集  W/q/Esc: 閉じる "
+            );
+            assert_eq!(fit_hints(line, 30), " Enter: 開く  W/q/Esc: 閉じる ");
+            assert_eq!(fit_hints(line, 20), " W/q/Esc: 閉じる ");
+            assert_eq!(fit_hints(line, 10), "");
+        }
+
+        #[test]
+        fn english_screens_stay_as_they_were() {
+            let (_tmp, mut app) = app_with_files();
+            let _ = app.apply(Command::Help);
+            let rows = full_screen(&mut app, 160, 24);
+            assert!(rows[1].contains("Keys: file list"), "{}", rows[1]);
+            assert!(
+                rows.iter().any(|r| r.contains("Move down")),
+                "{}",
+                rows.join("\n")
+            );
+        }
     }
 }

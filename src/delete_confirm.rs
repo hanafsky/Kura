@@ -5,6 +5,8 @@
 use crossterm::event::KeyCode;
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{tf, Tr};
+
 /// How the confirmed items will be removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeleteKind {
@@ -42,9 +44,10 @@ pub fn confirm_key(code: KeyCode) -> ConfirmAction {
 /// Dialog title for the given kind.
 pub fn dialog_title(kind: DeleteKind) -> &'static str {
     match kind {
-        DeleteKind::Normal => "Confirm Move to Trash",
-        DeleteKind::Permanent => "Confirm Permanent Deletion",
+        DeleteKind::Normal => Tr::new("Confirm Move to Trash", "ゴミ箱へ移す確認"),
+        DeleteKind::Permanent => Tr::new("Confirm Permanent Deletion", "完全に削除する確認"),
     }
+    .get()
 }
 
 fn display_name(path: &Path) -> String {
@@ -67,12 +70,17 @@ pub fn dialog_lines(
 ) -> Vec<String> {
     let n = items.len();
     let header = match kind {
-        DeleteKind::Normal => vec![format!("Move {n} item(s) to Trash?")],
+        DeleteKind::Normal => vec![tf!("Move {n} item(s) to Trash?", "{n} 件をゴミ箱へ移す?")],
         DeleteKind::Permanent => vec![
-            format!("Permanently delete {n} item(s)?"),
+            tf!("Permanently delete {n} item(s)?", "{n} 件を完全に削除する?"),
             match host {
-                Some(h) => format!("This cannot be undone (no Trash on {h})."),
-                None => "This cannot be undone.".to_string(),
+                Some(h) => tf!(
+                    "This cannot be undone (no Trash on {h}).",
+                    "元に戻せない ({h} にはゴミ箱がない)。"
+                ),
+                None => Tr::new("This cannot be undone.", "元に戻せない。")
+                    .get()
+                    .to_string(),
             },
         ],
     };
@@ -93,7 +101,7 @@ pub fn dialog_lines(
                     .take(shown)
                     .map(|p| format!("  {}", display_name(p))),
             );
-            names.push(format!("  ... and {} more", n - shown));
+            names.push(tf!("  ... and {} more", "  ... ほか {} 件", n - shown));
         }
     }
 
@@ -104,8 +112,18 @@ pub fn dialog_lines(
     }
     lines.push(String::new());
     lines.push(match kind {
-        DeleteKind::Normal => "Press y to move to Trash, n/Esc/Enter to cancel (y/N)".to_string(),
-        DeleteKind::Permanent => "Press y to delete, n/Esc/Enter to cancel (y/N)".to_string(),
+        DeleteKind::Normal => Tr::new(
+            "Press y to move to Trash, n/Esc/Enter to cancel (y/N)",
+            "y: ゴミ箱へ移す  n/Esc/Enter: やめる (y/N)",
+        )
+        .get()
+        .to_string(),
+        DeleteKind::Permanent => Tr::new(
+            "Press y to delete, n/Esc/Enter to cancel (y/N)",
+            "y: 削除する  n/Esc/Enter: やめる (y/N)",
+        )
+        .get()
+        .to_string(),
     });
     lines
 }

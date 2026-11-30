@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::i18n::tf;
 use crate::sftp::{SftpFs, NOT_SFTP};
 
 /// The `ssh` arguments for an SFTP session with `host`. Like `sftp(1)`,
@@ -91,8 +92,14 @@ pub fn connect(program: &OsStr, host: &str) -> Result<(SftpFs, PathBuf), String>
         .map_err(|e| {
             let name = program.to_string_lossy();
             match e.kind() {
-                io::ErrorKind::NotFound => format!("Cannot connect to {host}: {name} not found"),
-                _ => format!("Cannot connect to {host}: {name}: {e}"),
+                io::ErrorKind::NotFound => tf!(
+                    "Cannot connect to {host}: {name} not found",
+                    "{host} に接続できない: {name} が見つからない"
+                ),
+                _ => tf!(
+                    "Cannot connect to {host}: {name}: {e}",
+                    "{host} に接続できない: {name}: {e}"
+                ),
             }
         })?;
     // Ctrl-C while ssh has the terminal stops ssh, not kura (both are in
@@ -139,16 +146,19 @@ impl Drop for IgnoreInterrupt {
 /// The status line message for a failed connection: what `ssh` said, made
 /// shorter, or the SFTP error if it said nothing.
 pub fn failure_message(host: &str, stderr: &[String], err: &io::Error) -> String {
-    let prefix = format!("Cannot connect to {host}");
+    let prefix = tf!("Cannot connect to {host}", "{host} に接続できない");
     if err.to_string() == NOT_SFTP {
         return format!("{prefix}: {NOT_SFTP}");
     }
     let said = |s: &str| stderr.iter().any(|l| l.contains(s));
     if said("subsystem request failed") {
-        return format!("{prefix}: the server has no SFTP subsystem");
+        return tf!(
+            "{prefix}: the server has no SFTP subsystem",
+            "{prefix}: サーバーに SFTP がない"
+        );
     }
     if said("Could not resolve hostname") {
-        return format!("{prefix}: unknown host name");
+        return tf!("{prefix}: unknown host name", "{prefix}: 知らないホスト名");
     }
     // The last line that says something (ssh ends with "Connection
     // closed" after the actual reason).

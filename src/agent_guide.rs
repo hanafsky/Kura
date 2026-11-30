@@ -93,15 +93,15 @@ pub fn guide() -> String {
     );
     let actions = table(
         &["Action", "What it does", "Modes"],
-        keymap::ACTIONS
-            .iter()
-            .map(|(name, _, what)| vec![format!("`{name}`"), what.to_string(), action_modes(name)]),
+        keymap::ACTIONS.iter().map(|(name, _, what)| {
+            vec![format!("`{name}`"), what.en.to_string(), action_modes(name)]
+        }),
     );
     let ai_actions = table(
         &["Action", "What it does"],
         keymap::AI_ACTIONS.iter().filter_map(|name| {
             let (_, _, what) = keymap::ai_action(name)?;
-            Some(vec![format!("`{name}`"), what.to_string()])
+            Some(vec![format!("`{name}`"), what.en.to_string()])
         }),
     );
     let fields = table(

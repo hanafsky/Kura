@@ -15,17 +15,24 @@
 
 use crate::app::App;
 use crate::config::{self, Config};
+use crate::i18n::{tt, Tr};
 use crate::mode::Mode;
 
 /// Status line text after the reload dialog was cancelled.
-pub const NOT_RELOADED: &str = "Config not reloaded: the current config stays";
+pub const NOT_RELOADED: Tr = Tr::new(
+    "Config not reloaded: the current config stays",
+    "設定を読み直さなかった: 今の設定のまま",
+);
 
 /// Status line text after the config was read again.
-pub const RELOADED: &str = "Config reloaded";
+pub const RELOADED: Tr = Tr::new("Config reloaded", "設定を読み直した");
 
 /// Line of the reload dialog when the AI guard refused everything
 /// because of a mistake that the file read again no longer has.
-pub const GUARD_UNBLOCKED: &str = "[ai] requests from an AI are no longer all refused";
+pub const GUARD_UNBLOCKED: Tr = Tr::new(
+    "[ai] requests from an AI are no longer all refused",
+    "[ai] AI からの依頼をすべて断ることはなくなる",
+);
 
 impl App {
     /// `Ctrl-r`: read the config file again. Uses it at once, asks first
@@ -33,13 +40,17 @@ impl App {
     /// a mistake.
     pub fn reload_config(&mut self) {
         let Some((path, explicit)) = self.config_file.path.clone() else {
-            self.notify_error("No config file: cannot reload");
+            self.notify_error(Tr::new(
+                "No config file: cannot reload",
+                "設定ファイルがない: 読み直せない",
+            ));
             return;
         };
         let (config, errors) = config::read_file(&path, explicit);
         if let Some(summary) = config::errors_summary(Some(&path), &errors) {
-            self.notify_error(format!(
-                "Config not reloaded (run kura config check): {summary}"
+            self.notify_error(tt!(
+                "Config not reloaded (run kura config check): {summary}",
+                "設定を読み直さなかった (kura config check で確かめる): {summary}"
             ));
             return;
         }
@@ -50,7 +61,7 @@ impl App {
             &config.commands,
         );
         if self.config_file.ai_unsure {
-            changes.insert(0, GUARD_UNBLOCKED.to_string());
+            changes.insert(0, GUARD_UNBLOCKED.get().to_string());
         }
         if changes.is_empty() {
             self.use_config(config, false);
@@ -94,12 +105,17 @@ impl App {
         }
         // Tests never change the settings every test sees.
         #[cfg(not(test))]
-        config::init(config.settings.clone());
+        {
+            config::init(config.settings.clone());
+            // `[general] lang` may have changed.
+            crate::i18n::init();
+        }
         self.config_file.settings = config.settings;
         if errors.is_empty() {
             self.notify_info(RELOADED);
         } else {
-            self.notify_error(format!("{RELOADED}; {}", errors.join("; ")));
+            let (en, ja, errors) = (RELOADED.en, RELOADED.ja, errors.join("; "));
+            self.notify_error(tt!("{en}; {errors}", "{ja}; {errors}"));
         }
     }
 }
@@ -163,7 +179,7 @@ mod tests {
         );
         let _ = app.apply(Command::ReloadConfig);
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(status(&app), RELOADED);
+        assert_eq!(status(&app), RELOADED.en);
         assert_eq!(
             app.keymap
                 .lookup(KeyMode::Filer, Key::plain(KeyCode::Char('Q'))),
@@ -212,7 +228,7 @@ mod tests {
                 .lookup(KeyMode::Filer, Key::plain(KeyCode::Char('Z'))),
             Some(Some(Command::RunExternal(0)))
         );
-        assert_eq!(status(&app), RELOADED);
+        assert_eq!(status(&app), RELOADED.en);
     }
 
     #[test]
@@ -249,7 +265,7 @@ mod tests {
         );
         let _ = app.apply(Command::Back);
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(status(&app), NOT_RELOADED);
+        assert_eq!(status(&app), NOT_RELOADED.en);
         // Nothing of the new file is used, not even the keys.
         assert!(app.externals.is_empty() && app.keymap.is_empty());
         assert!(app.config_file.settings.list("ai", "allow").is_empty());
@@ -315,7 +331,7 @@ mod tests {
         let (_tmp, mut app) = setup("");
         app.config_file.ai_unsure = true;
         let _ = app.apply(Command::ReloadConfig);
-        assert_eq!(changes(&app), [GUARD_UNBLOCKED]);
+        assert_eq!(changes(&app), [GUARD_UNBLOCKED.en]);
         let _ = app.apply(Command::ConfirmReload);
         assert!(!app.config_file.ai_unsure);
     }

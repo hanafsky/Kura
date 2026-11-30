@@ -12,6 +12,7 @@
 //!
 //! Parsing and matching are plain functions here.
 
+use crate::i18n::{tt, Tr};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -269,7 +270,7 @@ impl App {
         let mut list = match git_worktrees(&dir) {
             Ok(list) if !list.is_empty() => list,
             Ok(_) => {
-                self.notify_error("No worktrees found");
+                self.notify_error(Tr::new("No worktrees found", "worktree がない"));
                 return None;
             }
             Err(e) => {
@@ -280,7 +281,10 @@ impl App {
         match ade_agents(&self.ade) {
             Ok(agents) => assign_agents(&mut list, &agents),
             // The list is still useful without the agents.
-            Err(e) => self.notify_error(format!("Cannot list agents: {e}")),
+            Err(e) => self.notify_error(tt!(
+                "Cannot list agents: {e}",
+                "エージェントの一覧を取れない: {e}"
+            )),
         }
         Some(list)
     }

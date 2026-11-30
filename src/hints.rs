@@ -11,14 +11,15 @@
 use crossterm::event::KeyCode;
 
 use crate::history::DirListKind;
+use crate::i18n::Tr;
 use crate::keymap::{keys_for, Key, KeyMode, Keymap};
 
 /// What a hint says the keys do.
 enum Text {
     /// One text for all its actions (`H/q/Esc: close`).
-    Shared(&'static str),
+    Shared(Tr),
     /// One text per action, joined like the keys (`j/k: next/prev`).
-    Each(&'static [&'static str]),
+    Each(&'static [Tr]),
 }
 
 /// One hint: its actions, each with the keys the default hint shows.
@@ -44,7 +45,7 @@ const ESC: Key = Key {
 };
 
 /// `Enter: <text>`
-const fn open(text: &'static str) -> Hint {
+const fn open(text: Tr) -> Hint {
     Hint {
         actions: &[("open", &[ENTER])],
         text: Text::Shared(text),
@@ -55,7 +56,7 @@ const fn open(text: &'static str) -> Hint {
 const fn close(toggle: &'static [(&'static str, &'static [Key])]) -> Hint {
     Hint {
         actions: toggle,
-        text: Text::Shared("close"),
+        text: Text::Shared(Tr::new("close", "閉じる")),
     }
 }
 
@@ -118,14 +119,14 @@ fn render(mode: KeyMode, keymap: &Keymap, hint: &Hint) -> Option<String> {
         }
         keys_out.extend(keys.into_iter().map(label));
         if let Text::Each(each) = hint.text {
-            texts.push(each[i]);
+            texts.push(each[i].get());
         }
     }
     if keys_out.is_empty() {
         return None;
     }
     let text = match hint.text {
-        Text::Shared(t) => t.to_string(),
+        Text::Shared(t) => t.get().to_string(),
         Text::Each(_) => texts.join("/"),
     };
     Some(format!("{}: {text}", keys_out.join("/")))
@@ -155,19 +156,19 @@ fn framed(mode: KeyMode, keymap: &Keymap, hints: &[&Hint]) -> String {
 pub fn preview(keymap: &Keymap, pages: bool) -> String {
     const MOVE: Hint = Hint {
         actions: &[("move_down", &[ch('j')]), ("move_up", &[ch('k')])],
-        text: Text::Each(&["next", "prev"]),
+        text: Text::Each(&[Tr::new("next", "次"), Tr::new("prev", "前")]),
     };
     const PAGE: Hint = Hint {
         actions: &[("page_down", &[ch(']')]), ("page_up", &[ch('[')])],
-        text: Text::Shared("page"),
+        text: Text::Shared(Tr::new("page", "ページ")),
     };
     const CLOSE: Hint = Hint {
         actions: &[("back", &[ENTER, ESC, ch('q')])],
-        text: Text::Shared("close preview"),
+        text: Text::Shared(Tr::new("close preview", "プレビューを閉じる")),
     };
     const OPEN: Hint = Hint {
         actions: &[("open_external", &[ch('o')])],
-        text: Text::Shared("open in default app"),
+        text: Text::Shared(Tr::new("open in default app", "既定のアプリで開く")),
     };
     let hints: Vec<&Hint> = if pages {
         vec![&MOVE, &PAGE, &CLOSE, &OPEN]
@@ -181,7 +182,7 @@ pub fn preview(keymap: &Keymap, pages: bool) -> String {
 pub fn pane_preview(keymap: &Keymap) -> String {
     const CLOSE: Hint = Hint {
         actions: &[("toggle_text_preview", &[ch('P')])],
-        text: Text::Shared("close preview"),
+        text: Text::Shared(Tr::new("close preview", "プレビューを閉じる")),
     };
     framed(KeyMode::Filer, keymap, &[&CLOSE])
 }
@@ -189,18 +190,18 @@ pub fn pane_preview(keymap: &Keymap) -> String {
 /// The agent changes list (`A`); `send` when `Y` sends to an agent
 /// (inside the TUI herdr) rather than copying.
 pub fn changes(keymap: &Keymap, send: bool) -> String {
-    const GO: Hint = open("go to file");
+    const GO: Hint = open(Tr::new("go to file", "ファイルへ"));
     const EDIT: Hint = Hint {
         actions: &[("open_editor", &[ch('e')])],
-        text: Text::Shared("edit"),
+        text: Text::Shared(Tr::new("edit", "編集")),
     };
     const SEND: Hint = Hint {
         actions: &[("copy_at_paths", &[ch('Y')])],
-        text: Text::Shared("send @path"),
+        text: Text::Shared(Tr::new("send @path", "@path を送る")),
     };
     const COPY: Hint = Hint {
         actions: &[("copy_at_paths", &[ch('Y')])],
-        text: Text::Shared("copy @path"),
+        text: Text::Shared(Tr::new("copy @path", "@path をコピー")),
     };
     const CLOSE: Hint = close(&[("toggle_agent_changes", &[ch('A')]), BACK]);
     let y = if send { &SEND } else { &COPY };
@@ -209,10 +210,10 @@ pub fn changes(keymap: &Keymap, send: bool) -> String {
 
 /// The worktree list (`W`).
 pub fn worktrees(keymap: &Keymap) -> String {
-    const OPEN: Hint = open("open");
+    const OPEN: Hint = open(Tr::new("open", "開く"));
     const RELOAD: Hint = Hint {
         actions: &[("refresh", &[ch('R')])],
-        text: Text::Shared("reload"),
+        text: Text::Shared(Tr::new("reload", "読み直す")),
     };
     const CLOSE: Hint = close(&[("toggle_worktrees", &[ch('W')]), BACK]);
     framed(KeyMode::Worktrees, keymap, &[&OPEN, &RELOAD, &CLOSE])
@@ -220,17 +221,17 @@ pub fn worktrees(keymap: &Keymap) -> String {
 
 /// The ssh host list (`S`).
 pub fn hosts(keymap: &Keymap) -> String {
-    const OPEN: Hint = open("open");
+    const OPEN: Hint = open(Tr::new("open", "開く"));
     const CLOSE: Hint = close(&[("toggle_hosts", &[ch('S')]), BACK]);
     framed(KeyMode::Hosts, keymap, &[&OPEN, &CLOSE])
 }
 
 /// The folder history (`H`) or the bookmarks (`B`).
 pub fn dirs(keymap: &Keymap, kind: DirListKind) -> String {
-    const OPEN: Hint = open("open");
+    const OPEN: Hint = open(Tr::new("open", "開く"));
     const REMOVE: Hint = Hint {
         actions: &[("remove_bookmark", &[ch('d')])],
-        text: Text::Shared("remove"),
+        text: Text::Shared(Tr::new("remove", "消す")),
     };
     const HISTORY: Hint = close(&[("toggle_history", &[ch('H')]), BACK]);
     const BOOKMARKS: Hint = close(&[("toggle_bookmarks", &[ch('B')]), BACK]);
@@ -242,7 +243,7 @@ pub fn dirs(keymap: &Keymap, kind: DirListKind) -> String {
 
 /// The external command menu (`:`).
 pub fn commands(keymap: &Keymap) -> String {
-    const RUN: Hint = open("run");
+    const RUN: Hint = open(Tr::new("run", "実行"));
     const CLOSE: Hint = close(&[("command_menu", &[ch(':')]), BACK]);
     framed(KeyMode::Commands, keymap, &[&RUN, &CLOSE])
 }

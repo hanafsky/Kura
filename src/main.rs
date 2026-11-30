@@ -23,6 +23,7 @@ mod guard;
 mod hints;
 mod history;
 mod home;
+mod i18n;
 mod input;
 mod input_source;
 mod ipc;
@@ -143,10 +144,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ipc_info =
         std::sync::Arc::new(ipc::Info::new(std::process::id(), &ade::AdeVars::current()));
     let ipc_server = ipc::Server::start(ipc_tx, |r| r, ipc_info.clone())
-        .map_err(|e| format!("kura msg disabled: {e}"));
+        .map_err(|e| i18n::tf!("kura msg disabled: {e}", "kura msg は使えない: {e}"));
 
     // The config file is read once, before the settings are first used.
     let config = config::Loaded::read();
+    i18n::init();
 
     terminal::install_panic_hook();
     // Start in ASCII (英数) input so Vim-like keys work immediately,

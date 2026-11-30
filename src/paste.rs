@@ -227,10 +227,16 @@ impl Transfer {
 
     /// The action, capitalized: `Paste` / `Copy` / `Move`.
     pub fn verb(&self) -> &'static str {
+        self.verb_tr().get()
+    }
+
+    /// [`Transfer::verb`] in both languages.
+    pub fn verb_tr(&self) -> crate::i18n::Tr {
+        use crate::i18n::Tr;
         match self {
-            Transfer::Paste => "Paste",
-            Transfer::Copy { .. } => "Copy",
-            Transfer::Move { .. } => "Move",
+            Transfer::Paste => Tr::new("Paste", "貼り付け"),
+            Transfer::Copy { .. } => Tr::new("Copy", "コピー"),
+            Transfer::Move { .. } => Tr::new("Move", "移動"),
         }
     }
 }
@@ -304,42 +310,60 @@ impl PasteReport {
     /// `reason: item (pasted N, failed M)`, naming the first item that
     /// failed.
     pub fn message_for(&self, transfer: &Transfer) -> (bool, String) {
+        use crate::i18n::tf;
         let done = transfer.done();
+        let verb = transfer.verb_tr().ja;
+        let n = self.pasted;
         let skipped = if self.skipped > 0 {
-            format!(", skipped {}", self.skipped)
+            tf!(", skipped {}", "・飛ばした {}", self.skipped)
         } else {
             String::new()
         };
         if self.cancelled {
+            let en = transfer.verb_tr().en;
             return (
                 false,
-                format!(
-                    "{} cancelled ({done} {}{skipped})",
-                    transfer.verb(),
-                    self.pasted
+                tf!(
+                    "{en} cancelled ({done} {n}{skipped})",
+                    "{verb}をやめた ({verb} {n}{skipped})"
                 ),
             );
         }
         match self.failures.first() {
             None => {
-                let to = match transfer {
-                    Transfer::Paste => String::new(),
-                    Transfer::Copy { to } | Transfer::Move { to } => format!(" to {to}"),
+                let text = match transfer {
+                    Transfer::Paste => {
+                        tf!("{done} {n} item(s){skipped}", "{n} 件を{verb}{skipped}")
+                    }
+                    Transfer::Copy { to } | Transfer::Move { to } => tf!(
+                        "{done} {n} item(s) to {to}{skipped}",
+                        "{n} 件を {to} へ{verb}{skipped}"
+                    ),
                 };
-                let mut text = format!("{done} {} item(s){to}{skipped}", self.pasted);
-                text[..1].make_ascii_uppercase();
+                let mut text = text;
+                if text.is_char_boundary(1) {
+                    text[..1].make_ascii_uppercase();
+                }
                 (true, text)
             }
-            Some((src, err)) => (
-                false,
-                format!(
-                    "{} ({done} {}, failed {}{skipped})",
-                    fs_error_message(err, src),
-                    self.pasted,
-                    self.failures.len()
-                ),
-            ),
+            Some((src, err)) => {
+                let err = fs_error_message(err, src);
+                let failed = self.failures.len();
+                (
+                    false,
+                    tf!(
+                        "{err} ({done} {n}, failed {failed}{skipped})",
+                        "{err} ({verb} {n}・失敗 {failed}{skipped})"
+                    ),
+                )
+            }
         }
+    }
+
+    /// [`PasteReport::message_for`] in both languages.
+    pub fn message_text(&self, transfer: &Transfer) -> (bool, crate::i18n::Text) {
+        let ok = self.message_for(transfer).0;
+        (ok, crate::i18n::both(|| self.message_for(transfer).1))
     }
 }
 

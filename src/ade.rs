@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::i18n::{tt, Tr};
+
 use crate::actions::target_paths;
 use crate::app::App;
 use crate::clipboard::{self, format_at_paths};
@@ -310,7 +312,10 @@ impl HerdrClient {
 
 /// Said when `Y` hands over a path that `[ai] deny` or Claude Code's
 /// `Read` rules deny.
-pub const DENIED_WARNING: &str = "includes a path denied to AI ([ai] deny / Claude Code)";
+pub const DENIED_WARNING: Tr = Tr::new(
+    "includes a path denied to AI ([ai] deny / Claude Code)",
+    "AI に禁じられた path を含む ([ai] deny / Claude Code)",
+);
 
 /// `Y`: send the marked entries (or the cursor entry) as `@path`
 /// references to an agent pane in herdr; elsewhere copy them to the
@@ -318,9 +323,14 @@ pub const DENIED_WARNING: &str = "includes a path denied to AI ([ai] deny / Clau
 pub fn send_at_paths(app: &mut App) {
     let paths = target_paths(app);
     let denied = paths.iter().any(|p| app.guard.denied(p).is_some());
+    let (w_en, w_ja) = (DENIED_WARNING.en, DENIED_WARNING.ja);
     let Ade::Herdr(env) = app.ade.clone() else {
         if !paths.is_empty() && clipboard::copy_paths(app, &paths) && denied {
-            app.notify_error(format!("Copied {} path(s); {DENIED_WARNING}", paths.len()));
+            let n = paths.len();
+            app.notify_error(tt!(
+                "Copied {n} path(s); {w_en}",
+                "{n} 件の @path をコピー; {w_ja}"
+            ));
         }
         return;
     };
@@ -330,7 +340,7 @@ pub fn send_at_paths(app: &mut App) {
     let agents = match HerdrClient::new(&env.socket).agent_list() {
         Ok(agents) => agents,
         Err(e) => {
-            app.notify_error(format!("Send failed: {e}"));
+            app.notify_error(tt!("Send failed: {e}", "送れなかった: {e}"));
             return;
         }
     };
@@ -338,7 +348,10 @@ pub fn send_at_paths(app: &mut App) {
     // A path denied to AI is never sent without asking.
     if opens_target_dialog(targets.len(), env.send_confirm_always || denied) {
         if denied {
-            app.notify_error(format!("Send to which agent? {DENIED_WARNING}"));
+            app.notify_error(tt!(
+                "Send to which agent? {w_en}",
+                "どのエージェントに送る? {w_ja}"
+            ));
         }
         let back = Box::new(std::mem::replace(&mut app.mode, Mode::Filer));
         app.mode = Mode::SendTarget {
@@ -351,11 +364,15 @@ pub fn send_at_paths(app: &mut App) {
         if clipboard::copy_paths(app, &paths) {
             let n = paths.len();
             if denied {
-                app.notify_error(format!(
-                    "No agent pane found; copied {n} path(s); {DENIED_WARNING}"
+                app.notify_error(tt!(
+                    "No agent pane found; copied {n} path(s); {w_en}",
+                    "エージェントのペインがない; {n} 件の @path をコピー; {w_ja}"
                 ));
             } else {
-                app.notify_info(format!("No agent pane found; copied {n} path(s)"));
+                app.notify_info(tt!(
+                    "No agent pane found; copied {n} path(s)",
+                    "エージェントのペインがない; {n} 件の @path をコピー"
+                ));
             }
         }
     } else {
@@ -391,13 +408,13 @@ fn send_to(app: &mut App, env: &HerdrEnv, agent: &Agent, paths: &[PathBuf]) {
     match HerdrClient::new(&env.socket).send_text(&agent.pane_id, &text) {
         Ok(()) => {
             crate::actions::clear_sent_marks(app);
-            app.notify_info(format!(
-                "Sent {} path(s) to {}",
-                paths.len(),
-                agent.short_name()
+            let (n, to) = (paths.len(), agent.short_name());
+            app.notify_info(tt!(
+                "Sent {n} path(s) to {to}",
+                "{n} 件の @path を {to} へ送った"
             ));
         }
-        Err(e) => app.notify_error(format!("Send failed: {e}")),
+        Err(e) => app.notify_error(tt!("Send failed: {e}", "送れなかった: {e}")),
     }
 }
 

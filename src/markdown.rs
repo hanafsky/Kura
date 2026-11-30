@@ -262,7 +262,8 @@ impl Renderer {
                 self.push_style(link_style());
             }
             Tag::Image { dest_url, .. } => {
-                self.push_text("[image: ", Style::default().fg(Color::Magenta));
+                let image = crate::i18n::Tr::new("[image: ", "[画像: ");
+                self.push_text(image.get(), Style::default().fg(Color::Magenta));
                 self.links.push(LinkState {
                     url: dest_url.to_string(),
                     start: self.inline.len(),

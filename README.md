@@ -231,6 +231,7 @@ columns = true
 | `[general] opener` | a command, e.g. `"code -r"` | `KURA_OPENER` |
 | `[general] watch` | `"native"` (default) · `"poll"` · `"off"` | `KURA_WATCH` |
 | `[general] input_source` | macOS input source ID (default `"com.apple.keylayout.ABC"`), or `"off"` to not switch | — |
+| `[general] lang` | language of the screen: `"auto"` (default; Japanese when `LC_ALL` / `LC_MESSAGES` / `LANG` starts with `ja`) · `"en"` · `"ja"` | `KURA_LANG` |
 | `[preview] image_protocol` | `"auto"` (default) · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` |
 | `[preview] cell_size` | `"12x32"` (pixels) | `KURA_CELL_SIZE` |
 | `[preview] remote_max_size` | largest file fetched from an ssh host for a preview: `"64MiB"` (default), `"200MB"` or a number of bytes (above 0) | — |

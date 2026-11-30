@@ -8,6 +8,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+use crate::i18n::{tf, Tr};
 use image::{DynamicImage, ImageReader};
 
 use crate::document;
@@ -239,7 +240,13 @@ fn load_document(path: &Path, page: usize, cache: &Path) -> Loaded {
         Ok(r) => {
             let mut line = format!("{format}  {}", human_size(size));
             if r.first_page_only {
-                line.push_str("  (Quick Look: first page only)");
+                line.push_str(
+                    Tr::new(
+                        "  (Quick Look: first page only)",
+                        "  (Quick Look: 最初のページのみ)",
+                    )
+                    .get(),
+                );
             }
             Loaded {
                 title,
@@ -251,7 +258,7 @@ fn load_document(path: &Path, page: usize, cache: &Path) -> Loaded {
         Err(e) => Loaded {
             title,
             image: None,
-            info: vec![format!("Cannot preview: {e}")],
+            info: vec![tf!("Cannot preview: {e}", "プレビューできない: {e}")],
             pages: None,
         },
     }
@@ -279,7 +286,7 @@ fn load_image(path: &Path) -> Loaded {
         Err(e) => Loaded {
             title: file_name(path),
             image: None,
-            info: vec![format!("Cannot decode image: {e}")],
+            info: vec![tf!("Cannot decode image: {e}", "画像を読めない: {e}")],
             pages: None,
         },
     }
@@ -345,7 +352,11 @@ fn probe(path: &Path) -> io::Result<ProbeInfo> {
         let pairs = kv(line);
         match get(&pairs, "codec_type") {
             Some("video") => {
-                let mut s = format!("Video: {}", get(&pairs, "codec_name").unwrap_or("?"));
+                let mut s = tf!(
+                    "Video: {}",
+                    "映像: {}",
+                    get(&pairs, "codec_name").unwrap_or("?")
+                );
                 if let (Some(w), Some(h)) = (get(&pairs, "width"), get(&pairs, "height")) {
                     s.push_str(&format!("  {w}x{h}"));
                 }
@@ -355,7 +366,11 @@ fn probe(path: &Path) -> io::Result<ProbeInfo> {
                 streams.push(s);
             }
             Some("audio") => {
-                let mut s = format!("Audio: {}", get(&pairs, "codec_name").unwrap_or("?"));
+                let mut s = tf!(
+                    "Audio: {}",
+                    "音声: {}",
+                    get(&pairs, "codec_name").unwrap_or("?")
+                );
                 if let Some(r) = get(&pairs, "sample_rate") {
                     s.push_str(&format!("  {r}Hz"));
                 }
@@ -372,11 +387,12 @@ fn probe(path: &Path) -> io::Result<ProbeInfo> {
         }
     }
     if let Some(d) = info.duration {
-        info.lines.push(format!("Duration: {}", format_duration(d)));
+        info.lines
+            .push(tf!("Duration: {}", "長さ: {}", format_duration(d)));
     }
     info.lines.extend(streams);
     if let Some(f) = format_name {
-        info.lines.push(format!("Format: {f}"));
+        info.lines.push(tf!("Format: {f}", "形式: {f}"));
     }
     Ok(info)
 }
@@ -391,11 +407,18 @@ fn load_video(path: &Path) -> Loaded {
             p.duration
         }
         Err(_) => {
-            info.push("ffprobe not available (brew install ffmpeg)".to_string());
+            info.push(
+                Tr::new(
+                    "ffprobe not available (brew install ffmpeg)",
+                    "ffprobe がない (brew install ffmpeg)",
+                )
+                .get()
+                .to_string(),
+            );
             None
         }
     };
-    info.push(format!("Size: {}", human_size(size)));
+    info.push(tf!("Size: {}", "サイズ: {}", human_size(size)));
 
     // Grab a frame ~10% in (max 10s) to avoid black intro frames.
     let seek = duration.map(|d| (d * 0.1).min(10.0));
@@ -403,7 +426,7 @@ fn load_video(path: &Path) -> Loaded {
         // ffmpeg only limits the width; shrink tall frames too.
         Ok(img) => Some(shrink(img)),
         Err(e) => {
-            info.push(format!("No thumbnail: {e}"));
+            info.push(tf!("No thumbnail: {e}", "サムネイルなし: {e}"));
             None
         }
     };

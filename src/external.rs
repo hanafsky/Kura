@@ -23,6 +23,7 @@ use ratatui::{backend::Backend, Terminal};
 
 use crate::app::{fs_error_message, App};
 use crate::guard::Origin;
+use crate::i18n::{tf, tt, Text, Tr};
 use crate::keymap::Key;
 use crate::mode::Mode;
 
@@ -461,14 +462,22 @@ pub const ENV_VARS: &[&str] = &[
 /// placeholder has nothing to stand for (no entry under the cursor, the
 /// other pane on an ssh host).
 pub fn expand(template: &Template, ctx: &Context) -> Result<Vec<OsString>, String> {
-    let file = || ctx.file.as_deref().ok_or("No entry under the cursor");
+    let file = || {
+        ctx.file
+            .as_deref()
+            .ok_or(Tr::new("No entry under the cursor", "カーソルの下にエントリがない").get())
+    };
     let name =
         || -> Result<&std::ffi::OsStr, String> { Ok(file()?.file_name().unwrap_or_default()) };
     let mut out = Vec::new();
     for arg in &template.args {
         if arg == &[Piece::Var(Var::Files)] {
             if ctx.files.is_empty() {
-                return Err("No entry under the cursor".into());
+                return Err(
+                    Tr::new("No entry under the cursor", "カーソルの下にエントリがない")
+                        .get()
+                        .into(),
+                );
             }
             out.extend(ctx.files.iter().map(|f| f.clone().into_os_string()));
             continue;
@@ -482,14 +491,22 @@ pub fn expand(template: &Template, ctx: &Context) -> Result<Vec<OsString>, Strin
                 Piece::Var(Var::Files) => {}
                 Piece::Var(Var::Dir) => s.push(&ctx.dir),
                 Piece::Var(Var::OtherDir) => s.push(
-                    ctx.other_dir
-                        .as_deref()
-                        .ok_or("The other pane is not on the local disk")?,
+                    ctx.other_dir.as_deref().ok_or(
+                        Tr::new(
+                            "The other pane is not on the local disk",
+                            "反対のペインがローカルのディスクにない",
+                        )
+                        .get(),
+                    )?,
                 ),
                 Piece::Var(Var::OtherFile) => s.push(
-                    ctx.other_file
-                        .as_deref()
-                        .ok_or("No entry under the other pane's cursor")?,
+                    ctx.other_file.as_deref().ok_or(
+                        Tr::new(
+                            "No entry under the other pane's cursor",
+                            "反対のペインのカーソルの下にエントリがない",
+                        )
+                        .get(),
+                    )?,
                 ),
                 Piece::Var(Var::Name) => s.push(name()?),
                 Piece::Var(Var::Stem) => s.push(Path::new(name()?).file_stem().unwrap_or_default()),
@@ -603,12 +620,18 @@ pub fn finished_message(
     if status.success() {
         return Ok(match last_line(stdout) {
             Some(line) => format!("{name}: {line}"),
-            None => format!("{name}: done"),
+            None => tf!("{name}: done", "{name}: 完了"),
         });
     }
     let how = match status.code() {
-        Some(code) => format!("{name} exited with status {code}"),
-        None => format!("{name} was terminated by a signal"),
+        Some(code) => tf!(
+            "{name} exited with status {code}",
+            "{name} が終了コード {code} で終わった"
+        ),
+        None => tf!(
+            "{name} was terminated by a signal",
+            "{name} がシグナルで止まった"
+        ),
     };
     Err(match last_line(stderr) {
         Some(line) => format!("{how}: {line}"),
@@ -660,18 +683,27 @@ impl App {
         &mut self,
         origin: Origin,
         ext: &External,
-    ) -> Result<Prepared, (String, bool)> {
+    ) -> Result<Prepared, (Text, bool)> {
         let name = &ext.name;
         let uses_other = ext.run.uses(Var::OtherDir) || ext.run.uses(Var::OtherFile);
         // The preview hides the other pane (like `D` and `c` / `m`).
         if self.text_preview.is_some() && uses_other {
-            return Err(("Close the preview first".into(), false));
+            return Err((
+                Tr::new("Close the preview first", "先にプレビューを閉じる").into(),
+                false,
+            ));
         }
         let pane = self.current_pane();
         let Some(dir) = pane.local_dir().map(Path::to_path_buf) else {
             // Remote::Refuse is the only choice so far.
             let Remote::Refuse = ext.remote;
-            return Err((format!("{name}: not run on an ssh host"), false));
+            return Err((
+                tt!(
+                    "{name}: not run on an ssh host",
+                    "{name}: ssh の接続先では実行しない"
+                ),
+                false,
+            ));
         };
         let other = match self.active {
             crate::mode::PaneType::Left => &self.right,
@@ -679,7 +711,13 @@ impl App {
         };
         let other_dir = other.local_dir().map(Path::to_path_buf);
         if other_dir.is_none() && uses_other {
-            return Err((format!("{name}: the other pane is on an ssh host"), false));
+            return Err((
+                tt!(
+                    "{name}: the other pane is on an ssh host",
+                    "{name}: 反対のペインが ssh の接続先"
+                ),
+                false,
+            ));
         }
         let ctx = Context {
             file: pane.selected_path(),
@@ -691,14 +729,19 @@ impl App {
         // For an AI, only the paths `run` uses are checked and handed over.
         let (ctx, env) = if origin == Origin::Agent {
             let ctx = ctx.only_used(&ext.run);
-            self.authorize_external(&ctx).map_err(|e| (e, true))?;
+            self.authorize_external(&ctx)
+                .map_err(|e| (e.into(), true))?;
             let env = ctx.env_used(&ext.run);
             (ctx, env)
         } else {
             let env = ctx.env();
             (ctx, env)
         };
-        let argv = expand(&ext.run, &ctx).map_err(|e| (format!("{name}: {e}"), false))?;
+        let argv = expand(&ext.run, &ctx).map_err(|_| {
+            let why = crate::i18n::both(|| expand(&ext.run, &ctx).err().unwrap_or_default());
+            let (en, ja) = (why.en, why.ja);
+            (tt!("{name}: {en}", "{name}: {ja}"), false)
+        })?;
         Ok(Prepared {
             name: name.clone(),
             argv,
@@ -741,12 +784,15 @@ impl App {
             Ok(c) => c,
             Err(e) => {
                 let msg = fs_error_message(&e, Path::new(&p.program()));
-                self.notify_error(format!("{}: {msg}", p.name));
+                // The OS's reason: the same in both languages.
+                let text = format!("{}: {msg}", p.name);
+                self.notify_error(text);
                 return;
             }
         };
         self.jobs.running += 1;
-        self.notify_info(format!("{}: running", p.name));
+        let name = &p.name;
+        self.notify_info(tt!("{name}: running", "{name}: 実行中"));
         let tx = self.jobs.tx.clone();
         let name = p.name;
         std::thread::spawn(move || {
@@ -779,7 +825,10 @@ impl App {
     /// `:`: list the commands of the config file.
     pub fn open_externals(&mut self) {
         if self.externals.is_empty() {
-            self.notify_info("No commands: add [[commands]] to config.toml");
+            self.notify_info(Tr::new(
+                "No commands: add [[commands]] to config.toml",
+                "コマンドがない: config.toml に [[commands]] を足す",
+            ));
             return;
         }
         self.mode = Mode::Commands { selected: 0 };
@@ -816,22 +865,28 @@ pub fn run_in_terminal<B: Backend<Error = io::Error>>(
     crate::terminal::restore();
     let result = p.command().status();
     let (failed, how) = match &result {
-        Ok(status) if status.success() => (false, "done".to_string()),
+        Ok(status) if status.success() => (false, Tr::new("done", "完了").get().to_string()),
         Ok(status) => (
             true,
             match status.code() {
-                Some(code) => format!("exited with status {code}"),
-                None => "terminated by a signal".to_string(),
+                Some(code) => tf!("exited with status {code}", "終了コード {code} で終わった"),
+                None => Tr::new("terminated by a signal", "シグナルで止まった")
+                    .get()
+                    .to_string(),
             },
         ),
         Err(e) => (true, fs_error_message(e, Path::new(&p.program()))),
     };
     if p.wait.waits(failed) {
         let mut out = io::stdout();
+        let name = &p.name;
         let _ = write!(
             out,
-            "\r\n[kura] {}: {how}. Press Enter to return to kura ",
-            p.name
+            "{}",
+            tf!(
+                "\r\n[kura] {name}: {how}. Press Enter to return to kura ",
+                "\r\n[kura] {name}: {how}。Enter で kura に戻る "
+            )
         );
         let _ = out.flush();
         let mut line = String::new();
@@ -848,7 +903,8 @@ pub fn run_in_terminal<B: Backend<Error = io::Error>>(
         }
         Err(e) => {
             let msg = fs_error_message(&e, Path::new(&p.program()));
-            app.notify_error(format!("{}: {msg}", p.name));
+            let text = format!("{}: {msg}", p.name);
+            app.notify_error(text);
         }
     }
     Ok(())

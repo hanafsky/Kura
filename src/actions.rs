@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::app::{fs_error_message, App, Clipboard, Pane};
 use crate::delete_confirm::DeleteKind;
 use crate::fs_utils::Copier;
+use crate::i18n::{tf, tt, Text, Tr};
 use crate::mode::{Mode, PaneType};
 use crate::paste::{execute, prepare, ConflictChoice, PendingPaste, Planner, Transfer};
 use crate::progress::Silent;
@@ -80,15 +81,16 @@ pub fn rename_selected(app: &mut App, new_name: &str) {
     }
     if result.is_ok() {
         let fs = pane.fs.clone();
-        let what = format!(
-            "Renamed {} to {new_name}",
-            old.file_name().unwrap_or_default().to_string_lossy()
+        let old_name = old.file_name().unwrap_or_default().to_string_lossy();
+        let what = tf!(
+            "Renamed {old_name} to {new_name}",
+            "{old_name} を {new_name} に名前を変更"
         );
         app.undo
             .push(what, vec![Action::moved(&old, &newp, &fs, &fs, true)]);
     }
     match result {
-        Ok(()) => app.notify_info(format!("Renamed to {new_name}")),
+        Ok(()) => app.notify_info(tt!("Renamed to {new_name}", "{new_name} に名前を変更")),
         Err((e, path)) => app.notify_error(fs_error_message(&e, &path)),
     }
 }
@@ -104,7 +106,10 @@ pub fn copy_selection(app: &mut App) {
         location: pane.location.clone(),
         fs: pane.fs.clone(),
     };
-    app.notify_info(format!("Copied {n} item(s) to clipboard"));
+    app.notify_info(tt!(
+        "Copied {n} item(s) to clipboard",
+        "{n} 件をクリップボードにコピー"
+    ));
 }
 
 /// Paste clipboard entries into the current directory.
@@ -122,7 +127,10 @@ pub fn paste(app: &mut App) {
         && clip.location.host().is_some()
         && pane.location.host().is_some()
     {
-        app.notify_error("Cannot copy from one ssh host to another");
+        app.notify_error(Tr::new(
+            "Cannot copy from one ssh host to another",
+            "ssh の接続先から別の接続先へはコピーできない",
+        ));
         return;
     }
     let pending = plan_transfer(
@@ -142,7 +150,7 @@ pub fn paste(app: &mut App) {
 pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
     // The preview hides the other pane, the destination (like `D`).
     if app.text_preview.is_some() {
-        app.notify_info("Close the preview first");
+        app.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
         return;
     }
     let items = target_paths(app);
@@ -164,7 +172,10 @@ pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
         let canon = |p: &Path| fs.canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let dst_dir = canon(dst.current_dir());
         if canon(src.current_dir()) == dst_dir {
-            app.notify_info("Source and destination are the same");
+            app.notify_info(Tr::new(
+                "Source and destination are the same",
+                "元と先が同じ",
+            ));
             return;
         }
         let into_itself = items.iter().find(|p| {
@@ -172,9 +183,10 @@ pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
         });
         if let Some(p) = into_itself {
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            let text = format!(
-                "Cannot {} a folder into itself: {name}",
-                transfer.verb().to_lowercase()
+            let (en, ja) = (transfer.verb_tr().en.to_lowercase(), transfer.verb_tr().ja);
+            let text = tt!(
+                "Cannot {en} a folder into itself: {name}",
+                "フォルダをその中へは{ja}できない: {name}"
             );
             app.notify_error(text);
             return;
@@ -207,15 +219,17 @@ fn denied_transfer(app: &App, paths: &[PathBuf], src: &Location, dst: &Location)
         return None;
     }
     paths.iter().find_map(|p| match app.guard.denied_inside(p) {
-        Ok(Some(rule)) => Some(format!(
+        Ok(Some(rule)) => Some(tf!(
             "{} is denied to AI by {} ({})",
+            "{} は AI に禁じられている: {} ({})",
             display_name(p),
             rule.text,
             rule.source.label()
         )),
         Ok(None) => None,
-        Err(()) => Some(format!(
+        Err(()) => Some(tf!(
             "{} is too large to check for places denied to AI",
+            "{} は大きすぎて AI に禁じられた場所を確かめられない",
             display_name(p)
         )),
     })
@@ -238,7 +252,7 @@ pub fn confirm_transfer(app: &mut App, cancel: bool) {
         return;
     };
     if cancel {
-        app.notify_info(format!("{} cancelled", pending.transfer.verb()));
+        app.notify_info(cancelled(&pending.transfer));
     } else {
         continue_paste(app, pending);
     }
@@ -288,7 +302,7 @@ pub fn resolve_paste_conflict(app: &mut App, choice: ConflictChoice) {
         return;
     };
     match choice {
-        ConflictChoice::Cancel => app.notify_info(format!("{} cancelled", pending.transfer.verb())),
+        ConflictChoice::Cancel => app.notify_info(cancelled(&pending.transfer)),
         ConflictChoice::Resolve(res, all) => {
             let fs = pending.dst_fs.clone();
             pending
@@ -355,7 +369,12 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         .collect();
     let what = match report.message_for(&pending.transfer) {
         (true, text) => text,
-        (false, _) => format!("{} of {} item(s)", pending.transfer.verb(), actions.len()),
+        (false, _) => tf!(
+            "{} of {} item(s)",
+            "{} {} 件",
+            pending.transfer.verb(),
+            actions.len()
+        ),
     };
     app.undo.push(what, actions);
     if pending.transfer == Transfer::Paste {
@@ -365,7 +384,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         let _ = app.left.refresh();
         let _ = app.right.refresh();
     }
-    match report.message_for(&pending.transfer) {
+    match report.message_text(&pending.transfer) {
         (true, text) => app.notify_info(text),
         (false, text) => app.notify_error(text),
     }
@@ -408,7 +427,11 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
             }
         }
     }
-    let what = format!("Moved {} item(s) to Trash", trashed.len());
+    let what = tf!(
+        "Moved {} item(s) to Trash",
+        "{} 件をゴミ箱へ移動",
+        trashed.len()
+    );
     app.undo.push(what, trashed);
     let _ = app.current_pane_mut().refresh();
     match removal_message(kind, done, failed, first_err) {
@@ -462,15 +485,27 @@ fn trash_error_message(err: &trash::Error, path: &Path) -> String {
             not(target_os = "android")
         ))]
         trash::Error::FileSystem { path: p, source } => {
-            return format!("Cannot move to Trash: {}", fs_error_message(source, p));
+            return tf!(
+                "Cannot move to Trash: {}",
+                "ゴミ箱へ移せない: {}",
+                fs_error_message(source, p)
+            );
         }
-        trash::Error::TargetedRoot => "cannot trash the root directory".to_string(),
+        trash::Error::TargetedRoot => Tr::new(
+            "cannot trash the root directory",
+            "ルートディレクトリはゴミ箱へ移せない",
+        )
+        .get()
+        .to_string(),
         _ => String::new(),
     };
     if reason.is_empty() {
-        format!("Cannot move to Trash: {name}")
+        tf!("Cannot move to Trash: {name}", "ゴミ箱へ移せない: {name}")
     } else {
-        format!("Cannot move to Trash ({reason}): {name}")
+        tf!(
+            "Cannot move to Trash ({reason}): {name}",
+            "ゴミ箱へ移せない ({reason}): {name}"
+        )
     }
 }
 
@@ -491,6 +526,12 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// `Copy cancelled` (the dialog's answer).
+fn cancelled(transfer: &Transfer) -> Text {
+    let (en, ja) = (transfer.verb_tr().en, transfer.verb_tr().ja);
+    tt!("{en} cancelled", "{ja}をやめた")
+}
+
 /// Status line text for a finished removal: `(success, text)`.
 fn removal_message(
     kind: DeleteKind,
@@ -499,14 +540,25 @@ fn removal_message(
     first_err: Option<String>,
 ) -> (bool, String) {
     match (kind, first_err) {
-        (DeleteKind::Normal, None) => (true, format!("Moved {done} item(s) to Trash")),
-        (DeleteKind::Permanent, None) => (true, format!("Deleted {done} item(s)")),
-        (DeleteKind::Normal, Some(first)) => {
-            (false, format!("{first} (moved {done}, failed {failed})"))
-        }
-        (DeleteKind::Permanent, Some(first)) => {
-            (false, format!("{first} (deleted {done}, failed {failed})"))
-        }
+        (DeleteKind::Normal, None) => (
+            true,
+            tf!("Moved {done} item(s) to Trash", "{done} 件をゴミ箱へ移動"),
+        ),
+        (DeleteKind::Permanent, None) => (true, tf!("Deleted {done} item(s)", "{done} 件を削除")),
+        (DeleteKind::Normal, Some(first)) => (
+            false,
+            tf!(
+                "{first} (moved {done}, failed {failed})",
+                "{first} (移動 {done}・失敗 {failed})"
+            ),
+        ),
+        (DeleteKind::Permanent, Some(first)) => (
+            false,
+            tf!(
+                "{first} (deleted {done}, failed {failed})",
+                "{first} (削除 {done}・失敗 {failed})"
+            ),
+        ),
     }
 }
 
