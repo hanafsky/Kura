@@ -3,7 +3,7 @@
 //! Pasting is split into three phases so the decision logic can be tested
 //! without a terminal:
 //!
-//! 1. [`prepare`] inspects each clipboard entry on disk.
+//! 1. [`prepare`] inspects each clipboard entry (on the pane's [`Fs`]).
 //! 2. [`Planner`] walks the entries, detects name collisions in the
 //!    destination and turns each entry into a [`Step`]. Collisions are
 //!    resolved one at a time by the user (Overwrite / Skip / Keep both,
@@ -13,7 +13,6 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +20,7 @@ use crossterm::event::KeyCode;
 
 use crate::app::fs_error_message;
 use crate::fs_utils::{copy_entry, is_same_location, paste_destination};
+use crate::vfs::Fs;
 
 /// How to handle an entry whose name is already taken in the destination.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,12 +56,12 @@ pub enum Step {
 
 /// Inspect a clipboard entry. Returns `Ok(None)` for paths without a file
 /// name (such as `/`), which cannot be pasted and are ignored.
-pub fn prepare(src: &Path, dst_dir: &Path) -> io::Result<Option<PasteItem>> {
+pub fn prepare(fs: &dyn Fs, src: &Path, dst_dir: &Path) -> io::Result<Option<PasteItem>> {
     let Some(file_name) = src.file_name() else {
         return Ok(None);
     };
-    let is_dir = fs::symlink_metadata(src)?.is_dir();
-    let same_location = is_same_location(src, dst_dir)?;
+    let is_dir = fs.symlink_metadata(src)?.is_dir();
+    let same_location = is_same_location(fs, src, dst_dir)?;
     Ok(Some(PasteItem {
         src: src.to_path_buf(),
         file_name: file_name.to_os_string(),
@@ -259,7 +259,11 @@ impl PasteReport {
 }
 
 /// Run a plan. Every step is attempted; failures are collected per item.
-pub fn execute(steps: Vec<Step>, mut failures: Vec<(PathBuf, io::Error)>) -> PasteReport {
+pub fn execute(
+    fs: &dyn Fs,
+    steps: Vec<Step>,
+    mut failures: Vec<(PathBuf, io::Error)>,
+) -> PasteReport {
     let mut report = PasteReport::default();
     for step in steps {
         let (src, res) = match step {
@@ -268,11 +272,11 @@ pub fn execute(steps: Vec<Step>, mut failures: Vec<(PathBuf, io::Error)>) -> Pas
                 continue;
             }
             Step::Copy { src, dst } => {
-                let res = copy_to_free(&src, &dst);
+                let res = copy_to_free(fs, &src, &dst);
                 (src, res)
             }
             Step::Overwrite { src, dst } => {
-                let res = overwrite_entry(&src, &dst);
+                let res = overwrite_entry(fs, &src, &dst);
                 (src, res)
             }
         };
@@ -285,27 +289,23 @@ pub fn execute(steps: Vec<Step>, mut failures: Vec<(PathBuf, io::Error)>) -> Pas
     report
 }
 
-fn exists_no_follow(p: &Path) -> bool {
-    fs::symlink_metadata(p).is_ok()
-}
-
 /// Copy to a destination that was free when planned. Refuses instead of
 /// silently replacing if something appeared there in the meantime.
-fn copy_to_free(src: &Path, dst: &Path) -> io::Result<()> {
-    if exists_no_follow(dst) {
+fn copy_to_free(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
+    if fs.exists_no_follow(dst) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "already exists",
         ));
     }
-    copy_entry(src, dst)
+    copy_entry(fs, src, dst)
 }
 
 /// Absolute form of `path` without resolving its last component, so a
 /// symlink is identified by its own location rather than its target.
-fn absolute_no_follow(path: &Path) -> io::Result<PathBuf> {
+fn absolute_no_follow(fs: &dyn Fs, path: &Path) -> io::Result<PathBuf> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
-    let parent = fs::canonicalize(parent.unwrap_or(Path::new(".")))?;
+    let parent = fs.canonicalize(parent.unwrap_or(Path::new(".")))?;
     Ok(match path.file_name() {
         Some(name) => parent.join(name),
         None => parent,
@@ -313,21 +313,21 @@ fn absolute_no_follow(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// A name next to `dst` that is not in use, for staging a copy.
-fn staging_name(dst: &Path, tag: &str) -> PathBuf {
+fn staging_name(fs: &dyn Fs, dst: &Path, tag: &str) -> PathBuf {
     let name = dst.file_name().unwrap_or_default().to_string_lossy();
     (0..)
         .map(|n| dst.with_file_name(format!(".{name}.kura-{tag}-{}-{n}", std::process::id())))
-        .find(|p| !exists_no_follow(p))
+        .find(|p| !fs.exists_no_follow(p))
         .expect("an unused staging name always exists")
 }
 
-fn remove_entry(path: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
+fn remove_entry(fs: &dyn Fs, path: &Path) -> io::Result<()> {
+    let meta = fs.symlink_metadata(path)?;
     if meta.is_dir() {
-        fs::remove_dir_all(path)
+        fs.remove_dir_all(path)
     } else {
         // Files and symlinks (the link itself, never its target).
-        fs::remove_file(path)
+        fs.remove_file(path)
     }
 }
 
@@ -336,9 +336,9 @@ fn remove_entry(path: &Path) -> io::Result<()> {
 /// A directory is replaced as a whole (its old contents are not merged).
 /// The copy is made under a temporary name first and swapped in with
 /// renames, so the existing entry survives if copying fails.
-pub fn overwrite_entry(src: &Path, dst: &Path) -> io::Result<()> {
-    let src_abs = absolute_no_follow(src)?;
-    let dst_abs = absolute_no_follow(dst)?;
+pub fn overwrite_entry(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
+    let src_abs = absolute_no_follow(fs, src)?;
+    let dst_abs = absolute_no_follow(fs, dst)?;
     if src_abs == dst_abs {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -352,27 +352,29 @@ pub fn overwrite_entry(src: &Path, dst: &Path) -> io::Result<()> {
         ));
     }
 
-    let staged = staging_name(dst, "new");
-    if let Err(e) = copy_entry(src, &staged) {
-        let _ = remove_entry(&staged);
+    let staged = staging_name(fs, dst, "new");
+    if let Err(e) = copy_entry(fs, src, &staged) {
+        let _ = remove_entry(fs, &staged);
         return Err(e);
     }
-    let backup = staging_name(dst, "old");
-    if let Err(e) = fs::rename(dst, &backup) {
-        let _ = remove_entry(&staged);
+    let backup = staging_name(fs, dst, "old");
+    if let Err(e) = fs.rename(dst, &backup) {
+        let _ = remove_entry(fs, &staged);
         return Err(e);
     }
-    if let Err(e) = fs::rename(&staged, dst) {
-        let _ = fs::rename(&backup, dst);
-        let _ = remove_entry(&staged);
+    if let Err(e) = fs.rename(&staged, dst) {
+        let _ = fs.rename(&backup, dst);
+        let _ = remove_entry(fs, &staged);
         return Err(e);
     }
-    remove_entry(&backup)
+    remove_entry(fs, &backup)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vfs::LocalFs;
+    use std::fs;
     use std::os::unix::fs::symlink;
 
     fn item(src: &str, is_dir: bool, same: bool) -> PasteItem {
@@ -606,7 +608,7 @@ mod tests {
                 dst: dst.join("missing.txt"),
             },
         ];
-        let report = execute(steps, vec![]);
+        let report = execute(&LocalFs, steps, vec![]);
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
         assert_eq!(fs::read_to_string(dst.join("b.txt")).unwrap(), "old");
         assert_eq!((report.pasted, report.skipped), (1, 1));
@@ -622,6 +624,7 @@ mod tests {
         fs::write(tmp.path().join("s"), "new").unwrap();
         fs::write(tmp.path().join("d"), "old").unwrap();
         let report = execute(
+            &LocalFs,
             vec![Step::Copy {
                 src: tmp.path().join("s"),
                 dst: tmp.path().join("d"),
@@ -641,7 +644,7 @@ mod tests {
         fs::create_dir_all(&dst).unwrap();
         fs::write(src.join("new"), "1").unwrap();
         fs::write(dst.join("old"), "1").unwrap();
-        overwrite_entry(&src, &dst).unwrap();
+        overwrite_entry(&LocalFs, &src, &dst).unwrap();
         assert!(dst.join("new").exists());
         assert!(!dst.join("old").exists());
         assert_eq!(fs::read_dir(tmp.path().join("dst")).unwrap().count(), 1);
@@ -653,12 +656,12 @@ mod tests {
         fs::create_dir_all(tmp.path().join("s/x")).unwrap();
         fs::create_dir_all(tmp.path().join("d")).unwrap();
         fs::write(tmp.path().join("d/x"), "file").unwrap();
-        overwrite_entry(&tmp.path().join("s/x"), &tmp.path().join("d/x")).unwrap();
+        overwrite_entry(&LocalFs, &tmp.path().join("s/x"), &tmp.path().join("d/x")).unwrap();
         assert!(tmp.path().join("d/x").is_dir());
 
         fs::create_dir_all(tmp.path().join("s2")).unwrap();
         fs::write(tmp.path().join("s2/x"), "file").unwrap();
-        overwrite_entry(&tmp.path().join("s2/x"), &tmp.path().join("d/x")).unwrap();
+        overwrite_entry(&LocalFs, &tmp.path().join("s2/x"), &tmp.path().join("d/x")).unwrap();
         assert_eq!(fs::read_to_string(tmp.path().join("d/x")).unwrap(), "file");
     }
 
@@ -669,7 +672,7 @@ mod tests {
         let src = tmp.path().join("sub/inner/sub");
         fs::create_dir_all(&src).unwrap();
         fs::write(src.join("f"), "keep").unwrap();
-        let err = overwrite_entry(&src, &tmp.path().join("sub")).unwrap_err();
+        let err = overwrite_entry(&LocalFs, &src, &tmp.path().join("sub")).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(fs::read_to_string(src.join("f")).unwrap(), "keep");
     }
@@ -683,7 +686,7 @@ mod tests {
         symlink(&target, tmp.path().join("d/x")).unwrap();
         fs::create_dir(tmp.path().join("s")).unwrap();
         fs::write(tmp.path().join("s/x"), "new").unwrap();
-        overwrite_entry(&tmp.path().join("s/x"), &tmp.path().join("d/x")).unwrap();
+        overwrite_entry(&LocalFs, &tmp.path().join("s/x"), &tmp.path().join("d/x")).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "target");
         let meta = fs::symlink_metadata(tmp.path().join("d/x")).unwrap();
         assert!(meta.is_file());
@@ -695,7 +698,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir(tmp.path().join("d")).unwrap();
         fs::write(tmp.path().join("d/x"), "old").unwrap();
-        let err = overwrite_entry(&tmp.path().join("missing/x"), &tmp.path().join("d/x"));
+        let err = overwrite_entry(
+            &LocalFs,
+            &tmp.path().join("missing/x"),
+            &tmp.path().join("d/x"),
+        );
         assert!(err.is_err());
         assert_eq!(fs::read_to_string(tmp.path().join("d/x")).unwrap(), "old");
         assert_eq!(fs::read_dir(tmp.path().join("d")).unwrap().count(), 1);

@@ -1,11 +1,10 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::app::{fs_error_message, App, Pane};
 use crate::delete_confirm::DeleteKind;
-use crate::fs_utils::ensure_rename_target_free;
 use crate::mode::Mode;
 use crate::paste::{execute, prepare, ConflictChoice, PendingPaste, Planner};
+use crate::vfs::Fs;
 
 /// Toggle mark on the selected entry in the given pane.
 pub fn toggle_mark(pane: &mut Pane) {
@@ -56,10 +55,16 @@ pub fn rename_selected(app: &mut App, new_name: &str) {
         return;
     };
     let newp = old.with_file_name(new_name);
-    // Unix `rename` silently replaces an existing entry; refuse instead.
-    let result = ensure_rename_target_free(&old, &newp)
-        .map_err(|e| (e, newp.clone()))
-        .and_then(|()| fs::rename(&old, &newp).map_err(|e| (e, old.clone())));
+    // `Fs::rename` refuses to replace an existing entry; that error names
+    // the taken name, any other the entry being renamed.
+    let result = pane.fs.rename(&old, &newp).map_err(|e| {
+        let path = if e.kind() == std::io::ErrorKind::AlreadyExists {
+            newp.clone()
+        } else {
+            old.clone()
+        };
+        (e, path)
+    });
     if pane.refresh().is_ok() {
         if let Some(pos) = pane
             .items
@@ -92,10 +97,11 @@ pub fn copy_selection(app: &mut App) {
 /// nothing is copied until every collision is answered.
 pub fn paste(app: &mut App) {
     let dst_dir = app.current_pane().current_dir().to_path_buf();
+    let fs = app.current_pane().fs.clone();
     let mut items = Vec::new();
     let mut failures = Vec::new();
     for src in &app.clipboard {
-        match prepare(src, &dst_dir) {
+        match prepare(&*fs, src, &dst_dir) {
             Ok(Some(item)) => items.push(item),
             Ok(None) => {}
             Err(e) => failures.push((src.clone(), e)),
@@ -116,23 +122,28 @@ pub fn resolve_paste_conflict(app: &mut App, choice: ConflictChoice) {
     match choice {
         ConflictChoice::Cancel => app.notify_info("Paste cancelled"),
         ConflictChoice::Resolve(res, all) => {
-            pending.planner.resolve(res, all, &exists_no_follow);
+            let fs = app.current_pane().fs.clone();
+            pending
+                .planner
+                .resolve(res, all, &|p| fs.exists_no_follow(p));
             continue_paste(app, pending);
         }
     }
 }
 
-fn exists_no_follow(p: &Path) -> bool {
-    fs::symlink_metadata(p).is_ok()
-}
-
 /// Plan until the next collision (then show the dialog) or run the plan.
+/// The clipboard and the destination are on the active pane's [`Fs`].
 fn continue_paste(app: &mut App, mut pending: PendingPaste) {
-    if pending.planner.next_conflict(&exists_no_follow).is_some() {
+    let fs = app.current_pane().fs.clone();
+    if pending
+        .planner
+        .next_conflict(&|p| fs.exists_no_follow(p))
+        .is_some()
+    {
         app.mode = Mode::PasteConflict { pending };
         return;
     }
-    let report = execute(pending.planner.into_steps(), pending.failures);
+    let report = execute(&*fs, pending.planner.into_steps(), pending.failures);
     let _ = app.current_pane_mut().refresh();
     match report.message() {
         (true, text) => app.notify_info(text),
@@ -151,10 +162,13 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
     let mut failed = 0;
     let mut first_err: Option<String> = None;
     let trash_ctx = trash_context();
+    let fs = app.current_pane().fs.clone();
     for path in items {
         let res = match kind {
             DeleteKind::Normal => move_to_trash(&trash_ctx, path),
-            DeleteKind::Permanent => remove_from_disk(path).map_err(|e| fs_error_message(&e, path)),
+            DeleteKind::Permanent => {
+                remove_from_disk(&*fs, path).map_err(|e| fs_error_message(&e, path))
+            }
         };
         match res {
             Ok(()) => done += 1,
@@ -171,11 +185,11 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
     }
 }
 
-fn remove_from_disk(path: &Path) -> std::io::Result<()> {
-    if path.is_dir() {
-        fs::remove_dir_all(path)
+fn remove_from_disk(fs: &dyn Fs, path: &Path) -> std::io::Result<()> {
+    if fs.is_dir(path) {
+        fs.remove_dir_all(path)
     } else {
-        fs::remove_file(path)
+        fs.remove_file(path)
     }
 }
 
@@ -198,7 +212,7 @@ fn trash_context() -> trash::TrashContext {
 /// Move one entry to the trash, returning a status line message on failure.
 fn move_to_trash(ctx: &trash::TrashContext, path: &Path) -> Result<(), String> {
     // Report a missing / inaccessible entry the same way `X` does.
-    fs::symlink_metadata(path).map_err(|e| fs_error_message(&e, path))?;
+    std::fs::symlink_metadata(path).map_err(|e| fs_error_message(&e, path))?;
     ctx.delete(path).map_err(|e| trash_error_message(&e, path))
 }
 
@@ -267,6 +281,8 @@ fn removal_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vfs::LocalFs;
+    use std::fs;
 
     #[test]
     fn trash_errors_are_shortened() {
@@ -329,18 +345,20 @@ mod tests {
         let d = tmp.path().join("d");
         fs::create_dir(&d).unwrap();
         fs::write(d.join("inner"), "y").unwrap();
-        remove_from_disk(&f).unwrap();
-        remove_from_disk(&d).unwrap();
+        remove_from_disk(&LocalFs, &f).unwrap();
+        remove_from_disk(&LocalFs, &d).unwrap();
         assert!(!f.exists());
         assert!(!d.exists());
     }
 
     /// Paste a single entry the way `paste` does when there is no collision.
     fn paste_one(src: &Path, dst_dir: &Path) -> std::io::Result<()> {
-        let item = prepare(src, dst_dir)?.expect("has a file name");
+        let item = prepare(&LocalFs, src, dst_dir)?.expect("has a file name");
         let mut planner = Planner::new(vec![item], dst_dir.to_path_buf());
-        assert!(planner.next_conflict(&exists_no_follow).is_none());
-        let mut report = execute(planner.into_steps(), vec![]);
+        assert!(planner
+            .next_conflict(&|p| LocalFs.exists_no_follow(p))
+            .is_none());
+        let mut report = execute(&LocalFs, planner.into_steps(), vec![]);
         match report.failures.pop() {
             Some((_, e)) => Err(e),
             None => Ok(()),

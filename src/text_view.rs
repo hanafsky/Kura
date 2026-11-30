@@ -31,6 +31,7 @@ use syntect::{
 use unicode_width::UnicodeWidthChar;
 
 use crate::diff::{self, LineKind};
+use crate::vfs::Fs;
 
 /// Only the first this many lines are highlighted; the rest is shown plain
 /// so that large files open without a noticeable pause.
@@ -662,15 +663,21 @@ impl PanePreview {
         Some(self.markdown_source)
     }
 
-    /// Show `path` (`None`: empty pane), reloading only when it changed.
-    /// `load` reads the entry; it is a parameter so tests can count calls.
-    pub fn sync(&mut self, path: Option<&Path>, load: impl FnOnce(&Path) -> PreviewContent) {
+    /// Show `path` on `fs` (`None`: empty pane), reloading only when it
+    /// changed. `load` reads the entry; it is a parameter so tests can
+    /// count calls.
+    pub fn sync(
+        &mut self,
+        fs: &dyn Fs,
+        path: Option<&Path>,
+        load: impl FnOnce(&Path) -> PreviewContent,
+    ) {
         let Some(path) = path else {
             self.source = None;
             self.content = PreviewContent::Message(String::new());
             return;
         };
-        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let mtime = fs.metadata(path).ok().and_then(|m| m.modified);
         let key = (path.to_path_buf(), mtime);
         if self.source.as_ref() != Some(&key) {
             self.content = load(path);
@@ -698,17 +705,17 @@ pub fn decode_prefix(bytes: &[u8]) -> Option<&str> {
 
 /// Load the start of `path` for the pane preview. A read error is returned
 /// as `Err` with the status-line message.
-pub fn load_preview(path: &Path) -> Result<PreviewContent, String> {
+pub fn load_preview(fs: &dyn Fs, path: &Path) -> Result<PreviewContent, String> {
     use std::io::Read;
     let title = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if path.is_dir() {
+    if fs.is_dir(path) {
         return Ok(PreviewContent::Message("Directory".to_string()));
     }
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(path).and_then(|f| {
+    let read = fs.open_read(path).and_then(|f| {
         f.take(PREVIEW_MAX_BYTES as u64)
             .read_to_end(&mut bytes)
             .map(|_| ())
@@ -725,6 +732,7 @@ pub fn load_preview(path: &Path) -> Result<PreviewContent, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vfs::LocalFs;
 
     fn name(path: &str, first: &str) -> Option<String> {
         detect_syntax(&PathBuf::from(path), first).map(|s| s.name.clone())
@@ -1101,14 +1109,14 @@ mod tests {
         let mut p = PanePreview::new();
         let mut loads = 0;
         for path in [&a, &a, &b, &b, &a] {
-            p.sync(Some(path), |path| {
+            p.sync(&LocalFs, Some(path), |path| {
                 loads += 1;
-                load_preview(path).unwrap()
+                load_preview(&LocalFs, path).unwrap()
             });
         }
         assert_eq!(loads, 3);
         assert!(matches!(&p.content, PreviewContent::Text(d) if d.title == "a.rs"));
-        p.sync(None, |_| unreachable!());
+        p.sync(&LocalFs, None, |_| unreachable!());
         assert!(matches!(&p.content, PreviewContent::Message(m) if m.is_empty()));
     }
 
@@ -1116,18 +1124,18 @@ mod tests {
     fn load_preview_reports_directories_and_binary_files() {
         let dir = tempfile::tempdir().unwrap();
         assert!(
-            matches!(load_preview(dir.path()).unwrap(), PreviewContent::Message(m) if m == "Directory")
+            matches!(load_preview(&LocalFs, dir.path()).unwrap(), PreviewContent::Message(m) if m == "Directory")
         );
         let bin = dir.path().join("x.bin");
         std::fs::write(&bin, [0u8, 159, 146, 150]).unwrap();
         assert!(
-            matches!(load_preview(&bin).unwrap(), PreviewContent::Message(m) if m == "Binary file")
+            matches!(load_preview(&LocalFs, &bin).unwrap(), PreviewContent::Message(m) if m == "Binary file")
         );
         let py = dir.path().join("tool");
         std::fs::write(&py, "#!/usr/bin/env python3\nprint(1)\n").unwrap();
-        assert!(load_preview(&dir.path().join("missing")).is_err());
+        assert!(load_preview(&LocalFs, &dir.path().join("missing")).is_err());
         assert!(matches!(
-            load_preview(&py).unwrap(),
+            load_preview(&LocalFs, &py).unwrap(),
             PreviewContent::Text(d) if d.renderer == Renderer::Syntax("Python".into())
         ));
     }

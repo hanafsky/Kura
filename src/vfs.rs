@@ -390,6 +390,30 @@ mod tests {
     }
 
     #[test]
+    fn rename_onto_existing_name_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a.txt");
+        let b = tmp.path().join("b.txt");
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        let err = ensure_rename_target_free(&a, &b).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(ensure_rename_target_free(&a, &tmp.path().join("c.txt")).is_ok());
+        // Renaming to its own name is not a collision.
+        assert!(ensure_rename_target_free(&a, &a).is_ok());
+    }
+
+    #[test]
+    fn rename_onto_existing_dangling_symlink_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        fs::write(&a, "a").unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path().join("missing"), &link).unwrap();
+        assert!(ensure_rename_target_free(&a, &link).is_err());
+    }
+
+    #[test]
     fn local_location_is_local() {
         let loc = Location::Local(PathBuf::from("/a"));
         assert_eq!(loc.local_path(), Some(Path::new("/a")));

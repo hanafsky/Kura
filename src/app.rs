@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    fs, io,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -695,13 +695,14 @@ impl App {
             self.preview.hide();
         }
         let mut error = None;
+        let fs = self.current_pane().fs.clone();
         if let Some(preview) = self.text_preview.as_mut() {
-            preview.sync(path.as_deref(), |p| {
+            preview.sync(&*fs, path.as_deref(), |p| {
                 if is_media {
                     // Shown by `App::preview`; nothing to read here.
                     return PreviewContent::Message(String::new());
                 }
-                text_view::load_preview(p).unwrap_or_else(|e| {
+                text_view::load_preview(&*fs, p).unwrap_or_else(|e| {
                     error = Some(e.clone());
                     PreviewContent::Message(e)
                 })
@@ -726,13 +727,17 @@ impl App {
         let Some(path) = pane.selected_path() else {
             return;
         };
-        if path.is_dir() {
+        if pane.fs.is_dir(&path) {
             if let Err(e) = pane.change_dir(path.clone()) {
                 self.notify_error(fs_error_message(&e, &path));
             }
             return;
         }
-        match fs::read_to_string(&path) {
+        let read = pane.fs.open_read(&path).and_then(|mut r| {
+            let mut content = String::new();
+            io::Read::read_to_string(&mut r, &mut content).map(|_| content)
+        });
+        match read {
             Ok(content) => {
                 let title = path
                     .file_name()
@@ -753,6 +758,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     /// Create a fresh, empty directory under the system temp dir.
     fn temp_dir(name: &str) -> PathBuf {

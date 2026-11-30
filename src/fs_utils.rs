@@ -1,12 +1,12 @@
 use std::{
     cmp::Reverse,
     ffi::{OsStr, OsString},
-    fs, io,
+    io,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
-use crate::vfs::Entry;
+use crate::vfs::{Entry, FileKind, Fs};
 
 /// Criteria for sorting the file list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,12 +176,12 @@ pub fn paste_destination(
 
 /// Resolve `path` to an absolute path without requiring the final component
 /// to exist (its parent must exist).
-fn canonicalize_lenient(path: &Path) -> io::Result<PathBuf> {
-    match fs::canonicalize(path) {
+fn canonicalize_lenient(fs: &dyn Fs, path: &Path) -> io::Result<PathBuf> {
+    match fs.canonicalize(path) {
         Ok(p) => Ok(p),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
-            let parent = fs::canonicalize(parent.unwrap_or(Path::new(".")))?;
+            let parent = fs.canonicalize(parent.unwrap_or(Path::new(".")))?;
             match path.file_name() {
                 Some(name) => Ok(parent.join(name)),
                 None => Err(e),
@@ -192,8 +192,8 @@ fn canonicalize_lenient(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Whether `src` (an existing entry) and `dst_dir/file_name` refer to the
-/// same location on disk.
-pub fn is_same_location(src: &Path, dst_dir: &Path) -> io::Result<bool> {
+/// same location on `fs`.
+pub fn is_same_location(fs: &dyn Fs, src: &Path, dst_dir: &Path) -> io::Result<bool> {
     let (Some(parent), Some(_)) = (src.parent(), src.file_name()) else {
         return Ok(false);
     };
@@ -202,89 +202,76 @@ pub fn is_same_location(src: &Path, dst_dir: &Path) -> io::Result<bool> {
     } else {
         parent
     };
-    Ok(fs::canonicalize(parent)? == fs::canonicalize(dst_dir)?)
+    Ok(fs.canonicalize(parent)? == fs.canonicalize(dst_dir)?)
 }
 
-/// Copy a single entry (file, directory or symlink) from `src` to `dst`.
-/// Symlinks are never followed; they are recreated as links.
-pub fn copy_entry(src: &Path, dst: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(src)?;
-    if meta.file_type().is_symlink() {
-        copy_symlink(src, dst)
-    } else if meta.is_dir() {
-        copy_dir_recursively(src, dst)
-    } else {
-        if canonicalize_lenient(src)? == canonicalize_lenient(dst)? {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cannot copy a file onto itself",
-            ));
+/// Copy a single entry (file, directory or symlink) from `src` to `dst` on
+/// `fs`. Symlinks are never followed; they are recreated as links.
+pub fn copy_entry(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
+    let meta = fs.symlink_metadata(src)?;
+    match meta.kind {
+        FileKind::Symlink => copy_symlink(fs, src, dst),
+        FileKind::Dir => copy_dir_recursively(fs, src, dst),
+        FileKind::File => {
+            if canonicalize_lenient(fs, src)? == canonicalize_lenient(fs, dst)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cannot copy a file onto itself",
+                ));
+            }
+            fs.copy_file(src, dst)
         }
-        fs::copy(src, dst).map(|_| ())
     }
 }
 
-fn copy_symlink(src: &Path, dst: &Path) -> io::Result<()> {
-    let target = fs::read_link(src)?;
-    std::os::unix::fs::symlink(target, dst)
+fn copy_symlink(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
+    let target = fs.read_link(src)?;
+    fs.symlink(&target, dst)
 }
 
 /// Recursively copy a directory without following symlinks.
 ///
 /// Fails with `InvalidInput` if `dst` is `src` itself or lies inside it,
 /// which would otherwise recurse forever.
-pub fn copy_dir_recursively(src: &Path, dst: &Path) -> io::Result<()> {
-    let src_abs = fs::canonicalize(src)?;
-    let dst_abs = canonicalize_lenient(dst)?;
+pub fn copy_dir_recursively(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
+    let src_abs = fs.canonicalize(src)?;
+    let dst_abs = canonicalize_lenient(fs, dst)?;
     if dst_abs.starts_with(&src_abs) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "cannot copy a folder into itself",
         ));
     }
-    copy_dir_inner(src, dst)
+    copy_dir_inner(fs, src, dst)
 }
 
-fn copy_dir_inner(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
+fn copy_dir_inner(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
+    // Like `create_dir_all` for the one level whose parent exists.
+    match fs.create_dir(dst) {
+        Err(e) if !(e.kind() == io::ErrorKind::AlreadyExists && fs.is_dir(dst)) => return Err(e),
+        _ => {}
+    }
+    for entry in fs.read_dir(src)? {
         let path = entry.path();
         let dst_path = dst.join(entry.file_name());
-        let ft = entry.file_type()?;
-        if ft.is_symlink() {
-            copy_symlink(&path, &dst_path)?;
-        } else if ft.is_dir() {
-            copy_dir_inner(&path, &dst_path)?;
-        } else {
-            fs::copy(&path, &dst_path)?;
+        let kind = match &entry.meta {
+            Some(m) => m.kind,
+            None => fs.symlink_metadata(path)?.kind,
+        };
+        match kind {
+            FileKind::Symlink => copy_symlink(fs, path, &dst_path)?,
+            FileKind::Dir => copy_dir_inner(fs, path, &dst_path)?,
+            FileKind::File => fs.copy_file(path, &dst_path)?,
         }
     }
     Ok(())
 }
 
-/// Check that renaming `old` to `new` would not replace another entry.
-/// Unix `rename` silently replaces an existing file, so a taken name is
-/// refused. The same entry under another spelling (e.g. a case-only change
-/// on a case-insensitive filesystem) is allowed.
-pub fn ensure_rename_target_free(old: &Path, new: &Path) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(new_meta) = fs::symlink_metadata(new) else {
-        return Ok(());
-    };
-    let old_meta = fs::symlink_metadata(old)?;
-    if old_meta.dev() == new_meta.dev() && old_meta.ino() == new_meta.ino() {
-        return Ok(());
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "already exists",
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vfs::LocalFs;
+    use std::fs;
 
     #[test]
     fn find_match_searches_the_whole_list_and_wraps() {
@@ -385,7 +372,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("a.txt");
         fs::write(&f, "hello").unwrap();
-        let err = copy_entry(&f, &f).unwrap_err();
+        let err = copy_entry(&LocalFs, &f, &f).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(fs::read_to_string(&f).unwrap(), "hello");
     }
@@ -396,7 +383,7 @@ mod tests {
         let src = tmp.path().join("dir");
         fs::create_dir(&src).unwrap();
         fs::write(src.join("f"), "x").unwrap();
-        let err = copy_dir_recursively(&src, &src).unwrap_err();
+        let err = copy_dir_recursively(&LocalFs, &src, &src).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(fs::read_to_string(src.join("f")).unwrap(), "x");
     }
@@ -407,7 +394,7 @@ mod tests {
         let src = tmp.path().join("dir");
         fs::create_dir_all(src.join("sub")).unwrap();
         let dst = src.join("sub").join("dir");
-        let err = copy_dir_recursively(&src, &dst).unwrap_err();
+        let err = copy_dir_recursively(&LocalFs, &src, &dst).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(!dst.exists());
     }
@@ -419,7 +406,7 @@ mod tests {
         fs::create_dir(&src).unwrap();
         fs::write(src.join("f"), "x").unwrap();
         let dst = tmp.path().join("dir (copy)");
-        copy_dir_recursively(&src, &dst).unwrap();
+        copy_dir_recursively(&LocalFs, &src, &dst).unwrap();
         assert_eq!(fs::read_to_string(dst.join("f")).unwrap(), "x");
     }
 
@@ -431,7 +418,7 @@ mod tests {
         fs::write(src.join("target.txt"), "t").unwrap();
         symlink("target.txt", src.join("link")).unwrap();
         let dst = tmp.path().join("out");
-        copy_dir_recursively(&src, &dst).unwrap();
+        copy_dir_recursively(&LocalFs, &src, &dst).unwrap();
         let copied = dst.join("link");
         assert!(fs::symlink_metadata(&copied)
             .unwrap()
@@ -448,7 +435,7 @@ mod tests {
         symlink("..", src.join("sub").join("up")).unwrap();
         symlink(&src, src.join("self")).unwrap();
         let dst = tmp.path().join("out");
-        copy_dir_recursively(&src, &dst).unwrap();
+        copy_dir_recursively(&LocalFs, &src, &dst).unwrap();
         assert_eq!(fs::read_link(dst.join("sub/up")).unwrap(), Path::new(".."));
         assert_eq!(fs::read_link(dst.join("self")).unwrap(), src);
     }
@@ -461,33 +448,9 @@ mod tests {
         let link = tmp.path().join("link");
         symlink(&dir, &link).unwrap();
         let dst = tmp.path().join("link2");
-        copy_entry(&link, &dst).unwrap();
+        copy_entry(&LocalFs, &link, &dst).unwrap();
         assert!(fs::symlink_metadata(&dst).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_link(&dst).unwrap(), dir);
-    }
-
-    #[test]
-    fn rename_onto_existing_name_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let a = tmp.path().join("a.txt");
-        let b = tmp.path().join("b.txt");
-        fs::write(&a, "a").unwrap();
-        fs::write(&b, "b").unwrap();
-        let err = ensure_rename_target_free(&a, &b).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
-        assert!(ensure_rename_target_free(&a, &tmp.path().join("c.txt")).is_ok());
-        // Renaming to its own name is not a collision.
-        assert!(ensure_rename_target_free(&a, &a).is_ok());
-    }
-
-    #[test]
-    fn rename_onto_existing_dangling_symlink_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let a = tmp.path().join("a");
-        fs::write(&a, "a").unwrap();
-        let link = tmp.path().join("link");
-        symlink(tmp.path().join("missing"), &link).unwrap();
-        assert!(ensure_rename_target_free(&a, &link).is_err());
     }
 
     #[test]
@@ -495,11 +458,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let d = tmp.path().join("dir");
         fs::create_dir_all(d.join("sub")).unwrap();
-        let err = copy_dir_recursively(&d, &d.join("sub/dir")).unwrap_err();
+        let err = copy_dir_recursively(&LocalFs, &d, &d.join("sub/dir")).unwrap_err();
         assert_eq!(err.to_string(), "cannot copy a folder into itself");
         let f = tmp.path().join("f");
         fs::write(&f, "x").unwrap();
-        let err = copy_entry(&f, &f).unwrap_err();
+        let err = copy_entry(&LocalFs, &f, &f).unwrap_err();
         assert_eq!(err.to_string(), "cannot copy a file onto itself");
     }
 }
