@@ -11,6 +11,7 @@ A simple terminal-based two-pane file manager written in Rust using ratatui and 
 - Image preview in the opposite pane (png, jpeg, gif, bmp, tiff, webp; heic/avif via ffmpeg), rendered with the Kitty / Sixel / iTerm2 graphics protocols when available
 - Video preview: a thumbnail plus duration / codec / resolution info (requires `ffmpeg` and `ffprobe`)
 - Syntax highlighting in the text viewer and in the preview of the opposite pane (`P`), which shows images and videos in place too
+- ssh hosts in a pane (`S`): browse, preview, copy to and from the local disk, rename, delete and create folders over SFTP, using your own `ssh` and `~/.ssh/config`
 - Rendered Markdown (headings, lists, quotes, tables, links, highlighted code blocks) in the text viewer and the preview (`P`); `m` switches to the source
 
 ## Supported Platforms
@@ -130,9 +131,12 @@ sudo apt install ffmpeg
 - `R`: Reload both panes from disk (cursor and marks stay on the same files). Useful with `KURA_WATCH=off` or when a change was missed.
 - `A`: List the files the coding agent (Claude Code) changed in the current pane, newest first (see [Files changed by the agent](#files-changed-by-the-agent)). In the list, `j` / `k` or `↓` / `↑` (with numeric prefixes), `gg` / `G` or `Home` / `End`, and `PageDown` / `PageUp` move, `Enter` goes to the file in its directory (closing the list), `e` opens it in your editor, `Y` copies it as an `@path` like `Y` in the file list, `R` re-reads the log, and `A`, `q` or `Esc` returns to the file list.
 - `W`: List the git worktrees of the current pane's repository (`git worktree list --porcelain`) in the current pane. Each row shows the branch (or `(detached …)`), the path and, inside Herdr or Herdr.app (`hc`), the agents whose working directory is in that worktree; `*` marks the worktree the pane is in. In Herdr.app, `hc ls` reports the directory an agent was started in, so an agent that changed directory after starting is shown under that start directory's worktree (or not at all). In the list, `j` / `k` or `↓` / `↑` (with numeric prefixes), `gg` / `G` move, `Enter` opens the worktree in the current pane (closing the list), `R` reads the list again, and `W`, `q` or `Esc` returns to the file list. Outside a git repository the status line says so.
+- `S`: List the ssh hosts of `~/.ssh/config` in the current pane and open the chosen one there over SFTP; the first row, `Local`, brings the pane back to the local disk (see [ssh hosts](#ssh-hosts)). In the list, `j` / `k` or `↓` / `↑`, `gg` / `G` or `Home` / `End` move, `Enter` opens, and `S`, `q` or `Esc` returns to the file list.
 - `r`: Rename the selected file; an inline prompt appears at the bottom.
+- `F`: Create a folder in the current directory; type its name at the bottom and press `Enter` (`Esc` cancels).
 - `s`: Open a sort popup to choose ordering (modified/created/size/alphabetical). The chosen order is kept per pane, also when moving to another directory. The last row, `Directories first: on/off`, toggles listing directories before files (on by default).
 - `x`: Move the selected entry or all marked entries to the OS trash, after confirmation (`y` confirms; `n` / `Esc` / `Enter` / `q` cancel). If the trash is not available (e.g. on WSL or some Linux setups), an error is shown in the status line and nothing is deleted.
+  On an ssh host, which has no trash, `x` asks for permanent deletion like `X` (the dialog says `no Trash on <host>`).
   kura cannot list or restore items in the trash. On macOS, open the Trash in Finder and drag the item back (or use "Put Back" where it is shown).
 - `X`: Permanently delete the selected entry or all marked entries from disk, after a "Confirm Permanent Deletion" dialog. This cannot be undone.
 - `q`: Quit the application
@@ -234,6 +238,12 @@ The directories shown in the two panes are watched, and the listing updates by i
 - While the list is open, the log is watched (unless `KURA_WATCH=off`; press `R` then), so new edits show up by themselves. Files changed in the last 10 seconds and since kura started are highlighted like in the file list.
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
 - Only edits made with the file tools are logged. Files changed by shell commands the agent runs (`mv`, `rm`, `sed -i`, formatters, …) are not.
+
+### ssh hosts
+
+`S` lists the `Host` names of `~/.ssh/config` (following `Include`, without wildcard patterns). Choosing one runs `ssh -s <host> sftp` with your own `ssh`, so `ProxyJump`, keys, the agent and `ControlMaster` work as usual. kura leaves the screen while `ssh` connects, so you can type a password or accept the host key, and comes back once SFTP is ready; failures (unknown host, authentication, no SFTP subsystem) are shown in the status line. The pane title shows `<host>:<path>`; both panes on the same host share one connection.
+
+On a host you can move around, view and preview text, rename (`r`), create folders (`F`), delete (`x` / `X`, always permanent) and copy with `y` / `p` to and from a local pane. Copies show `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel` in the status line; `Esc` stops, removing the file being copied and keeping those already done. git status, diff, image / video previews, the editor and file watching are local only for now. See the [docs](https://hanafsky.com/Kura/docs/ssh/) for details.
 
 ### Controlling kura from outside (`kura msg`)
 

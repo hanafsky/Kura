@@ -335,6 +335,9 @@ pub fn media_flags(pane: &Pane) -> Vec<bool> {
 /// diff, the editor, the ADE integration) used on another location.
 pub const LOCAL_ONLY: &str = "Only available for local directories";
 
+/// Largest file the text viewer (`Enter`) opens from an ssh host.
+pub const REMOTE_VIEW_MAX: u64 = 8 * 1024 * 1024;
+
 /// Whether the watcher's changed `paths` touch the directory `pane` lists
 /// (only local panes are watched).
 fn affects_pane(paths: &[PathBuf], pane: &Pane) -> bool {
@@ -848,6 +851,14 @@ impl App {
             if let Err(e) = pane.change_dir(path.clone()) {
                 self.notify_error(fs_error_message(&e, &path));
             }
+            return;
+        }
+        // The viewer reads the whole file; over ssh that could take long.
+        let size = pane.items.get(pane.selected).map_or(0, Entry::len);
+        if pane.local_dir().is_none() && size > REMOTE_VIEW_MAX {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let text = format!("Too large to view over ssh: {name}");
+            self.notify_info(text);
             return;
         }
         let read = pane.fs.open_read(&path).and_then(|mut r| {

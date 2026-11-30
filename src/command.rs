@@ -2834,6 +2834,17 @@ mod tests {
         }
 
         #[test]
+        fn large_files_on_a_host_are_not_opened_in_the_viewer() {
+            let tmp = abcd();
+            let big = "z".repeat(crate::app::REMOTE_VIEW_MAX as usize + 1);
+            let fs = MemFs::with(&[], &[("/r/big.txt", &big)]);
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = app.apply(Command::Open);
+            assert!(matches!(app.mode, Mode::Filer));
+            assert_eq!(info(&app), "Too large to view over ssh: big.txt");
+        }
+
+        #[test]
         fn x_on_a_host_asks_for_permanent_deletion() {
             let tmp = abcd();
             let fs = fake();
