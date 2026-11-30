@@ -152,6 +152,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `R`: 左右のペインをディスクから読み直します（カーソルとマークは同じファイルに残ります）。`KURA_WATCH=off` のときや、変更を取りこぼしたときに使います。
 - `A`: コーディングエージェント（Claude Code）が変更したファイルの一覧を、現在のペインに新しい順で表示します（[エージェントが変更したファイル](#エージェントが変更したファイル) を参照）。一覧では `j` / `k` または `↓` / `↑`（数字プレフィックス付きも可）、`gg` / `G` または `Home` / `End`、`PageDown` / `PageUp` で移動し、`Enter` でそのファイルのディレクトリへ移動してカーソルを合わせ（一覧は閉じます）、`e` でエディタで開き（Office 文書と PDF は、ファイル一覧の `e` と同じく既定のアプリで開きます）、`Y` でファイル一覧の `Y` と同じく `@path` としてコピーし、`R` でログを読み直し、`A`・`q`・`Esc` でファイル一覧に戻ります。
 - `W`: 現在のペインのリポジトリの git worktree の一覧（`git worktree list --porcelain`）を現在のペインに表示します。各行にはブランチ（または `(detached …)`）とパス、さらに Herdr / Herdr.app（`hc`）の中では作業ディレクトリがその worktree にあるエージェントを表示し、ペインが今いる worktree に `*` を付けます。Herdr.app では `hc ls` が起動時のディレクトリを返すため、起動後に `cd` したエージェントは起動したディレクトリの worktree に表示されます（そこが worktree でなければ表示されません）。一覧では `j` / `k` または `↓` / `↑`（数字プレフィックス付きも可）と `gg` / `G` で移動し、`Enter` でその worktree を現在のペインで開き（一覧は閉じます）、`R` で読み直し、`W`・`q`・`Esc` でファイル一覧に戻ります。git リポジトリの外ではその旨をステータスラインに表示します。
+- `Ctrl-r`: 設定ファイルを読み直します（[設定ファイル](#設定ファイル)を参照）。
 - `Ctrl-o` / `Ctrl-i`（または `Tab`）: 現在のペインが表示したディレクトリを、Web ブラウザのように戻る／進む（端末では `Ctrl-i` と `Tab` は同じキーです）。履歴はペインごとに最大 100 件で、ローカルも ssh の接続先も入り、kura を終了するまで覚えています。戻った位置から別のディレクトリへ移ると、その先の履歴は捨てます。消えたローカルのディレクトリは飛ばします。前に数字を付けるとその回数だけ戻り／進み（`3` の後に `Ctrl-o` など）、端ではステータスラインに `No older directory` / `No newer directory` と出ます。
 - `H`: 現在のペインのディレクトリの履歴を新しい順に現在のペインに並べ、ペインが今いる位置に `*` を付けます。ssh の接続先は `host:/path`、ホームは `~` で表示し、消えたローカルのディレクトリは薄く `(gone)` 付きで表示します。一覧では `j` / `k` または `↓` / `↑`（数字プレフィックス付きも可）、`gg` / `G` または `Home` / `End` で移動し、`Enter` でそこへ移り（`Ctrl-o` / `Ctrl-i` をその回数押したのと同じで、先の履歴は残ります。切断済みの接続先には接続し直します）、`H`・`q`・`Esc` でファイル一覧に戻ります。開けないディレクトリはステータスラインにエラーを出します。
 - `b`: 現在のペインのディレクトリをお気に入りに登録します。登録済みなら解除します。ステータスラインに `Bookmarked ~/foo` / `Removed bookmark ~/foo` と出ます。ssh の接続先のディレクトリも登録できます（[お気に入り](#お気に入り) を参照）。
@@ -191,7 +192,7 @@ cargo run
 
 ### 設定ファイル
 
-kura は起動時に 1 回だけ、`$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）、または `KURA_CONFIG` で指定したファイルを読みます。無ければ既定値で動きます。誤りがあっても kura は止まらず、その項目だけ既定値にして、最初の誤りを行番号付きでステータスラインに出します（`config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`）。詳しくはサイトの [設定ファイル](https://hanafsky.com/Kura/ja/docs/config/) のページを参照してください。
+kura は起動時に、`$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）、または `KURA_CONFIG` で指定したファイルを読みます。無ければ既定値で動きます。ファイル一覧で `Ctrl-r`（`reload_config`）を押すと読み直します。誤りのあるファイルは使わず、`[ai]`・`opener` の変更や外部コマンドの追加・変更は先に一覧を出して `y` のときだけ使います。誤りがあっても kura は止まらず、その項目だけ既定値にして、最初の誤りを行番号付きでステータスラインに出します（`config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`）。詳しくはサイトの [設定ファイル](https://hanafsky.com/Kura/ja/docs/config/) のページを参照してください。
 
 ```toml
 [general]
@@ -243,7 +244,7 @@ columns = true
 
 | モード（`[keys.<モード>]`） | 操作 |
 | --- | --- |
-| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `command_menu` `help` |
+| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `command_menu` `reload_config` `help` |
 | `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
@@ -272,6 +273,10 @@ name = "Shrink the image into the other pane"
 run = "magick {file} -resize 50% {other_dir}/{stem}-small.{ext}"
 mode = "background"
 ```
+
+#### AI に設定を書いてもらう
+
+コーディングエージェントに「jpg を選んで z を押したら縮小版を作って」のように普通の言葉で頼めば、設定ファイルを書いてもらえます。`kura agent-guide` は AI 向けの説明（すべての設定・操作名・置き換え記号、`[ai]` のルール、例）を出し、`kura agent-guide --install claude` はそれを Claude Code の skill として入れます（`~/.claude/skills/kura-config/SKILL.md`。`--project` で `./.claude/skills`。内容の違うファイルが既にあれば `--force` を付けない限り上書きしません）。`kura config check [FILE]` はすべての誤りを `ファイル:行: 項目: 理由` で出し、誤りがあれば終了コード 1 です（スクリプト向けに `--json`）。`kura config schema` は JSON Schema を、`kura config path` は kura が読むファイルを出します。`config` という名前のディレクトリを開くときは `kura ./config` と書きます。詳しくはサイトの [AI に設定を書いてもらう](https://hanafsky.com/Kura/ja/docs/ai-config/) を参照してください。
 
 ### コマンドライン引数
 

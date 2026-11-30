@@ -156,6 +156,11 @@ pub const ACTIONS: &[(&str, Command, &str)] = &[
     ),
     ("make_dir_start", Command::MakeDirStart, "New folder"),
     ("command_menu", Command::CommandMenu, "External commands"),
+    (
+        "reload_config",
+        Command::ReloadConfig,
+        "Read the config file again",
+    ),
     ("sort_confirm", Command::SortConfirm, "Sort by this"),
     ("sort_reverse", Command::SortReverse, "Reverse the order"),
     ("back", Command::Back, "Close / back"),
@@ -278,6 +283,7 @@ impl KeyMode {
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
             | Mode::ConfirmQuit { .. }
+            | Mode::ConfirmReload { .. }
             | Mode::SendTarget { .. }
             | Mode::Search { .. }
             | Mode::Rename { .. }
@@ -297,7 +303,7 @@ pub struct Key {
 }
 
 /// Names of the keys that are not a single character.
-const NAMED_KEYS: &[(&str, KeyCode)] = &[
+pub const NAMED_KEYS: &[(&str, KeyCode)] = &[
     ("enter", KeyCode::Enter),
     ("esc", KeyCode::Esc),
     ("tab", KeyCode::Tab),

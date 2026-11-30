@@ -521,6 +521,9 @@ pub struct App {
     pub pending_run: Option<crate::external::Prepared>,
     /// Commands running in the background.
     pub jobs: crate::external::Jobs,
+    /// The config file, read again by `Ctrl-r` ([`crate::reload`]); no
+    /// file in tests unless they set one.
+    pub config_file: crate::config::InUse,
 }
 
 impl App {
@@ -580,6 +583,7 @@ impl App {
             externals: Vec::new(),
             pending_run: None,
             jobs: crate::external::Jobs::default(),
+            config_file: crate::config::InUse::default(),
         })
     }
 

@@ -149,6 +149,24 @@ pub enum Var {
     Ext,
 }
 
+impl Var {
+    /// What it stands for (for the agent guide and the schema).
+    pub fn description(self) -> &'static str {
+        match self {
+            Var::File => "The entry under the cursor (absolute path)",
+            Var::Files => {
+                "The marked entries, or the one under the cursor: one argument each (must be a word of its own)"
+            }
+            Var::Dir => "The active pane's folder",
+            Var::OtherDir => "The other pane's folder",
+            Var::OtherFile => "The entry under the other pane's cursor",
+            Var::Name => "The name of the entry under the cursor (photo.jpg)",
+            Var::Stem => "That name without its extension (photo)",
+            Var::Ext => "Its extension without the dot (jpg; empty if none)",
+        }
+    }
+}
+
 /// Every placeholder, as written in `run` (without the braces).
 pub const VARS: &[(&str, Var)] = &[
     ("file", Var::File),

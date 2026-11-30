@@ -153,6 +153,7 @@ On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used
 - `R`: Reload both panes from disk (cursor and marks stay on the same files). Useful with `KURA_WATCH=off` or when a change was missed.
 - `A`: List the files the coding agent (Claude Code) changed in the current pane, newest first (see [Files changed by the agent](#files-changed-by-the-agent)). In the list, `j` / `k` or `↓` / `↑` (with numeric prefixes), `gg` / `G` or `Home` / `End`, and `PageDown` / `PageUp` move, `Enter` goes to the file in its directory (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application, like `e` in the file list), `Y` copies it as an `@path` like `Y` in the file list, `R` re-reads the log, and `A`, `q` or `Esc` returns to the file list.
 - `W`: List the git worktrees of the current pane's repository (`git worktree list --porcelain`) in the current pane. Each row shows the branch (or `(detached …)`), the path and, inside Herdr or Herdr.app (`hc`), the agents whose working directory is in that worktree; `*` marks the worktree the pane is in. In Herdr.app, `hc ls` reports the directory an agent was started in, so an agent that changed directory after starting is shown under that start directory's worktree (or not at all). In the list, `j` / `k` or `↓` / `↑` (with numeric prefixes), `gg` / `G` move, `Enter` opens the worktree in the current pane (closing the list), `R` reads the list again, and `W`, `q` or `Esc` returns to the file list. Outside a git repository the status line says so.
+- `Ctrl-r`: Read the config file again (see [Configuration file](#configuration-file)).
 - `Ctrl-o` / `Ctrl-i` (or `Tab`): Go back / forward through the directories the current pane showed, like a web browser (`Ctrl-i` and `Tab` are the same key in a terminal). Each pane has its own history of up to 100 directories, local or on an ssh host, kept until kura exits. Moving somewhere new after going back drops the directories ahead. Local directories that no longer exist are skipped. A count goes that many steps (e.g. `3` then `Ctrl-o`); at either end the status line says `No older directory` / `No newer directory`.
 - `H`: List the current pane's directory history, newest first, in the current pane; `*` marks where the pane is. Directories on an ssh host show as `host:/path`, the home as `~`; local directories that no longer exist are dimmed and marked `(gone)`. In the list, `j` / `k` or `↓` / `↑` (with numeric prefixes), `gg` / `G` or `Home` / `End` move, `Enter` goes there (like pressing `Ctrl-o` / `Ctrl-i` that many times, so the directories ahead are kept; a host that is no longer connected is connected again), and `H`, `q` or `Esc` returns to the file list. A directory that cannot be opened is reported in the status line.
 - `b`: Bookmark the current pane's directory, or remove its bookmark if it has one; the status line says `Bookmarked ~/foo` / `Removed bookmark ~/foo`. Directories on an ssh host can be bookmarked too (see [Bookmarks](#bookmarks)).
@@ -192,7 +193,7 @@ The graphics protocol is detected automatically and shown in the preview footer.
 
 ### Configuration file
 
-kura reads `$XDG_CONFIG_HOME/kura/config.toml` (`~/.config/kura/config.toml`), or the file named by `KURA_CONFIG`, once at startup; without one it runs with the defaults. A mistake never stops kura: the item keeps its default and the status line shows the first mistake with its line (`config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`). The full reference is on the [Configuration file](https://hanafsky.com/Kura/docs/config/) page.
+kura reads `$XDG_CONFIG_HOME/kura/config.toml` (`~/.config/kura/config.toml`), or the file named by `KURA_CONFIG`, at startup; without one it runs with the defaults. `Ctrl-r` in the file list (`reload_config`) reads it again: a file with a mistake is not used, and a change of `[ai]` or `opener` or an added or changed external command is shown first and used only on `y`. A mistake never stops kura: the item keeps its default and the status line shows the first mistake with its line (`config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`). The full reference is on the [Configuration file](https://hanafsky.com/Kura/docs/config/) page.
 
 ```toml
 [general]
@@ -244,7 +245,7 @@ An environment variable that is set (and not empty) wins over the file.
 
 | Mode (`[keys.<mode>]`) | Actions |
 | --- | --- |
-| `filer` (file list) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `command_menu` `help` |
+| `filer` (file list) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `command_menu` `reload_config` `help` |
 | `visual` (`V`) | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` (text viewer) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` (`D`) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
@@ -273,6 +274,10 @@ name = "Shrink the image into the other pane"
 run = "magick {file} -resize 50% {other_dir}/{stem}-small.{ext}"
 mode = "background"
 ```
+
+#### Let an AI write it
+
+Ask your coding agent in plain words ("select jpg files, press z and get half-size copies") and let it write the file. `kura agent-guide` prints a guide for AI agents (every setting, action and placeholder, the `[ai]` rules, examples); `kura agent-guide --install claude` installs it as a Claude Code skill (`~/.claude/skills/kura-config/SKILL.md`; `--project` for `./.claude/skills`, an existing different file is kept unless `--force`). `kura config check [FILE]` prints every mistake as `FILE:LINE: ITEM: REASON` and exits with 1 when there is one (`--json` for scripts); `kura config schema` prints a JSON Schema and `kura config path` the file kura reads. To open a directory named `config`, write `kura ./config`. See [Let an AI write it](https://hanafsky.com/Kura/docs/ai-config/).
 
 ### Command-line arguments
 

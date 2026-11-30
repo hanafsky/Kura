@@ -381,6 +381,20 @@ fn split_remote(entry: &str) -> Option<(&str, &str)> {
     (colon < slash && colon > 0).then(|| (&entry[..colon], &entry[colon + 1..]))
 }
 
+/// What is wrong with an `[ai] allow` entry, when its text alone tells
+/// (`kura config check` reports it too): a `host:` path that is not
+/// absolute, or a pattern.
+pub fn allow_entry_error(entry: &str) -> Option<&'static str> {
+    let entry = entry.trim();
+    if let Some((_, path)) = split_remote(entry) {
+        return lexical(Path::new(path))
+            .is_none()
+            .then_some("not host:/absolute/path");
+    }
+    (entry.contains(['*', '?']) || entry.contains(UNKNOWN_SYNTAX))
+        .then_some("patterns are not allowed")
+}
+
 /// `path` with `.` and `..` removed by their text (for ssh hosts, whose
 /// paths kura cannot resolve). `None` if `..` would leave the root or the
 /// path is not absolute.
@@ -416,6 +430,29 @@ pub struct Sources {
     /// A mistake in the config file that may have dropped `[ai] deny`:
     /// every request from an AI is refused.
     pub config_unsure: Option<String>,
+}
+
+impl Sources {
+    /// What the guard of kura started in `launch_dir` is built from: its
+    /// worktrees, `[ai]` of `settings` and Claude Code's settings files
+    /// (the user's under `home`).
+    pub fn new(
+        launch_dir: &Path,
+        home: Option<PathBuf>,
+        settings: &crate::config::Settings,
+        config_unsure: Option<String>,
+    ) -> Sources {
+        Sources {
+            launch_dir: launch_dir.to_path_buf(),
+            worktrees: crate::worktrees::other_worktrees(launch_dir),
+            allow: settings.list("ai", "allow"),
+            deny: settings.list("ai", "deny"),
+            claude_settings: settings.ai_claude_settings(),
+            claude_files: claude_files(home.as_deref(), launch_dir),
+            home,
+            config_unsure,
+        }
+    }
 }
 
 /// Why a request from an AI was refused.
@@ -585,18 +622,17 @@ impl Policy {
         }
         for entry in &src.allow {
             let entry = entry.trim();
-            if let Some((host, path)) = split_remote(entry) {
-                match lexical(Path::new(path)) {
-                    Some(path) => policy.allow_remote.push(RemoteRoot {
-                        host: host.to_string(),
-                        path,
-                    }),
-                    None => errors.push(format!("[ai] allow: not host:/absolute/path: {entry}")),
-                }
+            if let Some(why) = allow_entry_error(entry) {
+                errors.push(format!("[ai] allow: {why}: {entry}"));
                 continue;
             }
-            if entry.contains(['*', '?']) || entry.contains(UNKNOWN_SYNTAX) {
-                errors.push(format!("[ai] allow: patterns are not allowed: {entry}"));
+            if let Some((host, path)) = split_remote(entry) {
+                if let Some(path) = lexical(Path::new(path)) {
+                    policy.allow_remote.push(RemoteRoot {
+                        host: host.to_string(),
+                        path,
+                    });
+                }
                 continue;
             }
             let path = match entry.strip_prefix("~/").map(|r| (r, home)) {

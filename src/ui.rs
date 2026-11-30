@@ -218,6 +218,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         draw_confirm_quit(f, *running);
     }
 
+    if let Mode::ConfirmReload { changes, .. } = &app.mode {
+        draw_confirm_reload(f, changes);
+    }
+
     if let Mode::Sort { selected } = &app.mode {
         // Tall enough for every row (borders included), within the screen.
         let area = f.area();
@@ -361,6 +365,38 @@ fn draw_confirm_quit(f: &mut Frame, running: usize) {
     let paragraph = Paragraph::new(lines)
         .block(block)
         .alignment(Alignment::Center)
+        .wrap(ratatui::widgets::Wrap { trim: false });
+    f.render_widget(Clear, popup);
+    f.render_widget(paragraph, popup);
+}
+
+/// The config file read again changes `[ai]` or the external commands:
+/// list the changes; `y` uses it.
+fn draw_confirm_reload(f: &mut Frame, changes: &[String]) {
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "The config file now changes:",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+    lines.extend(changes.iter().map(|c| Line::from(c.as_str())));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Use it? (y: reload / other key: keep the current config)",
+        Style::default().add_modifier(Modifier::BOLD),
+    )));
+    let area = f.area();
+    let mut popup = centered_rect(80, 60, area);
+    // Tall enough for every line (borders included), within the screen.
+    popup.height = (lines.len() as u16 + 2).max(popup.height).min(area.height);
+    popup.y = area.y + (area.height - popup.height) / 2;
+    let block = Block::default()
+        .title(" Reload config? ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let paragraph = Paragraph::new(lines)
+        .block(block)
         .wrap(ratatui::widgets::Wrap { trim: false });
     f.render_widget(Clear, popup);
     f.render_widget(paragraph, popup);

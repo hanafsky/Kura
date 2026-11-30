@@ -1,6 +1,7 @@
 mod actions;
 mod ade;
 mod agent_changes;
+mod agent_guide;
 mod app;
 mod bookmarks;
 mod cli;
@@ -8,6 +9,7 @@ mod clipboard;
 mod columns;
 mod command;
 mod config;
+mod config_cli;
 mod delete_confirm;
 mod diff;
 mod document;
@@ -29,6 +31,7 @@ mod mode;
 mod paste;
 mod preview;
 mod progress;
+mod reload;
 mod remote;
 mod sftp;
 mod ssh;
@@ -44,7 +47,7 @@ mod worktrees;
 
 use app::App;
 use clap::Parser;
-use cli::{Cli, CliCommand, Message};
+use cli::{Cli, CliCommand, ConfigAction, Message};
 use input::run_app;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io;
@@ -79,8 +82,21 @@ fn run(
     }
     app.keymap = config.keys;
     app.externals = config.commands;
-    let mut sources = guard_sources(&app.launch_dir);
-    sources.config_unsure = config.ai_unsure;
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let sources = guard::Sources::new(
+        &app.launch_dir,
+        home.clone(),
+        &config.settings,
+        config.ai_unsure.clone(),
+    );
+    app.config_file = config::InUse {
+        path: config.path,
+        settings: config.settings,
+        home,
+        ai_unsure: config.ai_unsure.is_some(),
+    };
     let (policy, guard_errors) = guard::Policy::build(&sources);
     app.guard = policy;
     errors.extend(guard_errors);
@@ -91,35 +107,16 @@ fn run(
     Ok(app.exit_dir())
 }
 
-/// What the AI guard is built from: the start folder, its worktrees, the
-/// config file's `[ai]` and Claude Code's settings files.
-fn guard_sources(launch_dir: &Path) -> guard::Sources {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
-    let settings = config::settings();
-    guard::Sources {
-        launch_dir: launch_dir.to_path_buf(),
-        worktrees: worktrees::other_worktrees(launch_dir),
-        allow: settings.list("ai", "allow"),
-        deny: settings.list("ai", "deny"),
-        claude_settings: settings.ai_claude_settings(),
-        claude_files: guard::claude_files(home.as_deref(), launch_dir),
-        home,
-        config_unsure: None,
-    }
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `--help` / `--version` / usage errors exit here, before the TUI starts.
     let cli = Cli::parse();
     let cwd = std::env::current_dir()?;
-    if let Some(CliCommand::Msg { socket, message }) = cli.command {
+    if let Some(command) = cli.command {
         if cli.left.is_some() || cli.last_dir_path.is_some() {
-            eprintln!("kura: msg cannot be combined with directories or options");
+            eprintln!("kura: a subcommand cannot be combined with directories or options");
             std::process::exit(2);
         }
-        std::process::exit(send_message(socket, message, &cwd));
+        std::process::exit(run_subcommand(command, &cwd));
     }
     let (left, right) = match (
         cli::resolve_dir(cli.left.as_deref(), &cwd),
@@ -160,6 +157,67 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     }
     Ok(())
+}
+
+/// `kura msg | config | agent-guide`. Returns the exit status.
+fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
+    // Like `print!`, but a closed pipe (`kura config schema | head`) is
+    // no panic.
+    let out = |text: &str| {
+        use std::io::Write;
+        let _ = io::stdout().write_all(text.as_bytes());
+    };
+    let report = |(text, status): (String, i32)| {
+        if text.starts_with("kura: ") {
+            eprint!("{text}");
+        } else {
+            // The mistakes found by `config check` are its output.
+            out(&text);
+        }
+        status
+    };
+    match command {
+        CliCommand::Msg { socket, message } => send_message(socket, message, cwd),
+        CliCommand::Config { action } => match action {
+            ConfigAction::Check { file, json } => report(config_cli::check(file.as_deref(), json)),
+            ConfigAction::Schema => {
+                out(&format!("{:#}\n", config_cli::schema()));
+                0
+            }
+            ConfigAction::Path => report(config_cli::path()),
+        },
+        CliCommand::AgentGuide { install: None, .. } => {
+            out(&agent_guide::guide());
+            0
+        }
+        CliCommand::AgentGuide {
+            install: Some(cli::Agent::Claude),
+            project,
+            force,
+        } => {
+            let base = if project {
+                Some(cwd.to_path_buf())
+            } else {
+                std::env::var_os("HOME")
+                    .filter(|h| !h.is_empty())
+                    .map(PathBuf::from)
+            };
+            let Some(base) = base else {
+                eprintln!("kura: HOME is not set");
+                return 1;
+            };
+            match agent_guide::install(&base, force) {
+                Ok(msg) => {
+                    println!("{msg}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("kura: {e}");
+                    1
+                }
+            }
+        }
+    }
 }
 
 /// `kura msg ...`: send one request to a running kura. Returns the exit

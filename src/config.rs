@@ -1,17 +1,19 @@
 //! The config file (`config.toml`): where it is, what it may contain
 //! ([`SETTINGS`], [`crate::keymap`]) and how it is checked ([`parse`]).
 //!
-//! The file is read once at startup (see [`load`] and [`init`]). A setting
+//! The file is read at startup (see [`load`] and [`init`]) and again when
+//! the user asks (`reload_config`, see [`guarded_changes`]). A setting
 //! that has an environment variable is overridden by it ([`env_or`]).
 //! Mistakes never stop kura: each one is reported with its line and the
-//! item keeps its default. Tests never read a config file, so they always
-//! see the defaults.
+//! item keeps its default. `kura config check` lists them all
+//! ([`error_line`]). Tests never read a config file, so they always see
+//! the defaults.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use toml::de::{DeTable, DeValue};
 use toml::Spanned;
@@ -49,8 +51,7 @@ pub struct Setting {
     pub kind: Kind,
     /// The environment variable that overrides it, if any.
     pub env: Option<&'static str>,
-    /// For the docs and the schema (`kura config check`, #126).
-    #[allow(dead_code)]
+    /// For the agent guide and the schema (`kura config schema`).
     pub description: &'static str,
 }
 
@@ -459,6 +460,13 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
             (Kind::List, DeValue::Array(items)) => items
                 .iter()
                 .map(|i| match i.get_ref() {
+                    DeValue::String(t) if (s.section, s.key) == ("ai", "allow") => {
+                        match crate::guard::allow_entry_error(t) {
+                            _ if t.trim().is_empty() => Err("must not have empty strings".into()),
+                            Some(why) => Err(format!("\"{t}\": {why}")),
+                            None => Ok(t.to_string()),
+                        }
+                    }
                     DeValue::String(t) if !t.trim().is_empty() => Ok(t.to_string()),
                     DeValue::String(_) => Err("must not have empty strings".to_string()),
                     v => Err(format!(
@@ -546,8 +554,30 @@ fn check_keys(ck: &mut Checker, table: &DeTable, keymap: &mut Keymap) {
     }
 }
 
-/// The fields of a `[[commands]]` entry.
-const COMMAND_FIELDS: &[&str] = &["name", "run", "key", "mode", "wait", "remote"];
+/// The fields of a `[[commands]]` entry, with what they are.
+pub const COMMAND_FIELDS: &[(&str, &str)] = &[
+    (
+        "name",
+        "Shown in the menu (`:`), the key help (`?`) and the status line (required)",
+    ),
+    (
+        "run",
+        "The program and its arguments, with placeholders: a string split into words (not by a shell) or a list of strings (required)",
+    ),
+    (
+        "key",
+        "Key that runs it in the file list, written as in [keys.filer]; not one that [keys.filer] or another command uses",
+    ),
+    (
+        "mode",
+        "terminal (default): kura leaves the screen to it; background: runs without input, the status line says how it ended",
+    ),
+    (
+        "wait",
+        "For terminal: when kura waits for Enter afterwards (on_error is the default)",
+    ),
+    ("remote", "In a pane on an ssh host: refuse (the only value)"),
+];
 
 /// `[[commands]]`: the external commands ([`crate::external`]). A command
 /// with a mistake is left out. Its key is bound in the file list, unless
@@ -612,8 +642,9 @@ fn check_command(
         }
     };
     for (key, _) in table {
-        if !COMMAND_FIELDS.contains(&key.get_ref().as_ref()) {
-            let reason = format!("unknown field (fields: {})", COMMAND_FIELDS.join(", "));
+        if !COMMAND_FIELDS.iter().any(|(f, _)| f == key.get_ref()) {
+            let names: Vec<&str> = COMMAND_FIELDS.iter().map(|(f, _)| *f).collect();
+            let reason = format!("unknown field (fields: {})", names.join(", "));
             ck.error(key, format!("{item}.{}", key.get_ref()), reason);
         }
     }
@@ -730,18 +761,20 @@ pub fn config_path(
     Some((base.join("kura").join("config.toml"), false))
 }
 
-/// Read the config file named by the environment. No file at the default
-/// place is no mistake; a missing [`CONFIG_ENV`] file is.
-pub fn load() -> (Option<PathBuf>, Config, Vec<ConfigError>) {
+/// [`config_path`] from the environment.
+pub fn path_from_env() -> Option<(PathBuf, bool)> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let Some((path, explicit)) = config_path(
+    config_path(
         std::env::var_os(CONFIG_ENV).as_deref(),
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         home.as_deref(),
-    ) else {
-        return (None, Config::default(), Vec::new());
-    };
-    let (config, errors) = match std::fs::read_to_string(&path) {
+    )
+}
+
+/// Read and check the config file at `path`. A missing file is no mistake
+/// unless it was named (`explicit`).
+pub fn read_file(path: &Path, explicit: bool) -> (Config, Vec<ConfigError>) {
+    match std::fs::read_to_string(path) {
         Ok(text) => parse(&text),
         Err(e) if e.kind() == io::ErrorKind::NotFound && !explicit => (Config::default(), vec![]),
         Err(e) => {
@@ -756,8 +789,22 @@ pub fn load() -> (Option<PathBuf>, Config, Vec<ConfigError>) {
             };
             (Config::default(), vec![error])
         }
-    };
-    (Some(path), config, errors)
+    }
+}
+
+/// One mistake as `kura config check` prints it: `file:line: item:
+/// reason` (without the line or item when it has none).
+pub fn error_line(file: &Path, e: &ConfigError) -> String {
+    let mut text = file.display().to_string();
+    if let Some(line) = e.line {
+        text.push_str(&format!(":{line}"));
+    }
+    text.push_str(": ");
+    if !e.item.is_empty() {
+        text.push_str(&format!("{}: ", e.item));
+    }
+    text.push_str(&e.reason);
+    text
 }
 
 /// The status line text for the config file's mistakes: the first one
@@ -781,8 +828,29 @@ pub fn errors_summary(path: Option<&Path>, errors: &[ConfigError]) -> Option<Str
     Some(text)
 }
 
+/// The config file kura uses, for reading it again (`reload_config`, see
+/// [`crate::reload`]).
+#[derive(Clone, Debug, Default)]
+pub struct InUse {
+    /// Where it is and whether [`CONFIG_ENV`] named it; `None` when there
+    /// is no place for it (and in tests, unless they set one).
+    pub path: Option<(PathBuf, bool)>,
+    /// Its settings now in use.
+    pub settings: Settings,
+    /// The home folder, for the AI guard's rules.
+    pub home: Option<PathBuf>,
+    /// A mistake in it made the AI guard refuse every request from an AI
+    /// ([`ai_deny_unsure`]).
+    pub ai_unsure: bool,
+}
+
 /// What kura took from the config file at startup.
 pub struct Loaded {
+    /// Where the file is, and whether [`CONFIG_ENV`] named it (for
+    /// reading it again).
+    pub path: Option<(PathBuf, bool)>,
+    /// The settings in use (also given to [`init`]).
+    pub settings: Settings,
     pub keys: Keymap,
     /// External commands (`[[commands]]`).
     pub commands: Vec<External>,
@@ -807,28 +875,96 @@ pub fn ai_deny_unsure(errors: &[ConfigError]) -> Option<String> {
 impl Loaded {
     /// [`load`] the config file and [`init`] its settings.
     pub fn read() -> Loaded {
-        let (path, config, errors) = load();
-        init(config.settings);
+        let path = path_from_env();
+        let (config, errors) = match &path {
+            Some((p, explicit)) => read_file(p, *explicit),
+            None => (Config::default(), Vec::new()),
+        };
+        let path_only = path.as_ref().map(|(p, _)| p.as_path());
+        init(config.settings.clone());
         Loaded {
+            errors: errors_summary(path_only, &errors),
+            path,
+            settings: config.settings,
             keys: config.keys,
             commands: config.commands,
-            errors: errors_summary(path.as_deref(), &errors),
             ai_unsure: ai_deny_unsure(&errors),
         }
     }
 }
 
-static SETTINGS_IN_USE: OnceLock<Settings> = OnceLock::new();
+static SETTINGS_IN_USE: RwLock<Option<&'static Settings>> = RwLock::new(None);
 static NO_SETTINGS: Settings = Settings::empty();
 
-/// Use these settings from now on (once, at startup).
+/// Use these settings from now on: at startup, and when the config file
+/// is read again. Each one is kept for good (a few bytes per reload), so
+/// that [`settings`] can hand out plain references.
 pub fn init(settings: Settings) {
-    let _ = SETTINGS_IN_USE.set(settings);
+    let settings: &'static Settings = Box::leak(Box::new(settings));
+    if let Ok(mut s) = SETTINGS_IN_USE.write() {
+        *s = Some(settings);
+    }
 }
 
 /// The settings of the config file; none before [`init`] (and in tests).
 pub fn settings() -> &'static Settings {
-    SETTINGS_IN_USE.get().unwrap_or(&NO_SETTINGS)
+    SETTINGS_IN_USE
+        .read()
+        .ok()
+        .and_then(|s| *s)
+        .unwrap_or(&NO_SETTINGS)
+}
+
+/// What reading the config file again would change that widens what can
+/// run or what an AI may touch, one line each, for the confirmation:
+/// `[ai]` (allow and deny entries added or removed, `claude_settings`),
+/// `[general] opener` (the program `o` runs) and the `[[commands]]` added
+/// or changed (name and run). Empty when
+/// only other settings or keys change, or commands are only removed.
+pub fn guarded_changes(
+    old: &Settings,
+    old_commands: &[External],
+    new: &Settings,
+    new_commands: &[External],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for key in ["allow", "deny"] {
+        let (before, after) = (old.list("ai", key), new.list("ai", key));
+        for added in after.iter().filter(|e| !before.contains(e)) {
+            lines.push(format!("[ai] {key} + \"{added}\""));
+        }
+        for removed in before.iter().filter(|e| !after.contains(e)) {
+            lines.push(format!("[ai] {key} - \"{removed}\""));
+        }
+    }
+    let (before, after) = (old.ai_claude_settings(), new.ai_claude_settings());
+    if before != after {
+        lines.push(format!("[ai] claude_settings: {before} -> {after}"));
+    }
+    // `o` runs it, like an external command.
+    let (before, after) = (old.text("general", "opener"), new.text("general", "opener"));
+    if before != after {
+        let show = |v: Option<&str>| v.map_or("(default)".to_string(), |v| format!("\"{v}\""));
+        lines.push(format!(
+            "[general] opener: {} -> {}",
+            show(before),
+            show(after)
+        ));
+    }
+    for cmd in new_commands {
+        let same_name: Vec<&External> =
+            old_commands.iter().filter(|c| c.name == cmd.name).collect();
+        if same_name.contains(&cmd) {
+            continue;
+        }
+        let what = if same_name.is_empty() {
+            "new"
+        } else {
+            "changed"
+        };
+        lines.push(format!("{what} command \"{}\": {}", cmd.name, cmd.run_text));
+    }
+    lines
 }
 
 /// The environment variable `env` if it is set (and not empty), else the

@@ -98,6 +98,11 @@ pub enum Command {
     /// Go on with a copy that brings a place denied to AI into a folder
     /// AI may use (`y` in its dialog; other keys cancel).
     ConfirmTransfer,
+    /// Read the config file again (`Ctrl-r`); see [`crate::reload`].
+    ReloadConfig,
+    /// Use the config file read again although it changes `[ai]` or the
+    /// external commands (`y` in its dialog; other keys cancel).
+    ConfirmReload,
     /// Start renaming the entry under the cursor.
     RenameStart,
     /// Rename to the edited name.
@@ -415,6 +420,8 @@ impl App {
             Command::CommandMenu if filer => self.open_externals(),
             Command::CommandMenu if commands => self.mode = Mode::Filer,
             Command::RunExternal(i) if filer => self.run_external(Origin::User, i),
+            Command::ReloadConfig if filer => self.reload_config(),
+            Command::ConfirmReload => self.confirm_reload(),
             Command::MakeDirStart if filer => self.start_make_dir(),
             Command::MakeDirCommit => {
                 if let Mode::MakeDir { buffer } = &mut self.mode {
@@ -475,6 +482,10 @@ impl App {
                 }
                 Mode::PasteConflict { .. } => resolve_paste_conflict(self, ConflictChoice::Cancel),
                 Mode::ConfirmTransfer { .. } => crate::actions::confirm_transfer(self, true),
+                Mode::ConfirmReload { .. } => {
+                    self.mode = Mode::Filer;
+                    self.notify_info(crate::reload::NOT_RELOADED);
+                }
                 Mode::Search { .. } => self.end_search(),
                 Mode::SendTarget { .. } => {
                     if let Mode::SendTarget { back, .. } =
@@ -631,6 +642,7 @@ impl App {
             | Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
+            | Mode::ConfirmReload { .. }
             | Mode::ConfirmQuit { .. }
             | Mode::SendTarget { .. } => {
                 self.notify_error(format!("Cannot {what}: finish the current prompt first"));

@@ -14,7 +14,16 @@ kura reads the first of these:
 2. `$XDG_CONFIG_HOME/kura/config.toml`
 3. `~/.config/kura/config.toml`
 
-The file is read **once, when kura starts**: restart kura after editing it. No file at the default place is fine; a missing `KURA_CONFIG` file is reported.
+The file is read when kura starts. After editing it, press `Ctrl-r` in the file list (the action `reload_config`) to read it again, or restart kura. No file at the default place is fine; a missing `KURA_CONFIG` file is reported. `kura config path` prints which file kura reads.
+
+### Reading it again
+
+`Ctrl-r` reads the file again without a restart:
+
+- A file with a mistake is **not used at all**: the status line shows the first mistake and the current config stays. Fix it (`kura config check` lists them all) and press `Ctrl-r` again.
+- Keys and settings change at once. `[startup]`, `[preview]`, `watch`, `input_source` and `send_confirm` are read when kura starts: restart kura for them.
+- When `[ai]` changes (an `allow` or `deny` entry added or removed, `claude_settings`) an external command is added or changed (its `name` and `run`) or `opener` (the program `o` runs) changes, kura lists the change first: `y` uses the new file, any other key keeps the current config. An AI that edits the file cannot widen what it may touch or slip in a command unseen. The AI guard (with Claude Code's settings) is read again only then.
+- Only your key reads it again: requests from an AI (`kura msg`) cannot.
 
 ## Mistakes
 
@@ -23,6 +32,8 @@ A mistake never stops kura. It starts, the item with the mistake keeps its defau
 ```
 config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)
 ```
+
+`kura config check` checks the file without starting kura and prints every mistake, one per line as `FILE:LINE: ITEM: REASON`; its exit status is 1 when there is one (`--json` for scripts, `kura config check other.toml` for another file). `kura config schema` prints a JSON Schema of the file. See [Let an AI write it](@/docs/ai-config.md).
 
 Mistakes are: TOML syntax errors, an unknown section, setting, mode, key or action, a value of the wrong type or not in the list, an action that does nothing in the mode it is bound in, and in an [external command](#external-commands) an unknown placeholder, an unclosed quote or a key that `[keys.filer]` or another command already uses. A command with a mistake is left out.
 
@@ -94,7 +105,7 @@ What requests from an AI (`kura msg`) may touch; see [AI and safety](@/docs/ai-s
 
 | Setting | Values | Effect |
 | --- | --- | --- |
-| `allow` | a list of folders: absolute, `~/…`, relative to the start folder, or `"host:/path"` for an ssh host | Folders an AI may use besides the start folder and its git worktrees. |
+| `allow` | a list of folders: absolute, `~/…`, relative to the start folder, or `"host:/path"` for an ssh host (no patterns) | Folders an AI may use besides the start folder and its git worktrees. |
 | `deny` | a list of patterns, e.g. `["~/.ssh", "*.pem", ".env"]`; `"host:/path"` for an ssh host | Places an AI may never touch, even inside the allowed folders. |
 | `claude_settings` | `true` (default) · `false` | Also deny what the `Read(...)` rules of Claude Code's `permissions.deny` deny. |
 
@@ -286,6 +297,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `remove_bookmark` | Remove the bookmark | bookmarks |
 | `make_dir_start` | New folder | filer |
 | `command_menu` | [External commands](#external-commands) (`:`) | filer, commands |
+| `reload_config` | [Read the config file again](#reading-it-again) (`Ctrl-r`) | filer |
 | `sort_confirm` | Sort by the highlighted order | sort |
 | `sort_reverse` | Reverse the order | sort |
 | `back` | Close / back | all but filer |

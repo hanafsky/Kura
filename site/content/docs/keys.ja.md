@@ -55,6 +55,7 @@ weight = 3
 | `A` | コーディングエージェントが変更したファイルの一覧 |
 | `W` | git の worktree の一覧 |
 | `S` | ssh の接続先の一覧。選んだ接続先をこのペインで開く（[ssh の接続先](@/docs/ssh.ja.md)） |
+| `Ctrl-r` | 設定ファイルを読み直す（[設定ファイル](@/docs/config.ja.md#reading-it-again)） |
 | `Ctrl-o` | このペインで一つ前にいたディレクトリに戻る。消えたローカルのディレクトリは飛ばす（[移動](@/docs/basics.ja.md#yi-dong)） |
 | `Ctrl-i`、`Tab` | 進む（端末では `Ctrl-i` と `Tab` は同じキー） |
 | `H` | このペインのディレクトリの履歴の一覧。選んだところへ移る |

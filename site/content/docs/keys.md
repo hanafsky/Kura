@@ -55,6 +55,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `A` | List the files the coding agent changed |
 | `W` | List the git worktrees |
 | `S` | List the ssh hosts, to open one in this pane (see [ssh hosts](@/docs/ssh.md)) |
+| `Ctrl-r` | Read the config file again (see [Configuration file](@/docs/config.md#reading-it-again)) |
 | `Ctrl-o` | Back to the previous directory of this pane, skipping local ones that no longer exist (see [Moving](@/docs/basics.md#moving)) |
 | `Ctrl-i`, `Tab` | Forward again (in a terminal `Ctrl-i` and `Tab` are the same key) |
 | `H` | List this pane's directory history, to go back to one |

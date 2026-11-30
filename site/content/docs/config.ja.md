@@ -14,7 +14,16 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 2. `$XDG_CONFIG_HOME/kura/config.toml`
 3. `~/.config/kura/config.toml`
 
-ファイルを読むのは **kura の起動時の 1 回だけ** です。書き換えたら kura を起動し直してください。既定の場所にファイルが無いのは誤りではありません。`KURA_CONFIG` で指定したファイルが無いときは誤りとして知らせます。
+ファイルは kura の起動時に読みます。書き換えたら、ファイル一覧で `Ctrl-r`（操作名 `reload_config`）を押して読み直すか、kura を起動し直してください。既定の場所にファイルが無いのは誤りではありません。`KURA_CONFIG` で指定したファイルが無いときは誤りとして知らせます。どのファイルを読むかは `kura config path` で出せます。
+
+### 読み直し {#reading-it-again}
+
+`Ctrl-r` で、再起動せずにファイルを読み直します。
+
+- 誤りのあるファイルは**まったく使いません**。最初の誤りをステータスラインに出し、今の設定のままにします。直して（`kura config check` で全部の誤りを出せます）もう一度 `Ctrl-r` を押してください。
+- キーと設定はすぐ変わります。`[startup]`・`[preview]`・`watch`・`input_source`・`send_confirm` は起動時に読むので、kura の再起動が要ります。
+- `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
+- 読み直せるのはあなたのキーだけです。AI から届いた操作（`kura msg`）では読み直せません。
 
 ## 誤りの扱い
 
@@ -23,6 +32,8 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 ```
 config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)
 ```
+
+`kura config check` は、kura を起動せずにファイルを検証し、すべての誤りを `ファイル:行: 項目: 理由` の形で 1 行ずつ出します。誤りがあれば終了コードは 1 です（スクリプト向けに `--json`、別のファイルは `kura config check other.toml`）。`kura config schema` はファイルの JSON Schema を出します。[AI に設定を書いてもらう](@/docs/ai-config.ja.md)も参照してください。
 
 誤りになるのは、TOML の文法の誤り、知らないセクション・設定・モード・キー・操作名、型の違いや一覧に無い値、そのモードでは何もしない操作の割り当て、[外部コマンド](#external-commands)の知らない置き換え記号・閉じていない引用符・`[keys.filer]` や別のコマンドがもう使っているキーです。誤りのあるコマンドは登録しません。
 
@@ -94,7 +105,7 @@ AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と
 
 | 設定 | 値 | 効果 |
 | --- | --- | --- |
-| `allow` | フォルダのリスト：絶対パス、`~/…`、起動フォルダからの相対パス、ssh の接続先は `"host:/path"` | 起動フォルダとその git worktree のほかに、AI が使ってよいフォルダ。 |
+| `allow` | フォルダのリスト：絶対パス、`~/…`、起動フォルダからの相対パス、ssh の接続先は `"host:/path"`（パターンは不可） | 起動フォルダとその git worktree のほかに、AI が使ってよいフォルダ。 |
 | `deny` | パターンのリスト（例：`["~/.ssh", "*.pem", ".env"]`）、ssh の接続先は `"host:/path"` | 許可するフォルダの中でも、AI が触れてはいけない場所。 |
 | `claude_settings` | `true`（既定） · `false` | Claude Code の `permissions.deny` の `Read(...)` で禁止された場所も禁止にする。 |
 
@@ -286,6 +297,7 @@ mode = "background"
 | `remove_bookmark` | お気に入りから外す | bookmarks |
 | `make_dir_start` | 新しいフォルダ | filer |
 | `command_menu` | [外部コマンド](#external-commands)のメニュー（`:`） | filer, commands |
+| `reload_config` | [設定ファイルを読み直す](#reading-it-again)（`Ctrl-r`） | filer |
 | `sort_confirm` | 選んだ順で並べ替え | sort |
 | `sort_reverse` | 逆順にする | sort |
 | `back` | 閉じる／戻る | filer 以外 |
