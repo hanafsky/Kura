@@ -479,6 +479,16 @@ fn draw_pane(
     f.render_stateful_widget(list, area, &mut state);
 }
 
+/// Key hints under the agent changes list. `Y` sends to an agent inside
+/// TUI herdr and copies to the clipboard everywhere else
+/// ([`crate::ade::send_at_paths`]).
+fn changes_footer(ade: &crate::ade::Ade) -> &'static str {
+    match ade {
+        crate::ade::Ade::Herdr(_) => " Enter: go to file  e: edit  Y: send @path  A/q/Esc: close ",
+        _ => " Enter: go to file  e: edit  Y: copy @path  A/q/Esc: close ",
+    }
+}
+
 /// Agent changes list (`A`): the changed files, newest first, relative to
 /// the directory kura was started in. Recently changed files are
 /// highlighted like in the file list; files that are gone are dimmed.
@@ -496,10 +506,7 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(
-            Line::from(" Enter: go to file  e: edit  Y: copy @path  A/q/Esc: close ")
-                .right_aligned(),
-        );
+        .title_bottom(Line::from(changes_footer(&app.ade)).right_aligned());
     if items.is_empty() {
         let text = Span::styled(
             "No changes logged yet (see the README for the hook)",
@@ -1011,6 +1018,25 @@ mod tests {
         (0..h)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect()
+    }
+
+    #[test]
+    fn changes_footer_says_send_only_inside_tui_herdr() {
+        use crate::ade::{Ade, HerdrEnv};
+        let herdr = Ade::Herdr(HerdrEnv {
+            socket: "/s/herdr.sock".into(),
+            pane_id: None,
+            workspace_id: None,
+            tab_id: None,
+            send_confirm_always: false,
+        });
+        assert!(changes_footer(&herdr).contains("Y: send @path"));
+        let core = Ade::HerdrCore {
+            terminal_id: "t1".into(),
+        };
+        for ade in [Ade::None, core] {
+            assert!(changes_footer(&ade).contains("Y: copy @path"));
+        }
     }
 
     #[test]
