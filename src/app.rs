@@ -40,6 +40,9 @@ pub struct Pane {
     /// The filesystem `location` is on; every file operation of the
     /// pane goes through it.
     pub fs: Arc<dyn Fs>,
+    /// The last local directory the pane listed, where "Local" in the
+    /// host list (`S`) brings a remote pane back to.
+    pub last_local: Option<PathBuf>,
 }
 
 /// Read a directory's entries in the given order. Entries that cannot be
@@ -117,7 +120,6 @@ impl Pane {
         Ok(Self {
             items: entries,
             selected: 0,
-            location,
             marked: HashSet::new(),
             sort: None,
             dirs_first: true,
@@ -125,6 +127,8 @@ impl Pane {
             git_filter: false,
             show_hidden: true,
             hide_ignored: false,
+            last_local: location.local_path().map(Path::to_path_buf),
+            location,
             fs,
         })
     }
@@ -266,6 +270,9 @@ impl Pane {
     pub fn open(&mut self, fs: Arc<dyn Fs>, location: Location) -> io::Result<()> {
         let entries = read_entries(&*fs, location.path(), self.sort, self.dirs_first)?;
         self.git = location.local_path().and_then(git::read_status);
+        if let Some(dir) = location.local_path() {
+            self.last_local = Some(dir.to_path_buf());
+        }
         self.fs = fs;
         self.location = location;
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
@@ -328,11 +335,59 @@ pub fn media_flags(pane: &Pane) -> Vec<bool> {
 /// diff, the editor, the ADE integration) used on another location.
 pub const LOCAL_ONLY: &str = "Only available for local directories";
 
+/// Largest file the text viewer (`Enter`) opens from an ssh host.
+pub const REMOTE_VIEW_MAX: u64 = 8 * 1024 * 1024;
+
 /// Whether the watcher's changed `paths` touch the directory `pane` lists
 /// (only local panes are watched).
 fn affects_pane(paths: &[PathBuf], pane: &Pane) -> bool {
     pane.local_dir()
         .is_some_and(|d| watch::affects_dir(paths, &watch::dir_keys(d)))
+}
+
+/// Entries copied with `y`, and the filesystem they are on (a paste on
+/// another one copies across, e.g. from an ssh host to the local disk).
+pub struct Clipboard {
+    pub paths: Vec<PathBuf>,
+    pub location: Location,
+    pub fs: Arc<dyn Fs>,
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Clipboard {
+            paths: Vec::new(),
+            location: Location::Local(PathBuf::from("/")),
+            fs: Arc::new(LocalFs),
+        }
+    }
+}
+
+/// An open SFTP session, shared by the panes (and the clipboard) on its
+/// host; it ends when none of them uses it any more.
+pub struct Connection {
+    pub host: String,
+    pub fs: std::sync::Weak<dyn Fs>,
+    /// Where the session started (the remote home).
+    pub home: PathBuf,
+}
+
+/// Where `~/.ssh/config` is read for the host list (`S`).
+#[derive(Clone, Debug)]
+pub struct SshConfig {
+    pub config: PathBuf,
+    pub home: PathBuf,
+}
+
+impl SshConfig {
+    /// `$HOME/.ssh/config`, if there is a home.
+    pub fn from_env() -> Option<Self> {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        Some(SshConfig {
+            config: crate::ssh_config::user_config(&home),
+            home,
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -352,7 +407,7 @@ pub struct App {
     pub right: Pane,
     pub active: PaneType,
     pub mode: Mode,
-    pub clipboard: Vec<PathBuf>,
+    pub clipboard: Clipboard,
     /// Image / video preview (Mode::Preview) and its background loader.
     pub preview: Previewer,
     /// Detected graphics protocol / font size (for the preview footer).
@@ -387,6 +442,15 @@ pub struct App {
     /// Home directory, for showing paths in titles as `~/...`; see
     /// [`crate::home::home_dirs`].
     pub homes: Vec<PathBuf>,
+    /// Host to connect the active pane to once the event loop gets control
+    /// back (the loop owns the terminal, which `ssh` needs meanwhile).
+    pub pending_connect: Option<String>,
+    /// Open SFTP sessions, reused when another pane opens the same host.
+    pub connections: Vec<Connection>,
+    /// The `~/.ssh/config` the host list (`S`) reads.
+    pub ssh_config: Option<SshConfig>,
+    /// Shows the progress of copies to and from ssh hosts and cancels them.
+    pub progress: Box<dyn crate::progress::Progress>,
 }
 
 impl App {
@@ -409,7 +473,7 @@ impl App {
             right: Pane::new(right)?,
             active: PaneType::Left,
             mode: Mode::Filer,
-            clipboard: Vec::new(),
+            clipboard: Clipboard::default(),
             preview: Previewer::new(picker),
             graphics_info: String::new(),
             message: None,
@@ -423,6 +487,10 @@ impl App {
             ade: crate::ade::Ade::None,
             agent_log: crate::agent_changes::log_path_from_env(),
             homes: crate::home::home_dirs_from_env(),
+            pending_connect: None,
+            connections: Vec::new(),
+            ssh_config: SshConfig::from_env(),
+            progress: Box::new(crate::progress::Silent),
         })
     }
 
@@ -744,9 +812,12 @@ impl App {
             self.preview.hide();
         }
         let mut error = None;
-        let fs = self.current_pane().fs.clone();
+        let pane = self.current_pane();
+        let fs = pane.fs.clone();
+        let host = pane.location.host().map(str::to_string);
+        let mtime = pane.items.get(pane.selected).and_then(Entry::modified);
         if let Some(preview) = self.text_preview.as_mut() {
-            preview.sync(&*fs, path.as_deref(), |p| {
+            preview.sync(&*fs, host.as_deref(), path.as_deref(), mtime, |p| {
                 if is_media {
                     // Shown by `App::preview`; nothing to read here.
                     return PreviewContent::Message(String::new());
@@ -780,6 +851,14 @@ impl App {
             if let Err(e) = pane.change_dir(path.clone()) {
                 self.notify_error(fs_error_message(&e, &path));
             }
+            return;
+        }
+        // The viewer reads the whole file; over ssh that could take long.
+        let size = pane.items.get(pane.selected).map_or(0, Entry::len);
+        if pane.local_dir().is_none() && size > REMOTE_VIEW_MAX {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let text = format!("Too large to view over ssh: {name}");
+            self.notify_info(text);
             return;
         }
         let read = pane.fs.open_read(&path).and_then(|mut r| {

@@ -20,6 +20,11 @@ mod media;
 mod mode;
 mod paste;
 mod preview;
+mod progress;
+mod remote;
+mod sftp;
+mod ssh;
+mod ssh_config;
 mod terminal;
 #[cfg(all(test, unix))]
 mod test_socket;
@@ -38,7 +43,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
-/// Run the TUI. Returns the active pane's directory at exit.
+/// Run the TUI. Returns the directory for `--last-dir-path` (see
+/// [`App::exit_dir`]).
 fn run(
     left: PathBuf,
     right: PathBuf,
@@ -54,11 +60,12 @@ fn run(
     let mut app = App::with_panes(detected.picker, left, right, launch_dir)?;
     app.graphics_info = detected.info;
     app.ade = ade::Ade::from_env();
+    app.progress = Box::new(progress::TerminalProgress::default());
     if let Some(e) = ipc_error {
         app.notify_error(e);
     }
     run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx)?;
-    Ok(app.current_pane().current_dir().to_path_buf())
+    Ok(app.exit_dir())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -1,0 +1,341 @@
+use super::*;
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
+
+/// OpenSSH's SFTP server, run directly (no ssh, no network).
+fn sftp_server() -> Option<PathBuf> {
+    [
+        "/usr/libexec/sftp-server",
+        "/usr/lib/openssh/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.exists())
+}
+
+/// A session with a real `sftp-server` started in `dir`, or `None` (the
+/// test is skipped) where OpenSSH's server is not installed.
+fn real_server(dir: &Path) -> Option<(SftpFs, PathBuf)> {
+    let Some(server) = sftp_server() else {
+        eprintln!("sftp-server not found; skipping");
+        return None;
+    };
+    let mut child = Command::new(server)
+        .arg("-d")
+        .arg(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    Some(SftpFs::start(stdout, stdin, Some(child)).unwrap())
+}
+
+fn read_all(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    fs.open_read(path)?.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+fn write_all(fs: &dyn Fs, path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut w = fs.open_write(path)?;
+    w.write_all(data)?;
+    w.flush()
+}
+
+#[test]
+fn real_server_lists_reads_and_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("d")).unwrap();
+    std::fs::write(root.join("a.txt"), "hello").unwrap();
+    std::os::unix::fs::symlink(root.join("d"), root.join("ld")).unwrap();
+    let Some((fs, home)) = real_server(&root) else {
+        return;
+    };
+    assert_eq!(home, root);
+
+    let mut entries = fs.read_dir(&root).unwrap();
+    entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+    let names: Vec<_> = entries.iter().map(|e| e.file_name()).collect();
+    assert_eq!(names, ["a.txt", "d", "ld"]);
+    let [a, d, ld] = &entries[..] else {
+        unreachable!()
+    };
+    assert_eq!(a.path(), root.join("a.txt"));
+    assert_eq!((a.kind(), a.is_dir, a.len()), (FileKind::File, false, 5));
+    assert!(a.modified().is_some());
+    assert_eq!((d.kind(), d.is_dir), (FileKind::Dir, true));
+    assert_eq!((ld.kind(), ld.is_dir), (FileKind::Symlink, true));
+
+    // Larger than one pipelined batch, and not a multiple of a chunk.
+    let big: Vec<u8> = (0..(CHUNK * PIPELINE * 2 + 1234))
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    write_all(&fs, &root.join("d/big"), &big).unwrap();
+    assert_eq!(std::fs::read(root.join("d/big")).unwrap(), big);
+    assert_eq!(read_all(&fs, &root.join("d/big")).unwrap(), big);
+    assert_eq!(read_all(&fs, &root.join("a.txt")).unwrap(), b"hello");
+    write_all(&fs, &root.join("empty"), b"").unwrap();
+    assert_eq!(read_all(&fs, &root.join("empty")).unwrap(), b"");
+
+    assert!(fs.is_dir(&root.join("ld")));
+    assert_eq!(
+        fs.symlink_metadata(&root.join("ld")).unwrap().kind,
+        FileKind::Symlink
+    );
+    assert_eq!(fs.canonicalize(&root.join("ld")).unwrap(), root.join("d"));
+}
+
+#[test]
+fn real_server_changes_files_like_the_local_fs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::write(root.join("a"), "a").unwrap();
+    std::fs::write(root.join("b"), "b").unwrap();
+    let Some((fs, _)) = real_server(&root) else {
+        return;
+    };
+
+    // Rename never replaces another entry.
+    let err = fs.rename(&root.join("a"), &root.join("b")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(root.join("b")).unwrap(), "b");
+    fs.rename(&root.join("a"), &root.join("c")).unwrap();
+    assert!(!root.join("a").exists());
+
+    fs.create_dir(&root.join("d")).unwrap();
+    let err = fs.create_dir(&root.join("d")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+
+    // The link points at its target (OpenSSH's argument order).
+    fs.symlink(Path::new("c"), &root.join("d/link")).unwrap();
+    assert_eq!(
+        std::fs::read_link(root.join("d/link")).unwrap(),
+        Path::new("c")
+    );
+    assert_eq!(fs.read_link(&root.join("d/link")).unwrap(), Path::new("c"));
+
+    fs.set_mode(&root.join("c"), 0o751).unwrap();
+    assert_eq!(fs.metadata(&root.join("c")).unwrap().mode, Some(0o751));
+
+    std::fs::create_dir_all(root.join("d/e/f")).unwrap();
+    std::fs::write(root.join("d/e/f/g"), "g").unwrap();
+    fs.remove_dir_all(&root.join("d")).unwrap();
+    assert!(!root.join("d").exists());
+    // The link's target is still there.
+    assert!(root.join("c").exists());
+    fs.remove_file(&root.join("c")).unwrap();
+
+    let err = fs.metadata(&root.join("missing")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    let err = fs.read_dir(&root.join("missing")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    let err = fs.open_read(&root.join("missing")).err().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+/// One end of a fake server: reads requests from the client, answers with
+/// whatever `serve` writes.
+fn fake(
+    serve: impl FnOnce(&mut UnixStream) + Send + 'static,
+    timeout: Duration,
+) -> io::Result<(SftpFs, PathBuf)> {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    std::thread::spawn(move || serve(&mut server));
+    let reader = client.try_clone().unwrap();
+    SftpFs::start_with_timeout(reader, client, None, timeout)
+}
+
+fn packet(ty: u8, body: &[u8]) -> Vec<u8> {
+    let mut p = Vec::new();
+    put_u32(&mut p, body.len() as u32 + 1);
+    p.push(ty);
+    p.extend_from_slice(body);
+    p
+}
+
+/// Read one request: (type, id).
+fn request(s: &mut UnixStream) -> Option<(u8, u32)> {
+    let p = read_packet(s).ok()??;
+    let mut c = Cursor { buf: &p };
+    Some((c.u8().ok()?, c.u32().ok()?))
+}
+
+fn version(s: &mut UnixStream) {
+    request(s).unwrap(); // INIT (the version is read as the id)
+    let mut b = Vec::new();
+    put_u32(&mut b, 3);
+    s.write_all(&packet(fxp::VERSION, &b)).unwrap();
+}
+
+fn name_reply(id: u32, name: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_u32(&mut b, id);
+    put_u32(&mut b, 1);
+    put_bytes(&mut b, name);
+    put_bytes(&mut b, name);
+    put_u32(&mut b, 0);
+    packet(fxp::NAME, &b)
+}
+
+fn status_reply(id: u32, code: u32, msg: &str) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_u32(&mut b, id);
+    put_u32(&mut b, code);
+    put_bytes(&mut b, msg.as_bytes());
+    put_bytes(&mut b, b"");
+    packet(fxp::STATUS, &b)
+}
+
+/// VERSION, then `/home/u` for the REALPATH of `.`.
+fn handshake(s: &mut UnixStream) {
+    version(s);
+    let (ty, id) = request(s).unwrap();
+    assert_eq!(ty, fxp::REALPATH);
+    s.write_all(&name_reply(id, b"/home/u")).unwrap();
+}
+
+#[test]
+fn handshake_finds_the_start_directory() {
+    let (_, home) = fake(handshake, REPLY_TIMEOUT).unwrap();
+    assert_eq!(home, Path::new("/home/u"));
+}
+
+#[test]
+fn text_from_the_remote_shell_is_reported_instead_of_hanging() {
+    let err = fake(
+        |s| {
+            s.write_all(b"Welcome to the server!\n").unwrap();
+            let _ = request(s);
+        },
+        REPLY_TIMEOUT,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(err.to_string(), NOT_SFTP);
+}
+
+#[test]
+fn a_server_that_hangs_up_before_version_is_reported() {
+    let err = fake(|_| {}, REPLY_TIMEOUT).err().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
+    assert_eq!(err.to_string(), "Connection closed");
+}
+
+#[test]
+fn status_codes_become_io_errors_with_the_server_message() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            let (_, id) = request(s).unwrap();
+            s.write_all(&status_reply(id, status::PERMISSION_DENIED, ""))
+                .unwrap();
+            let (_, id) = request(s).unwrap();
+            s.write_all(&status_reply(
+                id,
+                4, /* FAILURE */
+                "Disk quota exceeded",
+            ))
+            .unwrap();
+            let _ = request(s);
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let err = fs.metadata(Path::new("/x")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(err.to_string(), "Permission denied");
+    let err = fs.remove_file(Path::new("/x")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    assert_eq!(err.to_string(), "Disk quota exceeded");
+}
+
+#[test]
+fn replies_out_of_order_reach_their_requests() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            // Two READLINKs from one symlink listing would be in order;
+            // answer two separate STATs of a READDIR in reverse.
+            let (_, open) = request(s).unwrap();
+            let mut h = Vec::new();
+            put_u32(&mut h, open);
+            put_bytes(&mut h, b"h");
+            s.write_all(&packet(fxp::HANDLE, &h)).unwrap();
+            let (_, rd) = request(s).unwrap();
+            let mut b = Vec::new();
+            put_u32(&mut b, rd);
+            put_u32(&mut b, 2);
+            for name in [b"l1", b"l2"] {
+                put_bytes(&mut b, name);
+                put_bytes(&mut b, name);
+                put_u32(&mut b, attr::PERMISSIONS);
+                put_u32(&mut b, 0o120777);
+            }
+            s.write_all(&packet(fxp::NAME, &b)).unwrap();
+            let (_, rd) = request(s).unwrap();
+            s.write_all(&status_reply(rd, status::EOF, "")).unwrap();
+            let (_, close) = request(s).unwrap();
+            s.write_all(&status_reply(close, status::OK, "")).unwrap();
+            let (_, st1) = request(s).unwrap();
+            let (_, st2) = request(s).unwrap();
+            let attrs = |id: u32, mode: u32| {
+                let mut b = Vec::new();
+                put_u32(&mut b, id);
+                put_u32(&mut b, attr::PERMISSIONS);
+                put_u32(&mut b, mode);
+                packet(fxp::ATTRS, &b)
+            };
+            // l2 (a file) answered first, then l1 (a directory).
+            s.write_all(&attrs(st2, 0o100644)).unwrap();
+            s.write_all(&attrs(st1, 0o040755)).unwrap();
+            let _ = request(s);
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let entries = fs.read_dir(Path::new("/d")).unwrap();
+    let dirs: Vec<_> = entries
+        .iter()
+        .map(|e| (e.file_name().to_str().unwrap(), e.is_dir))
+        .collect();
+    assert_eq!(dirs, [("l1", true), ("l2", false)]);
+}
+
+#[test]
+fn a_silent_server_times_out_and_the_session_stays_broken() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            // Never answer, but keep the connection open.
+            while request(s).is_some() {}
+        },
+        Duration::from_millis(100),
+    )
+    .unwrap();
+    assert!(fs.is_alive());
+    let err = fs.metadata(Path::new("/x")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(!fs.is_alive());
+    let started = std::time::Instant::now();
+    let err = fs.metadata(Path::new("/y")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_millis(100));
+}
+
+#[test]
+fn attributes_without_permissions_are_files() {
+    let a = Attrs {
+        size: Some(3),
+        permissions: None,
+        mtime: Some(10),
+    };
+    let m = a.metadata();
+    assert_eq!((m.kind, m.len, m.mode), (FileKind::File, 3, None));
+    assert_eq!(m.modified, Some(UNIX_EPOCH + Duration::from_secs(10)));
+}

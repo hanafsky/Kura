@@ -46,7 +46,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
 
     let (content_area, footer_area) = if matches!(
         app.mode,
-        Mode::Search { .. } | Mode::Rename { .. } | Mode::Preview
+        Mode::Search { .. } | Mode::Rename { .. } | Mode::MakeDir { .. } | Mode::Preview
     ) {
         let v = Layout::default()
             .direction(Direction::Vertical)
@@ -115,6 +115,17 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 draw_worktrees(f, list_area, app, items, *selected);
                 draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
+            // The host list (`S`) replaces the active pane.
+            Mode::Hosts { items, selected } => {
+                let (list_area, pane_area) = if left_active {
+                    (panes[0], panes[1])
+                } else {
+                    (panes[1], panes[0])
+                };
+                let other = if left_active { &app.right } else { &app.left };
+                draw_hosts(f, list_area, app, items, *selected);
+                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+            }
             // Text preview (`P`) of the entry under the cursor.
             _ if app.text_preview.is_some() => {
                 let (pane_area, preview_area) = if left_active {
@@ -152,7 +163,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     }
 
     if let Mode::ConfirmDelete { items, kind } = &app.mode {
-        draw_delete_dialog(f, items, *kind);
+        draw_delete_dialog(f, items, *kind, app.current_pane().location.host());
     }
 
     if let Mode::PasteConflict { pending } = &app.mode {
@@ -206,6 +217,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let prompt = match &app.mode {
             Mode::Search { query } => format!("/{query}"),
             Mode::Rename { original, buffer } => format!("rename: {original} -> {buffer}"),
+            Mode::MakeDir { buffer } => format!("new folder: {buffer}"),
             Mode::Preview => format!(
                 "j/k: next/prev   Enter/Esc: close preview   o: open in default app   [{}]",
                 app.graphics_info
@@ -283,6 +295,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
     let (selected, len) = match &app.mode {
         Mode::Changes { items, selected } => (*selected, items.len()),
         Mode::Worktrees { items, selected } => (*selected, items.len()),
+        Mode::Hosts { items, selected } => (*selected, items.len() + 1),
         _ => (pane.selected, pane.items.len()),
     };
     let mut info = if len == 0 {
@@ -354,7 +367,7 @@ fn draw_pane(
     homes: &[PathBuf],
 ) {
     let now = SystemTime::now();
-    let mut title = format!(" {} ", crate::home::tilde_path(pane.current_dir(), homes));
+    let mut title = format!(" {} ", pane.location.display(homes));
     if pane.git_filter_active() {
         title.push_str("[changed only] ");
     }
@@ -550,6 +563,49 @@ fn draw_worktrees(
     f.render_stateful_widget(list, area, &mut state);
 }
 
+/// Host list (`S`): "Local" (back to the local disk), then the hosts of
+/// `~/.ssh/config`; `*` marks where the active pane is.
+fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: usize) {
+    let pane = app.current_pane();
+    let here = pane.location.host();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(
+            " ssh hosts ",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(Line::from(" Enter: open  S/q/Esc: close ").right_aligned());
+    let local = pane
+        .local_dir()
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| pane.last_local.clone())
+        .unwrap_or_else(|| app.launch_dir.clone());
+    let mark = |on: bool| if on { "* " } else { "  " };
+    let mut rows = vec![ListItem::new(Line::from(vec![
+        Span::raw(mark(here.is_none())),
+        Span::styled("Local  ", Style::default().fg(Color::Green)),
+        Span::styled(
+            crate::home::tilde_path(&local, &app.homes),
+            Style::default().fg(Color::Blue),
+        ),
+    ]))];
+    rows.extend(items.iter().map(|h| {
+        ListItem::new(Line::from(vec![
+            Span::raw(mark(here == Some(h.as_str()))),
+            Span::styled(h.clone(), Style::default().fg(Color::Cyan)),
+        ]))
+    }));
+    let mut state = ListState::default();
+    state.select(Some(selected));
+    let list = List::new(rows)
+        .block(block)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(">> ");
+    f.render_stateful_widget(list, area, &mut state);
+}
+
 /// Pane preview (`P`) of an image / video, loaded in the background by
 /// `app.preview` ("Loading…" until it is ready).
 fn draw_media_preview(f: &mut Frame, area: Rect, app: &mut App) {
@@ -597,11 +653,16 @@ fn draw_text_preview(f: &mut Frame, area: Rect, content: &PreviewContent) {
 
 /// Helper to create a centered rect using the given percentage width and height of the available rect
 /// Delete confirmation popup sized to its contents.
-fn draw_delete_dialog(f: &mut Frame, items: &[std::path::PathBuf], kind: DeleteKind) {
+fn draw_delete_dialog(
+    f: &mut Frame,
+    items: &[std::path::PathBuf],
+    kind: DeleteKind,
+    host: Option<&str>,
+) {
     let area = f.area();
     // Rows available inside the borders.
     let max_lines = area.height.saturating_sub(2) as usize;
-    let lines = dialog_lines(items, kind, max_lines);
+    let lines = dialog_lines(items, kind, host, max_lines);
     let content_w = lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16;
     let width = (content_w + 4).max(40).min(area.width);
     let height = (lines.len() as u16 + 2).min(area.height);
@@ -656,7 +717,8 @@ mod tests {
 
     fn render(items: &[PathBuf], kind: DeleteKind, w: u16, h: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| draw_delete_dialog(f, items, kind)).unwrap();
+        term.draw(|f| draw_delete_dialog(f, items, kind, None))
+            .unwrap();
         let buf = term.backend().buffer();
         (0..h)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())

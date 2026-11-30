@@ -1,0 +1,46 @@
++++
+title = "ssh hosts"
+description = "Open a host of ~/.ssh/config in a pane over SFTP: browse, preview, copy to and from the local disk, rename, delete, new folders."
+weight = 10
++++
+
+One pane can show the files of an ssh host, so you can browse a server and copy files between it and your machine without another program.
+
+## Connecting
+
+Press `S` in the file list. The active pane lists the `Host` names of `~/.ssh/config` (and the files it `Include`s); names with wildcards (`*`, `?`, `!`) are left out. Choose a host and press `Enter`.
+
+kura runs your `ssh` (`ssh -s <host> sftp`) and speaks SFTP over it, so everything in `~/.ssh/config` applies: `HostName`, `User`, `Port`, `ProxyJump`, keys, the ssh agent, `ControlMaster`. While `ssh` connects, kura leaves the screen so you can type a password or a passphrase, or accept the host key; it comes back once the connection is ready. `Ctrl-C` gives up.
+
+The pane title shows `<host>:<path>`, starting in the remote home directory. If the other pane opens the same host, it shares the connection (no second login). The connection ends when no pane (and no copied entry) uses it any more.
+
+To go back, press `S` and choose the first row, `Local`: the pane returns to the local directory it was in. `kura msg cd`, the agent changes list (`A`) and the worktree list (`W`) also bring the pane back to the local disk.
+
+If connecting fails, the status line says why, for example:
+
+- `Cannot connect to web: unknown host name`
+- `Cannot connect to web: Permission denied (publickey).`
+- `Cannot connect to web: the server has no SFTP subsystem`
+- `Cannot connect to web: Unexpected data from the server (does the remote shell print text at login?)` — the server's shell startup files print text; make them quiet for non-interactive shells.
+
+A server that stops answering for 30 seconds ends the connection; the pane then reports `The server stopped responding`.
+
+## What works on a host
+
+| | |
+| --- | --- |
+| Moving around, sorting, search, hidden files (`.`) | yes |
+| Text viewer (`Enter`, files up to 8 MiB) and preview (`P`) | yes |
+| Copy with `y` / `p` between the host and a local pane, both ways (files and folders) | yes, with progress |
+| Copy within the host | yes |
+| Rename (`r`), new folder (`F`), delete (`x` / `X`) | yes |
+| Copy from one host to another | no |
+| git status, `M` / `i`, diff (`D`), image and video previews, `e`, `o`, `Y`, `W`, file watching | not yet: `Only available for local directories` |
+
+Copies to or from a host show their progress in the status line (`Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`). `Esc` stops: the file being copied is removed, the ones already copied stay, and an overwrite that was stopped leaves the original. Permissions are copied along.
+
+A host has no trash, so `x` asks for permanent deletion like `X` (the dialog says `no Trash on <host>`).
+
+The pane is not watched for changes on the host; press `R` to read it again.
+
+When kura exits on a remote pane, `--last-dir-path` gets the other pane's directory if it is local, else the directory kura was started in.

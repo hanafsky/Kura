@@ -10,7 +10,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 | Key | Action |
 | --- | --- |
-| `q` | Quit kura. Not while typing (search, rename) or in a dialog (delete confirmation, paste conflict, send target), and in the diff viewer and the `A` / `W` lists it closes the view instead. |
+| `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the diff viewer and the `A` / `W` / `S` lists it closes the view instead. |
 | `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
 | `G` | Go to the bottom. In the text viewer the last line then stays on the bottom row when the terminal is resized, until you scroll up. |
@@ -32,9 +32,10 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `y` | Copy the selection to kura's clipboard |
 | `p` | Paste (copy) into this directory |
 | `Y` | Copy the selection as `@path` references, or send them to an agent in herdr |
-| `x` | Move the selection to the trash (asks first) |
+| `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` |
 | `X` | Delete the selection permanently (asks first) |
 | `r` | Rename |
+| `F` | New folder (type its name, `Enter`) |
 | `/` | Search |
 | `n` / `N` | Next / previous match of the last search |
 | `s` | Sort menu |
@@ -47,6 +48,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `R` | Reload both panes |
 | `A` | List the files the coding agent changed |
 | `W` | List the git worktrees |
+| `S` | List the ssh hosts, to open one in this pane (see [ssh hosts](@/docs/ssh.md)) |
 | `q` | Quit |
 
 ## Visual selection
@@ -116,6 +118,24 @@ After `W`.
 | `Enter` | Open the worktree in the current pane (closes the list) |
 | `R` | Read the list again |
 | `W` / `q` / `Esc` | Back to the file list |
+
+## ssh host list
+
+After `S`. The first row, `Local`, brings the pane back to the local directory it was in.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
+| `Enter` | Open the host (or `Local`) in the current pane (closes the list) |
+| `S` / `q` / `Esc` | Back to the file list |
+
+## New folder
+
+After `F`. Every key types into the name, `Backspace` deletes, `Enter` creates the folder, `Esc` cancels.
+
+## Copy in progress
+
+While a paste copies to or from an ssh host, the status line shows `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`. `Esc` (or `Ctrl-C`) stops it; other keys are ignored until it is done.
 
 ## Sort menu
 

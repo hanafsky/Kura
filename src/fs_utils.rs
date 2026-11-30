@@ -1,12 +1,13 @@
 use std::{
     cmp::Reverse,
     ffi::{OsStr, OsString},
-    io,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
-use crate::vfs::{Entry, FileKind, Fs};
+use crate::progress::{cancelled, Progress, Status};
+use crate::vfs::{Entry, FileKind, Fs, Metadata};
 
 /// Criteria for sorting the file list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +269,155 @@ fn copy_dir_inner(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Bytes read and written at a time by [`Copier`] (between progress
+/// reports).
+const STREAM_BUF: usize = 256 * 1024;
+
+/// Copies entries for a paste: within one filesystem, or from one to
+/// another (local ⇔ ssh host), optionally reporting progress.
+pub struct Copier<'a> {
+    pub src: &'a dyn Fs,
+    pub dst: &'a dyn Fs,
+    /// `src` and `dst` are the same filesystem (paths of one are valid on
+    /// the other).
+    pub same_fs: bool,
+    /// Told how the copy goes; can cancel it. Without it a copy within
+    /// one filesystem uses [`Fs::copy_file`] (`fs::copy` locally).
+    pub progress: Option<&'a mut dyn Progress>,
+    /// The pasted entry being copied (1-based) and how many there are.
+    pub item: usize,
+    pub items: usize,
+}
+
+impl<'a> Copier<'a> {
+    /// Copies within `fs`, without progress.
+    #[cfg(test)]
+    pub fn within(fs: &'a dyn Fs) -> Self {
+        Copier {
+            src: fs,
+            dst: fs,
+            same_fs: true,
+            progress: None,
+            item: 0,
+            items: 0,
+        }
+    }
+
+    /// Copy the entry `src` (on [`Copier::src`]) to `dst` (on
+    /// [`Copier::dst`]); symlinks are recreated, never followed. A file
+    /// left half-written (an error, or the copy was cancelled) is removed.
+    pub fn copy(&mut self, src: &Path, dst: &Path) -> io::Result<()> {
+        if self.same_fs && self.progress.is_none() {
+            return copy_entry(self.dst, src, dst);
+        }
+        let meta = self.src.symlink_metadata(src)?;
+        if self.same_fs {
+            // The same checks as `copy_entry`, before anything is written.
+            let fs = self.dst;
+            match meta.kind {
+                FileKind::Dir => {
+                    let src_abs = fs.canonicalize(src)?;
+                    if canonicalize_lenient(fs, dst)?.starts_with(&src_abs) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "cannot copy a folder into itself",
+                        ));
+                    }
+                }
+                FileKind::File => {
+                    if canonicalize_lenient(fs, src)? == canonicalize_lenient(fs, dst)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "cannot copy a file onto itself",
+                        ));
+                    }
+                }
+                FileKind::Symlink => {}
+            }
+        }
+        self.copy_tree(src, dst, &meta)
+    }
+
+    fn copy_tree(&mut self, src: &Path, dst: &Path, meta: &Metadata) -> io::Result<()> {
+        match meta.kind {
+            FileKind::Symlink => self.dst.symlink(&self.src.read_link(src)?, dst),
+            FileKind::File => self.copy_file(src, dst, meta),
+            FileKind::Dir => {
+                match self.dst.create_dir(dst) {
+                    Err(e)
+                        if !(e.kind() == io::ErrorKind::AlreadyExists && self.dst.is_dir(dst)) =>
+                    {
+                        return Err(e)
+                    }
+                    _ => {}
+                }
+                // An entry that cannot be read stops the copy.
+                for entry in self.src.read_dir_all(src)? {
+                    let entry = entry?;
+                    let meta = match entry.meta.clone() {
+                        Some(m) => m,
+                        None => self.src.symlink_metadata(entry.path())?,
+                    };
+                    self.copy_tree(entry.path(), &dst.join(entry.file_name()), &meta)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn copy_file(&mut self, src: &Path, dst: &Path, meta: &Metadata) -> io::Result<()> {
+        let name = src.file_name().unwrap_or_default().to_string_lossy();
+        let result = self.stream(src, dst, &name, meta.len);
+        if result.is_err() {
+            // Nothing was at `dst` before: pastes copy to a free name.
+            let _ = self.dst.remove_file(dst);
+            return result;
+        }
+        if let Some(mode) = meta.mode {
+            // Best effort, like the permissions `cp` keeps.
+            let _ = self.dst.set_mode(dst, mode);
+        }
+        Ok(())
+    }
+
+    fn stream(&mut self, src: &Path, dst: &Path, name: &str, total: u64) -> io::Result<()> {
+        self.report(name, 0, total)?;
+        let mut reader = self.src.open_read(src)?;
+        let mut writer = self.dst.open_write(dst)?;
+        let mut buf = vec![0; STREAM_BUF];
+        let mut done = 0;
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            writer.write_all(&buf[..n])?;
+            done += n as u64;
+            self.report(name, done, total.max(done))?;
+        }
+        writer.flush()
+    }
+
+    fn report(&mut self, name: &str, done: u64, total: u64) -> io::Result<()> {
+        let Some(progress) = self.progress.as_mut() else {
+            return Ok(());
+        };
+        let status = Status {
+            item: self.item,
+            items: self.items,
+            name,
+            done,
+            total,
+        };
+        match progress.update(&status) {
+            true => Ok(()),
+            false => Err(cancelled()),
+        }
+    }
 }
 
 #[cfg(test)]

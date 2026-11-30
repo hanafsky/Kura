@@ -57,14 +57,23 @@ fn display_name(path: &Path) -> String {
 ///
 /// `max_lines` is the number of rows available inside the dialog; the name
 /// list is shortened (at most [`MAX_LISTED_NAMES`] names) so that the
-/// question and the "(y/N)" prompt always fit.
-pub fn dialog_lines(items: &[PathBuf], kind: DeleteKind, max_lines: usize) -> Vec<String> {
+/// question and the "(y/N)" prompt always fit. `host` is the ssh host the
+/// items are on (which has no Trash).
+pub fn dialog_lines(
+    items: &[PathBuf],
+    kind: DeleteKind,
+    host: Option<&str>,
+    max_lines: usize,
+) -> Vec<String> {
     let n = items.len();
     let header = match kind {
         DeleteKind::Normal => vec![format!("Move {n} item(s) to Trash?")],
         DeleteKind::Permanent => vec![
             format!("Permanently delete {n} item(s)?"),
-            "This cannot be undone.".to_string(),
+            match host {
+                Some(h) => format!("This cannot be undone (no Trash on {h})."),
+                None => "This cannot be undone.".to_string(),
+            },
         ],
     };
     // header + blank + names + blank + prompt
@@ -127,7 +136,7 @@ mod tests {
 
     #[test]
     fn lists_all_names_when_few() {
-        let lines = dialog_lines(&paths(3), DeleteKind::Normal, 100);
+        let lines = dialog_lines(&paths(3), DeleteKind::Normal, None, 100);
         assert_eq!(lines[0], "Move 3 item(s) to Trash?");
         assert!(lines.contains(&"  f0".to_string()));
         assert!(lines.contains(&"  f2".to_string()));
@@ -137,7 +146,7 @@ mod tests {
 
     #[test]
     fn truncates_long_lists() {
-        let lines = dialog_lines(&paths(25), DeleteKind::Normal, 100);
+        let lines = dialog_lines(&paths(25), DeleteKind::Normal, None, 100);
         let names: Vec<_> = lines.iter().filter(|l| l.starts_with("  f")).collect();
         assert_eq!(names.len(), MAX_LISTED_NAMES - 1);
         assert!(lines.contains(&format!("  ... and {} more", 25 - (MAX_LISTED_NAMES - 1))));
@@ -145,7 +154,7 @@ mod tests {
 
     #[test]
     fn exactly_max_names_needs_no_more_line() {
-        let lines = dialog_lines(&paths(MAX_LISTED_NAMES), DeleteKind::Normal, 100);
+        let lines = dialog_lines(&paths(MAX_LISTED_NAMES), DeleteKind::Normal, None, 100);
         assert!(!lines.iter().any(|l| l.contains("more")));
     }
 
@@ -156,7 +165,7 @@ mod tests {
             (DeleteKind::Normal, "Move 25 item(s) to Trash?", 4),
         ] {
             for h in 0..20 {
-                let lines = dialog_lines(&paths(25), kind, h);
+                let lines = dialog_lines(&paths(25), kind, None, h);
                 // Question and prompt are always present.
                 assert!(lines[0].starts_with(question));
                 assert!(lines.last().unwrap().contains("(y/N)"));
@@ -169,10 +178,10 @@ mod tests {
 
     #[test]
     fn only_permanent_warns_irreversible() {
-        let lines = dialog_lines(&paths(1), DeleteKind::Permanent, 100);
+        let lines = dialog_lines(&paths(1), DeleteKind::Permanent, None, 100);
         assert_eq!(lines[0], "Permanently delete 1 item(s)?");
         assert_eq!(lines[1], "This cannot be undone.");
-        let normal = dialog_lines(&paths(1), DeleteKind::Normal, 100);
+        let normal = dialog_lines(&paths(1), DeleteKind::Normal, None, 100);
         assert_eq!(normal[0], "Move 1 item(s) to Trash?");
         assert!(!normal.iter().any(|l| l.contains("cannot be undone")));
         assert!(normal.last().unwrap().contains("move to Trash"));
@@ -180,5 +189,11 @@ mod tests {
             dialog_title(DeleteKind::Normal),
             dialog_title(DeleteKind::Permanent)
         );
+    }
+
+    #[test]
+    fn remote_deletion_says_there_is_no_trash() {
+        let lines = dialog_lines(&paths(1), DeleteKind::Permanent, Some("web"), 100);
+        assert_eq!(lines[1], "This cannot be undone (no Trash on web).");
     }
 }
