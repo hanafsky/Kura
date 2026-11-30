@@ -175,9 +175,19 @@ impl Entry {
 
 /// The file operations a pane uses. Paths are paths on this filesystem.
 pub trait Fs: Send + Sync {
-    /// List a directory. Entries that cannot be read are skipped so that a
-    /// single bad entry does not hide the whole listing.
-    fn read_dir(&self, dir: &Path) -> io::Result<Vec<Entry>>;
+    /// Read a directory for walking it (copying): every entry, or the error
+    /// that kept it from being read, so that nothing is skipped silently.
+    fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>>;
+
+    /// List a directory for the pane. Entries that cannot be read are
+    /// skipped so that a single bad entry does not hide the whole listing.
+    fn read_dir(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        Ok(self
+            .read_dir_all(dir)?
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect())
+    }
 
     /// Metadata of `path`, following symlinks.
     fn metadata(&self, path: &Path) -> io::Result<Metadata>;
@@ -238,6 +248,29 @@ pub trait Fs: Send + Sync {
 pub struct LocalFs;
 
 impl Fs for LocalFs {
+    fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {
+        Ok(fs::read_dir(dir)?
+            .map(|e| {
+                let e = e?;
+                let meta = Metadata::from(&e.metadata()?);
+                let path = e.path();
+                let is_dir = match meta.kind {
+                    FileKind::Dir => true,
+                    FileKind::File => false,
+                    FileKind::Symlink => path.is_dir(),
+                };
+                Ok(Entry {
+                    name: e.file_name(),
+                    path,
+                    meta: Some(meta),
+                    is_dir,
+                })
+            })
+            .collect())
+    }
+
+    /// Unlike [`Fs::read_dir_all`], an entry whose metadata cannot be read
+    /// is still listed (without it).
     fn read_dir(&self, dir: &Path) -> io::Result<Vec<Entry>> {
         Ok(fs::read_dir(dir)?
             .filter_map(Result::ok)
@@ -347,6 +380,12 @@ pub mod mem {
     #[derive(Debug, Default)]
     pub struct MemFs {
         nodes: Arc<Mutex<BTreeMap<PathBuf, Node>>>,
+        /// Entries that are listed but cannot be read (permission denied).
+        unreadable: Mutex<std::collections::HashSet<PathBuf>>,
+    }
+
+    fn denied() -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, "Permission denied")
     }
 
     fn not_found() -> io::Error {
@@ -384,6 +423,19 @@ pub mod mem {
             match self.nodes.lock().unwrap().get(Path::new(path)) {
                 Some(Node::File(b)) => Some(String::from_utf8_lossy(b).into_owned()),
                 _ => None,
+            }
+        }
+
+        /// Make the entry at `path` unreadable: walking its directory
+        /// reports an error for it, and its metadata and contents fail.
+        pub fn make_unreadable(&self, path: &str) {
+            self.unreadable.lock().unwrap().insert(PathBuf::from(path));
+        }
+
+        fn check_readable(&self, path: &Path) -> io::Result<()> {
+            match self.unreadable.lock().unwrap().contains(path) {
+                true => Err(denied()),
+                false => Ok(()),
             }
         }
 
@@ -437,7 +489,8 @@ pub mod mem {
     }
 
     impl Fs for MemFs {
-        fn read_dir(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {
+            self.check_readable(dir)?;
             let nodes = self.nodes.lock().unwrap();
             match nodes.get(dir) {
                 Some(Node::Dir) => {}
@@ -452,13 +505,21 @@ pub mod mem {
             Ok(nodes
                 .iter()
                 .filter(|(p, _)| p.parent() == Some(dir))
-                .map(|(p, n)| Entry::new(p.clone(), Some(MemFs::meta(n)), matches!(n, Node::Dir)))
+                .map(|(p, n)| {
+                    self.check_readable(p)?;
+                    Ok(Entry::new(
+                        p.clone(),
+                        Some(MemFs::meta(n)),
+                        matches!(n, Node::Dir),
+                    ))
+                })
                 .collect())
         }
         fn metadata(&self, path: &Path) -> io::Result<Metadata> {
             self.symlink_metadata(path)
         }
         fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+            self.check_readable(path)?;
             let nodes = self.nodes.lock().unwrap();
             nodes.get(path).map(MemFs::meta).ok_or_else(not_found)
         }
@@ -527,6 +588,7 @@ pub mod mem {
             Ok(())
         }
         fn open_read(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+            self.check_readable(path)?;
             match self.nodes.lock().unwrap().get(path) {
                 Some(Node::File(b)) => Ok(Box::new(io::Cursor::new(b.clone()))),
                 Some(Node::Dir) => Err(io::Error::new(
@@ -646,6 +708,19 @@ mod tests {
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(tmp.path().join("missing"), &link).unwrap();
         assert!(ensure_rename_target_free(&a, &link).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_entry_is_skipped_in_the_listing_but_reported_when_walking() {
+        let fs = mem::MemFs::with(&[], &[("/d/a", "a"), ("/d/x", "x")]);
+        fs.make_unreadable("/d/x");
+        let names: Vec<_> = fs.read_dir(Path::new("/d")).unwrap();
+        let names: Vec<_> = names.iter().map(|e| e.file_name()).collect();
+        assert_eq!(names, ["a"]);
+        let all = fs.read_dir_all(Path::new("/d")).unwrap();
+        assert_eq!(all.len(), 2);
+        let err = all.into_iter().find_map(Result::err).unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

@@ -2628,6 +2628,20 @@ mod tests {
         }
 
         #[test]
+        fn pasting_a_folder_with_an_unreadable_entry_reports_it() {
+            let tmp = abcd();
+            let fs = fake();
+            fs.make_unreadable("/r/sub/b");
+            let mut app = app_with(tmp.path(), &fs);
+            assert_eq!(selected_name(&app), "sub");
+            let _ = app.apply(Command::Yank);
+            let _ = app.apply(Command::Paste);
+            let msg = app.message.as_ref().unwrap();
+            assert_eq!(msg.level, MessageLevel::Error);
+            assert_eq!(msg.text, "Permission denied: sub (pasted 0, failed 1)");
+        }
+
+        #[test]
         fn local_only_features_refuse() {
             let tmp = abcd();
             fs::write(tmp.path().join("p.png"), "").unwrap();

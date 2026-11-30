@@ -251,7 +251,10 @@ fn copy_dir_inner(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
         Err(e) if !(e.kind() == io::ErrorKind::AlreadyExists && fs.is_dir(dst)) => return Err(e),
         _ => {}
     }
-    for entry in fs.read_dir(src)? {
+    // An entry that cannot be read stops the copy, so nothing goes missing
+    // without the user knowing.
+    for entry in fs.read_dir_all(src)? {
+        let entry = entry?;
         let path = entry.path();
         let dst_path = dst.join(entry.file_name());
         let kind = match &entry.meta {
@@ -386,6 +389,14 @@ mod tests {
         let err = copy_dir_recursively(&LocalFs, &src, &src).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(fs::read_to_string(src.join("f")).unwrap(), "x");
+    }
+
+    #[test]
+    fn copy_dir_stops_at_an_unreadable_entry() {
+        let fs = crate::vfs::mem::MemFs::with(&[], &[("/s/a", "a"), ("/s/sub/x", "x")]);
+        fs.make_unreadable("/s/sub/x");
+        let err = copy_dir_recursively(&*fs, Path::new("/s"), Path::new("/t")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
