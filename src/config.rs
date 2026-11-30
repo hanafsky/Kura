@@ -577,6 +577,10 @@ pub const COMMAND_FIELDS: &[(&str, &str)] = &[
         "For terminal: when kura waits for Enter afterwards (on_error is the default)",
     ),
     ("remote", "In a pane on an ssh host: refuse (the only value)"),
+    (
+        "ai",
+        "true: an AI may run it with `kura msg run <name>` (default false); only with mode = \"background\". It gets only the paths its run uses, checked by the AI guard",
+    ),
 ];
 
 /// `[[commands]]`: the external commands ([`crate::external`]). A command
@@ -731,6 +735,23 @@ fn check_command(
     let remote = one_of(ck, "remote", crate::external::Remote::NAMES)
         .and_then(|r| crate::external::Remote::from_name(&r))
         .unwrap_or(crate::external::Remote::Refuse);
+    let ai = match field("ai") {
+        None => false,
+        Some(v) => match v.get_ref() {
+            // An AI may not take over the user's screen.
+            DeValue::Boolean(true) if mode != RunMode::Background => {
+                let reason = "ai = true needs mode = \"background\"";
+                ck.error(v, format!("{item}.ai"), reason);
+                false
+            }
+            DeValue::Boolean(b) => *b,
+            other => {
+                let reason = format!("must be true or false, not {}", type_name(other));
+                ck.error(v, format!("{item}.ai"), reason);
+                false
+            }
+        },
+    };
     if ck.errors.len() > before {
         return None;
     }
@@ -743,6 +764,7 @@ fn check_command(
         mode,
         wait,
         remote,
+        ai,
     })
 }
 
@@ -962,7 +984,11 @@ pub fn guarded_changes(
         } else {
             "changed"
         };
-        lines.push(format!("{what} command \"{}\": {}", cmd.name, cmd.run_text));
+        let ai = if cmd.ai { " (ai = true)" } else { "" };
+        lines.push(format!(
+            "{what} command \"{}\": {}{ai}",
+            cmd.name, cmd.run_text
+        ));
     }
     lines
 }
@@ -1254,6 +1280,47 @@ remote = "refuse"
         assert_eq!(shell.key, None);
         assert_eq!(shell.run.args.len(), 5);
         assert!(shell.run.uses(crate::external::Var::Name));
+        assert!(!zip.ai && !shell.ai);
+    }
+
+    #[test]
+    fn ai_marks_commands_an_ai_may_run() {
+        let text = "[[commands]]\nname = \"A\"\nrun = \"true\"\nmode = \"background\"\nai = true\n";
+        let (config, errs) = parse(text);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(config.commands[0].ai);
+        let errs = errors("[[commands]]\nname = \"A\"\nrun = \"true\"\nai = \"yes\"\n");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].item, "commands[1].ai");
+        assert!(errs[0].reason.contains("true or false"), "{errs:?}");
+        // Only background commands: an AI may not take over the screen.
+        for mode in ["", "mode = \"terminal\"\n"] {
+            let text = format!("[[commands]]\nname = \"A\"\nrun = \"true\"\n{mode}ai = true\n");
+            let errs = errors(&text);
+            assert_eq!(errs.len(), 1, "{errs:?}");
+            assert_eq!(errs[0].item, "commands[1].ai");
+            assert_eq!(errs[0].line, Some(if mode.is_empty() { 4 } else { 5 }));
+            assert!(errs[0].reason.contains("background"), "{errs:?}");
+        }
+        let (config_off, errs) = parse("[[commands]]\nname = \"A\"\nrun = \"true\"\nai = false\n");
+        assert!(errs.is_empty() && !config_off.commands[0].ai);
+        // Turning it on asks before the reloaded file is used.
+        let (old, _) = parse("[[commands]]\nname = \"A\"\nrun = \"true\"\nmode = \"background\"\n");
+        let lines = guarded_changes(
+            &old.settings,
+            &old.commands,
+            &config.settings,
+            &config.commands,
+        );
+        assert_eq!(lines, ["changed command \"A\": true (ai = true)"]);
+        // Turning it off is shown too, like any change of a command.
+        let lines = guarded_changes(
+            &config.settings,
+            &config.commands,
+            &old.settings,
+            &old.commands,
+        );
+        assert_eq!(lines, ["changed command \"A\": true"]);
     }
 
     #[test]

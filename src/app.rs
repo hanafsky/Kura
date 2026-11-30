@@ -513,6 +513,12 @@ pub struct App {
     /// Log of the requests from an AI (`ai-actions.log`); `None` if no
     /// location could be worked out (and in tests, which set their own).
     pub ai_log: Option<PathBuf>,
+    /// Why the AI guard last refused a request (a word of
+    /// [`crate::guard::Refusal::reason`]), for the answer to `kura msg`.
+    pub last_refusal: Option<&'static str>,
+    /// What `kura msg list` is told about this kura; its start folder is
+    /// set when the AI guard allows it ([`App::publish_dir`]).
+    pub ipc_info: Option<std::sync::Arc<crate::ipc::Info>>,
     /// External commands of the config file (`[[commands]]`); none in
     /// tests unless they set their own.
     pub externals: Vec<crate::external::External>,
@@ -580,6 +586,8 @@ impl App {
             } else {
                 crate::guard::log_path_from_env()
             },
+            last_refusal: None,
+            ipc_info: None,
             externals: Vec::new(),
             pending_run: None,
             jobs: crate::external::Jobs::default(),

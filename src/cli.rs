@@ -24,9 +24,21 @@ pub enum CliCommand {
     /// Send a command to a running kura (use `./msg` for a directory named msg)
     Msg {
         /// Socket of the kura to send to [default: $KURA_SOCKET, else the
-        /// most recently started kura]
-        #[arg(long, value_name = "PATH", global = true)]
+        /// kura in this herdr workspace, else the most recently started
+        /// kura]
+        #[arg(long, value_name = "PATH", global = true, conflicts_with_all = ["pane", "terminal"])]
         socket: Option<PathBuf>,
+        /// Send to the kura running in this herdr pane
+        #[arg(
+            long,
+            value_name = "PANE_ID",
+            global = true,
+            conflicts_with = "terminal"
+        )]
+        pane: Option<String>,
+        /// Send to the kura running in this hc (Herdr.app) terminal
+        #[arg(long, value_name = "TERMINAL_ID", global = true)]
+        terminal: Option<String>,
         #[command(subcommand)]
         message: Message,
     },
@@ -84,6 +96,23 @@ pub enum Message {
         #[arg(value_name = "DIR")]
         path: PathBuf,
     },
+    /// Carry out an action (`kura agent-guide` lists those an AI may use);
+    /// prints the answer as JSON
+    Do {
+        action: String,
+        /// Repeat it (for the actions that take a count)
+        #[arg(long, value_name = "N", default_value_t = 1,
+              value_parser = clap::value_parser!(u32).range(1..=crate::ipc::MAX_COUNT as i64))]
+        count: u32,
+    },
+    /// Run the external command NAME of the config file (only one with
+    /// `ai = true`); prints the answer as JSON
+    Run { name: String },
+    /// Print what the panes show as JSON (places the AI guard keeps from AI
+    /// are hidden)
+    State,
+    /// List the running kura as JSON
+    List,
 }
 
 /// Resolve a pane's starting directory: `arg` relative to `cwd`, or `cwd`
@@ -165,6 +194,8 @@ mod tests {
             cli.command,
             Some(CliCommand::Msg {
                 socket: None,
+                pane: None,
+                terminal: None,
                 message: Message::Reveal {
                     path: PathBuf::from("src/main.rs")
                 }
@@ -178,6 +209,8 @@ mod tests {
                 parse(&args).unwrap().command,
                 Some(CliCommand::Msg {
                     socket: Some(PathBuf::from("/s")),
+                    pane: None,
+                    terminal: None,
                     message: Message::Cd {
                         path: PathBuf::from("d")
                     }
@@ -186,6 +219,48 @@ mod tests {
         }
         assert!(parse(&["msg"]).is_err());
         assert!(parse(&["msg", "reveal"]).is_err());
+        let msg = |args: &[&str]| match parse(args).unwrap().command {
+            Some(CliCommand::Msg {
+                socket,
+                pane,
+                terminal,
+                message,
+            }) => (socket, pane, terminal, message),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            msg(&["msg", "do", "move_down", "--count", "3", "--pane", "p1"]),
+            (
+                None,
+                Some("p1".into()),
+                None,
+                Message::Do {
+                    action: "move_down".into(),
+                    count: 3
+                }
+            )
+        );
+        assert_eq!(
+            msg(&["msg", "--terminal", "t1", "do", "toggle_mark"]).3,
+            Message::Do {
+                action: "toggle_mark".into(),
+                count: 1
+            }
+        );
+        assert_eq!(
+            msg(&["msg", "run", "Zip it"]).3,
+            Message::Run {
+                name: "Zip it".into()
+            }
+        );
+        assert_eq!(msg(&["msg", "state"]).3, Message::State);
+        assert_eq!(msg(&["msg", "list"]).3, Message::List);
+        assert!(parse(&["msg", "do"]).is_err());
+        assert!(parse(&["msg", "do", "move_down", "--count", "0"]).is_err());
+        assert!(parse(&["msg", "do", "move_down", "--count", "10001"]).is_err());
+        // One way to name the kura.
+        assert!(parse(&["msg", "--socket", "/s", "--pane", "p", "state"]).is_err());
+        assert!(parse(&["msg", "--pane", "p", "--terminal", "t", "state"]).is_err());
         assert!(parse(&["msg", "rm", "x"]).is_err());
         // A directory named like the subcommand needs a path spelling.
         assert_eq!(

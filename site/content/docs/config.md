@@ -155,6 +155,7 @@ run = "nvim -d {file} {other_file}"
 | `mode` | `"terminal"` (default) · `"background"` | `terminal`: kura leaves the screen to the command and comes back when it ends (see `wait`). `background`: it runs without input while you go on; the status line shows how it ended (its last line of output, or the exit status and the last line of its errors). Only the last 64 KB of its output are kept. |
 | `wait` | `"on_error"` (default) · `"always"` · `"never"` | For `terminal`: when kura waits for Enter before it comes back, so that you can read the output. `on_error`: only when the command failed (exit status not 0, a signal, or it could not be started). `never`: a failure is only shown in the status line. |
 | `remote` | `"refuse"` (default) | In a pane on an ssh host the command is not run. |
+| `ai` | `false` (default) · `true` | `true`: an AI may run it with [`kura msg run <name>`](@/docs/agents.md#kura-msg). Only with `mode = "background"` (with `terminal` it is a mistake), so an AI never takes over your screen. Such a run gets only the paths its `run` uses (and only their `KURA_*` variables), checked by the [AI guard](@/docs/ai-safety.md). Set it only for commands you are happy for an agent to start. |
 
 ### Arguments and placeholders
 

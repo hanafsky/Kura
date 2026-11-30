@@ -56,4 +56,8 @@ kura は問題を画面下のステータスラインで知らせます。よく
 
 - `no running kura found (set KURA_SOCKET or use --socket)` — 自分のユーザーで動いている kura がないか、ソケットのディレクトリ（`XDG_RUNTIME_DIR`）が違います。
 - `kura is busy (timed out); nothing was done` — kura が 3 秒以内にコマンドを受け取れませんでした（`e` で開いたエディタの実行中など）。
-- `Cannot reveal: finish the current prompt first`（または `cd`） — kura でプロンプトかダイアログが開いています。
+- `Cannot reveal: finish the current prompt first`（または `cd`、`do …`、`run …`） — kura でプロンプトかダイアログが開いています。
+- `several kura run in this herdr workspace; …`（終了ステータス 2） — 送り先の候補の kura が複数あります。`candidates`（または `kura msg list`）から選び、`--pane <PANE_ID>`、`--terminal <TERMINAL_ID>`、`--socket <PATH>` で指定してください。
+- `no kura runs in this herdr workspace` / `kura msg runs in Herdr.app`（終了ステータス 2、`not_here`） — herdr や Herdr.app の中から kura を指定せずに送り、同じワークスペースに kura がありません（Herdr.app にはワークスペースがありません）。`--pane`、`--terminal`、`--socket` で指定してください。
+- 意図しない kura に届く — `--pane` / `--terminal` / `--socket` で送り先を指定してください。`kura msg list` で、どの kura がどのペインにいるか分かります。
+- `AI guard refused do …: not an operation AI may use` — 頼めるのは [`kura msg`](@/docs/agents.ja.md#kura-msg) に載せた操作だけで、`kura msg run` は `ai = true` のコマンドしか実行しません。

@@ -21,7 +21,7 @@ weight = 6
 | `KURA_SEND_CONFIRM` | `always` | herdr の中で、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
 | `KURA_AGENT_LOG` | ファイルのパス | `A` が読む（フックが書く）、エージェントが編集したファイルのログ。既定は `$XDG_STATE_HOME/kura/agent-changes.log`、つまり `~/.local/state/kura/agent-changes.log`。 |
 | `KURA_CONFIG` | ファイルのパス | `$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）の代わりに読む [設定ファイル](@/docs/config.ja.md)。 |
-| `KURA_SOCKET` | ソケットのパス | `kura msg` の送り先。kura は自分が起動するプログラム（`e` で開くエディタなど）にこれを設定するので、それらは自分の kura に届きます。 |
+| `KURA_SOCKET` | ソケットのパス | `kura msg` の送り先（`--socket`・`--pane`・`--terminal` がないとき）。kura は自分が起動するプログラム（`e` で開くエディタなど）にこれを設定するので、それらは自分の kura に届きます。 |
 
 ## エディタ
 

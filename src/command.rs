@@ -591,11 +591,15 @@ impl App {
     /// Append a request from an AI to [`App::ai_log`] (nothing without
     /// one). The error says why the log could not be written.
     pub(crate) fn log_agent(
-        &self,
+        &mut self,
         op: &str,
         path: &Path,
         result: &Result<(), crate::guard::Refusal>,
     ) -> Result<(), String> {
+        if let Err(r) = result {
+            // For `kura msg` to say why ([`crate::ipc::Failure`]).
+            self.last_refusal = Some(r.reason());
+        }
         let Some(log) = &self.ai_log else {
             return Ok(());
         };

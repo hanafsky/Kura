@@ -2,6 +2,7 @@ mod actions;
 mod ade;
 mod agent_changes;
 mod agent_guide;
+mod agent_msg;
 mod app;
 mod bookmarks;
 mod cli;
@@ -61,6 +62,7 @@ fn run(
     right: PathBuf,
     launch_dir: PathBuf,
     ipc_rx: Receiver<ipc::Incoming>,
+    ipc_info: std::sync::Arc<ipc::Info>,
     ipc_error: Option<String>,
     config: config::Loaded,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -99,6 +101,8 @@ fn run(
     };
     let (policy, guard_errors) = guard::Policy::build(&sources);
     app.guard = policy;
+    app.ipc_info = Some(ipc_info);
+    app.publish_dir();
     errors.extend(guard_errors);
     if !errors.is_empty() {
         app.notify_error(errors.join("; "));
@@ -133,8 +137,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // KURA_SOCKET (inherited by the editor and other children). Dropped at
     // the end of main, which removes the socket.
     let (ipc_tx, ipc_rx) = std::sync::mpsc::channel();
-    let ipc_server =
-        ipc::Server::start(ipc_tx, |r| r).map_err(|e| format!("kura msg disabled: {e}"));
+    let ipc_info =
+        std::sync::Arc::new(ipc::Info::new(std::process::id(), &ade::AdeVars::current()));
+    let ipc_server = ipc::Server::start(ipc_tx, |r| r, ipc_info.clone())
+        .map_err(|e| format!("kura msg disabled: {e}"));
 
     // The config file is read once, before the settings are first used.
     let config = config::Loaded::read();
@@ -147,7 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     terminal::enter()?;
     let ipc_error = ipc_server.as_ref().err().cloned();
-    let res = run(left, right, cwd, ipc_rx, ipc_error, config);
+    let res = run(left, right, cwd, ipc_rx, ipc_info, ipc_error, config);
     terminal::restore();
     // Returning the error prints it to stderr after the terminal is restored.
     drop(ipc_server);
@@ -177,7 +183,24 @@ fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
         status
     };
     match command {
-        CliCommand::Msg { socket, message } => send_message(socket, message, cwd),
+        CliCommand::Msg {
+            socket,
+            pane,
+            terminal,
+            message,
+        } => {
+            let env = |k: &str| std::env::var(k).ok();
+            let target = ipc::target(
+                socket.as_deref(),
+                pane.as_deref(),
+                terminal.as_deref(),
+                std::env::var_os(ipc::SOCKET_ENV).as_deref(),
+                env("HERDR_ENV").as_deref(),
+                env("HERDR_WORKSPACE_ID").as_deref(),
+                env("HC_TERMINAL_ID").as_deref(),
+            );
+            send_message(&target, message, cwd)
+        }
         CliCommand::Config { action } => match action {
             ConfigAction::Check { file, json } => report(config_cli::check(file.as_deref(), json)),
             ConfigAction::Schema => {
@@ -221,8 +244,13 @@ fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
 }
 
 /// `kura msg ...`: send one request to a running kura. Returns the exit
-/// status (0 when kura accepted it).
-fn send_message(socket: Option<PathBuf>, message: Message, cwd: &Path) -> i32 {
+/// status: 0 when kura did it, 1 when it refused or failed, 2 when no kura
+/// could be reached (none, several to choose from, no answer).
+///
+/// `reveal` and `cd` print nothing on success and the reason on stderr;
+/// the others print kura's answer as one line of JSON.
+fn send_message(target: &ipc::Target, message: Message, cwd: &Path) -> i32 {
+    let json_out = |v: &serde_json::Value| println!("{v}");
     let request = match message {
         Message::Reveal { path } => {
             ipc::resolve_path(&path, cwd).map(|path| ipc::Request::Reveal { path })
@@ -234,14 +262,54 @@ fn send_message(socket: Option<PathBuf>, message: Message, cwd: &Path) -> i32 {
                 Err(format!("{}: Not a directory", path.display()))
             }
         }),
+        Message::Do { action, count } => Ok(ipc::Request::Do {
+            action,
+            count: count as usize,
+        }),
+        Message::Run { name } => Ok(ipc::Request::Run { name }),
+        Message::State => Ok(ipc::Request::State),
+        Message::List => {
+            let all: Vec<serde_json::Value> = ipc::list().iter().map(|c| c.to_json()).collect();
+            json_out(&serde_json::json!({ "ok": true, "kura": all }));
+            return 0;
+        }
     };
-    let env = std::env::var_os(ipc::SOCKET_ENV);
-    let socket = ipc::explicit_socket(socket.as_deref(), env.as_deref());
-    match request.and_then(|r| ipc::send(socket.as_deref(), &r)) {
-        Ok(()) => 0,
+    let request = match request {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("kura: {e}");
-            1
+            return 1;
+        }
+    };
+    let plain = matches!(
+        request,
+        ipc::Request::Reveal { .. } | ipc::Request::Cd { .. }
+    );
+    match ipc::send(target, &request) {
+        Ok(reply) => {
+            if !plain {
+                json_out(&serde_json::to_value(&reply).unwrap_or_default());
+            }
+            match reply.result() {
+                Ok(()) => 0,
+                Err(e) => {
+                    if plain {
+                        eprintln!("kura: {e}");
+                    }
+                    1
+                }
+            }
+        }
+        Err(unreachable) => {
+            if plain {
+                eprintln!("kura: {}", unreachable.error);
+                for c in &unreachable.candidates {
+                    eprintln!("  {c}");
+                }
+            } else {
+                json_out(&unreachable.to_json());
+            }
+            2
         }
     }
 }

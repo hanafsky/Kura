@@ -122,20 +122,61 @@ Herdr.app では `hc ls` がエージェントを**起動した**ディレクト
 動いている kura は、他のプログラム（コーディングエージェント、スクリプト、エディタ）からのコマンドを受け付けます。
 
 ```sh
-kura msg reveal src/main.rs   # アクティブなペインにファイルを表示し、カーソルを合わせる
-kura msg cd ~/project         # アクティブなペインをそのディレクトリへ移す
+kura msg reveal src/main.rs        # アクティブなペインにファイルを表示し、カーソルを合わせる
+kura msg cd ~/project              # アクティブなペインをそのディレクトリへ移す
+kura msg do move_down --count 3    # 操作を実行する（一覧は下）
+kura msg do copy_to_other          # c: 印を付けたエントリを反対のペインへコピーする
+kura msg run "Zip into the other pane"   # ai = true の [[commands]] を実行する
+kura msg state                     # ペインの状態を JSON で出す
+kura msg list                      # 動いている kura を JSON で出す
 ```
 
-相対パスは送る側の作業ディレクトリから解決します。送り先は次の順に決まります。
+相対パスは送る側の作業ディレクトリから解決します。
+
+### 送り先の kura
+
+送り先は次の順に決まります。
 
 1. `--socket <PATH>` で指定したソケット
-2. `$KURA_SOCKET` — kura は自分が起動するプログラム（`e` で開くエディタなど）にこれを設定するので、それらは自分の kura に届きます
-3. 最後に起動し、まだ動いている kura
+2. `--pane <PANE_ID>` で指定した herdr のペイン、または `--terminal <TERMINAL_ID>` で指定した Herdr.app のターミナルで動いている kura
+3. `$KURA_SOCKET` — kura は自分が起動するプログラム（`e` で開くエディタなど）にこれを設定するので、それらは自分の kura に届きます
+4. herdr の中（`HERDR_ENV=1`）から送ったときは、送る側と同じ herdr のワークスペースにいる kura。ほかの kura には送りません
+5. Herdr.app の中（`HC_TERMINAL_ID`）から送ったときは、ワークスペースがないので送りません。kura を指定してください
+6. どちらの外から送ったときは、最後に起動し、まだ動いている kura
+
+同じワークスペースに kura が複数あるとき（`ambiguous`）や、そこに kura が無いとき・Herdr.app から送ったとき（`not_here`）は、どれにも送りません。`kura msg` は候補を `candidates` に並べて終了ステータス 2 で終わるので、`--pane` か `--terminal` で選んでください。`kura msg list` は動いている kura を、プロセス ID、herdr のペインとワークスペース、Herdr.app のターミナル、起動フォルダ（AI ガードが許すときだけ）とともに一覧します。これらは kura が起動時に記録します。
 
 kura はそれぞれ `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR` がなければ `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`）で待ち受け、終了するとソケットを消します。
 
-- ビュー（テキストビューア、プレビュー、ソートメニュー、エージェントの変更の一覧）は先に閉じます。プロンプトやダイアログ（検索、リネーム、削除の確認）が開いている間は、コマンドを断ります。
-- kura はコマンドを実行してから答えます。失敗したり断られたりしたときは、`kura msg` が理由を出し、0 以外の終了ステータスで終わります。
-- `kura msg` は AI から届いた操作として扱います。触れてよいのは起動フォルダ、その worktree、`[ai] allow` の中だけで、`[ai] deny` や Claude Code の `Read(...)` の禁止に当たる場所には触れません。[AI と安全](@/docs/ai-safety.ja.md)を参照してください。
+### 操作・外部コマンド・状態
+
+- `kura msg do <操作> [--count N]` は[キー割り当て](@/docs/config.ja.md)の操作を実行します。使えるのは下の表の操作だけです。削除・名前の変更・移動・貼り付け・終了・設定の読み直し・他のプログラムで開く操作など、それ以外は断ります（`"reason":"not_exposed"`）。
+- `kura msg run <名前>` は[外部コマンド](@/docs/config.ja.md)を実行します。実行できるのは `[[commands]]` で `ai = true` としたものだけで、`mode = "background"` でなければなりません（画面を使いません）。渡すのは `run` の置き換え記号で使っているパスだけで、環境変数も同じものだけです（`{file}` を使うときだけ `KURA_FILE` など）。それらを、ほかの操作と同じく検査します。
+- `kura msg state` はモード、アクティブなペイン、プレビューが開いているか、各ペインのフォルダ・カーソルのエントリ・印を付けたエントリを出します: `{"ok":true,"state":{"mode":"filer","active":"left","preview":false,"left":{"hidden":false,"dir":"/home/me/project","host":null,"cursor":"a.txt","marked":["a.txt"]},"right":{"hidden":true}}}`。AI ガードが AI に見せない場所にあるペインは `"hidden": true` だけになり、AI に見せないエントリは省きます。
+
+`kura msg do` で使える操作:
+
+| 操作 | 内容 |
+| --- | --- |
+| `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` | カーソルの移動（`--count` で繰り返し） |
+| `move_left` `move_right` | ペインの切り替え／親フォルダへ（`h` / `l`） |
+| `sync_from_other` `sync_to_other` | 反対のペインのフォルダをこちらで開く／このフォルダを反対で開く（`<` / `>`） |
+| `history_back` `history_forward` | フォルダの履歴を戻る／進む |
+| `toggle_mark` | 印を付ける／外す |
+| `toggle_text_preview` `toggle_markdown` | 反対のペインのプレビュー／Markdown の表示と原文の切り替え |
+| `sort_menu` `sort_confirm` `sort_reverse` | 並べ替えメニュー |
+| `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `refresh` | 表示の切り替え |
+| `copy_to_other` | 反対のペインへコピー（`c`） |
+| `back` | ビューやメニューを閉じる |
+
+`kura agent-guide` も同じ一覧を出します（kura 自身から作ったもの）。
+
+### 答え
+
+- kura はコマンドを実行してから答えます。`do`・`run`・`state`・`list` は 1 行の JSON を出します: `{"ok":true}`（ステータスラインに何か出たときは `"message"` 付き）、または `{"ok":false,"error":"...","reason":"..."}`。`reveal` と `cd` は成功すると何も出さず、失敗すると理由を標準エラーに出します。
+- `reason` は `outside`（AI が使ってよいフォルダの外）、`denied`（`[ai] deny` か Claude Code の `Read` ルール）、`not_exposed`、`prompt`（プロンプトやダイアログが開いている）、`viewer`（テキストビューアかギャラリーが開いている。そこでは `back` だけ使えます）、`unknown`（そのコマンドがない）、`ambiguous`、`broken`（kura が AI のルールを読めなかった）、`busy`、`error` のどれかです。
+- 終了ステータス: 0 は実行した、1 は断られたか失敗した、2 は kura に届かなかった（`no_kura`、候補 `candidates` 付きの `ambiguous` と `not_here`、`unreachable`）。
+- `reveal` と `cd` はビュー（テキストビューア、プレビュー、ソートメニュー、エージェントの変更の一覧）を先に閉じます。プロンプトやダイアログ（検索、リネーム、削除の確認）が開いている間は、`state` 以外のコマンドを断ります。あなたへの質問に AI が答えることはありません。
+- `kura msg` は AI から届いた操作として扱います。触れてよいのは起動フォルダ、その worktree、`[ai] allow` の中だけで、`[ai] deny` や Claude Code の `Read(...)` の禁止に当たる場所には触れません。ペインが移る先のフォルダと、`copy_to_other` ではコピーするエントリ（中身も）とコピー先を、先に検査します。画面は同じターミナルのエージェントから読めるので、プレビューを開いている間は、プレビューに出るエントリも検査します（断ったときは、描く前にプレビューを閉じます）。すべての操作を AI のログに書きます。[AI と安全](@/docs/ai-safety.ja.md)を参照してください。
 - 3 秒以内に受け取れないコマンド（`e` で開いたエディタの実行中など）は捨て、タイムアウトとして報告します。
-- プロトコルは 1 行に 1 つの JSON オブジェクトで（`{"cmd":"reveal","path":"/abs/path"}`）、答えは `{"ok":true}` か `{"ok":false,"error":"..."}` です。
+- プロトコルは 1 行に 1 つの JSON オブジェクトで（`{"cmd":"reveal","path":"/abs/path"}`、`{"cmd":"do","action":"move_down","count":3}`、`{"cmd":"run","name":"..."}`、`{"cmd":"state"}`）、答えは上のとおり 1 行です。

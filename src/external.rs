@@ -10,8 +10,8 @@
 //!
 //! Every run goes through [`App::run_external`], which takes who asked
 //! ([`Origin`]); a request from an AI has every path checked by the AI
-//! guard first ([`crate::guard`]). Only keys and the menu run commands so
-//! far.
+//! guard first ([`crate::guard`]). Keys and the menu run commands, and an
+//! AI may run those with `ai = true` (`kura msg run`).
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
@@ -209,6 +209,8 @@ pub struct External {
     /// For [`RunMode::Terminal`]: when to wait for Enter.
     pub wait: Wait,
     pub remote: Remote,
+    /// `ai = true`: an AI may run it (`kura msg run <name>`).
+    pub ai: bool,
 }
 
 /// Split `run` given as one string into words: blanks separate them,
@@ -382,6 +384,44 @@ impl Context {
     /// The environment variables: `KURA_FILE`, `KURA_FILES` (one path per
     /// line), `KURA_DIR`, `KURA_OTHER_DIR`, `KURA_OTHER_FILE`; those
     /// without a value are left out.
+    /// The same with only the paths `run` uses (and the folder it runs
+    /// in): `{name}`, `{stem}` and `{ext}` use the entry under the cursor.
+    /// For a command an AI runs, whose paths are all checked.
+    pub fn only_used(&self, run: &Template) -> Context {
+        let file = [Var::File, Var::Name, Var::Stem, Var::Ext]
+            .into_iter()
+            .any(|v| run.uses(v));
+        Context {
+            file: self.file.clone().filter(|_| file),
+            files: if run.uses(Var::Files) {
+                self.files.clone()
+            } else {
+                Vec::new()
+            },
+            dir: self.dir.clone(),
+            other_dir: self.other_dir.clone().filter(|_| run.uses(Var::OtherDir)),
+            other_file: self.other_file.clone().filter(|_| run.uses(Var::OtherFile)),
+        }
+    }
+
+    /// [`Context::env`] with only the variables of the placeholders `run`
+    /// uses (`KURA_FILE` for `{file}`, `KURA_DIR` for `{dir}`, ...).
+    pub fn env_used(&self, run: &Template) -> Vec<(&'static str, OsString)> {
+        self.env()
+            .into_iter()
+            .filter(|(k, _)| {
+                let var = match *k {
+                    "KURA_FILE" => Var::File,
+                    "KURA_FILES" => Var::Files,
+                    "KURA_DIR" => Var::Dir,
+                    "KURA_OTHER_DIR" => Var::OtherDir,
+                    _ => Var::OtherFile,
+                };
+                run.uses(var)
+            })
+            .collect()
+    }
+
     pub fn env(&self) -> Vec<(&'static str, OsString)> {
         let mut env = Vec::new();
         if let Some(f) = &self.file {
@@ -594,8 +634,9 @@ impl Default for Jobs {
 
 impl App {
     /// Run the external command `index` of the config file for `origin`.
-    /// The only way a command is run: from a key, the menu, or (later) an
-    /// AI, whose request has every path checked by the AI guard first.
+    /// The only way a command is run: from a key, the menu, or an AI
+    /// (`kura msg run`), whose request has every path checked by the AI
+    /// guard first.
     pub fn run_external(&mut self, origin: Origin, index: usize) {
         let Some(ext) = self.externals.get(index).cloned() else {
             return;
@@ -647,14 +688,21 @@ impl App {
             other_file: other_dir.as_ref().and_then(|_| other.selected_path()),
             other_dir,
         };
-        if origin == Origin::Agent {
+        // For an AI, only the paths `run` uses are checked and handed over.
+        let (ctx, env) = if origin == Origin::Agent {
+            let ctx = ctx.only_used(&ext.run);
             self.authorize_external(&ctx).map_err(|e| (e, true))?;
-        }
+            let env = ctx.env_used(&ext.run);
+            (ctx, env)
+        } else {
+            let env = ctx.env();
+            (ctx, env)
+        };
         let argv = expand(&ext.run, &ctx).map_err(|e| (format!("{name}: {e}"), false))?;
         Ok(Prepared {
             name: name.clone(),
             argv,
-            env: ctx.env(),
+            env,
             dir: ctx.dir,
             mode: ext.mode,
             wait: ext.wait,
@@ -1078,6 +1126,7 @@ mod tests {
             mode,
             wait: Wait::OnError,
             remote: Remote::Refuse,
+            ai: false,
         }
     }
 
@@ -1322,14 +1371,48 @@ mod tests {
         assert!(app.pending_run.take().is_some());
         assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
 
-        // The other pane outside the allowed folders: refused, even though
-        // only the environment would give it.
+        // The other pane outside the allowed folders: a command from an AI
+        // that does not use it gets neither the path nor its variable.
         let outside = tempfile::tempdir().unwrap();
         app.right = Pane::new(outside.path().to_path_buf()).unwrap();
         app.externals = vec![external("Cat", "cat {file}", RunMode::Terminal)];
         app.run_external(Origin::Agent, 0);
+        let p = app.pending_run.take().expect("runs");
+        let keys: Vec<&str> = p.env.iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, ["KURA_FILE"]);
+        // From the user's key, every variable is there.
+        app.run_external(Origin::User, 0);
+        let p = app.pending_run.take().unwrap();
+        assert!(p.env.iter().any(|(k, _)| *k == "KURA_OTHER_DIR"));
+        // One that uses it is refused.
+        app.externals = vec![external("Ls", "ls {other_dir}", RunMode::Terminal)];
+        app.run_external(Origin::Agent, 0);
         assert!(app.pending_run.is_none());
         assert_eq!(message(&app).0, MessageLevel::Error);
+    }
+
+    #[test]
+    fn an_ai_gets_only_the_paths_run_uses() {
+        let c = ctx();
+        let used = c.only_used(&template("echo {stem}"));
+        assert_eq!(used.file, c.file);
+        assert!(used.files.is_empty() && used.other_dir.is_none() && used.other_file.is_none());
+        assert_eq!(used.dir, c.dir);
+        assert!(used.env_used(&template("echo {stem}")).is_empty());
+        let t = template("cp {files} {other_dir}");
+        let used = c.only_used(&t);
+        assert_eq!(used.file, None);
+        assert_eq!(used.files, c.files);
+        let keys: Vec<&str> = used.env_used(&t).iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, ["KURA_FILES", "KURA_OTHER_DIR"]);
+        let t = template("x {file} {dir} {other_file}");
+        let keys: Vec<&str> = c
+            .only_used(&t)
+            .env_used(&t)
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(keys, ["KURA_FILE", "KURA_DIR", "KURA_OTHER_FILE"]);
     }
 
     /// Wait for the background commands and report them.

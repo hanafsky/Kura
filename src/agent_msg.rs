@@ -1,0 +1,770 @@
+//! The requests of `kura msg` ([`crate::ipc::Request`]) carried out by the
+//! event loop. They all come from an AI ([`Origin::Agent`]): each is
+//! checked by the AI guard ([`crate::guard`]) and logged.
+//!
+//! - `reveal` / `cd`: [`App::apply_external`].
+//! - `do <action>`: only the actions of [`crate::keymap::AI_ACTIONS`].
+//!   Every folder a pane would move to, every entry `c` copies (and what
+//!   is inside it) and where it goes are checked first ([`App::touches`]).
+//! - `run <name>`: only `[[commands]]` with `ai = true`; their paths are
+//!   checked by [`App::run_external`].
+//! - `state`: the panes as far as the guard lets an AI see them: a pane in
+//!   a place it may not use shows nothing (`"hidden": true`), and entries
+//!   it may not use are left out.
+//!
+//! While a prompt or dialog holds the user's input, `do` and `run` are
+//! refused, so that an AI never answers a question meant for the user.
+//! The preview shows files on the screen, which an agent in the same
+//! terminal can read (herdr's `pane.read`): the entry it would show is
+//! checked too, and in the text viewer and the gallery an AI may only
+//! close them.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Map, Value};
+
+use crate::actions::target_paths;
+use crate::app::{App, MessageLevel, Pane};
+use crate::command::Command;
+use crate::external::RunMode;
+use crate::guard::{Origin, Refusal};
+use crate::ipc::{Failure, Outcome, Request};
+use crate::keymap::KeyMode;
+use crate::mode::{Mode, PaneType};
+use crate::vfs::Location;
+
+/// What an action from an AI would touch, checked before it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Touch {
+    /// A folder a pane would list.
+    Folder(Location),
+    /// An entry `c` would copy, with everything inside it.
+    Source(Location),
+    /// Where `c` would put a copy (the folder and each new entry).
+    Dest(Location),
+    /// An entry the preview would show on the screen (which an agent in
+    /// the same terminal can read).
+    Shown(Location),
+}
+
+impl Touch {
+    fn location(&self) -> &Location {
+        match self {
+            Touch::Folder(l) | Touch::Source(l) | Touch::Dest(l) | Touch::Shown(l) => l,
+        }
+    }
+}
+
+/// Name of `mode` in the answer to `state`: the name of its keys in the
+/// config file ([`KeyMode::name`]), or of the prompt or dialog.
+pub fn mode_name(mode: &Mode) -> &'static str {
+    if let Some(m) = KeyMode::of(mode) {
+        return m.name();
+    }
+    match mode {
+        Mode::Search { .. } => "search",
+        Mode::Rename { .. } => "rename",
+        Mode::MakeDir { .. } => "make_dir",
+        Mode::ConfirmDelete { .. } => "confirm_delete",
+        Mode::PasteConflict { .. } => "paste_conflict",
+        Mode::ConfirmTransfer { .. } => "confirm_transfer",
+        Mode::ConfirmReload { .. } => "confirm_reload",
+        Mode::ConfirmQuit { .. } => "confirm_quit",
+        Mode::SendTarget { .. } => "send_target",
+        Mode::Help { .. } => "help",
+        // Covered by `KeyMode::of`.
+        Mode::Filer
+        | Mode::Visual { .. }
+        | Mode::Viewer { .. }
+        | Mode::Preview
+        | Mode::Changes { .. }
+        | Mode::Worktrees { .. }
+        | Mode::Hosts { .. }
+        | Mode::Dirs { .. }
+        | Mode::Sort { .. }
+        | Mode::Commands { .. } => "filer",
+    }
+}
+
+impl App {
+    /// Carry out a request of `kura msg` and say how it went. Like a key
+    /// press, it replaces the status message (except `state`).
+    pub fn handle_request(&mut self, request: Request) -> Outcome {
+        if let Request::State = request {
+            return self.agent_state();
+        }
+        if let Request::Info = request {
+            // Answered by the socket thread; nothing to say here.
+            return Ok(Map::new());
+        }
+        self.message = None;
+        self.last_refusal = None;
+        match request {
+            Request::Do { action, count } => self.agent_do(&action, count)?,
+            Request::Run { name } => self.agent_run(&name)?,
+            other => {
+                let op = match other {
+                    Request::Reveal { .. } => "reveal",
+                    _ => "cd",
+                };
+                if let Some(cmd) = other.into_command() {
+                    if self.apply_external(cmd).is_ok() {
+                        self.check_shown(op)?;
+                    }
+                }
+            }
+        }
+        let mut data = Map::new();
+        match &self.message {
+            Some(m) if m.level == MessageLevel::Error => Err(Failure::new(
+                m.text.clone(),
+                self.last_refusal.unwrap_or("error"),
+            )),
+            Some(m) => {
+                data.insert("message".into(), Value::String(m.text.clone()));
+                Ok(data)
+            }
+            None => Ok(data),
+        }
+    }
+
+    /// Show `text` in the status line and give it back as a failure.
+    fn agent_failure(&mut self, text: String, reason: &'static str) -> Failure {
+        self.notify_error(text.clone());
+        Failure::new(text, reason)
+    }
+
+    /// Whether a prompt or dialog holds the user's input.
+    pub fn prompt_open(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Search { .. }
+                | Mode::Rename { .. }
+                | Mode::MakeDir { .. }
+                | Mode::ConfirmDelete { .. }
+                | Mode::PasteConflict { .. }
+                | Mode::ConfirmTransfer { .. }
+                | Mode::ConfirmReload { .. }
+                | Mode::ConfirmQuit { .. }
+                | Mode::SendTarget { .. }
+        )
+    }
+
+    /// Refuse `op` while a prompt or dialog is open.
+    fn no_prompt(&mut self, op: &str) -> Result<(), Failure> {
+        if self.prompt_open() {
+            let text = format!("Cannot {op}: finish the current prompt first");
+            return Err(self.agent_failure(text, "prompt"));
+        }
+        Ok(())
+    }
+
+    /// Log a refusal of `op` that is not about a path and fail with it.
+    fn refuse_agent(&mut self, op: &str, refusal: Refusal) -> Failure {
+        let _ = self.log_agent(op, Path::new(""), &Err(refusal.clone()));
+        let text = refusal.message(op);
+        self.agent_failure(text, refusal.reason())
+    }
+
+    /// `kura msg do <action>`.
+    fn agent_do(&mut self, action: &str, count: usize) -> Result<(), Failure> {
+        let op = format!("do {action}");
+        self.no_prompt(&op)?;
+        let Some((_, cmd, _)) = crate::keymap::ai_action(action) else {
+            return Err(self.refuse_agent(&op, Refusal::NotExposed));
+        };
+        // The text viewer and the gallery show a file the user opened;
+        // an AI may only close them.
+        if matches!(self.mode, Mode::Viewer { .. } | Mode::Preview) && action != "back" {
+            let text = format!("Cannot {op} in the viewer or the preview: only back closes it");
+            return Err(self.agent_failure(text, "viewer"));
+        }
+        let cmd = cmd.clone().with_count(count);
+        let touches = self.touches(&cmd);
+        for touch in &touches {
+            let result = self.check_touch(touch);
+            let path = touch.location().path().to_path_buf();
+            let logged = self.log_agent(&op, &path, &result);
+            if let Err(refusal) = result {
+                let text = refusal.message(&op);
+                return Err(self.agent_failure(text, refusal.reason()));
+            }
+            self.logged_or_refuse(&op, logged)?;
+        }
+        if touches.is_empty() {
+            let logged = self.log_agent(&op, Path::new(""), &Ok(()));
+            self.logged_or_refuse(&op, logged)?;
+        }
+        let _ = self.apply(cmd);
+        self.check_shown(&op)
+    }
+
+    /// After an action from an AI: when the preview is on, the entry it
+    /// would show next must be one an AI may use, or the preview is closed
+    /// before it is drawn.
+    fn check_shown(&mut self, op: &str) -> Result<(), Failure> {
+        if self.text_preview.is_none() || matches!(self.mode, Mode::Preview) {
+            return Ok(());
+        }
+        let pane = self.current_pane();
+        let Some(path) = pane.selected_path() else {
+            return Ok(());
+        };
+        let place = pane.location.with_path(path.clone());
+        let Err(refusal) = self.guard.check(&place) else {
+            return Ok(());
+        };
+        self.toggle_text_preview();
+        let _ = self.log_agent(op, &path, &Err(refusal.clone()));
+        let text = format!("{}; the preview was closed", refusal.message(op));
+        Err(self.agent_failure(text, refusal.reason()))
+    }
+
+    /// Nothing from an AI runs unrecorded.
+    fn logged_or_refuse(&mut self, op: &str, logged: Result<(), String>) -> Result<(), Failure> {
+        logged.map_err(|e| {
+            let text = format!("AI guard refused {op}: cannot write the AI log ({e})");
+            self.agent_failure(text, "log")
+        })
+    }
+
+    /// What `cmd` would touch if it ran now: the folders a pane would move
+    /// to, and for `c` the entries and where they go. Commands that do
+    /// nothing in the current mode touch nothing.
+    pub fn touches(&self, cmd: &Command) -> Vec<Touch> {
+        if !matches!(self.mode, Mode::Filer) {
+            return Vec::new();
+        }
+        let (current, other) = match self.active {
+            PaneType::Left => (&self.left, &self.right),
+            PaneType::Right => (&self.right, &self.left),
+        };
+        let parent = |pane: &Pane| -> Vec<Touch> {
+            pane.current_dir()
+                .parent()
+                .map(|p| Touch::Folder(pane.location.with_path(p.to_path_buf())))
+                .into_iter()
+                .collect()
+        };
+        let preview = self.text_preview.is_some();
+        match cmd {
+            Command::MoveLeft if self.active == PaneType::Left => parent(current),
+            Command::MoveRight if self.active == PaneType::Right => parent(current),
+            // `<` / `>` do nothing while the preview hides the other pane.
+            Command::SyncFromOther if !preview => vec![Touch::Folder(other.location.clone())],
+            Command::SyncToOther if !preview => vec![Touch::Folder(current.location.clone())],
+            Command::HistoryBack(n) | Command::HistoryForward(n) => {
+                let back = matches!(cmd, Command::HistoryBack(_));
+                let history = &current.history;
+                history
+                    .step(*n, back, crate::history::is_gone)
+                    .and_then(|i| history.entries().get(i))
+                    .map(|l| Touch::Folder(l.clone()))
+                    .into_iter()
+                    .collect()
+            }
+            // The entry the preview would show (afterwards it follows the
+            // cursor: [`App::check_shown`]).
+            Command::ToggleTextPreview if !preview => current
+                .selected_path()
+                .map(|p| Touch::Shown(current.location.with_path(p)))
+                .into_iter()
+                .collect(),
+            Command::CopyToOther if !preview => {
+                let sources = target_paths(self);
+                if sources.is_empty() {
+                    return Vec::new();
+                }
+                let mut touches: Vec<Touch> = sources
+                    .iter()
+                    .map(|p| Touch::Source(current.location.with_path(p.clone())))
+                    .collect();
+                touches.push(Touch::Dest(other.location.clone()));
+                for p in &sources {
+                    if let Some(name) = p.file_name() {
+                        let to: PathBuf = other.current_dir().join(name);
+                        touches.push(Touch::Dest(other.location.with_path(to)));
+                    }
+                }
+                touches
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Check one [`Touch`] with the AI guard. An entry to copy must not be
+    /// or hold a denied place (a folder too large to look through counts
+    /// as holding one).
+    pub fn check_touch(&self, touch: &Touch) -> Result<(), Refusal> {
+        self.guard.check(touch.location())?;
+        if let Touch::Source(Location::Local(p)) = touch {
+            match self.guard.denied_inside(p) {
+                Ok(None) => {}
+                Ok(Some(rule)) => return Err(Refusal::Denied(rule.clone())),
+                Err(()) => return Err(Refusal::Unresolvable),
+            }
+        }
+        Ok(())
+    }
+
+    /// `kura msg run <name>`: only a command with `ai = true`.
+    fn agent_run(&mut self, name: &str) -> Result<(), Failure> {
+        let op = format!("run {name}");
+        self.no_prompt(&op)?;
+        let found: Vec<usize> = self
+            .externals
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.name == name)
+            .map(|(i, _)| i)
+            .collect();
+        match found[..] {
+            [] => {
+                let text = format!("No command named \"{name}\" in [[commands]]");
+                Err(self.agent_failure(text, "unknown"))
+            }
+            // `kura config check` refuses `ai = true` without background.
+            [i] if self.externals[i].ai && self.externals[i].mode == RunMode::Background => {
+                self.run_external(Origin::Agent, i);
+                Ok(())
+            }
+            [_] => Err(self.refuse_agent(&op, Refusal::NotExposed)),
+            _ => {
+                let text = format!("Several commands are named \"{name}\"; rename them");
+                Err(self.agent_failure(text, "ambiguous"))
+            }
+        }
+    }
+
+    /// `kura msg state`: the mode, the active pane and what each pane
+    /// shows, as far as the AI guard allows. Logged.
+    fn agent_state(&mut self) -> Outcome {
+        let logged = self.log_agent("state", Path::new(""), &Ok(()));
+        if let Err(e) = logged {
+            let text = format!("AI guard refused state: cannot write the AI log ({e})");
+            return Err(Failure::new(text, "log"));
+        }
+        let active = match self.active {
+            PaneType::Left => "left",
+            PaneType::Right => "right",
+        };
+        let state = json!({
+            "mode": mode_name(&self.mode),
+            "active": active,
+            "preview": self.text_preview.is_some(),
+            "left": self.pane_state(&self.left),
+            "right": self.pane_state(&self.right),
+        });
+        let mut data = Map::new();
+        data.insert("state".into(), state);
+        Ok(data)
+    }
+
+    /// One pane for `state`: nothing but `"hidden": true` in a place an AI
+    /// may not use; else its folder, the entry under the cursor and the
+    /// marked entries, without those an AI may not use.
+    fn pane_state(&self, pane: &Pane) -> Value {
+        if self.guard.check(&pane.location).is_err() {
+            return json!({ "hidden": true });
+        }
+        let visible = |p: &Path| {
+            self.guard
+                .check(&pane.location.with_path(p.to_path_buf()))
+                .is_ok()
+        };
+        let name = |p: &Path| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let cursor = pane
+            .selected_path()
+            .filter(|p| visible(p))
+            .map(|p| name(&p));
+        let marked: Vec<String> = pane
+            .items
+            .iter()
+            .map(|e| e.path())
+            .filter(|p| pane.marked.contains(*p) && visible(p))
+            .map(name)
+            .collect();
+        json!({
+            "hidden": false,
+            "dir": pane.current_dir().to_string_lossy(),
+            "host": pane.location.host(),
+            "cursor": cursor,
+            "marked": marked,
+        })
+    }
+
+    /// Tell `kura msg list` the start folder when the AI guard allows it.
+    pub fn publish_dir(&self) {
+        if let Some(info) = &self.ipc_info {
+            let dir = self.guard.check_local(&self.launch_dir).ok();
+            info.set_dir(dir.map(|r| r.apparent));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::external::{External, Template, Wait};
+    use ratatui_image::picker::Picker;
+    use std::fs;
+
+    /// The start folder `proj` (with `a.txt`, `b.txt`, `.env`,
+    /// `secrets/key`, `sub/` and `box/.env`), a folder `out` outside it,
+    /// and an app with the left pane in `proj` and the right one in
+    /// `proj/sub`, whose AI log is `log`.
+    struct Setup {
+        _tmp: tempfile::TempDir,
+        proj: PathBuf,
+        out: PathBuf,
+        log: PathBuf,
+        app: App,
+    }
+
+    fn setup() -> Setup {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (proj, out) = (root.join("proj"), root.join("out"));
+        for d in [
+            proj.join("secrets"),
+            proj.join("sub"),
+            proj.join("box"),
+            out.clone(),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        for f in ["a.txt", "b.txt", ".env", "secrets/key", "box/.env"] {
+            fs::write(proj.join(f), f).unwrap();
+        }
+        fs::write(out.join("o.txt"), "o").unwrap();
+        let mut app = App::with_panes(
+            Picker::halfblocks(),
+            proj.clone(),
+            proj.join("sub"),
+            proj.clone(),
+        )
+        .unwrap();
+        let src = crate::guard::Sources {
+            launch_dir: proj.clone(),
+            deny: vec![".env".into(), "secrets".into()],
+            ..Default::default()
+        };
+        app.guard = crate::guard::Policy::build(&src).0;
+        let log = root.join("state/ai-actions.log");
+        app.ai_log = Some(log.clone());
+        Setup {
+            _tmp: tmp,
+            proj,
+            out,
+            log,
+            app,
+        }
+    }
+
+    fn log_lines(log: &Path) -> Vec<Value> {
+        fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn act(app: &mut App, action: &str) -> Outcome {
+        app.handle_request(Request::Do {
+            action: action.into(),
+            count: 1,
+        })
+    }
+
+    fn reason(outcome: Outcome) -> &'static str {
+        outcome.unwrap_err().reason
+    }
+
+    /// Put the cursor of the active pane on `name`.
+    fn select(app: &mut App, name: &str) {
+        let pane = app.current_pane_mut();
+        pane.selected = pane
+            .items
+            .iter()
+            .position(|e| e.file_name() == name)
+            .unwrap_or_else(|| panic!("{name}"));
+    }
+
+    #[test]
+    fn exposed_actions_run_and_are_logged() {
+        let mut s = setup();
+        let before = s.app.current_pane().selected;
+        assert_eq!(
+            s.app.handle_request(Request::Do {
+                action: "move_down".into(),
+                count: 2
+            }),
+            Ok(Map::new())
+        );
+        assert_eq!(s.app.current_pane().selected, before + 2);
+        assert_eq!(act(&mut s.app, "go_top"), Ok(Map::new()));
+        assert_eq!(s.app.current_pane().selected, 0);
+        let _ = act(&mut s.app, "toggle_mark");
+        assert_eq!(s.app.current_pane().marked.len(), 1);
+        let _ = act(&mut s.app, "move_right");
+        assert!(s.app.active == PaneType::Right);
+        let lines = log_lines(&s.log);
+        assert_eq!(lines[0]["op"], "do move_down");
+        assert_eq!(lines[0]["result"], "allowed");
+        assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn actions_that_are_not_exposed_are_refused() {
+        let mut s = setup();
+        select(&mut s.app, "a.txt");
+        for action in [
+            "delete",
+            "delete_permanent",
+            "quit",
+            "paste",
+            "rename_start",
+            "open",
+        ] {
+            assert_eq!(reason(act(&mut s.app, action)), "not_exposed", "{action}");
+            assert!(matches!(s.app.mode, Mode::Filer), "{action}");
+        }
+        // Not an action at all, or a dialog answer.
+        for action in ["confirm_delete", "nothing"] {
+            assert_eq!(reason(act(&mut s.app, action)), "not_exposed");
+        }
+        assert!(s.proj.join("a.txt").exists());
+        let err = act(&mut s.app, "delete").unwrap_err();
+        assert!(
+            err.error.starts_with("AI guard refused do delete:"),
+            "{}",
+            err.error
+        );
+        let last = log_lines(&s.log).pop().unwrap();
+        assert_eq!(last["result"], "refused");
+        assert_eq!(last["op"], "do delete");
+    }
+
+    #[test]
+    fn a_prompt_or_dialog_is_left_to_the_user() {
+        let mut s = setup();
+        s.app.mode = Mode::Rename {
+            original: "a.txt".into(),
+            buffer: "b".into(),
+        };
+        assert_eq!(reason(act(&mut s.app, "move_down")), "prompt");
+        assert_eq!(reason(act(&mut s.app, "back")), "prompt");
+        assert!(matches!(s.app.mode, Mode::Rename { .. }));
+        let run = s.app.handle_request(Request::Run { name: "x".into() });
+        assert_eq!(reason(run), "prompt");
+    }
+
+    #[test]
+    fn moving_out_of_the_allowed_folders_is_refused() {
+        let mut s = setup();
+        // `h` in the left pane: the parent of the start folder.
+        assert_eq!(reason(act(&mut s.app, "move_left")), "outside");
+        assert_eq!(s.app.left.current_dir(), s.proj);
+        // `<` from a pane the user moved outside.
+        s.app.right.change_dir_local(s.out.clone()).unwrap();
+        assert_eq!(reason(act(&mut s.app, "sync_from_other")), "outside");
+        assert_eq!(s.app.left.current_dir(), s.proj);
+        // `>` into it is fine (the start folder).
+        assert_eq!(act(&mut s.app, "sync_to_other"), Ok(Map::new()));
+        assert_eq!(s.app.right.current_dir(), s.proj);
+        // Back in the history to a place the user went.
+        s.app.left.change_dir_local(s.out.clone()).unwrap();
+        s.app.left.change_dir_local(s.proj.clone()).unwrap();
+        assert_eq!(reason(act(&mut s.app, "history_back")), "outside");
+        assert_eq!(s.app.left.current_dir(), s.proj);
+        // ... and to a denied one.
+        s.app.left.change_dir_local(s.proj.join("secrets")).unwrap();
+        s.app.left.change_dir_local(s.proj.clone()).unwrap();
+        assert_eq!(reason(act(&mut s.app, "history_back")), "denied");
+        let refused = log_lines(&s.log)
+            .into_iter()
+            .filter(|l| l["result"] == "refused")
+            .count();
+        assert_eq!(refused, 4);
+    }
+
+    #[test]
+    fn copies_have_every_source_and_the_destination_checked() {
+        let mut s = setup();
+        select(&mut s.app, "a.txt");
+        let data = act(&mut s.app, "copy_to_other").unwrap();
+        // The status line comes back with it.
+        let message = data["message"].as_str().unwrap();
+        assert!(message.starts_with("Copied 1 item(s)"), "{message}");
+        assert!(s.proj.join("sub/a.txt").exists());
+        // A denied file, or a folder that holds one, is not copied (and no
+        // dialog asks the user instead).
+        select(&mut s.app, ".env");
+        assert_eq!(reason(act(&mut s.app, "copy_to_other")), "denied");
+        select(&mut s.app, "box");
+        assert_eq!(reason(act(&mut s.app, "copy_to_other")), "denied");
+        assert!(matches!(s.app.mode, Mode::Filer));
+        assert!(!s.proj.join("sub/box").exists());
+        // Marked with an allowed one: all or nothing.
+        select(&mut s.app, "b.txt");
+        let _ = s.app.apply(Command::ToggleMark);
+        select(&mut s.app, ".env");
+        let _ = s.app.apply(Command::ToggleMark);
+        assert_eq!(reason(act(&mut s.app, "copy_to_other")), "denied");
+        assert!(!s.proj.join("sub/b.txt").exists());
+        // Into a folder outside.
+        s.app.left.marked.clear();
+        s.app.right.change_dir_local(s.out.clone()).unwrap();
+        select(&mut s.app, "b.txt");
+        assert_eq!(reason(act(&mut s.app, "copy_to_other")), "outside");
+        assert!(!s.out.join("b.txt").exists());
+    }
+
+    #[test]
+    fn state_hides_what_ai_may_not_see() {
+        let mut s = setup();
+        select(&mut s.app, ".env");
+        let _ = s.app.apply(Command::ToggleMark);
+        select(&mut s.app, "a.txt");
+        let _ = s.app.apply(Command::ToggleMark);
+        s.app.right.change_dir_local(s.out.clone()).unwrap();
+        let data = s.app.handle_request(Request::State).unwrap();
+        let state = &data["state"];
+        assert_eq!(state["mode"], "filer");
+        assert_eq!(state["active"], "left");
+        assert_eq!(state["left"]["hidden"], false);
+        assert_eq!(state["left"]["dir"], s.proj.to_string_lossy().as_ref());
+        assert_eq!(state["left"]["cursor"], "a.txt");
+        assert_eq!(state["left"]["marked"], json!(["a.txt"]));
+        assert_eq!(state["right"], json!({ "hidden": true }));
+        let text = data.get("state").unwrap().to_string();
+        assert!(!text.contains("out") && !text.contains(".env"), "{text}");
+        // A denied entry under the cursor is not named.
+        select(&mut s.app, ".env");
+        let data = s.app.handle_request(Request::State).unwrap();
+        assert_eq!(data["state"]["left"]["cursor"], Value::Null);
+        assert_eq!(log_lines(&s.log)[0]["op"], "state");
+        // Rules that cannot be read hide everything.
+        s.app.guard = crate::guard::Policy::build(&crate::guard::Sources {
+            launch_dir: s.proj.clone(),
+            config_unsure: Some("x".into()),
+            ..Default::default()
+        })
+        .0;
+        let data = s.app.handle_request(Request::State).unwrap();
+        assert_eq!(data["state"]["left"], json!({ "hidden": true }));
+    }
+
+    #[test]
+    fn reveal_and_cd_say_why_they_were_refused() {
+        let mut s = setup();
+        let cd = |p: PathBuf| Request::Cd { path: p };
+        assert_eq!(reason(s.app.handle_request(cd(s.out.clone()))), "outside");
+        let secrets = s.proj.join("secrets");
+        assert_eq!(reason(s.app.handle_request(cd(secrets))), "denied");
+        assert_eq!(s.app.handle_request(cd(s.proj.join("sub"))), Ok(Map::new()));
+        assert_eq!(s.app.left.current_dir(), s.proj.join("sub"));
+        // A refusal that is not the guard's.
+        s.app.mode = Mode::Search {
+            query: String::new(),
+        };
+        assert_eq!(reason(s.app.handle_request(cd(s.proj.clone()))), "error");
+    }
+
+    fn command(name: &str, run: &str, ai: bool) -> External {
+        let words = crate::external::split_words(run).unwrap();
+        External {
+            name: name.into(),
+            run: Template::parse(&words).unwrap(),
+            run_text: run.into(),
+            key: None,
+            mode: RunMode::Background,
+            wait: Wait::Never,
+            remote: crate::external::Remote::Refuse,
+            ai,
+        }
+    }
+
+    #[test]
+    fn only_commands_with_ai_true_run() {
+        let mut s = setup();
+        select(&mut s.app, "a.txt");
+        s.app.externals = vec![
+            command("Mine", "echo {file}", false),
+            command("Shared", "echo {file}", true),
+            command("Twice", "true", true),
+            command("Twice", "false", true),
+        ];
+        let run =
+            |app: &mut App, name: &str| app.handle_request(Request::Run { name: name.into() });
+        assert_eq!(reason(run(&mut s.app, "Mine")), "not_exposed");
+        assert!(s.app.pending_run.is_none());
+        assert_eq!(reason(run(&mut s.app, "Nope")), "unknown");
+        assert_eq!(reason(run(&mut s.app, "Twice")), "ambiguous");
+        let data = run(&mut s.app, "Shared").unwrap();
+        assert_eq!(data["message"], "Shared: running");
+        assert_eq!(s.app.jobs.running, 1);
+        // Its paths are checked like any other.
+        select(&mut s.app, ".env");
+        assert_eq!(reason(run(&mut s.app, "Shared")), "denied");
+        assert_eq!(s.app.jobs.running, 1);
+        // A terminal command (which `kura config check` refuses with ai =
+        // true) would take over the screen: not run.
+        let mut terminal = command("Screen", "true", true);
+        terminal.mode = RunMode::Terminal;
+        s.app.externals.push(terminal);
+        assert_eq!(reason(run(&mut s.app, "Screen")), "not_exposed");
+        assert!(s.app.pending_run.is_none());
+    }
+
+    #[test]
+    fn the_preview_never_shows_what_ai_may_not_use() {
+        let mut s = setup();
+        select(&mut s.app, ".env");
+        assert_eq!(reason(act(&mut s.app, "toggle_text_preview")), "denied");
+        assert!(s.app.text_preview.is_none());
+        select(&mut s.app, "a.txt");
+        assert_eq!(act(&mut s.app, "toggle_text_preview"), Ok(Map::new()));
+        assert!(s.app.text_preview.is_some());
+        // Moving onto a denied entry closes the preview before it is drawn.
+        let err = act(&mut s.app, "move_up").unwrap_err();
+        assert_eq!(err.reason, "denied");
+        assert!(
+            err.error.ends_with("the preview was closed"),
+            "{}",
+            err.error
+        );
+        assert!(s.app.text_preview.is_none());
+        // `cd` lands the cursor on the first entry, which the preview
+        // would show.
+        s.app.left.change_dir_local(s.proj.join("sub")).unwrap();
+        s.app.toggle_text_preview();
+        let cd = Request::Cd {
+            path: s.proj.join("box"),
+        };
+        assert_eq!(reason(s.app.handle_request(cd)), "denied");
+        assert!(s.app.text_preview.is_none());
+        // In the gallery and the text viewer an AI may only close them.
+        s.app.mode = Mode::Preview;
+        assert_eq!(reason(act(&mut s.app, "move_down")), "viewer");
+        assert_eq!(reason(act(&mut s.app, "go_bottom")), "viewer");
+        assert!(act(&mut s.app, "back").is_ok());
+    }
+
+    #[test]
+    fn mode_names() {
+        assert_eq!(mode_name(&Mode::Filer), "filer");
+        assert_eq!(mode_name(&Mode::Preview), "preview");
+        assert_eq!(mode_name(&Mode::Sort { selected: 0 }), "sort");
+        assert_eq!(
+            mode_name(&Mode::Search {
+                query: String::new()
+            }),
+            "search"
+        );
+    }
+}
