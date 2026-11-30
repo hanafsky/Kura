@@ -41,13 +41,15 @@ Make sure `~/.local/bin` (or the directory you chose) is on your `PATH`, then ru
 
 ### macOS: archives downloaded with a browser
 
-Files downloaded with `curl` are not quarantined, so the steps above need nothing more. If you downloaded the archive with a web browser, Gatekeeper may refuse to run `kura` because it is unsigned. Remove the quarantine attribute from the extracted binary:
+Files downloaded with `curl` are not quarantined, so the steps above need nothing more. If you downloaded the archive with a web browser, Gatekeeper may refuse to run `kura` because it is unsigned. A dialog titled **“kura” Not Opened** says that Apple could not verify “kura” is free of malware, with the buttons **Move to Trash** and **Done**. Press **Done** (not Move to Trash), then remove the quarantine attribute from the extracted binary and run it again:
 
 ```sh
 xattr -d com.apple.quarantine ~/.local/bin/kura
 ```
 
 If it prints `No such xattr`, the attribute was not set and you can ignore it.
+
+If `xattr` is not allowed (e.g. on a managed Mac), open System Settings → Privacy & Security and press **Open Anyway** next to “kura” was blocked, then run it again.
 
 ## Build from source with Cargo
 
