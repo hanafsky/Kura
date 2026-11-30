@@ -79,6 +79,7 @@ See [Agent terminals](@/docs/agents.md).
 | `h` `l` | parent directory / other pane |
 | `Ctrl-o` `Tab` `H` | back / forward / folder history |
 | `b` `B` | bookmark this folder / list bookmarks |
+| `<` `>` | open the other pane's folder here / this folder there |
 | `Enter` | open: directory, text viewer, image preview |
 | `P` | preview beside the list |
 | `v` `V` | mark / mark a range |

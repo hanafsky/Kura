@@ -47,6 +47,8 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::F(5), Command::CopyToOther),
     (KeyCode::Char('m'), Command::MoveToOther),
     (KeyCode::F(6), Command::MoveToOther),
+    (KeyCode::Char('<'), Command::SyncFromOther),
+    (KeyCode::Char('>'), Command::SyncToOther),
     (KeyCode::Char('P'), Command::ToggleTextPreview),
     (KeyCode::Char('T'), Command::ToggleMarkdown),
     (KeyCode::Char('Y'), Command::CopyAtPaths),
@@ -1114,6 +1116,25 @@ mod tests {
         // Not in the viewers.
         assert!(run(&viewer(), &[ch('c'), KeyCode::F(5), KeyCode::F(6)]).is_empty());
         assert!(run(&diff_viewer(), &[ch('m')]).is_empty());
+    }
+
+    #[test]
+    fn angle_brackets_sync_the_panes_from_the_file_list() {
+        let f = Mode::Filer;
+        assert_eq!(run(&f, &[ch('<')]), [Command::SyncFromOther]);
+        assert_eq!(run(&f, &[ch('>')]), [Command::SyncToOther]);
+        // Typed with Shift on most keyboards.
+        let shifted = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT);
+        assert_eq!(
+            run_keys(&f, &[shifted('<'), shifted('>')]),
+            [Command::SyncFromOther, Command::SyncToOther]
+        );
+        // Not in the viewers or the lists.
+        assert!(run(&viewer(), &[ch('<'), ch('>')]).is_empty());
+        let visual = Mode::Visual {
+            anchor: PathBuf::from("/x"),
+        };
+        assert!(run(&visual, &[ch('<'), ch('>')]).is_empty());
     }
 
     #[test]

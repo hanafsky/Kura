@@ -33,6 +33,8 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `p` | Paste (copy) into this directory |
 | `c` / `F5` | Copy the selection to the other pane's directory (no confirmation; not while the preview `P` is open) |
 | `m` / `F6` | Move the selection to the other pane's directory (no confirmation; not while the preview `P` is open) |
+| `<` | Open the other pane's directory in this pane (the focus stays; see [Moving](@/docs/basics.md#moving)) |
+| `>` | Open this pane's directory in the other pane (the focus stays) |
 | `Y` | Copy the selection as `@path` references, or send them to an agent in herdr |
 | `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` |
 | `X` | Delete the selection permanently (asks first) |
