@@ -155,6 +155,7 @@ pub const ACTIONS: &[(&str, Command, &str)] = &[
         "Remove the bookmark",
     ),
     ("make_dir_start", Command::MakeDirStart, "New folder"),
+    ("command_menu", Command::CommandMenu, "External commands"),
     ("sort_confirm", Command::SortConfirm, "Sort by this"),
     ("sort_reverse", Command::SortReverse, "Reverse the order"),
     ("back", Command::Back, "Close / back"),
@@ -192,11 +193,12 @@ pub enum KeyMode {
     Hosts,
     History,
     Bookmarks,
+    Commands,
     Sort,
 }
 
 impl KeyMode {
-    pub const ALL: [KeyMode; 11] = [
+    pub const ALL: [KeyMode; 12] = [
         KeyMode::Filer,
         KeyMode::Visual,
         KeyMode::Viewer,
@@ -207,6 +209,7 @@ impl KeyMode {
         KeyMode::Hosts,
         KeyMode::History,
         KeyMode::Bookmarks,
+        KeyMode::Commands,
         KeyMode::Sort,
     ];
 
@@ -223,6 +226,7 @@ impl KeyMode {
             KeyMode::Hosts => "hosts",
             KeyMode::History => "history",
             KeyMode::Bookmarks => "bookmarks",
+            KeyMode::Commands => "commands",
             KeyMode::Sort => "sort",
         }
     }
@@ -244,6 +248,7 @@ impl KeyMode {
             KeyMode::Hosts => "ssh hosts",
             KeyMode::History => "folder history",
             KeyMode::Bookmarks => "bookmarks",
+            KeyMode::Commands => "external commands",
             KeyMode::Sort => "sort menu",
         }
     }
@@ -268,6 +273,7 @@ impl KeyMode {
                 ..
             } => KeyMode::Bookmarks,
             Mode::Sort { .. } => KeyMode::Sort,
+            Mode::Commands { .. } => KeyMode::Commands,
             Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
@@ -435,7 +441,8 @@ pub fn mode_actions(mode: KeyMode) -> Vec<&'static str> {
 pub struct HelpRow {
     pub keys: String,
     pub action: &'static str,
-    pub description: &'static str,
+    /// What it does (for an external command, its name).
+    pub description: String,
 }
 
 /// The keys in effect in `mode` with `keymap` applied, one row per action
@@ -468,7 +475,7 @@ pub fn help_rows(mode: KeyMode, keymap: &Keymap) -> Vec<HelpRow> {
             rows.push(HelpRow {
                 keys: bound.join(" "),
                 action: name,
-                description,
+                description: description.to_string(),
             });
         }
     }
@@ -478,7 +485,7 @@ pub fn help_rows(mode: KeyMode, keymap: &Keymap) -> Vec<HelpRow> {
             rows.push(HelpRow {
                 keys: "1-9".into(),
                 action: "",
-                description: "Repeat the next key (5j)",
+                description: "Repeat the next key (5j)".into(),
             });
         }
     }

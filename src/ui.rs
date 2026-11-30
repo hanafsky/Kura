@@ -142,6 +142,17 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 draw_dirs(f, list_area, app, *kind, items, *selected);
                 draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
+            // The command menu (`:`) replaces the active pane.
+            Mode::Commands { selected } => {
+                let (list_area, pane_area) = if left_active {
+                    (panes[0], panes[1])
+                } else {
+                    (panes[1], panes[0])
+                };
+                let other = if left_active { &app.right } else { &app.left };
+                draw_commands(f, list_area, &app.externals, *selected);
+                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+            }
             // The key help (`?`) replaces the active pane.
             Mode::Help {
                 of, rows, selected, ..
@@ -379,6 +390,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
             items, selected, ..
         } => (*selected, items.len()),
         Mode::Help { rows, selected, .. } => (*selected, rows.len()),
+        Mode::Commands { selected } => (*selected, app.externals.len()),
         _ => (pane.selected, pane.items.len()),
     };
     let mut info = if len == 0 {
@@ -788,6 +800,58 @@ fn draw_dirs(
     f.render_stateful_widget(list, area, &mut state);
 }
 
+/// External command menu (`:`): name, key and what is run.
+fn draw_commands(f: &mut Frame, area: Rect, items: &[crate::external::External], selected: usize) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(
+            " Commands ",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(Line::from(" Enter: run  :/q/Esc: close ").right_aligned());
+    let width = |s: &str| UnicodeWidthStr::width(s);
+    let name_width = items.iter().map(|c| width(&c.name)).max().unwrap_or(0);
+    let keys: Vec<String> = items
+        .iter()
+        .map(|c| c.key.map(|k| k.label()).unwrap_or_default())
+        .collect();
+    let key_width = keys.iter().map(|k| width(k)).max().unwrap_or(0);
+    let rows: Vec<ListItem> = items
+        .iter()
+        .zip(&keys)
+        .map(|(c, key)| {
+            let mut spans = vec![
+                Span::raw(format!(
+                    "{}{}  ",
+                    c.name,
+                    " ".repeat(name_width - width(&c.name))
+                )),
+                Span::styled(
+                    format!("{key}{}  ", " ".repeat(key_width - width(key))),
+                    Style::default().fg(Color::Green),
+                ),
+                Span::styled(c.run_text.clone(), Style::default().fg(Color::DarkGray)),
+            ];
+            if c.mode == crate::external::RunMode::Background {
+                spans.push(Span::styled(
+                    "  (background)",
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(selected));
+    let list = List::new(rows)
+        .block(block)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(">> ");
+    f.render_stateful_widget(list, area, &mut state);
+}
+
 /// Key help (`?`): the keys of the mode it was opened from, one action per
 /// row, with the config file's changes.
 fn draw_help(
@@ -832,7 +896,7 @@ fn draw_help(
                     format!("{}{}  ", row.action, " ".repeat(action_pad)),
                     Style::default().fg(Color::Cyan),
                 ),
-                Span::raw(row.description),
+                Span::raw(row.description.as_str()),
             ]))
         })
         .collect();

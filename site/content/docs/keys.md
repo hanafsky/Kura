@@ -60,6 +60,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `H` | List this pane's directory history, to go back to one |
 | `b` | Bookmark this pane's directory, or remove its bookmark (see [Moving](@/docs/basics.md#moving)) |
 | `B` | List the bookmarks, to go to one |
+| `:` | List the external commands of the config file, to run one |
 | `q` | Quit |
 
 ## Visual selection
@@ -160,6 +161,16 @@ After `B`. The bookmarked directories in the order they were added; `*` marks th
 | `Enter` | Go to the directory in the current pane (closes the list). A host that is no longer connected is connected again |
 | `d` | Remove the highlighted bookmark |
 | `B` / `q` / `Esc` | Back to the file list |
+
+## Command menu
+
+After `:`. The [external commands](@/docs/config.md#external-commands) of the config file, with their keys.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
+| `Enter` | Run the highlighted command (closes the menu) |
+| `:` / `q` / `Esc` | Back to the file list |
 
 ## New folder
 

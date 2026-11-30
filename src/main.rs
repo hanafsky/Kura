@@ -12,6 +12,7 @@ mod delete_confirm;
 mod diff;
 mod document;
 mod editor;
+mod external;
 mod fs_utils;
 mod git;
 mod graphics;
@@ -77,6 +78,7 @@ fn run(
         }
     }
     app.keymap = config.keys;
+    app.externals = config.commands;
     let mut sources = guard_sources(&app.launch_dir);
     sources.config_unsure = config.ai_unsure;
     let (policy, guard_errors) = guard::Policy::build(&sources);

@@ -513,6 +513,14 @@ pub struct App {
     /// Log of the requests from an AI (`ai-actions.log`); `None` if no
     /// location could be worked out (and in tests, which set their own).
     pub ai_log: Option<PathBuf>,
+    /// External commands of the config file (`[[commands]]`); none in
+    /// tests unless they set their own.
+    pub externals: Vec<crate::external::External>,
+    /// Command to run in the terminal once the event loop gets control
+    /// back (the loop owns the terminal, like [`App::pending_edit`]).
+    pub pending_run: Option<crate::external::Prepared>,
+    /// Commands running in the background.
+    pub jobs: crate::external::Jobs,
 }
 
 impl App {
@@ -569,6 +577,9 @@ impl App {
             } else {
                 crate::guard::log_path_from_env()
             },
+            externals: Vec::new(),
+            pending_run: None,
+            jobs: crate::external::Jobs::default(),
         })
     }
 
@@ -818,7 +829,7 @@ impl App {
     /// Re-read the chosen panes, keeping cursor, marks and the Visual
     /// range on the same files. Reports the first error; returns whether
     /// all succeeded.
-    fn refresh_panes(&mut self, left: bool, right: bool) -> bool {
+    pub(crate) fn refresh_panes(&mut self, left: bool, right: bool) -> bool {
         let mut first_err = None;
         for (hit, pane) in [(left, &mut self.left), (right, &mut self.right)] {
             if hit {

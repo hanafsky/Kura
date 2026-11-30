@@ -1,10 +1,10 @@
 +++
 title = "Configuration file"
-description = "config.toml: settings, startup view and key bindings, with every action name."
+description = "config.toml: settings, startup view, key bindings and external commands, with every action name."
 weight = 11
 +++
 
-kura runs without a config file. When there is one, it can change the settings that environment variables change today, how the panes look at startup, and the keys.
+kura runs without a config file. When there is one, it can change the settings that environment variables change today, how the panes look at startup and the keys, and add [external commands](#external-commands).
 
 ## Where it is
 
@@ -24,7 +24,7 @@ A mistake never stops kura. It starts, the item with the mistake keeps its defau
 config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)
 ```
 
-Mistakes are: TOML syntax errors, an unknown section, setting, mode, key or action, a value of the wrong type or not in the list, and an action that does nothing in the mode it is bound in.
+Mistakes are: TOML syntax errors, an unknown section, setting, mode, key or action, a value of the wrong type or not in the list, an action that does nothing in the mode it is bound in, and in an [external command](#external-commands) an unknown placeholder, an unclosed quote or a key that `[keys.filer]` or another command already uses. A command with a mistake is left out.
 
 ## Example
 
@@ -110,6 +110,76 @@ How both panes start. The keys still change them afterwards (`s`, `.`, `L`).
 | `hidden` | `true` (default) · `false` | Show hidden (dot) files. |
 | `columns` | `true` · `false` (default) | Show the size and date columns. |
 
+## External commands
+
+`[[commands]]` adds a command of your own: run with a key in the file list, or chosen from the command menu (`:`). Compressing, converting and other jobs are done by the tools you already have, with the entries of the panes filled in.
+
+```toml
+[[commands]]
+name = "Zip the selection"
+run = "zip -r archive.zip {files}"
+key = "Z"
+mode = "background"
+
+[[commands]]
+name = "Shrink the image into the other pane"
+run = "magick {file} -resize 50% {other_dir}/{stem}-small.{ext}"
+mode = "background"
+
+[[commands]]
+name = "Edit in Neovim"
+run = "nvim {file}"
+key = "E"
+
+[[commands]]
+name = "Diff with the other pane"
+run = "nvim -d {file} {other_file}"
+```
+
+| Field | Values | Effect |
+| --- | --- | --- |
+| `name` | a string (required) | Shown in the menu (`:`), the key help (`?`) and the status line. |
+| `run` | a string or a list of strings (required) | The program and its arguments, see below. |
+| `key` | a key, written as in [`[keys.filer]`](#writing-keys) | Runs it in the file list. It replaces a default key; a key that `[keys.filer]` or another command already uses is a mistake. |
+| `mode` | `"terminal"` (default) · `"background"` | `terminal`: kura leaves the screen to the command and comes back when you press Enter after it ended. `background`: it runs without input while you go on; the status line shows how it ended (its last line of output, or the exit status and the last line of its errors). |
+| `remote` | `"refuse"` (default) | In a pane on an ssh host the command is not run. |
+
+### Arguments and placeholders
+
+`run` is **not handed to a shell**. A string is split into words at blanks: `'...'` keeps everything inside as written, `"..."` keeps blanks (`\"` is a quote), `\` keeps the next character. A list is taken as the words, one argument each. `$`, `*`, `|`, `;` and `>` are just characters.
+
+The placeholders are filled into each word on its own, so a file name with spaces, quotes or `$` stays one argument:
+
+| Placeholder | Stands for |
+| --- | --- |
+| `{file}` | The entry under the cursor (absolute path) |
+| `{files}` | The marked entries, or the one under the cursor: one argument each. It must be a word of its own. |
+| `{dir}` | The active pane's folder |
+| `{other_dir}` | The other pane's folder |
+| `{other_file}` | The entry under the other pane's cursor |
+| `{name}` | The name of the entry under the cursor (`photo.jpg`) |
+| `{stem}` | That name without its extension (`photo`) |
+| `{ext}` | Its extension without the dot (`jpg`; empty if none) |
+
+`{{` and `}}` are braces. An unknown placeholder is a mistake. A command whose placeholder has nothing to stand for (an empty folder, the other pane on an ssh host) is not run, and the status line says why.
+
+The same paths are in the environment: `KURA_FILE`, `KURA_FILES` (one path per line), `KURA_DIR`, `KURA_OTHER_DIR` and `KURA_OTHER_FILE`. When you need a shell, run one and read them from there:
+
+```toml
+[[commands]]
+name = "Make it executable"
+run = ["sh", "-c", 'chmod +x "$KURA_FILE" && ls -l "$KURA_FILE"']
+mode = "background"
+```
+
+The command runs in the active pane's folder. Afterwards both panes are read again, and an exit status other than 0 is shown as an error. Commands run only on the local disk: in a pane on an ssh host they are refused, and so is a command that uses `{other_dir}` or `{other_file}` while the other pane is on one.
+
+### The command menu
+
+`:` lists the commands of the config file in the active pane: `j` / `k` move, `Enter` runs the highlighted one, `:`, `q` or `Esc` closes the menu. Its keys are the mode `commands`.
+
+Only your keys and the menu run commands; requests from an AI (`kura msg`) cannot run them.
+
 ## Keys
 
 `[keys.<mode>]` changes the keys of one mode: each line binds a key to an [action](#actions), or removes its binding with `"none"`. Keys not written keep their defaults ([Key reference](@/docs/keys.md)).
@@ -136,6 +206,7 @@ Press `?` to list the keys of the current mode, with the changes of the config f
 | `hosts` | ssh host list (`S`) |
 | `history` | Folder history (`H`) |
 | `bookmarks` | Bookmark list (`B`) |
+| `commands` | External command menu (`:`) |
 | `sort` | Sort menu (`s`) |
 
 The keys of dialogs (delete confirmation, paste conflict, send target), of typing (search, rename, new folder) and of the key help itself cannot be changed.
@@ -174,7 +245,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `go_bottom` | Go to the bottom | all but visual, sort |
 | `move_left` | Left pane / parent directory | filer |
 | `move_right` | Right pane / parent directory | filer |
-| `open` | Open | filer, changes, worktrees, hosts, history, bookmarks |
+| `open` | Open (in the command menu: run) | filer, changes, worktrees, hosts, history, bookmarks, commands |
 | `open_external` | Open with the default app | filer, preview |
 | `open_editor` | Open in the editor | filer, changes |
 | `toggle_mark` | Mark / unmark | filer |
@@ -211,6 +282,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `toggle_bookmarks` | Bookmarks | filer, bookmarks |
 | `remove_bookmark` | Remove the bookmark | bookmarks |
 | `make_dir_start` | New folder | filer |
+| `command_menu` | [External commands](#external-commands) (`:`) | filer, commands |
 | `sort_confirm` | Sort by the highlighted order | sort |
 | `sort_reverse` | Reverse the order | sort |
 | `back` | Close / back | all but filer |

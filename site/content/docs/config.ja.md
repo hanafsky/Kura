@@ -1,10 +1,10 @@
 +++
 title = "設定ファイル"
-description = "config.toml：設定、起動時の表示、キー割り当て。操作名の一覧つき。"
+description = "config.toml：設定、起動時の表示、キー割り当て、外部コマンド。操作名の一覧つき。"
 weight = 11
 +++
 
-kura は設定ファイルが無くても動きます。設定ファイルがあれば、今は環境変数で変えている設定、起動時のペインの表示、キー割り当てを変えられます。
+kura は設定ファイルが無くても動きます。設定ファイルがあれば、今は環境変数で変えている設定、起動時のペインの表示、キー割り当てを変えられ、[外部コマンド](#external-commands)を登録できます。
 
 ## 置き場所
 
@@ -24,7 +24,7 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)
 ```
 
-誤りになるのは、TOML の文法の誤り、知らないセクション・設定・モード・キー・操作名、型の違いや一覧に無い値、そのモードでは何もしない操作の割り当てです。
+誤りになるのは、TOML の文法の誤り、知らないセクション・設定・モード・キー・操作名、型の違いや一覧に無い値、そのモードでは何もしない操作の割り当て、[外部コマンド](#external-commands)の知らない置き換え記号・閉じていない引用符・`[keys.filer]` や別のコマンドがもう使っているキーです。誤りのあるコマンドは登録しません。
 
 ## 例
 
@@ -110,6 +110,76 @@ AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と
 | `hidden` | `true`（既定） · `false` | 隠しファイル（`.` で始まる名前）を表示する。 |
 | `columns` | `true` · `false`（既定） | サイズと日時の列を表示する。 |
 
+## 外部コマンド {#external-commands}
+
+`[[commands]]` で自分のコマンドを登録し、ファイル一覧のキーか、コマンドのメニュー（`:`）から実行できます。圧縮・変換などの処理は、手元のツールにペインのファイルを渡してこなします。
+
+```toml
+[[commands]]
+name = "Zip the selection"
+run = "zip -r archive.zip {files}"
+key = "Z"
+mode = "background"
+
+[[commands]]
+name = "Shrink the image into the other pane"
+run = "magick {file} -resize 50% {other_dir}/{stem}-small.{ext}"
+mode = "background"
+
+[[commands]]
+name = "Edit in Neovim"
+run = "nvim {file}"
+key = "E"
+
+[[commands]]
+name = "Diff with the other pane"
+run = "nvim -d {file} {other_file}"
+```
+
+| 項目 | 値 | 効果 |
+| --- | --- | --- |
+| `name` | 文字列（必須） | メニュー（`:`）、キーのヘルプ（`?`）、ステータスラインに出す名前。 |
+| `run` | 文字列か文字列の配列（必須） | 実行するプログラムと引数。下を参照。 |
+| `key` | キー。`[keys.filer]` と同じ書き方（下の「キーの書き方」） | ファイル一覧でこのキーを押すと実行します。既定のキーは上書きします。`[keys.filer]` や別のコマンドがもう使っているキーは誤りです。 |
+| `mode` | `"terminal"`（既定）・`"background"` | `terminal`：画面をコマンドに渡し、終わったあと Enter で kura に戻ります。`background`：入力なしで裏で実行し、その間も操作できます。終わるとステータスラインに結果（出力の最後の行、または終了コードとエラー出力の最後の行）を出します。 |
+| `remote` | `"refuse"`（既定） | ssh の接続先のペインでは実行しません。 |
+
+### 引数と置き換え記号
+
+`run` は **シェルに渡しません**。文字列は空白で区切って引数にします。`'...'` の中はそのまま、`"..."` の中は空白を含められ（`\"` は `"`）、`\` は次の 1 文字をそのまま残します。配列なら要素がそのまま 1 つずつの引数になります。`$`、`*`、`|`、`;`、`>` はただの文字です。
+
+置き換え記号は引数ごとに置き換えるので、空白や引用符や `$` の入ったファイル名でも 1 つの引数のままです。
+
+| 記号 | 置き換わるもの |
+| --- | --- |
+| `{file}` | カーソルのエントリ（絶対パス） |
+| `{files}` | 印を付けたエントリ全部（無ければカーソルのエントリ）。1 つずつ別の引数になります。引数の一部には書けません。 |
+| `{dir}` | 今のペインのフォルダ |
+| `{other_dir}` | 反対のペインのフォルダ |
+| `{other_file}` | 反対のペインのカーソルのエントリ |
+| `{name}` | カーソルのエントリの名前（`photo.jpg`） |
+| `{stem}` | 名前から拡張子を除いたもの（`photo`） |
+| `{ext}` | 拡張子。ドットは付けません（`jpg`。無ければ空） |
+
+`{{` と `}}` は波括弧そのものです。知らない記号は誤りです。記号に当てはまるものが無いとき（空のフォルダ、反対のペインが ssh の接続先）は実行せず、ステータスラインに理由を出します。
+
+同じパスを環境変数でも渡します：`KURA_FILE`、`KURA_FILES`（1 行に 1 つ）、`KURA_DIR`、`KURA_OTHER_DIR`、`KURA_OTHER_FILE`。シェルが要るときは、シェルを実行してそこで読みます。
+
+```toml
+[[commands]]
+name = "Make it executable"
+run = ["sh", "-c", 'chmod +x "$KURA_FILE" && ls -l "$KURA_FILE"']
+mode = "background"
+```
+
+コマンドは今のペインのフォルダで実行します。終わったら両方のペインを読み直し、終了コードが 0 でなければエラーとして出します。実行できるのはローカルのディスクだけです。ssh の接続先のペインでは断ります。反対のペインが接続先のときに `{other_dir}` か `{other_file}` を使うコマンドも断ります。
+
+### コマンドのメニュー
+
+`:` で、設定ファイルのコマンドを今のペインに一覧で出します。`j` / `k` で動き、`Enter` で実行、`:`・`q`・`Esc` で閉じます。このキーはモード `commands` で変えられます。
+
+コマンドを実行するのは、あなたのキーとメニューだけです。AI からの依頼（`kura msg`）では実行できません。
+
 ## キー
 
 `[keys.<モード>]` で、そのモードのキーを変えます。1 行ごとに、キーを[操作](#actions)に割り当てるか、`"none"` で割り当てを外します。書いていないキーは既定のままです（[キー操作の一覧](@/docs/keys.ja.md)）。
@@ -136,6 +206,7 @@ AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と
 | `hosts` | ssh の接続先の一覧（`S`） |
 | `history` | フォルダの履歴（`H`） |
 | `bookmarks` | お気に入りの一覧（`B`） |
+| `commands` | 外部コマンドのメニュー（`:`） |
 | `sort` | 並べ替えのメニュー（`s`） |
 
 ダイアログ（削除の確認・同名の衝突・送り先の選択）、文字の入力中（検索・リネーム・フォルダ作成）、キーのヘルプ自身のキーは変えられません。
@@ -174,7 +245,7 @@ AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と
 | `go_bottom` | 末尾へ | visual, sort 以外 |
 | `move_left` | 左ペイン／親ディレクトリ | filer |
 | `move_right` | 右ペイン／親ディレクトリ | filer |
-| `open` | 開く | filer, changes, worktrees, hosts, history, bookmarks |
+| `open` | 開く（コマンドのメニューでは実行） | filer, changes, worktrees, hosts, history, bookmarks, commands |
 | `open_external` | 既定のアプリで開く | filer, preview |
 | `open_editor` | エディタで開く | filer, changes |
 | `toggle_mark` | マーク／解除 | filer |
@@ -211,6 +282,7 @@ AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と
 | `toggle_bookmarks` | お気に入り | filer, bookmarks |
 | `remove_bookmark` | お気に入りから外す | bookmarks |
 | `make_dir_start` | 新しいフォルダ | filer |
+| `command_menu` | [外部コマンド](#external-commands)のメニュー（`:`） | filer, commands |
 | `sort_confirm` | 選んだ順で並べ替え | sort |
 | `sort_reverse` | 逆順にする | sort |
 | `back` | 閉じる／戻る | filer 以外 |
