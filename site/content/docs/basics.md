@@ -23,6 +23,7 @@ The keys `h` and `l` point outwards, to the parent directory, and inwards, to th
 
 - `j` / `k` move down / up. A number before them repeats: `4j` moves four entries down.
 - `gg` goes to the top, `G` to the bottom.
+- `Ctrl-o` goes back to the directory the pane showed before, `Ctrl-i` (or `Tab`, the same key in a terminal) forward again, like the back and forward buttons of a web browser. Each pane keeps its own history (up to 100 directories, local or on an ssh host) until kura exits; going somewhere new after going back drops the directories ahead. `Ctrl-o` / `Ctrl-i` skip local directories that no longer exist. `H` lists the history newest first: pick one and press `Enter` to go there. Directories that no longer exist are dimmed, and choosing one shows the error in the status line.
 - `/` starts a search: type part of a name (case-insensitive) and the cursor jumps to the next match from the cursor, wrapping at the end. `Enter` or `Esc` ends the search. Afterwards `n` / `N` jump to the next / previous match.
 
 ## Marking

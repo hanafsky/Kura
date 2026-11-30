@@ -122,6 +122,14 @@ pub enum Command {
     /// List the ssh hosts of `~/.ssh/config` in the active pane (`S`), or
     /// go back to the file list.
     ToggleHosts,
+    /// Go `n` directories back in the active pane's history (`Ctrl-o`).
+    HistoryBack(usize),
+    /// Go `n` directories forward in the active pane's history (`Ctrl-i`,
+    /// `Tab`).
+    HistoryForward(usize),
+    /// List the active pane's folder history (`H`), or go back to the
+    /// file list.
+    ToggleHistory,
     /// Ask for the name of a new folder in the active pane (`F`).
     MakeDirStart,
     /// Create the folder with the typed name.
@@ -154,6 +162,8 @@ impl Command {
             Command::PageUp(n) => Command::PageUp(n.saturating_mul(count)),
             Command::HalfPageDown(n) => Command::HalfPageDown(n.saturating_mul(count)),
             Command::HalfPageUp(n) => Command::HalfPageUp(n.saturating_mul(count)),
+            Command::HistoryBack(n) => Command::HistoryBack(n.saturating_mul(count)),
+            Command::HistoryForward(n) => Command::HistoryForward(n.saturating_mul(count)),
             other => other,
         }
     }
@@ -172,6 +182,7 @@ impl App {
         let changes = matches!(self.mode, Mode::Changes { .. });
         let worktrees = matches!(self.mode, Mode::Worktrees { .. });
         let hosts = matches!(self.mode, Mode::Hosts { .. });
+        let dirs = matches!(self.mode, Mode::Dirs { .. });
         let local = self.current_pane().local_dir().is_some();
         let both_local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
         match cmd {
@@ -201,6 +212,7 @@ impl App {
                 Mode::Changes { selected, .. } => *selected = 0,
                 Mode::Worktrees { selected, .. } => *selected = 0,
                 Mode::Hosts { selected, .. } => *selected = 0,
+                Mode::Dirs { selected, .. } => *selected = 0,
                 Mode::Viewer { offset, at_end, .. } => {
                     *offset = 0;
                     *at_end = false;
@@ -216,6 +228,7 @@ impl App {
                 Mode::Changes { .. } => self.select_change(usize::MAX),
                 Mode::Worktrees { .. } => self.move_worktree_cursor(usize::MAX, true),
                 Mode::Hosts { .. } => self.move_host_cursor(usize::MAX, true),
+                Mode::Dirs { .. } => self.move_dir_cursor(usize::MAX, true),
                 Mode::Preview => self.preview_to_end(true),
                 Mode::Viewer {
                     offset,
@@ -245,6 +258,7 @@ impl App {
             Command::Open if changes => self.jump_to_change(),
             Command::Open if worktrees => self.open_selected_worktree(),
             Command::Open if hosts => self.open_selected_host(),
+            Command::Open if dirs => self.open_selected_dir(),
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
                     if let Err(e) = (self.open_external)(&p) {
@@ -336,6 +350,10 @@ impl App {
             Command::ToggleWorktrees if worktrees => self.mode = Mode::Filer,
             Command::ToggleHosts if filer => self.open_hosts(),
             Command::ToggleHosts if hosts => self.mode = Mode::Filer,
+            Command::HistoryBack(n) if filer => self.history_step(n, true),
+            Command::HistoryForward(n) if filer => self.history_step(n, false),
+            Command::ToggleHistory if filer => self.open_history(),
+            Command::ToggleHistory if dirs => self.mode = Mode::Filer,
             Command::MakeDirStart if filer => self.start_make_dir(),
             Command::MakeDirCommit => {
                 if let Mode::MakeDir { buffer } = &mut self.mode {
@@ -443,7 +461,8 @@ impl App {
             | Mode::Visual { .. }
             | Mode::Changes { .. }
             | Mode::Worktrees { .. }
-            | Mode::Hosts { .. } => {
+            | Mode::Hosts { .. }
+            | Mode::Dirs { .. } => {
                 self.mode = Mode::Filer;
                 true
             }
@@ -538,6 +557,7 @@ impl App {
             Mode::Changes { .. } => self.move_change_cursor(n, down),
             Mode::Worktrees { .. } => self.move_worktree_cursor(n, down),
             Mode::Hosts { .. } => self.move_host_cursor(n, down),
+            Mode::Dirs { .. } => self.move_dir_cursor(n, down),
             Mode::SendTarget {
                 selected, targets, ..
             } => {
@@ -2985,6 +3005,172 @@ mod tests {
         assert_eq!(app.current_pane().current_dir(), tmp.path().join("dir.png"));
     }
 
+    /// Directories `a`, `b`, `c` in a temp dir.
+    fn three_dirs() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            fs::create_dir(tmp.path().join(name)).unwrap();
+        }
+        tmp
+    }
+
+    fn history_rows(app: &App) -> Vec<(PathBuf, bool)> {
+        let Mode::Dirs { items, .. } = &app.mode else {
+            panic!("history list expected");
+        };
+        items
+            .iter()
+            .map(|r| (r.location.path().to_path_buf(), r.missing))
+            .collect()
+    }
+
+    #[test]
+    fn ctrl_o_and_tab_go_back_and_forward_per_pane() {
+        let tmp = three_dirs();
+        let root = tmp.path();
+        let mut app = app_in(root);
+        let _ = app.apply(Command::ChangeDir(root.join("a")));
+        let _ = app.apply(Command::ChangeDir(root.join("b")));
+        // A refresh is not a move.
+        let _ = app.apply(Command::Refresh);
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.left.current_dir(), root.join("a"));
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.left.current_dir(), root);
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.left.current_dir(), root);
+        assert_eq!(message(&app), "No older directory");
+        let _ = app.apply(Command::HistoryForward(2));
+        assert_eq!(app.left.current_dir(), root.join("b"));
+        let _ = app.apply(Command::HistoryForward(1));
+        assert_eq!(message(&app), "No newer directory");
+
+        // Back, then somewhere else: the newer entry (b) is dropped.
+        let _ = app.apply(Command::HistoryBack(1));
+        let _ = app.apply(Command::MoveLeft); // parent: root
+        assert_eq!(app.left.current_dir(), root);
+        let _ = app.apply(Command::HistoryForward(1));
+        assert_eq!(message(&app), "No newer directory");
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.left.current_dir(), root.join("a"));
+
+        // The right pane has a history of its own.
+        app.switch_pane();
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(message(&app), "No older directory");
+        assert_eq!(app.right.current_dir(), root);
+    }
+
+    #[test]
+    fn history_keys_do_nothing_outside_the_file_list() {
+        let tmp = three_dirs();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::ChangeDir(tmp.path().join("a")));
+        app.mode = Mode::Visual {
+            anchor: PathBuf::new(),
+        };
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.left.current_dir(), tmp.path().join("a"));
+    }
+
+    #[test]
+    fn the_history_list_jumps_like_back_and_forward() {
+        let tmp = three_dirs();
+        let root = tmp.path();
+        let mut app = app_in(root);
+        for d in ["a", "b", "c"] {
+            let _ = app.apply(Command::ChangeDir(root.join(d)));
+        }
+        let _ = app.apply(Command::ToggleHistory);
+        // Newest first, starting on the current directory.
+        let rows: Vec<PathBuf> = history_rows(&app).into_iter().map(|r| r.0).collect();
+        assert_eq!(
+            rows,
+            [root.join("c"), root.join("b"), root.join("a"), root.into()]
+        );
+        let Mode::Dirs { selected, .. } = &app.mode else {
+            unreachable!()
+        };
+        assert_eq!(*selected, 0);
+        assert_eq!(
+            app.dir_list_current(crate::history::DirListKind::History, 4),
+            Some(0)
+        );
+        let _ = app.apply(Command::MoveDown(2));
+        let _ = app.apply(Command::Open);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(app.left.current_dir(), root.join("a"));
+        // The newer entries are kept: Tab goes forward to b.
+        let _ = app.apply(Command::HistoryForward(1));
+        assert_eq!(app.left.current_dir(), root.join("b"));
+
+        // The list opens on the current entry; H, q and Esc close it.
+        let _ = app.apply(Command::ToggleHistory);
+        let Mode::Dirs { selected, .. } = &app.mode else {
+            panic!("history list expected");
+        };
+        assert_eq!(*selected, 1);
+        let _ = app.apply(Command::GoBottom);
+        let Mode::Dirs { selected, .. } = &app.mode else {
+            unreachable!()
+        };
+        assert_eq!(*selected, 3);
+        let _ = app.apply(Command::ToggleHistory);
+        assert!(matches!(app.mode, Mode::Filer));
+        let _ = app.apply(Command::ToggleHistory);
+        let _ = app.apply(Command::Back);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(app.left.current_dir(), root.join("b"));
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_dimmed_and_reports_an_error() {
+        let tmp = three_dirs();
+        let root = tmp.path();
+        let mut app = app_in(root);
+        let _ = app.apply(Command::ChangeDir(root.join("a")));
+        let _ = app.apply(Command::ChangeDir(root.join("b")));
+        fs::remove_dir(root.join("a")).unwrap();
+        let _ = app.apply(Command::ToggleHistory);
+        assert_eq!(
+            history_rows(&app),
+            [
+                (root.join("b"), false),
+                (root.join("a"), true),
+                (root.to_path_buf(), false)
+            ]
+        );
+        let _ = app.apply(Command::MoveDown(1));
+        let _ = app.apply(Command::Open);
+        assert_eq!(app.left.current_dir(), root.join("b"));
+        let msg = app.message.as_ref().unwrap();
+        assert_eq!(msg.level, MessageLevel::Error);
+        assert!(msg.text.ends_with(": a"), "{}", msg.text);
+        // The history did not move.
+        assert_eq!(app.left.history.index(), 2);
+        // Ctrl-o and Tab skip it, without an error.
+        app.message = None;
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.left.current_dir(), root);
+        assert!(app.message.is_none());
+        let _ = app.apply(Command::HistoryForward(1));
+        assert_eq!(app.left.current_dir(), root.join("b"));
+
+        // Only gone folders in that direction: nothing older / newer.
+        let mut app = app_in(&root.join("c"));
+        let _ = app.apply(Command::ChangeDir(root.join("b")));
+        let _ = app.apply(Command::ChangeDir(root.into()));
+        let _ = app.apply(Command::HistoryBack(2));
+        assert_eq!(app.left.current_dir(), root.join("c"));
+        fs::remove_dir(root.join("b")).unwrap();
+        let _ = app.apply(Command::HistoryForward(1));
+        assert_eq!(app.left.current_dir(), root);
+        fs::remove_dir(root.join("c")).unwrap();
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(message(&app), "No older directory");
+        assert_eq!(app.left.current_dir(), root);
+    }
+
     /// A pane on an ssh host (an in-memory stand-in for the SFTP
     /// filesystem): listing and file operations go through its `Fs`,
     /// local-only features refuse.
@@ -3274,6 +3460,77 @@ mod tests {
             app.pending_connect = None;
             app.connect_host("web");
             assert_eq!(app.pending_connect, None);
+        }
+
+        #[test]
+        fn the_history_goes_back_to_a_host_and_reconnects() {
+            let tmp = abcd();
+            let mut app = app_in(tmp.path());
+            let fs = fake();
+            app.open_remote("web", fs.clone(), "/r".into());
+            let _ = app.apply(Command::Open); // /r/sub
+            assert_eq!(app.left.location, remote("/r/sub"));
+            let _ = app.apply(Command::ToggleHosts);
+            let _ = app.apply(Command::Open); // Local
+            assert_eq!(app.left.local_dir(), Some(tmp.path()));
+
+            // On the open session.
+            let _ = app.apply(Command::HistoryBack(1));
+            assert_eq!(app.left.location, remote("/r/sub"));
+            assert_eq!(app.pending_connect, None);
+            let _ = app.apply(Command::HistoryBack(1));
+            assert_eq!(app.left.location, remote("/r"));
+            let _ = app.apply(Command::HistoryForward(2));
+            assert_eq!(app.left.local_dir(), Some(tmp.path()));
+
+            // The list shows `host:/path`.
+            let _ = app.apply(Command::ToggleHistory);
+            let Mode::Dirs { items, .. } = &app.mode else {
+                panic!("history list expected");
+            };
+            let labels: Vec<String> = items
+                .iter()
+                .map(|r| crate::history::location_label(&r.location, &[]))
+                .collect();
+            assert_eq!(labels[1..3], ["web:/r/sub", "web:/r"]);
+            assert!(items.iter().all(|r| !r.missing));
+
+            // The session ended: choosing /r/sub connects again, then
+            // lists it (not the home) and makes it the current entry.
+            fs.kill();
+            let _ = app.apply(Command::MoveDown(1));
+            let _ = app.apply(Command::Open);
+            assert_eq!(app.pending_connect.as_deref(), Some("web"));
+            assert_eq!(app.left.local_dir(), Some(tmp.path()));
+            assert_eq!(app.left.history.index(), 3);
+            app.pending_connect = None;
+            app.open_remote("web", fake(), "/r".into());
+            assert_eq!(app.left.location, remote("/r/sub"));
+            assert_eq!(info(&app), "Connected to web");
+            assert_eq!(app.left.history.index(), 2);
+            assert_eq!(app.left.history.entries().len(), 4);
+            // The next connection from the host list opens the home again.
+            assert_eq!(app.pending_dir, None);
+            assert_eq!(app.pending_history, None);
+        }
+
+        #[test]
+        fn a_history_folder_gone_from_the_host_reports_an_error() {
+            let tmp = abcd();
+            let mut app = app_in(tmp.path());
+            let fs = fake();
+            app.open_remote("web", fs.clone(), "/r".into());
+            let _ = app.apply(Command::Open); // /r/sub
+            let _ = app.apply(Command::ToggleHosts);
+            let _ = app.apply(Command::Open); // Local
+            fs.remove_dir_all(Path::new("/r/sub")).unwrap();
+            let _ = app.apply(Command::HistoryBack(1));
+            assert_eq!(app.left.local_dir(), Some(tmp.path()));
+            assert_eq!(
+                app.message.as_ref().map(|m| m.level),
+                Some(crate::app::MessageLevel::Error)
+            );
+            assert_eq!(app.left.history.index(), 3);
         }
 
         #[test]

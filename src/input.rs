@@ -62,6 +62,16 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('W'), Command::ToggleWorktrees),
     (KeyCode::Char('S'), Command::ToggleHosts),
     (KeyCode::Char('F'), Command::MakeDirStart),
+    (KeyCode::Char('H'), Command::ToggleHistory),
+    // `Ctrl-i` arrives as `Tab` in a terminal.
+    (KeyCode::Tab, Command::HistoryForward(1)),
+];
+
+/// `Ctrl` + key in the file list. Other keys with `Ctrl` act as typed
+/// without it.
+const FILER_CTRL_KEYS: Bindings = &[
+    (KeyCode::Char('o'), Command::HistoryBack(1)),
+    (KeyCode::Char('i'), Command::HistoryForward(1)),
 ];
 
 /// Agent changes list (`A`).
@@ -106,6 +116,20 @@ const HOSTS_KEYS: Bindings = &[
     (KeyCode::End, Command::GoBottom),
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char('S'), Command::ToggleHosts),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+];
+
+/// Directory list: the folder history (`H`).
+const DIRS_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::Enter, Command::Open),
+    (KeyCode::Char('H'), Command::ToggleHistory),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
 ];
@@ -219,6 +243,7 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         Mode::Changes { .. } => lookup(CHANGES_KEYS, code),
         Mode::Worktrees { .. } => lookup(WORKTREE_KEYS, code),
         Mode::Hosts { .. } => lookup(HOSTS_KEYS, code),
+        Mode::Dirs { .. } => lookup(DIRS_KEYS, code),
         Mode::Sort { .. } => lookup(SORT_KEYS, code),
         Mode::SendTarget { .. } => lookup(SEND_TARGET_KEYS, code),
         Mode::Search { .. } => Some(match code {
@@ -265,9 +290,11 @@ impl KeyState {
     /// Turn a key press in the given mode into a command, if it completes one.
     pub fn translate(&mut self, mode: &Mode, key: KeyEvent) -> Option<Command> {
         let code = key.code;
-        let viewer_ctrl = matches!(mode, Mode::Viewer { .. })
-            && key.modifiers.contains(KeyModifiers::CONTROL)
-            && lookup(VIEWER_CTRL_KEYS, code).is_some();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let viewer_ctrl =
+            matches!(mode, Mode::Viewer { .. }) && ctrl && lookup(VIEWER_CTRL_KEYS, code).is_some();
+        let filer_ctrl =
+            matches!(mode, Mode::Filer) && ctrl && lookup(FILER_CTRL_KEYS, code).is_some();
         // Text-input modes must receive every character (including 'q', 'g', 'G').
         let text_input = matches!(
             mode,
@@ -280,8 +307,8 @@ impl KeyState {
             Mode::ConfirmDelete { .. } | Mode::PasteConflict { .. } | Mode::SendTarget { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
-        // agent changes, worktree and host lists 'q' closes them and returns
-        // to the file list (see VIEWER_KEYS, PREVIEW_KEYS, DIFF_KEYS, ...).
+        // agent changes, worktree, host and directory lists 'q' closes them
+        // and returns to the file list (see VIEWER_KEYS, PREVIEW_KEYS, ...).
         let q_closes = matches!(
             mode,
             Mode::Viewer { .. }
@@ -289,6 +316,7 @@ impl KeyState {
                 | Mode::Changes { .. }
                 | Mode::Worktrees { .. }
                 | Mode::Hosts { .. }
+                | Mode::Dirs { .. }
         );
         if code == KeyCode::Char('q') && !text_input && !in_dialog && !q_closes {
             return Some(Command::Quit);
@@ -302,6 +330,7 @@ impl KeyState {
                     | Mode::Preview
                     | Mode::Changes { .. }
                     | Mode::Worktrees { .. }
+                    | Mode::Dirs { .. }
             ) && c.is_ascii_digit()
             {
                 self.prefix = self
@@ -317,6 +346,10 @@ impl KeyState {
         if viewer_ctrl {
             self.last_key_g = false;
             return lookup(VIEWER_CTRL_KEYS, code).map(|cmd| cmd.with_count(count));
+        }
+        if filer_ctrl {
+            self.last_key_g = false;
+            return lookup(FILER_CTRL_KEYS, code).map(|cmd| cmd.with_count(count));
         }
 
         // Vim-style 'gg' (go to top) and 'G' (go to bottom), in every
@@ -658,7 +691,7 @@ mod tests {
             assert_eq!(run(&search(), &[ch(c)]), [Command::InsertChar(c)]);
         }
         assert_eq!(run(&f, &[ch('z')]), []);
-        assert_eq!(run(&f, &[KeyCode::Tab]), []);
+        assert_eq!(run(&f, &[KeyCode::Insert]), []);
     }
 
     #[test]
@@ -818,7 +851,10 @@ mod tests {
         // Another character key breaks the sequence ...
         assert_eq!(run(&f, &[ch('g'), ch('v'), ch('g')]), [Command::ToggleMark]);
         // ... but non-character keys and digits do not.
-        assert_eq!(run(&f, &[ch('g'), KeyCode::Tab, ch('g')]), [Command::GoTop]);
+        assert_eq!(
+            run(&f, &[ch('g'), KeyCode::Insert, ch('g')]),
+            [Command::GoTop]
+        );
         assert_eq!(run(&f, &[ch('g'), ch('3'), ch('g')]), [Command::GoTop]);
         // g / G are swallowed in dialogs and menus too.
         assert_eq!(run(&confirm(), &[ch('G')]), [Command::GoBottom]);
@@ -1081,6 +1117,87 @@ mod tests {
         assert!(run(&list, &[ch('A')]).is_empty());
         assert!(run(&list, &[ch('e')]).is_empty());
         assert_eq!(run(&search(), &[ch('W')]), [Command::InsertChar('W')]);
+    }
+
+    #[test]
+    fn history_keys_in_the_file_list() {
+        let f = Mode::Filer;
+        assert_eq!(run_keys(&f, &[ctrl('o')]), [Command::HistoryBack(1)]);
+        // Ctrl-i is Tab in a terminal; both go forward.
+        assert_eq!(run(&f, &[KeyCode::Tab]), [Command::HistoryForward(1)]);
+        assert_eq!(run_keys(&f, &[ctrl('i')]), [Command::HistoryForward(1)]);
+        // A count goes that many directories.
+        assert_eq!(
+            run_keys(&f, &[KeyEvent::from(ch('3')), ctrl('o')]),
+            [Command::HistoryBack(3)]
+        );
+        assert_eq!(
+            run(&f, &[ch('2'), KeyCode::Tab]),
+            [Command::HistoryForward(2)]
+        );
+        // Ctrl-o breaks a pending `g`.
+        assert_eq!(
+            run_keys(
+                &f,
+                &[KeyEvent::from(ch('g')), ctrl('o'), KeyEvent::from(ch('g'))]
+            ),
+            [Command::HistoryBack(1)]
+        );
+        // Plain `o` / `i` keep their meaning.
+        assert_eq!(run(&f, &[ch('o')]), [Command::OpenExternal]);
+        assert_eq!(run(&f, &[ch('i')]), [Command::ToggleIgnored]);
+    }
+
+    #[test]
+    fn history_keys_only_work_in_the_file_list() {
+        // Typed as text while typing a name or a search.
+        let make_dir = Mode::MakeDir {
+            buffer: String::new(),
+        };
+        for mode in [search(), rename(), make_dir] {
+            assert_eq!(run_keys(&mode, &[ctrl('o')]), [Command::InsertChar('o')]);
+        }
+        // The viewer and the preview keep `o` as before.
+        assert!(run_keys(&viewer(), &[ctrl('o')]).is_empty());
+        assert_eq!(
+            run_keys(&Mode::Preview, &[ctrl('o')]),
+            [Command::OpenExternal]
+        );
+        let visual = Mode::Visual {
+            anchor: PathBuf::new(),
+        };
+        assert!(run_keys(&visual, &[ctrl('o')]).is_empty());
+        assert!(run(&visual, &[KeyCode::Tab]).is_empty());
+        assert!(run(&viewer(), &[KeyCode::Tab]).is_empty());
+    }
+
+    #[test]
+    fn history_list_keys() {
+        let list = Mode::Dirs {
+            kind: crate::history::DirListKind::History,
+            items: Vec::new(),
+            selected: 0,
+        };
+        assert_eq!(run(&Mode::Filer, &[ch('H')]), [Command::ToggleHistory]);
+        assert_eq!(run(&list, &[ch('H')]), [Command::ToggleHistory]);
+        assert_eq!(run(&list, &[KeyCode::Enter]), [Command::Open]);
+        assert_eq!(run(&list, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&list, &[ch('2'), ch('j')]), [Command::MoveDown(2)]);
+        assert_eq!(run(&list, &[KeyCode::Down]), [Command::MoveDown(1)]);
+        assert_eq!(run(&list, &[ch('k')]), [Command::MoveUp(1)]);
+        assert_eq!(run(&list, &[KeyCode::Up]), [Command::MoveUp(1)]);
+        assert_eq!(run(&list, &[ch('g'), ch('g')]), [Command::GoTop]);
+        assert_eq!(run(&list, &[ch('G')]), [Command::GoBottom]);
+        assert_eq!(run(&list, &[KeyCode::Home]), [Command::GoTop]);
+        assert_eq!(run(&list, &[KeyCode::End]), [Command::GoBottom]);
+        // q and Esc close the list instead of quitting kura.
+        assert_eq!(run(&list, &[ch('q')]), [Command::Back]);
+        assert_eq!(run(&list, &[KeyCode::Esc]), [Command::Back]);
+        // File-list operations and the history keys do not apply.
+        assert!(run(&list, &[ch('x')]).is_empty());
+        assert!(run(&list, &[KeyCode::Tab]).is_empty());
+        assert!(run_keys(&list, &[ctrl('o')]).is_empty());
+        assert_eq!(run(&search(), &[ch('H')]), [Command::InsertChar('H')]);
     }
 
     #[test]

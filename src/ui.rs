@@ -127,6 +127,21 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 draw_hosts(f, list_area, app, items, *selected);
                 draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
+            // Directory lists (`H`) replace the active pane.
+            Mode::Dirs {
+                kind,
+                items,
+                selected,
+            } => {
+                let (list_area, pane_area) = if left_active {
+                    (panes[0], panes[1])
+                } else {
+                    (panes[1], panes[0])
+                };
+                let other = if left_active { &app.right } else { &app.left };
+                draw_dirs(f, list_area, app, *kind, items, *selected);
+                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+            }
             // Text preview (`P`) of the entry under the cursor.
             _ if app.text_preview.is_some() => {
                 let (pane_area, preview_area) = if left_active {
@@ -306,6 +321,9 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         Mode::Changes { items, selected } => (*selected, items.len()),
         Mode::Worktrees { items, selected } => (*selected, items.len()),
         Mode::Hosts { items, selected } => (*selected, items.len() + 1),
+        Mode::Dirs {
+            items, selected, ..
+        } => (*selected, items.len()),
         _ => (pane.selected, pane.items.len()),
     };
     let mut info = if len == 0 {
@@ -654,6 +672,58 @@ fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: 
             Span::styled(h.clone(), Style::default().fg(Color::Cyan)),
         ]))
     }));
+    let mut state = ListState::default();
+    state.select(Some(selected));
+    let list = List::new(rows)
+        .block(block)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(">> ");
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+/// Directory list (`H`): `*` marks where the active pane is; folders that
+/// no longer exist are dimmed.
+fn draw_dirs(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    kind: crate::history::DirListKind,
+    items: &[crate::history::DirRow],
+    selected: usize,
+) {
+    let current = app.dir_list_current(kind, items.len());
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(
+            kind.title(),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(Line::from(kind.help()).right_aligned());
+    let rows: Vec<ListItem> = items
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mark = if current == Some(i) { "* " } else { "  " };
+            let label = crate::history::location_label(&row.location, &app.homes);
+            let style = if row.missing {
+                Style::default().fg(Color::DarkGray)
+            } else if row.location.host().is_some() {
+                Style::default().fg(Color::Cyan)
+            } else {
+                Style::default().fg(Color::Blue)
+            };
+            let mut spans = vec![Span::raw(mark), Span::styled(label, style)];
+            if row.missing {
+                spans.push(Span::styled(
+                    " (gone)",
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
     let mut state = ListState::default();
     state.select(Some(selected));
     let list = List::new(rows)

@@ -1,0 +1,424 @@
+//! Folder history: each pane remembers the directories it showed (local
+//! or on an ssh host), for going back (`Ctrl-o`) and forward (`Ctrl-i` /
+//! `Tab`) and for the history list (`H`). Kept for the session only.
+//!
+//! The list of directories (`Mode::Dirs`) is generic so that other lists of
+//! folders can share its keys and drawing.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::app::{fs_error_message, App};
+use crate::mode::Mode;
+use crate::vfs::{Fs, Location};
+
+/// Most directories a pane remembers; the oldest are dropped first.
+pub const MAX_HISTORY: usize = 100;
+
+/// The directories a pane visited, oldest first, and where in them the pane
+/// is (like a web browser's back / forward).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirHistory {
+    entries: Vec<Location>,
+    index: usize,
+}
+
+impl DirHistory {
+    /// A history holding only the starting directory.
+    pub fn new(start: Location) -> Self {
+        Self {
+            entries: vec![start],
+            index: 0,
+        }
+    }
+
+    /// The pane now shows `location`. Nothing changes when it is the
+    /// current entry (a refresh, or a move within the history). Otherwise
+    /// the entries after the current one are dropped and `location` is
+    /// added at the end.
+    pub fn record(&mut self, location: &Location) {
+        if self.entries.get(self.index) == Some(location) {
+            return;
+        }
+        self.entries.truncate(self.index + 1);
+        self.entries.push(location.clone());
+        if self.entries.len() > MAX_HISTORY {
+            let extra = self.entries.len() - MAX_HISTORY;
+            self.entries.drain(..extra);
+        }
+        self.index = self.entries.len() - 1;
+    }
+
+    /// The visited directories, oldest first.
+    pub fn entries(&self) -> &[Location] {
+        &self.entries
+    }
+
+    /// Position of the current directory in [`DirHistory::entries`].
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Make entry `index` the current one (clamped to the entries).
+    pub fn set_index(&mut self, index: usize) {
+        self.index = index.min(self.entries.len().saturating_sub(1));
+    }
+
+    /// Position up to `n` entries older (`back`) or newer than the current
+    /// one, not counting the entries `skip` rejects (folders that are
+    /// gone); `None` when there is no such entry in that direction.
+    pub fn step(&self, n: usize, back: bool, skip: impl Fn(&Location) -> bool) -> Option<usize> {
+        let mut found = None;
+        let mut i = self.index;
+        let mut left = n;
+        while left > 0 {
+            i = if back {
+                match i.checked_sub(1) {
+                    Some(i) => i,
+                    None => break,
+                }
+            } else if i + 1 < self.entries.len() {
+                i + 1
+            } else {
+                break;
+            };
+            if !skip(&self.entries[i]) {
+                found = Some(i);
+                left -= 1;
+            }
+        }
+        found
+    }
+}
+
+/// A local folder that no longer exists; `Ctrl-o` / `Ctrl-i` skip it.
+/// Folders on an ssh host are never checked.
+pub fn is_gone(location: &Location) -> bool {
+    location.local_path().is_some_and(|p| !p.is_dir())
+}
+
+/// What a directory list (`Mode::Dirs`) shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirListKind {
+    /// The active pane's history (`H`), newest first.
+    History,
+}
+
+impl DirListKind {
+    /// Title of the list's frame.
+    pub fn title(self) -> &'static str {
+        match self {
+            DirListKind::History => " History ",
+        }
+    }
+
+    /// Key help at the bottom of the frame.
+    pub fn help(self) -> &'static str {
+        match self {
+            DirListKind::History => " Enter: open  H/q/Esc: close ",
+        }
+    }
+}
+
+/// One row of a directory list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirRow {
+    pub location: Location,
+    /// The (local) directory no longer exists: shown dimmed.
+    pub missing: bool,
+}
+
+impl DirRow {
+    /// A row for `location`; whether it is missing is checked on the local
+    /// disk only (an ssh host may not be connected).
+    pub fn new(location: Location) -> Self {
+        let missing = is_gone(&location);
+        Self { location, missing }
+    }
+}
+
+/// How a location is shown in a list: `host:/path` on an ssh host, the
+/// local path with the home as `~`.
+pub fn location_label(location: &Location, homes: &[PathBuf]) -> String {
+    match location {
+        Location::Local(p) => crate::home::tilde_path(p, homes),
+        Location::Remote { host, path } => format!("{host}:{}", path.display()),
+    }
+}
+
+/// Result of moving the active pane to a location.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GoTo {
+    /// The pane shows it.
+    Done,
+    /// The host must be connected first (the event loop runs `ssh`).
+    Connecting,
+    /// It could not be listed; the error is in the status line.
+    Failed,
+}
+
+impl App {
+    /// `Ctrl-o` / `Ctrl-i` (`Tab`): go `n` directories back or forward in
+    /// the active pane's history, skipping local folders that are gone.
+    pub fn history_step(&mut self, n: usize, back: bool) {
+        match self.current_pane().history.step(n, back, is_gone) {
+            Some(index) => self.go_to_history(index),
+            None => self.notify_info(if back {
+                "No older directory"
+            } else {
+                "No newer directory"
+            }),
+        }
+    }
+
+    /// `H`: list the active pane's history, newest first, starting on the
+    /// current directory.
+    pub fn open_history(&mut self) {
+        let history = &self.current_pane().history;
+        let items: Vec<DirRow> = history
+            .entries()
+            .iter()
+            .rev()
+            .cloned()
+            .map(DirRow::new)
+            .collect();
+        let selected = items.len() - 1 - history.index();
+        self.mode = Mode::Dirs {
+            kind: DirListKind::History,
+            items,
+            selected,
+        };
+    }
+
+    /// Row of the directory list that the active pane shows, marked `*`.
+    pub fn dir_list_current(&self, kind: DirListKind, len: usize) -> Option<usize> {
+        match kind {
+            DirListKind::History => {
+                let index = self.current_pane().history.index();
+                len.checked_sub(1 + index)
+            }
+        }
+    }
+
+    /// Move the cursor of the directory list.
+    pub fn move_dir_cursor(&mut self, n: usize, down: bool) {
+        if let Mode::Dirs {
+            items, selected, ..
+        } = &mut self.mode
+        {
+            let last = items.len().saturating_sub(1);
+            *selected = if down {
+                selected.saturating_add(n).min(last)
+            } else {
+                selected.saturating_sub(n)
+            };
+        }
+    }
+
+    /// Enter in the directory list: go to the highlighted directory.
+    pub fn open_selected_dir(&mut self) {
+        let Mode::Dirs {
+            kind,
+            items,
+            selected,
+        } = std::mem::replace(&mut self.mode, Mode::Filer)
+        else {
+            return;
+        };
+        if selected >= items.len() {
+            return;
+        }
+        // A missing folder fails to open, with its error in the status line.
+        match kind {
+            DirListKind::History => self.go_to_history(items.len() - 1 - selected),
+        }
+    }
+
+    /// Show entry `index` of the active pane's history and make it the
+    /// current one; the history is left as it was if that fails.
+    fn go_to_history(&mut self, index: usize) {
+        let pane = self.current_pane_mut();
+        let Some(location) = pane.history.entries().get(index).cloned() else {
+            return;
+        };
+        let before = pane.history.index();
+        // Moved first, so that opening the directory does not record it
+        // again (and drop the newer entries).
+        pane.history.set_index(index);
+        let result = self.go_to_location(location);
+        if result != GoTo::Done {
+            self.current_pane_mut().history.set_index(before);
+        }
+        if result == GoTo::Connecting {
+            self.pending_history = Some(index);
+        }
+    }
+
+    /// Move the active pane to `location`. A directory on an ssh host is
+    /// listed on its open session, or after connecting (again).
+    pub fn go_to_location(&mut self, location: Location) -> GoTo {
+        let result = match &location {
+            Location::Local(path) => self.current_pane_mut().change_dir_local(path.clone()),
+            Location::Remote { host, path } => {
+                let pane = self.current_pane();
+                let session = if pane.location.host() == Some(host) && pane.fs.is_alive() {
+                    Some(pane.fs.clone())
+                } else {
+                    self.live_session(host).map(|(fs, _)| fs)
+                };
+                let Some(fs) = session else {
+                    self.pending_connect = Some(host.clone());
+                    self.pending_dir = Some(path.clone());
+                    return GoTo::Connecting;
+                };
+                self.current_pane_mut().open(fs, location.clone())
+            }
+        };
+        match result {
+            Ok(()) => GoTo::Done,
+            Err(e) => {
+                self.notify_error(fs_error_message(&e, location.path()));
+                GoTo::Failed
+            }
+        }
+    }
+
+    /// After connecting for [`App::go_to_location`]: list `dir` on the new
+    /// session. Returns `false` (with the error shown) if it cannot be read.
+    pub fn open_pending_dir(&mut self, fs: Arc<dyn Fs>, host: &str, dir: &Path) -> bool {
+        let index = self.pending_history.take();
+        let pane = self.current_pane_mut();
+        let before = pane.history.index();
+        if let Some(i) = index {
+            pane.history.set_index(i);
+        }
+        let location = Location::Remote {
+            host: host.to_string(),
+            path: dir.to_path_buf(),
+        };
+        match pane.open(fs, location) {
+            Ok(()) => true,
+            Err(e) => {
+                pane.history.set_index(before);
+                self.notify_error(fs_error_message(&e, dir));
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local(p: &str) -> Location {
+        Location::Local(PathBuf::from(p))
+    }
+
+    fn paths(h: &DirHistory) -> Vec<&Path> {
+        h.entries().iter().map(Location::path).collect()
+    }
+
+    #[test]
+    fn record_merges_repeats_and_drops_the_newer_entries() {
+        let mut h = DirHistory::new(local("/a"));
+        h.record(&local("/a"));
+        h.record(&local("/b"));
+        h.record(&local("/b"));
+        h.record(&local("/c"));
+        assert_eq!(
+            paths(&h),
+            [Path::new("/a"), Path::new("/b"), Path::new("/c")]
+        );
+        assert_eq!(h.index(), 2);
+
+        // Back to /a, then elsewhere: /b and /c are gone.
+        h.set_index(0);
+        h.record(&local("/a"));
+        assert_eq!(h.entries().len(), 3);
+        h.record(&local("/d"));
+        assert_eq!(paths(&h), [Path::new("/a"), Path::new("/d")]);
+        assert_eq!(h.index(), 1);
+    }
+
+    #[test]
+    fn the_same_path_on_another_host_is_another_entry() {
+        let mut h = DirHistory::new(local("/srv"));
+        let remote = Location::Remote {
+            host: "web".into(),
+            path: "/srv".into(),
+        };
+        h.record(&remote);
+        assert_eq!(h.entries(), [local("/srv"), remote]);
+    }
+
+    #[test]
+    fn the_oldest_entries_are_dropped_beyond_the_limit() {
+        let mut h = DirHistory::new(local("/0"));
+        for i in 1..=MAX_HISTORY + 5 {
+            h.record(&local(&format!("/{i}")));
+        }
+        assert_eq!(h.entries().len(), MAX_HISTORY);
+        assert_eq!(h.entries()[0], local("/6"));
+        assert_eq!(h.index(), MAX_HISTORY - 1);
+    }
+
+    #[test]
+    fn step_stops_at_the_ends() {
+        let keep = |_: &Location| false;
+        let mut h = DirHistory::new(local("/a"));
+        assert_eq!(h.step(1, true, keep), None);
+        assert_eq!(h.step(1, false, keep), None);
+        h.record(&local("/b"));
+        h.record(&local("/c"));
+        assert_eq!(h.step(1, true, keep), Some(1));
+        assert_eq!(h.step(5, true, keep), Some(0));
+        assert_eq!(h.step(1, false, keep), None);
+        h.set_index(0);
+        assert_eq!(h.step(1, true, keep), None);
+        assert_eq!(h.step(9, false, keep), Some(2));
+    }
+
+    #[test]
+    fn step_skips_the_folders_that_are_gone() {
+        let mut h = DirHistory::new(local("/a"));
+        for p in ["/gone1", "/b", "/gone2", "/c"] {
+            h.record(&local(p));
+        }
+        let gone = |l: &Location| l.path().to_string_lossy().starts_with("/gone");
+        assert_eq!(h.step(1, true, gone), Some(2)); // /b
+        assert_eq!(h.step(2, true, gone), Some(0)); // /a, not counting the gone ones
+        assert_eq!(h.step(3, true, gone), Some(0)); // as far as it goes
+        h.set_index(0);
+        assert_eq!(h.step(1, false, gone), Some(2));
+        assert_eq!(h.step(2, false, gone), Some(4));
+        // Only gone folders in that direction: nothing to go to.
+        let mut h = DirHistory::new(local("/gone0"));
+        h.record(&local("/gone1"));
+        h.record(&local("/c"));
+        assert_eq!(h.step(1, true, gone), None);
+    }
+
+    #[test]
+    fn labels_show_the_host_and_shorten_the_home() {
+        let homes = [PathBuf::from("/home/u")];
+        assert_eq!(location_label(&local("/home/u/src"), &homes), "~/src");
+        let remote = Location::Remote {
+            host: "web".into(),
+            path: "/var/www".into(),
+        };
+        assert_eq!(location_label(&remote, &homes), "web:/var/www");
+    }
+
+    #[test]
+    fn rows_of_missing_local_folders_are_marked() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!DirRow::new(Location::Local(tmp.path().to_path_buf())).missing);
+        assert!(DirRow::new(Location::Local(tmp.path().join("gone"))).missing);
+        let remote = Location::Remote {
+            host: "web".into(),
+            path: "/gone".into(),
+        };
+        assert!(!DirRow::new(remote).missing);
+    }
+}
