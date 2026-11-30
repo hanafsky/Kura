@@ -16,7 +16,7 @@ kura は Claude Code などのコーディングエージェントの隣で使�
 
 プラグインを入れると、[herdr](https://herdr.dev/) のペインとして、エージェントの隣に、フォーカスしているペインのディレクトリで kura を開けます。
 
-先に `kura` 本体を入れてください（[インストール](@/docs/install.ja.md)）。プラグインは kura をビルドせず、herdr の**サーバ**の `PATH` にある `kura` を起動します（Cargo で入れた場合は `~/.cargo/bin` が入っていることを確かめてください）。そのうえで、herdr 0.9.5 以降で：
+先に `kura` 本体を入れてください（[インストール](@/docs/install.ja.md)）。プラグインは kura をビルドせず、herdr の**サーバ**の `PATH` にある `kura` を起動します（Cargo で入れた場合は `~/.cargo/bin` が入っていることを確かめてください）。 macOS では、先にターミナルで一度 `kura --version` を実行してください。ブラウザで落とした kura は Gatekeeper に止められ、プラグインのペインからだと、ペインがすぐ閉じるだけに見えます（インストールの macOS の注意を参照）。そのうえで、herdr 0.9.5 以降で：
 
 ```sh
 herdr plugin install hanafsky/Kura
