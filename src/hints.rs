@@ -99,6 +99,14 @@ fn keys(mode: KeyMode, keymap: &Keymap, action: &str, shown: &[Key]) -> Vec<Key>
     from_config.or(bound.first()).copied().into_iter().collect()
 }
 
+/// The key of `action` in the file list for a status line message, chosen
+/// like a hint's key (`shown` is the one the default message names), or
+/// `None` when the action has no key there.
+pub fn filer_key(keymap: &Keymap, action: &str, shown: char) -> Option<String> {
+    let keys = keys(KeyMode::Filer, keymap, action, &[ch(shown)]);
+    keys.first().map(|k| label(*k))
+}
+
 /// `keys: text`, or `None` when none of its actions has a key.
 fn render(mode: KeyMode, keymap: &Keymap, hint: &Hint) -> Option<String> {
     let mut keys_out = Vec::new();
@@ -381,6 +389,16 @@ mod tests {
             Some(Command::Open),
         );
         assert_eq!(worktrees(&km), " o: open ");
+    }
+
+    #[test]
+    fn filer_keys_for_messages() {
+        let km = Keymap::default();
+        assert_eq!(filer_key(&km, "undo", 'u').as_deref(), Some("u"));
+        let km = keymap(KeyMode::Filer, &[("u", "none"), ("U", "undo")]);
+        assert_eq!(filer_key(&km, "undo", 'u').as_deref(), Some("U"));
+        let km = keymap(KeyMode::Filer, &[("b", "none")]);
+        assert_eq!(filer_key(&km, "toggle_bookmark", 'b'), None);
     }
 
     #[test]
