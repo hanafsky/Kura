@@ -588,9 +588,10 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
     let keys = if review.running.is_some() {
         Tr::new(" Esc: stop ", " Esc: 止める ").get()
     } else {
+        // Run first and reject last: they stay when the pane is narrow.
         Tr::new(
-            " Space: choose  y/Enter: run  n/Esc: reject ",
-            " Space: 選ぶ  y/Enter: 実行  n/Esc: 却下 ",
+            " y/Enter: run  Space: choose  n/Esc: reject ",
+            " y/Enter: 実行  Space: 選ぶ  n/Esc: 却下 ",
         )
         .get()
     };
@@ -997,28 +998,35 @@ fn draw_pane(
 
 /// A key hint line for the bottom border of a list `area` wide, on the
 /// right: the hints (separated by two spaces) that fit, measured in
-/// display cells, so that a narrow pane drops the last ones whole rather
-/// than cutting one in the middle.
+/// display cells, so that a narrow pane drops hints whole rather than
+/// cutting one in the middle (see [`fit_hints`]).
 fn hint_footer(line: &str, area: Rect) -> Line<'static> {
     Line::from(fit_hints(line, area.width.saturating_sub(2) as usize)).right_aligned()
 }
 
-/// The hints of ` a  b  c ` that fit in `width` cells, framed the same way;
-/// empty when not even the first fits.
+/// The hints of ` a  b  c ` that fit in `width` cells, framed the same way.
+/// The first (what `Enter` does) and the last (how to close or go back)
+/// stay longest: the ones before the last go first, then the first.
+/// Empty when not even the last fits.
 fn fit_hints(line: &str, width: usize) -> String {
+    let fits = |hints: &[&str]| {
+        let shown = format!(" {} ", hints.join("  "));
+        (UnicodeWidthStr::width(shown.as_str()) <= width).then_some(shown)
+    };
     if UnicodeWidthStr::width(line) <= width {
         return line.to_string();
     }
-    let hints: Vec<&str> = line.trim().split("  ").map(str::trim).collect();
-    let mut n = hints.len();
-    while n > 0 {
-        let shown = format!(" {} ", hints[..n].join("  "));
-        if UnicodeWidthStr::width(shown.as_str()) <= width {
+    let mut hints: Vec<&str> = line.trim().split("  ").map(str::trim).collect();
+    while hints.len() > 2 {
+        hints.remove(hints.len() - 2);
+        if let Some(shown) = fits(&hints) {
             return shown;
         }
-        n -= 1;
     }
-    String::new()
+    if hints.len() == 2 {
+        hints.remove(0);
+    }
+    fits(&hints).unwrap_or_default()
 }
 
 /// Key hints under the agent changes list. `Y` sends to an agent inside
@@ -2285,17 +2293,16 @@ mod tests {
                 app.mode = mode;
                 let shown = left_footer(&mut app);
                 let hints: Vec<&str> = full.trim().split("  ").collect();
-                // The first hint is always there, and each one shown is
-                // whole: what is drawn is the start of the full line.
+                // The first and the last hint are there, and each one
+                // shown is whole.
                 let drawn = shown
                     .trim_matches(|c| c == '─' || c == '└' || c == '┘')
                     .trim();
                 assert!(drawn.starts_with(hints[0]), "{shown}");
-                assert!(full.trim().starts_with(drawn), "{shown} / {full}");
-                assert!(
-                    hints.iter().any(|h| drawn.ends_with(h)),
-                    "cut in the middle: {shown}"
-                );
+                assert!(drawn.ends_with(hints[hints.len() - 1]), "{shown}");
+                for part in drawn.split("  ") {
+                    assert!(hints.contains(&part), "cut in the middle: {shown}");
+                }
                 let width = UnicodeWidthStr::width(shown.as_str());
                 assert_eq!(width, 40, "{shown}");
             }
@@ -2303,11 +2310,16 @@ mod tests {
 
         #[test]
         fn fit_hints_drops_whole_hints_by_display_width() {
-            let line = " Enter: 開く  R: 読み直す  W/q/Esc: 閉じる ";
+            let line = " Enter: 開く  e: 編集  R: 読み直す  W/q/Esc: 閉じる ";
             assert_eq!(fit_hints(line, 100), line);
-            assert_eq!(fit_hints(line, 26), " Enter: 開く  R: 読み直す ");
-            assert_eq!(fit_hints(line, 13), " Enter: 開く ");
-            assert_eq!(fit_hints(line, 12), "");
+            // The ones before the last go first, then the first one.
+            assert_eq!(
+                fit_hints(line, 40),
+                " Enter: 開く  e: 編集  W/q/Esc: 閉じる "
+            );
+            assert_eq!(fit_hints(line, 30), " Enter: 開く  W/q/Esc: 閉じる ");
+            assert_eq!(fit_hints(line, 20), " W/q/Esc: 閉じる ");
+            assert_eq!(fit_hints(line, 10), "");
         }
 
         #[test]
