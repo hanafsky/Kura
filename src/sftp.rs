@@ -321,15 +321,7 @@ fn spawn_reader(mut r: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<
         let packet = match read_packet(&mut r) {
             Ok(Some(p)) => Ok(p),
             Ok(None) => Err(closed()),
-            // A reset (Linux, unread input left) is the other end closing.
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
-                ) =>
-            {
-                Err(closed())
-            }
+            Err(e) if is_disconnect(&e) => Err(closed()),
             Err(e) => Err(e),
         };
         let end = packet.is_err();
@@ -377,12 +369,7 @@ impl Session {
     fn write_packet(&mut self, packet: &[u8]) -> io::Result<()> {
         let res = self.out.write_all(packet).and_then(|()| self.out.flush());
         res.map_err(|e| {
-            let e = match e.kind() {
-                io::ErrorKind::BrokenPipe => {
-                    io::Error::new(io::ErrorKind::ConnectionAborted, "Connection closed")
-                }
-                _ => e,
-            };
+            let e = if is_disconnect(&e) { closed() } else { e };
             self.fail(e)
         })
     }
@@ -448,6 +435,16 @@ impl Drop for Session {
             let _ = child.wait();
         }
     }
+}
+
+/// Whether `e` means the other end went away (which error depends on the
+/// platform and on what was left unread).
+fn is_disconnect(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        UnexpectedEof | BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected
+    )
 }
 
 fn closed() -> io::Error {
