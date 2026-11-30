@@ -160,6 +160,9 @@ pub enum Command {
     DeleteChar,
     /// Leave the current mode or dialog without committing anything.
     Back,
+    /// List the keys of the current mode (`?`), with the config file's
+    /// changes.
+    Help,
     /// Show `path` in the active pane: go to its parent directory and put
     /// the cursor on it (`kura msg reveal`). The path must be absolute.
     Reveal(PathBuf),
@@ -229,6 +232,7 @@ impl App {
                 Mode::Worktrees { selected, .. } => *selected = 0,
                 Mode::Hosts { selected, .. } => *selected = 0,
                 Mode::Dirs { selected, .. } => *selected = 0,
+                Mode::Help { selected, .. } => *selected = 0,
                 Mode::Viewer { offset, at_end, .. } => {
                     *offset = 0;
                     *at_end = false;
@@ -245,6 +249,7 @@ impl App {
                 Mode::Worktrees { .. } => self.move_worktree_cursor(usize::MAX, true),
                 Mode::Hosts { .. } => self.move_host_cursor(usize::MAX, true),
                 Mode::Dirs { .. } => self.move_dir_cursor(usize::MAX, true),
+                Mode::Help { selected, rows, .. } => *selected = rows.len().saturating_sub(1),
                 Mode::Preview => self.preview_to_end(true),
                 Mode::Viewer {
                     offset,
@@ -445,8 +450,10 @@ impl App {
                         self.mode = *back;
                     }
                 }
+                Mode::Help { .. } => self.close_help(),
                 _ => self.mode = Mode::Filer,
             },
+            Command::Help => self.open_help(),
             // Sent from outside (`kura msg`); refused (with a message) while
             // a prompt or dialog is open.
             Command::Reveal(path) if self.leave_for_external("reveal") => self.reveal(&path),
@@ -490,6 +497,10 @@ impl App {
                 self.mode = Mode::Filer;
                 true
             }
+            Mode::Help { .. } => {
+                self.close_help();
+                self.leave_for_external(what)
+            }
             Mode::Search { .. }
             | Mode::Rename { .. }
             | Mode::MakeDir { .. }
@@ -499,6 +510,29 @@ impl App {
                 self.notify_error(format!("Cannot {what}: finish the current prompt first"));
                 false
             }
+        }
+    }
+
+    /// `?`: list the keys of the current mode, with the config file's
+    /// changes. Dialogs and prompts have no key help.
+    fn open_help(&mut self) {
+        let Some(of) = crate::keymap::KeyMode::of(&self.mode) else {
+            return;
+        };
+        let rows = crate::keymap::help_rows(of, &self.keymap);
+        let back = std::mem::replace(&mut self.mode, Mode::Filer);
+        self.mode = Mode::Help {
+            of,
+            rows,
+            selected: 0,
+            back: Box::new(back),
+        };
+    }
+
+    /// Leave the key help for the mode it was opened from.
+    fn close_help(&mut self) {
+        if let Mode::Help { back, .. } = std::mem::replace(&mut self.mode, Mode::Filer) {
+            self.mode = *back;
         }
     }
 
@@ -594,6 +628,14 @@ impl App {
                     };
                 }
             }
+            Mode::Help { selected, rows, .. } => {
+                let last = rows.len().saturating_sub(1);
+                *selected = if down {
+                    selected.saturating_add(n).min(last)
+                } else {
+                    selected.saturating_sub(n)
+                };
+            }
             Mode::Sort { selected } => {
                 let len = SORT_MENU_ROWS;
                 for _ in 0..n {
@@ -615,7 +657,7 @@ impl App {
     fn scroll_pages(&mut self, n: usize, half: bool, down: bool) {
         let height = match self.mode {
             Mode::Viewer { .. } => self.viewer_size.map(|(_, h)| h),
-            Mode::Filer | Mode::Changes { .. } => self.list_height,
+            Mode::Filer | Mode::Changes { .. } | Mode::Help { .. } => self.list_height,
             _ => None,
         };
         let Some(h) = height else {
@@ -868,6 +910,84 @@ mod tests {
         (0..pane.items.len())
             .filter(|&i| pane.marked.contains(pane.items[i].path()))
             .collect()
+    }
+
+    #[test]
+    fn help_lists_the_keys_and_goes_back() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::MoveDown(2));
+        let _ = app.apply(Command::Help);
+        let Mode::Help { of, rows, .. } = &app.mode else {
+            panic!("no help");
+        };
+        assert_eq!(*of, crate::keymap::KeyMode::Filer);
+        assert!(rows.iter().any(|r| r.action == "copy_to_other"));
+        let len = rows.len();
+        let _ = app.apply(Command::MoveDown(3));
+        let _ = app.apply(Command::GoBottom);
+        assert!(matches!(app.mode, Mode::Help { selected, .. } if selected == len - 1));
+        let _ = app.apply(Command::MoveDown(1));
+        assert!(matches!(app.mode, Mode::Help { selected, .. } if selected == len - 1));
+        let _ = app.apply(Command::GoTop);
+        assert!(matches!(app.mode, Mode::Help { selected: 0, .. }));
+        // Keys of other modes do nothing here.
+        let _ = app.apply(Command::Delete(DeleteKind::Normal));
+        assert!(matches!(app.mode, Mode::Help { .. }));
+        let _ = app.apply(Command::Back);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(selected_name(&app), "c");
+    }
+
+    #[test]
+    fn help_shows_the_config_keys_of_the_mode_it_was_opened_from() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        app.keymap.bind(
+            crate::keymap::KeyMode::Viewer,
+            crate::keymap::Key::parse("space").unwrap(),
+            Some(Command::PageDown(1)),
+        );
+        app.mode = Mode::Viewer {
+            doc: crate::text_view::TextDoc::plain("x".into(), "x"),
+            offset: 0,
+            at_end: false,
+            diff: false,
+        };
+        let _ = app.apply(Command::Help);
+        let Mode::Help { of, rows, .. } = &app.mode else {
+            panic!("no help");
+        };
+        assert_eq!(*of, crate::keymap::KeyMode::Viewer);
+        let page = rows.iter().find(|r| r.action == "page_down").unwrap();
+        assert!(page.keys.ends_with("space"), "{}", page.keys);
+        let _ = app.apply(Command::Back);
+        assert!(matches!(app.mode, Mode::Viewer { diff: false, .. }));
+    }
+
+    #[test]
+    fn dialogs_and_prompts_have_no_help() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        app.mode = Mode::Search {
+            query: String::new(),
+        };
+        let _ = app.apply(Command::Help);
+        assert!(matches!(app.mode, Mode::Search { .. }));
+    }
+
+    #[test]
+    fn external_cd_closes_the_help() {
+        let tmp = abcd();
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::ToggleHistory);
+        let _ = app.apply(Command::Help);
+        assert!(matches!(app.mode, Mode::Help { .. }));
+        let sub = tmp.path().join("sub").canonicalize().unwrap();
+        assert_eq!(app.apply_external(Command::ChangeDir(sub.clone())), Ok(()));
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(app.current_pane().local_dir(), Some(sub.as_path()));
     }
 
     #[test]

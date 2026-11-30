@@ -6,6 +6,8 @@ weight = 6
 
 Values are read when kura starts. Unless noted, an unknown value means the default.
 
+Most `KURA_*` settings can also be written in the [config file](@/docs/config.md). A variable that is set (and not empty) wins over the file.
+
 ## kura's own variables
 
 | Variable | Values | Effect |
@@ -18,6 +20,7 @@ Values are read when kura starts. Unless noted, an unknown value means the defau
 | `KURA_AT_PATH` | `absolute` (`abs`) | `Y` writes absolute paths instead of paths relative to the directory kura was started in. |
 | `KURA_SEND_CONFIRM` | `always` | In herdr, `Y` asks which agent to send to even when there is only one. |
 | `KURA_AGENT_LOG` | a file path | The log of files edited by the agent, read by `A` (and written by the hook). Default: `$XDG_STATE_HOME/kura/agent-changes.log`, i.e. `~/.local/state/kura/agent-changes.log`. |
+| `KURA_CONFIG` | a file path | The [config file](@/docs/config.md) to read instead of `$XDG_CONFIG_HOME/kura/config.toml` (`~/.config/kura/config.toml`). |
 | `KURA_SOCKET` | a socket path | Where `kura msg` sends to. kura sets it for the programs it starts (the editor opened with `e`, …) so they reach their own kura. |
 
 ## Editor
@@ -30,6 +33,7 @@ Values are read when kura starts. Unless noted, an unknown value means the defau
 
 | Variable | Effect |
 | --- | --- |
+| `XDG_CONFIG_HOME` | Base directory of the [config file](@/docs/config.md) (`$XDG_CONFIG_HOME/kura/config.toml`). Falls back to `~/.config`. |
 | `XDG_STATE_HOME` | Base directory of the default agent log (`$XDG_STATE_HOME/kura/agent-changes.log`) and of the bookmarks (`$XDG_STATE_HOME/kura/bookmarks`). Falls back to `~/.local/state`. |
 | `HOME` (else `USERPROFILE`) | Used for the default agent log; `HOME` also shortens paths to `~` in the `W` list. |
 | `XDG_RUNTIME_DIR` | Directory of the `kura msg` sockets: `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`, or `<temp dir>/kura-<uid>/kura-<pid>.sock` when unset (the temp dir is `$TMPDIR`, else `/tmp`). |

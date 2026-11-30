@@ -503,6 +503,9 @@ pub struct App {
     pub ssh_config: Option<SshConfig>,
     /// Shows the progress of copies to and from ssh hosts and cancels them.
     pub progress: Box<dyn crate::progress::Progress>,
+    /// Keys changed by the config file, shown by the key help (`?`); the
+    /// key translation has its own copy. Empty (the defaults) in tests.
+    pub keymap: crate::keymap::Keymap,
 }
 
 impl App {
@@ -552,6 +555,7 @@ impl App {
             connections: Vec::new(),
             ssh_config: SshConfig::from_env(),
             progress: Box::new(crate::progress::Silent),
+            keymap: crate::keymap::Keymap::default(),
         })
     }
 

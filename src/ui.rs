@@ -142,6 +142,19 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 draw_dirs(f, list_area, app, *kind, items, *selected);
                 draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
+            // The key help (`?`) replaces the active pane.
+            Mode::Help {
+                of, rows, selected, ..
+            } => {
+                let (list_area, pane_area) = if left_active {
+                    (panes[0], panes[1])
+                } else {
+                    (panes[1], panes[0])
+                };
+                let other = if left_active { &app.right } else { &app.left };
+                draw_help(f, list_area, *of, rows, *selected);
+                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+            }
             // Text preview (`P`) of the entry under the cursor.
             _ if app.text_preview.is_some() => {
                 let (pane_area, preview_area) = if left_active {
@@ -330,6 +343,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         Mode::Dirs {
             items, selected, ..
         } => (*selected, items.len()),
+        Mode::Help { rows, selected, .. } => (*selected, rows.len()),
         _ => (pane.selected, pane.items.len()),
     };
     let mut info = if len == 0 {
@@ -733,6 +747,63 @@ fn draw_dirs(
     let mut state = ListState::default();
     state.select(Some(selected));
     let list = List::new(rows)
+        .block(block)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(">> ");
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+/// Key help (`?`): the keys of the mode it was opened from, one action per
+/// row, with the config file's changes.
+fn draw_help(
+    f: &mut Frame,
+    area: Rect,
+    of: crate::keymap::KeyMode,
+    rows: &[crate::keymap::HelpRow],
+    selected: usize,
+) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(
+            format!(" Keys: {} ", of.title()),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(Line::from(" ?/q/Esc: close ").right_aligned());
+    let width = rows
+        .iter()
+        .map(|r| UnicodeWidthStr::width(r.keys.as_str()))
+        .max()
+        .unwrap_or(0);
+    let action_width = rows
+        .iter()
+        .map(|r| UnicodeWidthStr::width(r.action))
+        .max()
+        .unwrap_or(0);
+    // Keys, then the action name (for the config file), then what it does:
+    // a narrow pane cuts the description off rather than the name.
+    let items: Vec<ListItem> = rows
+        .iter()
+        .map(|row| {
+            let pad = width.saturating_sub(UnicodeWidthStr::width(row.keys.as_str()));
+            let action_pad = action_width.saturating_sub(UnicodeWidthStr::width(row.action));
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!("{}{}  ", row.keys, " ".repeat(pad)),
+                    Style::default().fg(Color::Green),
+                ),
+                Span::styled(
+                    format!("{}{}  ", row.action, " ".repeat(action_pad)),
+                    Style::default().fg(Color::Cyan),
+                ),
+                Span::raw(row.description),
+            ]))
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(selected));
+    let list = List::new(items)
         .block(block)
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");

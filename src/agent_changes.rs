@@ -47,7 +47,7 @@ pub fn log_path(
 pub fn log_path_from_env() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     log_path(
-        std::env::var_os(LOG_ENV).as_deref(),
+        crate::config::env_os_or(LOG_ENV).as_deref(),
         std::env::var_os("XDG_STATE_HOME").as_deref(),
         home.as_deref(),
     )

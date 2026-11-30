@@ -93,4 +93,14 @@ pub enum Mode {
         /// changes list), restored when it closes.
         back: Box<Mode>,
     },
+    /// The keys of the mode it was opened from (`?`), listed in the
+    /// active pane; see [`crate::keymap::help_rows`].
+    Help {
+        /// The mode the keys are for.
+        of: crate::keymap::KeyMode,
+        rows: Vec<crate::keymap::HelpRow>,
+        selected: usize,
+        /// The mode to go back to.
+        back: Box<Mode>,
+    },
 }

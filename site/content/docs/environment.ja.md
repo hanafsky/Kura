@@ -6,6 +6,8 @@ weight = 6
 
 値は kura の起動時に読みます。特に書いていなければ、知らない値は既定の動作になります。
 
+`KURA_*` の多くは [設定ファイル](@/docs/config.ja.md) にも書けます。環境変数が設定されていれば（空でなければ）、ファイルより環境変数が優先します。
+
 ## kura 自身の変数
 
 | 変数 | 値 | 効果 |
@@ -18,6 +20,7 @@ weight = 6
 | `KURA_AT_PATH` | `absolute`（`abs`） | `Y` で、kura を起動したディレクトリからの相対パスではなく絶対パスを書きます。 |
 | `KURA_SEND_CONFIRM` | `always` | herdr の中で、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
 | `KURA_AGENT_LOG` | ファイルのパス | `A` が読む（フックが書く）、エージェントが編集したファイルのログ。既定は `$XDG_STATE_HOME/kura/agent-changes.log`、つまり `~/.local/state/kura/agent-changes.log`。 |
+| `KURA_CONFIG` | ファイルのパス | `$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）の代わりに読む [設定ファイル](@/docs/config.ja.md)。 |
 | `KURA_SOCKET` | ソケットのパス | `kura msg` の送り先。kura は自分が起動するプログラム（`e` で開くエディタなど）にこれを設定するので、それらは自分の kura に届きます。 |
 
 ## エディタ
@@ -30,6 +33,7 @@ weight = 6
 
 | 変数 | 効果 |
 | --- | --- |
+| `XDG_CONFIG_HOME` | [設定ファイル](@/docs/config.ja.md) を置くディレクトリの基点（`$XDG_CONFIG_HOME/kura/config.toml`）。未設定なら `~/.config`。 |
 | `XDG_STATE_HOME` | 既定のエージェントのログ（`$XDG_STATE_HOME/kura/agent-changes.log`）とお気に入り（`$XDG_STATE_HOME/kura/bookmarks`）の置き場所。未設定なら `~/.local/state`。 |
 | `HOME`（なければ `USERPROFILE`） | 既定のエージェントのログの場所に使います。`HOME` は `W` の一覧でパスを `~` に縮めるのにも使います。 |
 | `XDG_RUNTIME_DIR` | `kura msg` のソケットの置き場所：`$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`。未設定なら `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`（一時ディレクトリは `$TMPDIR`、なければ `/tmp`）。 |
