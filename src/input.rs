@@ -84,6 +84,7 @@ const FILER_KEYS: Bindings = &[
 const FILER_CTRL_KEYS: Bindings = &[
     (KeyCode::Char('o'), Command::HistoryBack(1)),
     (KeyCode::Char('i'), Command::HistoryForward(1)),
+    (KeyCode::Char('r'), Command::ReloadConfig),
 ];
 
 /// Agent changes list (`A`).
@@ -352,6 +353,11 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             KeyCode::Char('y' | 'Y') => Command::ConfirmQuit,
             _ => Command::Back,
         }),
+        // Only `y` uses the new config; any other key keeps the current one.
+        Mode::ConfirmReload { .. } => Some(match code {
+            KeyCode::Char('y' | 'Y') => Command::ConfirmReload,
+            _ => Command::Back,
+        }),
     }
 }
 
@@ -436,6 +442,13 @@ impl KeyState {
         }
     }
 
+    /// Use `keymap` from now on, if it is not the one in use.
+    pub fn follow(&mut self, keymap: &Keymap) {
+        if self.keymap != *keymap {
+            self.keymap = keymap.clone();
+        }
+    }
+
     /// Turn a key press in the given mode into a command, if it completes one.
     pub fn translate(&mut self, mode: &Mode, key: KeyEvent) -> Option<Command> {
         let code = key.code;
@@ -473,6 +486,7 @@ impl KeyState {
                 | Mode::PasteConflict { .. }
                 | Mode::ConfirmTransfer { .. }
                 | Mode::ConfirmQuit { .. }
+                | Mode::ConfirmReload { .. }
                 | Mode::SendTarget { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
@@ -663,6 +677,8 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
         if app.apply_from(crate::guard::Origin::User, cmd).is_break() {
             return Ok(ControlFlow::Break(()));
         }
+        // The config file may have been read again (`Ctrl-r`).
+        keys.follow(&app.keymap);
         if let Some(path) = app.pending_edit.take() {
             // Changes made meanwhile are queued and handled in the loop.
             crate::editor::edit(terminal, app, &path)?;
@@ -1576,6 +1592,48 @@ mod tests {
         for k in [ch('q'), ch('n'), KeyCode::Esc, KeyCode::Enter] {
             assert_eq!(run(&m, &[k]), [Command::Back], "{k:?}");
         }
+    }
+
+    #[test]
+    fn ctrl_r_reloads_the_config_and_only_y_uses_a_guarded_change() {
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        assert_eq!(
+            run_keys(&Mode::Filer, &[ctrl('r')]),
+            [Command::ReloadConfig]
+        );
+        // Plain `r` still renames; Ctrl-r is no longer `r` there.
+        assert_eq!(run_keys(&Mode::Filer, &[key('r')]), [Command::RenameStart]);
+        // Elsewhere Ctrl-r is not a reload.
+        let viewer = Mode::Preview;
+        assert!(!run_keys(&viewer, &[ctrl('r')]).contains(&Command::ReloadConfig));
+        let m = Mode::ConfirmReload {
+            config: Box::default(),
+            changes: vec!["new command \"Zip\": zip {files}".into()],
+        };
+        assert_eq!(run(&m, &[ch('y')]), [Command::ConfirmReload]);
+        assert_eq!(run(&m, &[ch('Y')]), [Command::ConfirmReload]);
+        for k in [ch('q'), ch('n'), KeyCode::Esc, KeyCode::Enter] {
+            assert_eq!(run(&m, &[k]), [Command::Back], "{k:?}");
+        }
+        // Its key can be changed like any other action.
+        let km = keymap(
+            KeyMode::Filer,
+            &[("F9", "reload_config"), ("ctrl-r", "none")],
+        );
+        let mut keys = KeyState::new(km);
+        assert_eq!(
+            keys.translate(&Mode::Filer, KeyEvent::from(KeyCode::F(9))),
+            Some(Command::ReloadConfig)
+        );
+        assert_eq!(keys.translate(&Mode::Filer, ctrl('r')), None);
+    }
+
+    #[test]
+    fn key_state_follows_a_reloaded_keymap() {
+        let mut keys = KeyState::default();
+        assert_eq!(keys.translate(&Mode::Filer, key('Q')), None);
+        keys.follow(&keymap(KeyMode::Filer, &[("Q", "quit")]));
+        assert_eq!(keys.translate(&Mode::Filer, key('Q')), Some(Command::Quit));
     }
 
     #[test]

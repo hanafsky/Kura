@@ -94,6 +94,15 @@ pub enum Mode {
     Commands {
         selected: usize,
     },
+    /// The config file read again (`Ctrl-r`) changes `[ai]` or adds or
+    /// changes external commands: `y` uses it, any other key keeps the
+    /// current config. See [`crate::reload`].
+    ConfirmReload {
+        /// What was read, used as it is on `y` (not read a third time).
+        config: Box<crate::config::Config>,
+        /// The changes to show, one per line.
+        changes: Vec<String>,
+    },
     /// Quitting while external commands still run in the background:
     /// `y` quits (they keep running), any other key cancels.
     ConfirmQuit {

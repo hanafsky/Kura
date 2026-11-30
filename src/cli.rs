@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 /// A two-pane TUI file manager.
 #[derive(Parser, Debug, PartialEq, Eq)]
@@ -30,6 +30,49 @@ pub enum CliCommand {
         #[command(subcommand)]
         message: Message,
     },
+    /// Check the config file, print its schema or its path (use
+    /// `./config` for a directory named config)
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Print the guide for AI agents that write kura's config (Markdown),
+    /// or install it as a skill
+    AgentGuide {
+        /// Install it as a skill of this agent instead of printing it
+        #[arg(long, value_name = "AGENT")]
+        install: Option<Agent>,
+        /// Install into ./.claude/skills (this project) instead of
+        /// ~/.claude/skills
+        #[arg(long, requires = "install")]
+        project: bool,
+        /// Overwrite an installed skill that differs
+        #[arg(long, requires = "install")]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum ConfigAction {
+    /// Check the config file [default: the one kura reads] and print every
+    /// mistake as FILE:LINE: ITEM: REASON; exit status 1 if there is one
+    Check {
+        file: Option<PathBuf>,
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the JSON Schema of the config file
+    Schema,
+    /// Print the path of the config file kura reads
+    Path,
+}
+
+/// An agent that `kura agent-guide --install` knows.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agent {
+    /// Claude Code: a skill in .claude/skills/kura-config/SKILL.md
+    Claude,
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -108,7 +151,8 @@ mod tests {
             ErrorKind::DisplayVersion
         );
         assert_eq!(
-            parse(&["a", "b", "c"]).unwrap_err().kind(),
+            // ("a" would look like a mistyped agent-guide.)
+            parse(&["d1", "d2", "d3"]).unwrap_err().kind(),
             ErrorKind::UnknownArgument
         );
         assert!(parse(&["--last-dir-path"]).is_err());
@@ -147,6 +191,59 @@ mod tests {
         assert_eq!(
             parse(&["./msg"]).unwrap().left,
             Some(PathBuf::from("./msg"))
+        );
+    }
+
+    #[test]
+    fn config_and_agent_guide_subcommands() {
+        let config = |args: &[&str]| match parse(args).unwrap().command {
+            Some(CliCommand::Config { action }) => action,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            config(&["config", "check"]),
+            ConfigAction::Check {
+                file: None,
+                json: false
+            }
+        );
+        assert_eq!(
+            config(&["config", "check", "--json", "my.toml"]),
+            ConfigAction::Check {
+                file: Some(PathBuf::from("my.toml")),
+                json: true
+            }
+        );
+        assert_eq!(config(&["config", "schema"]), ConfigAction::Schema);
+        assert_eq!(config(&["config", "path"]), ConfigAction::Path);
+        assert!(parse(&["config"]).is_err());
+        assert!(parse(&["config", "edit"]).is_err());
+        assert_eq!(
+            parse(&["agent-guide"]).unwrap().command,
+            Some(CliCommand::AgentGuide {
+                install: None,
+                project: false,
+                force: false
+            })
+        );
+        assert_eq!(
+            parse(&["agent-guide", "--install", "claude", "--project", "--force"])
+                .unwrap()
+                .command,
+            Some(CliCommand::AgentGuide {
+                install: Some(Agent::Claude),
+                project: true,
+                force: true
+            })
+        );
+        assert!(parse(&["agent-guide", "--install", "vim"]).is_err());
+        // --project and --force only with --install.
+        assert!(parse(&["agent-guide", "--force"]).is_err());
+        assert!(parse(&["agent-guide", "--project"]).is_err());
+        // A directory named config needs a path spelling.
+        assert_eq!(
+            parse(&["./config"]).unwrap().left,
+            Some(PathBuf::from("./config"))
         );
     }
 

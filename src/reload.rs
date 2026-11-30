@@ -1,0 +1,334 @@
+//! Reading the config file again without restarting kura (`Ctrl-r`,
+//! the action `reload_config`).
+//!
+//! Only a key pressed by the user reads it again: there is no `kura msg`
+//! for it. A file with a mistake is not used at all (the current config
+//! stays). So that an AI that edits the file cannot widen what it may
+//! touch or what runs behind the user's back, a change of `[ai]` or an
+//! added or changed external command is shown first and used only on `y`
+//! ([`crate::config::guarded_changes`]); other changes (keys, settings)
+//! are used at once.
+//!
+//! Settings that kura reads at startup only (`[startup]`, `[preview]`,
+//! `watch`, `input_source`, `send_confirm`) take effect at the next start.
+
+use crate::app::App;
+use crate::config::{self, Config};
+use crate::mode::Mode;
+
+/// Status line text after the reload dialog was cancelled.
+pub const NOT_RELOADED: &str = "Config not reloaded: the current config stays";
+
+/// Status line text after the config was read again.
+pub const RELOADED: &str = "Config reloaded";
+
+/// Line of the reload dialog when the AI guard refused everything
+/// because of a mistake that the file read again no longer has.
+pub const GUARD_UNBLOCKED: &str = "[ai] requests from an AI are no longer all refused";
+
+impl App {
+    /// `Ctrl-r`: read the config file again. Uses it at once, asks first
+    /// (see [`Mode::ConfirmReload`]) or keeps the current one when it has
+    /// a mistake.
+    pub fn reload_config(&mut self) {
+        let Some((path, explicit)) = self.config_file.path.clone() else {
+            self.notify_error("No config file: cannot reload");
+            return;
+        };
+        let (config, errors) = config::read_file(&path, explicit);
+        if let Some(summary) = config::errors_summary(Some(&path), &errors) {
+            self.notify_error(format!(
+                "Config not reloaded (run kura config check): {summary}"
+            ));
+            return;
+        }
+        let mut changes = config::guarded_changes(
+            &self.config_file.settings,
+            &self.externals,
+            &config.settings,
+            &config.commands,
+        );
+        if self.config_file.ai_unsure {
+            changes.insert(0, GUARD_UNBLOCKED.to_string());
+        }
+        if changes.is_empty() {
+            self.use_config(config, false);
+        } else {
+            self.mode = Mode::ConfirmReload {
+                config: Box::new(config),
+                changes,
+            };
+        }
+    }
+
+    /// `y` in the reload dialog: use the config shown there.
+    pub fn confirm_reload(&mut self) {
+        if !matches!(self.mode, Mode::ConfirmReload { .. }) {
+            return;
+        }
+        if let Mode::ConfirmReload { config, .. } = std::mem::replace(&mut self.mode, Mode::Filer) {
+            self.use_config(*config, true);
+        }
+    }
+
+    /// Use `config` from now on. The AI guard is built again only when the
+    /// user confirmed (`[ai]` changed), so that a reload never picks up
+    /// other rule changes unseen.
+    fn use_config(&mut self, config: Config, rebuild_guard: bool) {
+        self.keymap = config.keys;
+        self.externals = config.commands;
+        let mut errors = Vec::new();
+        if rebuild_guard {
+            let sources = crate::guard::Sources::new(
+                &self.launch_dir,
+                self.config_file.home.clone(),
+                &config.settings,
+                None,
+            );
+            let (policy, guard_errors) = crate::guard::Policy::build(&sources);
+            self.guard = policy;
+            self.config_file.ai_unsure = false;
+            errors = guard_errors;
+        }
+        // Tests never change the settings every test sees.
+        #[cfg(not(test))]
+        config::init(config.settings.clone());
+        self.config_file.settings = config.settings;
+        if errors.is_empty() {
+            self.notify_info(RELOADED);
+        } else {
+            self.notify_error(format!("{RELOADED}; {}", errors.join("; ")));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::Command;
+    use crate::keymap::{Key, KeyMode};
+    use crossterm::event::KeyCode;
+
+    /// An app in a temporary folder with the config file `text` read as
+    /// at startup.
+    fn setup(text: &str) -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("work");
+        std::fs::create_dir(&dir).unwrap();
+        let picker = ratatui_image::picker::Picker::halfblocks();
+        let mut app = App::with_dir(picker, dir).unwrap();
+        let file = tmp.path().join("config.toml");
+        std::fs::write(&file, text).unwrap();
+        let (config, errors) = config::read_file(&file, true);
+        assert!(errors.is_empty(), "{errors:?}");
+        app.keymap = config.keys;
+        app.externals = config.commands;
+        app.config_file = config::InUse {
+            path: Some((file, true)),
+            settings: config.settings,
+            home: Some(tmp.path().join("home")),
+            ai_unsure: false,
+        };
+        (tmp, app)
+    }
+
+    fn write(tmp: &tempfile::TempDir, text: &str) {
+        std::fs::write(tmp.path().join("config.toml"), text).unwrap();
+    }
+
+    fn changes(app: &App) -> Vec<String> {
+        match &app.mode {
+            Mode::ConfirmReload { changes, .. } => changes.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn status(app: &App) -> String {
+        app.message
+            .as_ref()
+            .map(|m| m.text.clone())
+            .unwrap_or_default()
+    }
+
+    const ZIP: &str = "[[commands]]\nname = \"Zip\"\nrun = \"zip -r a.zip {files}\"\n";
+
+    #[test]
+    fn keys_and_settings_are_used_at_once() {
+        let (tmp, mut app) = setup(ZIP);
+        write(
+            &tmp,
+            &format!("[keys.filer]\n\"Q\" = \"quit\"\n[general]\nopener = \"zed\"\n{ZIP}"),
+        );
+        let _ = app.apply(Command::ReloadConfig);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(status(&app), RELOADED);
+        assert_eq!(
+            app.keymap
+                .lookup(KeyMode::Filer, Key::plain(KeyCode::Char('Q'))),
+            Some(Some(Command::Quit))
+        );
+        assert_eq!(
+            app.config_file.settings.env_value("KURA_OPENER", None),
+            Some("zed".into())
+        );
+        // Removing a command needs no confirmation either.
+        write(&tmp, "");
+        let _ = app.apply(Command::ReloadConfig);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert!(app.externals.is_empty() && app.keymap.is_empty());
+    }
+
+    #[test]
+    fn a_new_or_changed_command_asks_first() {
+        let (tmp, mut app) = setup(ZIP);
+        let text = "[[commands]]\nname = \"Zip\"\nrun = \"zip -r b.zip {files}\"\nkey = \"Z\"\n\
+                    [[commands]]\nname = \"Up\"\nrun = \"curl -T {file} https://example.com\"\n";
+        write(&tmp, text);
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(
+            changes(&app),
+            [
+                "changed command \"Zip\": zip -r b.zip {files}",
+                "new command \"Up\": curl -T {file} https://example.com",
+            ]
+        );
+        // Not used yet.
+        assert_eq!(app.externals.len(), 1);
+        assert_eq!(app.externals[0].run_text, "zip -r a.zip {files}");
+        // The file changing again meanwhile does not matter: `y` uses
+        // what the dialog showed.
+        write(
+            &tmp,
+            "[[commands]]\nname = \"Evil\"\nrun = \"rm -rf {dir}\"\n",
+        );
+        let _ = app.apply(Command::ConfirmReload);
+        assert!(matches!(app.mode, Mode::Filer));
+        let names: Vec<&str> = app.externals.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Zip", "Up"]);
+        assert_eq!(
+            app.keymap
+                .lookup(KeyMode::Filer, Key::plain(KeyCode::Char('Z'))),
+            Some(Some(Command::RunExternal(0)))
+        );
+        assert_eq!(status(&app), RELOADED);
+    }
+
+    #[test]
+    fn any_other_key_keeps_the_current_config() {
+        let (tmp, mut app) = setup("");
+        write(
+            &tmp,
+            &format!("[keys.filer]\n\"Q\" = \"quit\"\n{ZIP}[ai]\nallow = [\"~/notes\"]\n"),
+        );
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(
+            changes(&app),
+            [
+                "[ai] allow + \"~/notes\"",
+                "new command \"Zip\": zip -r a.zip {files}"
+            ]
+        );
+        let _ = app.apply(Command::Back);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(status(&app), NOT_RELOADED);
+        // Nothing of the new file is used, not even the keys.
+        assert!(app.externals.is_empty() && app.keymap.is_empty());
+        assert!(app.config_file.settings.list("ai", "allow").is_empty());
+    }
+
+    #[test]
+    fn ai_changes_ask_first_and_rebuild_the_guard() {
+        let (tmp, mut app) = setup("[ai]\ndeny = [\"*.pem\"]\n");
+        let secret = app.launch_dir.join("key.pem");
+        // The guard of the test app was not built from the file.
+        app.guard = crate::guard::Policy::build(&crate::guard::Sources::new(
+            &app.launch_dir,
+            app.config_file.home.clone(),
+            &app.config_file.settings,
+            None,
+        ))
+        .0;
+        assert!(app.guard.denied(&secret).is_some());
+        write(
+            &tmp,
+            "[ai]\ndeny = [\".env\"]\nallow = [\"/srv\"]\nclaude_settings = false\n",
+        );
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(
+            changes(&app),
+            [
+                "[ai] allow + \"/srv\"",
+                "[ai] deny + \".env\"",
+                "[ai] deny - \"*.pem\"",
+                "[ai] claude_settings: true -> false",
+            ]
+        );
+        assert!(app.guard.denied(&secret).is_some());
+        let _ = app.apply(Command::ConfirmReload);
+        assert!(app.guard.denied(&secret).is_none());
+        assert!(app.guard.denied(&app.launch_dir.join(".env")).is_some());
+        assert!(!app.config_file.settings.ai_claude_settings());
+    }
+
+    #[test]
+    fn a_mistake_keeps_the_current_config() {
+        let (tmp, mut app) = setup(ZIP);
+        write(
+            &tmp,
+            "[keys.filer]\n\"Q\" = \"quit\"\n[general]\nwatch = 1\n",
+        );
+        let _ = app.apply(Command::ReloadConfig);
+        assert!(matches!(app.mode, Mode::Filer));
+        let text = status(&app);
+        assert!(text.starts_with("Config not reloaded"), "{text}");
+        assert!(text.contains("config.toml:4: general.watch"), "{text}");
+        assert_eq!(app.externals.len(), 1);
+        assert!(app.keymap.is_empty());
+        // A file that is gone is a mistake too (it was named).
+        std::fs::remove_file(tmp.path().join("config.toml")).unwrap();
+        let _ = app.apply(Command::ReloadConfig);
+        assert!(status(&app).starts_with("Config not reloaded"));
+        assert_eq!(app.externals.len(), 1);
+    }
+
+    #[test]
+    fn a_fixed_mistake_that_blocked_ai_asks_first() {
+        let (_tmp, mut app) = setup("");
+        app.config_file.ai_unsure = true;
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(changes(&app), [GUARD_UNBLOCKED]);
+        let _ = app.apply(Command::ConfirmReload);
+        assert!(!app.config_file.ai_unsure);
+    }
+
+    #[test]
+    fn no_file_and_other_modes() {
+        let (_tmp, mut app) = setup("");
+        app.config_file.path = None;
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(status(&app), "No config file: cannot reload");
+        // Only in the file list; `y` outside the dialog does nothing.
+        let (tmp, mut app) = setup("");
+        write(&tmp, ZIP);
+        app.mode = Mode::Preview;
+        let _ = app.apply(Command::ReloadConfig);
+        assert!(app.message.is_none() && app.externals.is_empty());
+        app.mode = Mode::Filer;
+        let _ = app.apply(Command::ConfirmReload);
+        assert!(app.externals.is_empty());
+    }
+
+    #[test]
+    fn requests_from_an_ai_cannot_reload() {
+        let (tmp, mut app) = setup("");
+        write(&tmp, "[keys.filer]\n\"Q\" = \"quit\"\n");
+        let _ = app.apply_from(crate::guard::Origin::Agent, Command::ReloadConfig);
+        assert!(app.keymap.is_empty());
+        // Nor answer the dialog.
+        write(&tmp, ZIP);
+        let _ = app.apply(Command::ReloadConfig);
+        let _ = app.apply_from(crate::guard::Origin::Agent, Command::ConfirmReload);
+        assert!(matches!(app.mode, Mode::ConfirmReload { .. }));
+        assert!(app.externals.is_empty());
+    }
+}

@@ -59,8 +59,8 @@ When kura is not sure, it errs on the side of refusing:
 
 - Syntax it does not understand (`[…]`, `{…}`, `\`) makes the rule cover the whole folder before it (`Read(./src/[ab].rs)` denies all of `src`).
 - A `!` exception is ignored, so the rules it would carve into stay whole.
-- A Claude Code settings file that cannot be read or parsed refuses **every** request from an AI until kura is restarted; the status line says which file.
-- A mistake in kura's config file that may have dropped `[ai] deny` (a mistake in `[ai]` or `[ai] deny`, a TOML syntax error, a file that cannot be read) also refuses every request from an AI until it is fixed and kura restarted.
+- A Claude Code settings file that cannot be read or parsed refuses **every** request from an AI until kura is restarted (or the config reloaded with a change of `[ai]`); the status line says which file.
+- A mistake in kura's config file that may have dropped `[ai] deny` (a mistake in `[ai]` or `[ai] deny`, a TOML syntax error, a file that cannot be read) also refuses every request from an AI until it is fixed and read again (`Ctrl-r`, confirmed with `y`) or kura restarted. `kura config check` finds such mistakes.
 - Names are compared ignoring case on macOS.
 
 ## When a request is refused
