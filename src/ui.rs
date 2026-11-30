@@ -177,18 +177,14 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         popup.height = (crate::fs_utils::SORT_MENU_ROWS as u16 + 2).min(area.height);
         popup.y = area.y + (area.height - popup.height) / 2;
         let block = Block::default().title("Sort By").borders(Borders::ALL);
-        let dirs_first = format!(
-            "Directories first: {}",
-            if app.current_pane().dirs_first {
-                "on"
-            } else {
-                "off"
-            }
-        );
+        let on_off = |on: bool| if on { "on" } else { "off" };
+        let pane = app.current_pane();
+        let reverse = format!("Reverse order: {}", on_off(pane.reverse));
+        let dirs_first = format!("Directories first: {}", on_off(pane.dirs_first));
         let items: Vec<ListItem> = crate::fs_utils::SORT_OPTIONS
             .iter()
-            .map(|option| option.to_string())
-            .chain(std::iter::once(dirs_first))
+            .map(|(_, label)| label.to_string())
+            .chain([reverse, dirs_first])
             .enumerate()
             .map(|(i, option)| {
                 let style = if i == *selected {
@@ -377,12 +373,18 @@ fn draw_pane(
     if pane.ignore_filter_active() {
         title.push_str("[no ignored] ");
     }
-    let block = Block::default().borders(Borders::ALL).title(Span::styled(
-        title,
-        Style::default()
-            .fg(if active { Color::Yellow } else { Color::White })
-            .add_modifier(Modifier::BOLD),
-    ));
+    let title_style = Style::default()
+        .fg(if active { Color::Yellow } else { Color::White })
+        .add_modifier(Modifier::BOLD);
+    // On the right, so a long path does not hide it.
+    let order = format!(
+        " {} ",
+        crate::fs_utils::sort_indicator(pane.sort, pane.reverse)
+    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(title, title_style))
+        .title(Line::from(Span::styled(order, title_style)).right_aligned());
     let items: Vec<ListItem> = pane
         .items
         .iter()
@@ -762,6 +764,34 @@ mod tests {
             title(&pane).contains("[no ignored]"),
             pane.ignore_filter_active()
         );
+    }
+
+    #[test]
+    fn pane_title_shows_the_sort_order_and_direction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pane = Pane::new(tmp.path().to_path_buf()).unwrap();
+        let title = |pane: &Pane| {
+            let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
+            term.draw(|f| draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]))
+                .unwrap();
+            let buf = term.backend().buffer();
+            (0..200).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+        };
+        assert!(title(&pane).contains(" name ↑ ┐"));
+        pane.reverse = true;
+        assert!(title(&pane).contains(" name ↓ ┐"));
+        pane.sort = Some(crate::fs_utils::SortBy::Modified);
+        assert!(title(&pane).contains(" mtime ↓ ┐"));
+        pane.sort = Some(crate::fs_utils::SortBy::Size);
+        assert!(title(&pane).contains(" size ↑ ┐"));
+
+        // A path longer than the pane does not hide it.
+        let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
+        term.draw(|f| draw_pane(f, f.area(), &pane, true, SystemTime::now(), &[]))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let narrow = (0..20).map(|x| buf[(x, 0)].symbol()).collect::<String>();
+        assert!(narrow.ends_with(" size ↑ ┐"), "{narrow}");
     }
 
     #[test]

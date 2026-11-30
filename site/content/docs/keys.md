@@ -144,7 +144,8 @@ After `s`.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `↓` / `↑` | Move |
-| `Enter` | Sort by the row, or toggle "Directories first" |
+| `Enter` | Sort by the row, or toggle "Reverse order" / "Directories first" |
+| `r` | Reverse the order |
 | `Esc` | Close |
 | `q` | Quit kura |
 
