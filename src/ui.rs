@@ -127,7 +127,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 draw_hosts(f, list_area, app, items, *selected);
                 draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
-            // Directory lists (`H`) replace the active pane.
+            // Directory lists (`H`, `B`) replace the active pane.
             Mode::Dirs {
                 kind,
                 items,
@@ -681,7 +681,7 @@ fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: 
     f.render_stateful_widget(list, area, &mut state);
 }
 
-/// Directory list (`H`): `*` marks where the active pane is; folders that
+/// Directory list (`H`, `B`): `*` marks where the active pane is; folders that
 /// no longer exist are dimmed.
 fn draw_dirs(
     f: &mut Frame,

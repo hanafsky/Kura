@@ -102,6 +102,9 @@ pub fn is_gone(location: &Location) -> bool {
 pub enum DirListKind {
     /// The active pane's history (`H`), newest first.
     History,
+    /// The bookmarked folders (`B`), in the order they were added; see
+    /// [`crate::bookmarks`].
+    Bookmarks,
 }
 
 impl DirListKind {
@@ -109,6 +112,7 @@ impl DirListKind {
     pub fn title(self) -> &'static str {
         match self {
             DirListKind::History => " History ",
+            DirListKind::Bookmarks => " Bookmarks ",
         }
     }
 
@@ -116,6 +120,7 @@ impl DirListKind {
     pub fn help(self) -> &'static str {
         match self {
             DirListKind::History => " Enter: open  H/q/Esc: close ",
+            DirListKind::Bookmarks => " Enter: open  d: remove  B/q/Esc: close ",
         }
     }
 }
@@ -197,6 +202,13 @@ impl App {
                 let index = self.current_pane().history.index();
                 len.checked_sub(1 + index)
             }
+            DirListKind::Bookmarks => {
+                let here = &self.current_pane().location;
+                match &self.mode {
+                    Mode::Dirs { items, .. } => items.iter().position(|r| &r.location == here),
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -231,6 +243,10 @@ impl App {
         // A missing folder fails to open, with its error in the status line.
         match kind {
             DirListKind::History => self.go_to_history(items.len() - 1 - selected),
+            DirListKind::Bookmarks => {
+                let location = items[selected].location.clone();
+                let _ = self.go_to_location(location);
+            }
         }
     }
 
