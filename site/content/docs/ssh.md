@@ -41,7 +41,7 @@ A server that stops answering for 30 seconds ends the connection; the pane then 
 | Copy from one host to another with `y` / `p` | no (use `c` / `m`) |
 | git status, `M` / `i`, diff (`D`), image and video previews, `e`, `o`, `Y`, `W`, file watching | not yet: `Only available for local directories` |
 
-Copies to or from a host show their progress in the status line (`Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`). `Esc` stops: the file being copied is removed, the ones already copied stay, and an overwrite that was stopped leaves the original. Permissions are copied along. A move (`m`) removes a source only after it was copied completely; within one host it is a rename.
+Copies to or from a host show their progress in the status line (`Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`). `Esc` stops: the file being copied is removed, the ones already copied stay, and an overwrite that was stopped leaves the original. Permissions are copied along. A move (`m`) removes a source only after it was copied completely; within one host it is a rename. A move shows `Moving 3/10 …` instead of `Copying`.
 
 A host has no trash, so `x` asks for permanent deletion like `X` (the dialog says `no Trash on <host>`).
 

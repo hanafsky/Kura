@@ -129,6 +129,11 @@ pub fn paste(app: &mut App) {
 /// collisions open the dialog of `p`. Copying a folder into itself, or
 /// to the directory the entries are in, is refused.
 pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
+    // The preview hides the other pane, the destination (like `D`).
+    if app.text_preview.is_some() {
+        app.notify_info("Close the preview first");
+        return;
+    }
     let items = target_paths(app);
     if items.is_empty() {
         return;
@@ -240,6 +245,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         app.mode = Mode::PasteConflict { pending };
         return;
     }
+    let moving = pending.transfer.is_move();
     let mut progress = std::mem::replace(&mut app.progress, Box::new(Silent));
     let mut copier = Copier {
         src: &*pending.src_fs,
@@ -252,8 +258,8 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         },
         item: 0,
         items: 0,
+        moving,
     };
-    let moving = pending.transfer.is_move();
     let report = execute(
         &mut copier,
         pending.planner.into_steps(),

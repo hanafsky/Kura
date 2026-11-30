@@ -1910,6 +1910,13 @@ mod tests {
         let _ = app.apply(Command::Diff);
         assert!(matches!(app.mode, Mode::Filer));
         assert_eq!(message(&app), "Close the preview first");
+        // So do `c` / `m`: the destination is hidden.
+        for cmd in [Command::CopyToOther, Command::MoveToOther] {
+            app.message = None;
+            let _ = app.apply(cmd);
+            assert_eq!(message(&app), "Close the preview first");
+        }
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 4);
         let _ = app.apply(Command::ToggleTextPreview);
         // Only from the file list.
         let _ = app.apply(Command::Open);
@@ -4208,6 +4215,32 @@ mod tests {
             let _ = app.apply(Command::Paste);
             assert_eq!(info(&app), "Paste cancelled (pasted 0)");
             assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+        }
+
+        #[test]
+        fn moves_with_a_host_report_moving() {
+            let tmp = abcd();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            app.progress = Box::new(Recorder {
+                seen: seen.clone(),
+                stop_at: usize::MAX,
+            });
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::MoveToOther);
+            assert!(info(&app).starts_with("Moved 1 item(s) to "));
+            assert_eq!(
+                seen.lock().unwrap().first().map(String::as_str),
+                Some("Moving 1/1 a.txt 0/5 B  Esc: cancel")
+            );
+            // A copy still says `Copying`.
+            seen.lock().unwrap().clear();
+            let _ = app.apply(Command::CopyToOther); // sub
+            assert_eq!(
+                seen.lock().unwrap().first().map(String::as_str),
+                Some("Copying 1/1 b 0/1 B  Esc: cancel")
+            );
         }
 
         #[test]

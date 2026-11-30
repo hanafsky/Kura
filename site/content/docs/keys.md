@@ -31,8 +31,8 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `V` | Start a range selection ([Visual](#visual-selection)) |
 | `y` | Copy the selection to kura's clipboard |
 | `p` | Paste (copy) into this directory |
-| `c` / `F5` | Copy the selection to the other pane's directory (no confirmation) |
-| `m` / `F6` | Move the selection to the other pane's directory (no confirmation) |
+| `c` / `F5` | Copy the selection to the other pane's directory (no confirmation; not while the preview `P` is open) |
+| `m` / `F6` | Move the selection to the other pane's directory (no confirmation; not while the preview `P` is open) |
 | `Y` | Copy the selection as `@path` references, or send them to an agent in herdr |
 | `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` |
 | `X` | Delete the selection permanently (asks first) |
