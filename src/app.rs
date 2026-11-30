@@ -1103,7 +1103,8 @@ impl App {
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            self.notify_error(format!("{reason}: {name}"));
+            let text = format!("{reason}: {name}");
+            self.notify_error(text);
         }
     }
 

@@ -784,7 +784,9 @@ impl App {
             Ok(c) => c,
             Err(e) => {
                 let msg = fs_error_message(&e, Path::new(&p.program()));
-                self.notify_error(format!("{}: {msg}", p.name));
+                // The OS's reason: the same in both languages.
+                let text = format!("{}: {msg}", p.name);
+                self.notify_error(text);
                 return;
             }
         };
@@ -901,7 +903,8 @@ pub fn run_in_terminal<B: Backend<Error = io::Error>>(
         }
         Err(e) => {
             let msg = fs_error_message(&e, Path::new(&p.program()));
-            app.notify_error(format!("{}: {msg}", p.name));
+            let text = format!("{}: {msg}", p.name);
+            app.notify_error(text);
         }
     }
     Ok(())

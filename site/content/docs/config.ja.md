@@ -75,13 +75,14 @@ columns = true
 
 環境変数のある設定は、**環境変数が優先** します。環境変数が設定されていれば（空でなければ）、ファイルの値は使いません。[環境変数](@/docs/environment.ja.md) を参照。
 
-### `[general]`
+### `[general]` {#general}
 
 | 設定 | 値 | 環境変数 | 効果 |
 | --- | --- | --- | --- |
 | `opener` | コマンド（例 `"code -r"`） | `KURA_OPENER` | `o` で使うプログラム。空白で区切り、`<program> <args...> <path>` の形で実行します。 |
 | `watch` | `"native"`（既定） · `"poll"` · `"off"` | `KURA_WATCH` | ペインが変更に気づく方法。OS のイベント、1 秒ごとの読み直し、監視なし（`R` で読み直す）。 |
 | `input_source` | 入力ソースの ID、または `"off"` | — | macOS のみ。kura の起動時に選ぶ入力ソース（Vim 風のキーがすぐ効くように）。既定は `"com.apple.keylayout.ABC"`（英数）。`"off"` で切り替えません。 |
+| `lang` | `"auto"`（既定） · `"en"` · `"ja"` | `KURA_LANG` | 画面の言語（ステータスライン、ダイアログ、一覧のタイトル、下端のキーの案内、キーの一覧 `?`）。`auto` は `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に設定されているものが `ja` で始まれば日本語、それ以外は英語。キー名・ファイル名・OS のエラー・操作名・設定の項目名はそのまま、プログラムが読むもの（`kura msg`・`kura config check`・agent-guide）は英語のままです。`Ctrl-r` で変更が効きます。 |
 
 ### `[preview]`
 

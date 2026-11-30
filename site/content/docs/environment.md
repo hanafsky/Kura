@@ -13,6 +13,7 @@ Most `KURA_*` settings can also be written in the [config file](@/docs/config.md
 | Variable | Values | Effect |
 | --- | --- | --- |
 | `KURA_WATCH` | unset · `poll` · `off` (also `0`, `false`, `no`, `none`) | How the panes notice changes: OS events, a re-scan every second, or not at all (`R` reloads). See [File watching](@/docs/shell.md#file-watching). |
+| `KURA_LANG` | `ja` · `en` · `auto` | Language of the screen. Unset or `auto`: from `[general] lang`, else from `LC_ALL` / `LC_MESSAGES` / `LANG` (Japanese when it starts with `ja`). See [`lang`](@/docs/config.md#general). |
 | `KURA_IMAGE_PROTOCOL` | `kitty` · `sixel` · `iterm2` (`iterm`) · `halfblocks` (`halfblock`, `none`) | Force the graphics protocol for previews instead of detecting it. |
 | `KURA_CELL_SIZE` | `WIDTHxHEIGHT` in pixels, e.g. `12x32` | Cell size for image previews, for terminals that do not report it (e.g. herdr plugin panes before their first resize). |
 | `KURA_OPENER` | a command, e.g. `code -r` | Program for `o`. Split on whitespace and run as `<program> <args...> <path>`. |

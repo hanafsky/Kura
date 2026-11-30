@@ -284,6 +284,125 @@ mod tests {
         );
     }
 
+    /// The sources (without their tests), with their file names.
+    fn sources() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut out = Vec::new();
+        let mut dirs = vec![dir];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    let code = match text.find("\n#[cfg(test)]\nmod tests") {
+                        Some(i) => text[..i].to_string(),
+                        None => text,
+                    };
+                    out.push((p.display().to_string(), code));
+                }
+            }
+        }
+        out
+    }
+
+    /// The Rust string literal at the start of `s` (after blanks and a
+    /// comma), unescaped, and the rest.
+    fn literal(s: &str) -> Option<(String, &str)> {
+        let s = s.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        let mut chars = s.char_indices();
+        if chars.next()?.1 != '"' {
+            return None;
+        }
+        let mut out = String::new();
+        let mut escaped = false;
+        for (i, c) in chars {
+            match c {
+                _ if escaped => {
+                    out.push(match c {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        c => c,
+                    });
+                    escaped = false;
+                }
+                '\\' => escaped = true,
+                '"' => return Some((out, &s[i + 1..])),
+                c => out.push(c),
+            }
+        }
+        None
+    }
+
+    /// How many `{...}` a format string has, and how many of them are
+    /// positional (`{}`, `{:?}`; `{{` and `}}` left out). Both languages
+    /// take the same arguments; named values may differ (`{en}` /
+    /// `{ja}`).
+    fn placeholders(s: &str) -> (usize, usize) {
+        let s = s.replace("{{", "").replace("}}", "");
+        let all: Vec<&str> = s
+            .split('{')
+            .skip(1)
+            .filter_map(|p| p.split_once('}').map(|(name, _)| name))
+            .collect();
+        let positional = all.iter().filter(|n| n.is_empty() || n.starts_with(':'));
+        (all.len(), positional.count())
+    }
+
+    #[test]
+    fn every_text_has_both_languages() {
+        let mut pairs = 0;
+        let mut problems = Vec::new();
+        for (file, code) in sources() {
+            for (start, format) in [("Tr::new(", false), ("tf!(", true), ("tt!(", true)] {
+                for (at, _) in code.match_indices(start) {
+                    let rest = &code[at + start.len()..];
+                    // The definitions here and the docs' examples.
+                    let Some((en, rest)) = literal(rest) else {
+                        continue;
+                    };
+                    let Some((ja, _)) = literal(rest) else {
+                        problems.push(format!("{file}: no Japanese for {en:?}"));
+                        continue;
+                    };
+                    pairs += 1;
+                    if ja.trim().is_empty() {
+                        problems.push(format!("{file}: empty Japanese for {en:?}"));
+                    }
+                    if ja == en && en.chars().any(|c| c.is_ascii_alphabetic()) {
+                        problems.push(format!("{file}: not translated: {en:?}"));
+                    }
+                    if format && placeholders(&en) != placeholders(&ja) {
+                        problems.push(format!("{file}: {en:?} and {ja:?} differ in values"));
+                    }
+                }
+            }
+        }
+        assert!(pairs > 300, "only {pairs} texts found");
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn status_line_messages_go_through_the_texts() {
+        // A literal or `format!` handed to the status line would show
+        // English on a Japanese screen.
+        let mut found = Vec::new();
+        for (file, code) in sources() {
+            for call in ["notify_info(", "notify_error("] {
+                for (at, _) in code.match_indices(call) {
+                    let rest = code[at + call.len()..].trim_start();
+                    if rest.starts_with('"') || rest.starts_with("format!(") {
+                        let line = code[..at].lines().count();
+                        found.push(format!("{file}:{line}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(found, Vec::<String>::new());
+    }
+
     #[test]
     fn texts_follow_the_language_of_the_thread() {
         let t = Tr::new("Copied", "コピー");

@@ -75,13 +75,14 @@ columns = true
 
 A setting that has an environment variable is overridden by it: when the variable is set (and not empty), the file's value is not used. See [Environment variables](@/docs/environment.md).
 
-### `[general]`
+### `[general]` {#general}
 
 | Setting | Values | Variable | Effect |
 | --- | --- | --- | --- |
 | `opener` | a command, e.g. `"code -r"` | `KURA_OPENER` | Program for `o`. Split on whitespace and run as `<program> <args...> <path>`. |
 | `watch` | `"native"` (default) · `"poll"` · `"off"` | `KURA_WATCH` | How the panes notice changes: OS events, a re-scan every second, or not at all (`R` reloads). |
 | `input_source` | an input source ID, or `"off"` | — | macOS only: the input source selected when kura starts, so Vim-like keys work at once. Default `"com.apple.keylayout.ABC"` (ASCII). `"off"` keeps the current one. |
+| `lang` | `"auto"` (default) · `"en"` · `"ja"` | `KURA_LANG` | Language of the screen (status line, dialogs, list titles, key hints, the key help). `auto` uses Japanese when the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set starts with `ja`, else English. Key names, file names, OS errors, action and setting names stay as they are; what programs read (`kura msg`, `kura config check`, the agent guide) stays English. `Ctrl-r` applies a change. |
 
 ### `[preview]`
 

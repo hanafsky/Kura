@@ -105,7 +105,11 @@ impl App {
         }
         // Tests never change the settings every test sees.
         #[cfg(not(test))]
-        config::init(config.settings.clone());
+        {
+            config::init(config.settings.clone());
+            // `[general] lang` may have changed.
+            crate::i18n::init();
+        }
         self.config_file.settings = config.settings;
         if errors.is_empty() {
             self.notify_info(RELOADED);

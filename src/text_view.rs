@@ -719,7 +719,8 @@ pub fn load_preview(fs: &dyn Fs, path: &Path) -> Result<PreviewContent, String> 
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     if fs.is_dir(path) {
-        return Ok(PreviewContent::Message("Directory".to_string()));
+        let text = crate::i18n::Tr::new("Directory", "ディレクトリ");
+        return Ok(PreviewContent::Message(text.get().to_string()));
     }
     let mut bytes = Vec::new();
     let read = fs.open_read(path).and_then(|f| {
@@ -732,7 +733,11 @@ pub fn load_preview(fs: &dyn Fs, path: &Path) -> Result<PreviewContent, String> 
     }
     Ok(match decode_prefix(&bytes) {
         Some(text) => PreviewContent::Text(TextDoc::for_file(title, path, text)),
-        None => PreviewContent::Message("Binary file".to_string()),
+        None => PreviewContent::Message(
+            crate::i18n::Tr::new("Binary file", "バイナリファイル")
+                .get()
+                .to_string(),
+        ),
     })
 }
 
