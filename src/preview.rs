@@ -1235,6 +1235,39 @@ mod tests {
         tools.pdftoppm.is_some() && tools.pdfinfo.is_some()
     }
 
+    /// A PDF on a host is fetched once and converted here; its pages turn
+    /// like a local one's. Needs poppler; skipped without it.
+    #[test]
+    fn turns_the_pages_of_a_document_on_a_host() {
+        if !poppler() {
+            eprintln!("skipped: pdftoppm / pdfinfo not found");
+            return;
+        }
+        let path = Path::new("/srv/doc.pdf");
+        let fs = host_fs(&[(path, &document::tests::tiny_pdf(3))]);
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show_from(on("web", &fs), listed(&fs, path), vec![]);
+        p.wait_idle();
+        assert_eq!(p.page(), Some((0, 3)));
+        assert_eq!(p.step_page(1, true), Some(1));
+        p.wait_idle();
+        assert_eq!(p.title().as_deref(), Some("doc.pdf  2/3"));
+        assert!(p.shown_info().unwrap()[0].starts_with("PDF  "));
+        assert!(p.wanted.iter().all(|t| t.host.as_deref() == Some("web")));
+        // Fetched once for all pages.
+        let fetched: Vec<PathBuf> = std::fs::read_dir(&p._cache.0)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|d| d.file_name().unwrap().to_string_lossy().starts_with("ssh-"))
+            .collect();
+        assert_eq!(fetched.len(), 1);
+        let names: Vec<_> = std::fs::read_dir(&fetched[0])
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from("doc.pdf")]);
+    }
+
     /// Needs poppler (`pdftoppm`, `pdfinfo`); skipped without it.
     #[test]
     fn turns_document_pages_and_prefetches_the_next_one() {
