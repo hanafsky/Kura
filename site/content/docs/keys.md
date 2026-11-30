@@ -10,8 +10,8 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 | Key | Action |
 | --- | --- |
-| `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document) and the `A` / `W` / `S` lists it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
-| `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` lists. |
+| `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document) and the `A` / `W` / `S` / `H` lists it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
+| `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` / `H` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
 | `G` | Go to the bottom. In the text viewer the last line then stays on the bottom row when the terminal is resized, until you scroll up. |
 
@@ -50,6 +50,9 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `A` | List the files the coding agent changed |
 | `W` | List the git worktrees |
 | `S` | List the ssh hosts, to open one in this pane (see [ssh hosts](@/docs/ssh.md)) |
+| `Ctrl-o` | Back to the previous directory of this pane (see [Moving](@/docs/basics.md#moving)) |
+| `Ctrl-i`, `Tab` | Forward again (in a terminal `Ctrl-i` and `Tab` are the same key) |
+| `H` | List this pane's directory history, to go back to one |
 | `q` | Quit |
 
 ## Visual selection
@@ -129,6 +132,16 @@ After `S`. The first row, `Local`, brings the pane back to the local directory i
 | `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
 | `Enter` | Open the host (or `Local`) in the current pane (closes the list) |
 | `S` / `q` / `Esc` | Back to the file list |
+
+## History list
+
+After `H`. The directories this pane showed, newest first; `*` marks where the pane is. Directories on an ssh host show as `host:/path`; local ones that no longer exist are dimmed and marked `(gone)`.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
+| `Enter` | Go to the directory in the current pane (closes the list). Like `Ctrl-o` / `Ctrl-i` pressed that many times: the directories ahead are kept. A host that is no longer connected is connected again |
+| `H` / `q` / `Esc` | Back to the file list |
 
 ## New folder
 
