@@ -32,6 +32,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::SystemTime;
 
@@ -46,7 +47,7 @@ use ratatui_image::{
     picker::Picker, protocol::StatefulProtocol, Resize, ResizeEncodeRender, StatefulImage,
 };
 
-use crate::media;
+use crate::{document, media};
 
 /// Media entries prefetched on each side of the shown one.
 pub const PREFETCH: usize = 1;
@@ -147,6 +148,43 @@ fn stamp(path: &Path) -> Stamp {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// What a preview shows: a file and, for a document, a page (0-based;
+/// always 0 for images and videos).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Target {
+    path: PathBuf,
+    page: usize,
+}
+
+impl Target {
+    fn first(path: PathBuf) -> Self {
+        Target { path, page: 0 }
+    }
+}
+
+/// Session directory for converted documents, removed when dropped (when
+/// kura exits). Workers get only its path.
+struct SessionCache(PathBuf);
+
+impl SessionCache {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("kura-{}-{n}", std::process::id()));
+        // Created now: the converter never creates it (see
+        // `document::Converter::render`), so it is not left behind.
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        SessionCache(dir)
+    }
+}
+
+impl Drop for SessionCache {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 enum Image {
     /// No image could be produced (the info lines say why).
     None,
@@ -156,19 +194,21 @@ enum Image {
 }
 
 struct Entry {
-    path: PathBuf,
+    target: Target,
     stamp: Stamp,
     title: String,
     info: Vec<String>,
+    /// Number of pages of a document (see [`media::Loaded::pages`]).
+    pages: Option<usize>,
     image: Image,
     /// Estimated memory: decoded pixels plus about as much for the encoding.
     bytes: usize,
 }
 
 enum Job {
-    Load(PathBuf),
+    Load(Target),
     Encode {
-        path: PathBuf,
+        target: Target,
         token: u64,
         protocol: Box<StatefulProtocol>,
         size: Size,
@@ -178,7 +218,7 @@ enum Job {
 enum Done {
     Loaded(Box<Entry>),
     Encoded {
-        path: PathBuf,
+        target: Target,
         token: u64,
         /// The encoded protocol, or why encoding failed.
         result: Result<Box<StatefulProtocol>, String>,
@@ -189,8 +229,8 @@ enum Done {
 struct Jobs {
     encodes: VecDeque<Job>,
     loads: VecDeque<Job>,
-    /// Paths being loaded right now (until the result is received).
-    running: HashSet<PathBuf>,
+    /// Targets being loaded right now (until the result is received).
+    running: HashSet<Target>,
     /// Jobs taken by a worker whose result has not been received yet.
     busy: usize,
     /// Inner area of the preview block at the last draw; loads encode for
@@ -213,12 +253,12 @@ impl Queue {
 
     /// Replace the pending loads (in priority order), skipping paths that
     /// are being loaded already.
-    fn set_loads(&self, paths: &[PathBuf]) {
+    fn set_loads(&self, targets: &[Target]) {
         let mut jobs = self.lock();
-        jobs.loads = paths
+        jobs.loads = targets
             .iter()
-            .filter(|p| !jobs.running.contains(*p))
-            .map(|p| Job::Load(p.clone()))
+            .filter(|t| !jobs.running.contains(*t))
+            .map(|t| Job::Load(t.clone()))
             .collect();
         self.ready.notify_all();
     }
@@ -247,8 +287,8 @@ impl Queue {
                 return None;
             }
             if let Some(job) = jobs.encodes.pop_front().or_else(|| jobs.loads.pop_front()) {
-                if let Job::Load(path) = &job {
-                    jobs.running.insert(path.clone());
+                if let Job::Load(target) = &job {
+                    jobs.running.insert(target.clone());
                 }
                 jobs.busy += 1;
                 return Some(job);
@@ -258,18 +298,18 @@ impl Queue {
     }
 
     /// A job is over: its result was received (or there was none).
-    fn finish(&self, loaded: Option<&Path>) {
+    fn finish(&self, loaded: Option<&Target>) {
         let mut jobs = self.lock();
-        if let Some(path) = loaded {
-            jobs.running.remove(path);
+        if let Some(target) = loaded {
+            jobs.running.remove(target);
         }
         jobs.busy = jobs.busy.saturating_sub(1);
     }
 }
 
-fn worker(queue: Arc<Queue>, picker: Picker, tx: mpsc::Sender<Done>) {
+fn worker(queue: Arc<Queue>, picker: Picker, cache: PathBuf, tx: mpsc::Sender<Done>) {
     while let Some(job) = queue.take() {
-        let (path, done) = run_job(job, &picker, &queue);
+        let (target, done) = run_job(job, &picker, &queue, &cache);
         match done {
             // Finished by the receiver, so the job counts as busy until
             // its result can be picked up.
@@ -278,16 +318,16 @@ fn worker(queue: Arc<Queue>, picker: Picker, tx: mpsc::Sender<Done>) {
                     return;
                 }
             }
-            None => queue.finish(Some(&path)),
+            None => queue.finish(Some(&target)),
         }
     }
 }
 
-fn run_job(job: Job, picker: &Picker, queue: &Queue) -> (PathBuf, Option<Done>) {
+fn run_job(job: Job, picker: &Picker, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
     match job {
-        Job::Load(path) => {
-            let stamp = stamp(&path);
-            let done = media::load(&path).map(|loaded| {
+        Job::Load(target) => {
+            let stamp = stamp(&target.path);
+            let done = media::load(&target.path, target.page, cache).map(|loaded| {
                 let bytes = loaded.image.as_ref().map_or(0, |i| i.as_bytes().len() * 2);
                 let mut info = loaded.info;
                 let image = match loaded.image {
@@ -309,29 +349,30 @@ fn run_job(job: Job, picker: &Picker, queue: &Queue) -> (PathBuf, Option<Done>) 
                     None => Image::None,
                 };
                 Done::Loaded(Box::new(Entry {
-                    path: path.clone(),
+                    target: target.clone(),
                     stamp,
                     title: loaded.title,
                     info,
+                    pages: loaded.pages,
                     image,
                     bytes,
                 }))
             });
-            (path, done)
+            (target, done)
         }
         Job::Encode {
-            path,
+            target,
             token,
             mut protocol,
             size,
         } => {
             let result = encode(&mut protocol, size).map(|()| protocol);
             let done = Done::Encoded {
-                path: path.clone(),
+                target: target.clone(),
                 token,
                 result,
             };
-            (path, Some(done))
+            (target, Some(done))
         }
     }
 }
@@ -344,20 +385,25 @@ pub struct Previewer {
     /// Most recently used last.
     entries: Vec<Entry>,
     /// The entry to show, then the ones to prefetch.
-    wanted: Vec<PathBuf>,
+    wanted: Vec<Target>,
     /// Nothing is shown, but `wanted` keeps loading into the cache
     /// ([`Previewer::hide`]).
     hidden: bool,
     next_token: u64,
+    /// Converted documents; removed with the previewer (at exit), not by
+    /// [`Previewer::close`], so opening a document again is quick.
+    _cache: SessionCache,
 }
 
 impl Previewer {
     pub fn new(picker: Picker) -> Self {
         let queue = Arc::new(Queue::default());
         let (tx, results) = mpsc::channel();
+        let cache = SessionCache::new();
         for _ in 0..WORKERS {
             let (queue, picker, tx) = (queue.clone(), picker.clone(), tx.clone());
-            std::thread::spawn(move || worker(queue, picker, tx));
+            let dir = cache.0.clone();
+            std::thread::spawn(move || worker(queue, picker, dir, tx));
         }
         Self {
             queue,
@@ -366,6 +412,7 @@ impl Previewer {
             wanted: Vec::new(),
             hidden: false,
             next_token: 0,
+            _cache: cache,
         }
     }
 
@@ -374,37 +421,97 @@ impl Previewer {
         if self.hidden {
             return None;
         }
-        self.wanted.first().map(PathBuf::as_path)
+        self.wanted.first().map(|t| t.path.as_path())
     }
 
     /// Paths being shown and prefetched, in priority order.
     #[cfg(test)]
-    pub fn wanted(&self) -> &[PathBuf] {
-        &self.wanted
+    pub fn wanted(&self) -> Vec<&Path> {
+        self.wanted.iter().map(|t| t.path.as_path()).collect()
     }
 
-    /// Show `path` (loading it in the background if needed) and prefetch
-    /// `prefetch`. Loads requested earlier that have not started are dropped.
+    /// Wait (up to 30 s) until the shown entry and its prefetches are
+    /// loaded and received.
+    #[cfg(test)]
+    pub fn wait_idle(&mut self) {
+        let start = std::time::Instant::now();
+        while self.poll() || !self.queue.idle() {
+            assert!(start.elapsed().as_secs() < 30, "preview load timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Show `path` (the first page of a document; loading it in the
+    /// background if needed) and prefetch `prefetch`. Loads requested
+    /// earlier that have not started are dropped.
     pub fn show(&mut self, path: PathBuf, prefetch: Vec<PathBuf>) {
         self.hidden = false;
-        self.wanted = std::iter::once(path).chain(prefetch).collect();
+        let wanted = std::iter::once(path)
+            .chain(prefetch)
+            .map(Target::first)
+            .collect();
+        self.set_wanted(wanted);
+    }
+
+    fn set_wanted(&mut self, wanted: Vec<Target>) {
+        self.wanted = wanted;
         // Forget cached entries whose file changed since.
-        self.entries
-            .retain(|e| !self.wanted.contains(&e.path) || stamp(&e.path) == e.stamp);
+        let paths: HashSet<&Path> = self.wanted.iter().map(|t| t.path.as_path()).collect();
+        self.entries.retain(|e| {
+            !paths.contains(e.target.path.as_path()) || stamp(&e.target.path) == e.stamp
+        });
         // Most recently used: the shown entry, then its neighbours.
-        for p in self.wanted.iter().rev() {
-            if let Some(i) = self.entries.iter().position(|e| &e.path == p) {
+        for t in self.wanted.iter().rev() {
+            if let Some(i) = self.entries.iter().position(|e| &e.target == t) {
                 let e = self.entries.remove(i);
                 self.entries.push(e);
             }
         }
-        let missing: Vec<PathBuf> = self
+        let missing: Vec<Target> = self
             .wanted
             .iter()
-            .filter(|p| !self.entries.iter().any(|e| &e.path == *p))
+            .filter(|t| !self.entries.iter().any(|e| &e.target == *t))
             .cloned()
             .collect();
         self.queue.set_loads(&missing);
+    }
+
+    /// The shown page (0-based) and the number of pages, once known, of
+    /// the shown document; None for images and videos.
+    pub fn page(&self) -> Option<(usize, usize)> {
+        let shown = self.wanted.first().filter(|_| !self.hidden)?;
+        let total = self
+            .entries
+            .iter()
+            .filter(|e| e.target.path == shown.path)
+            .find_map(|e| e.pages)?;
+        Some((shown.page, total))
+    }
+
+    /// Show the `n`-th next (`forward`) or previous page of the shown
+    /// document, prefetching the one after it. Returns the pages actually
+    /// moved, or None if nothing with pages is shown (yet).
+    pub fn step_page(&mut self, n: usize, forward: bool) -> Option<usize> {
+        let (page, total) = self.page()?;
+        let (to, steps) = document::step_page(page, total, n, forward);
+        if steps > 0 {
+            let path = self.wanted[0].path.clone();
+            let mut wanted = vec![Target {
+                path: path.clone(),
+                page: to,
+            }];
+            let (next, more) = document::step_page(to, total, 1, forward);
+            if more > 0 {
+                wanted.push(Target {
+                    path: path.clone(),
+                    page: next,
+                });
+            }
+            // Keep prefetching the neighbouring files.
+            wanted.extend(self.wanted.iter().filter(|t| t.path != path).cloned());
+            self.set_wanted(wanted);
+        }
+        Some(steps)
     }
 
     /// Stop showing, but keep the cache and let the requested loads
@@ -434,25 +541,25 @@ impl Previewer {
         while let Ok(done) = self.results.try_recv() {
             any = true;
             match &done {
-                Done::Loaded(entry) => self.queue.finish(Some(&entry.path)),
+                Done::Loaded(entry) => self.queue.finish(Some(&entry.target)),
                 Done::Encoded { .. } => self.queue.finish(None),
             }
             match done {
                 Done::Loaded(entry) => {
                     // Results nobody waits for any more are dropped.
-                    if self.wanted.contains(&entry.path) {
-                        self.entries.retain(|e| e.path != entry.path);
+                    if self.wanted.contains(&entry.target) {
+                        self.entries.retain(|e| e.target != entry.target);
                         self.entries.push(*entry);
                         self.evict();
                     }
                 }
                 Done::Encoded {
-                    path,
+                    target,
                     token,
                     result,
                 } => {
                     if let Some(e) = self.entries.iter_mut().find(|e| {
-                        e.path == path && matches!(e.image, Image::Encoding(t) if t == token)
+                        e.target == target && matches!(e.image, Image::Encoding(t) if t == token)
                     }) {
                         e.image = match result {
                             Ok(protocol) => Image::Ready(protocol),
@@ -476,7 +583,7 @@ impl Previewer {
                 return;
             }
             let current = self.wanted.first();
-            match self.entries.iter().position(|e| Some(&e.path) != current) {
+            match self.entries.iter().position(|e| Some(&e.target) != current) {
                 Some(i) => {
                     self.entries.remove(i);
                 }
@@ -485,16 +592,21 @@ impl Previewer {
         }
     }
 
-    /// Title of the shown preview (the file name until it is loaded).
+    /// Title of the shown preview (the file name until it is loaded),
+    /// with the page of a document (`3/12`).
     pub fn title(&self) -> Option<String> {
         let path = self.current()?;
-        Some(match self.entries.iter().find(|e| e.path == path) {
+        let mut title = match self.entries.iter().find(|e| e.target.path == path) {
             Some(e) => e.title.clone(),
             None => path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-        })
+        };
+        if let Some((page, total)) = self.page().filter(|&(_, total)| total > 1) {
+            title.push_str(&format!("  {}/{total}", page + 1));
+        }
+        Some(title)
     }
 
     /// Draw the shown preview into `area`.
@@ -516,13 +628,19 @@ impl Previewer {
     /// Draw the shown preview's image ("Loading…" until it is ready) and
     /// info lines into `inner`, without a border or title.
     pub fn draw_body(&mut self, f: &mut Frame, inner: Rect) {
-        let Some(path) = self.current().map(Path::to_path_buf) else {
+        let Some(target) = self.wanted.first().filter(|_| !self.hidden).cloned() else {
             return;
         };
+        // External commands convert documents; images just load.
+        let waiting = if document::is_document(&target.path) {
+            "Converting…"
+        } else {
+            "Loading…"
+        };
         self.queue.lock().area = Some(inner.as_size());
-        let entry = self.entries.iter_mut().find(|e| e.path == path);
+        let entry = self.entries.iter_mut().find(|e| e.target == target);
         let Some(entry) = entry else {
-            draw_loading(f, inner);
+            draw_loading(f, inner, waiting);
             return;
         };
         let img_area = image_area(inner, entry.info.len());
@@ -539,7 +657,7 @@ impl Previewer {
                     std::mem::replace(&mut entry.image, Image::Encoding(token))
                 {
                     self.queue.push_encode(Job::Encode {
-                        path: path.clone(),
+                        target: target.clone(),
                         token,
                         protocol,
                         size,
@@ -560,7 +678,7 @@ impl Previewer {
                     protocol.as_mut(),
                 );
             }
-            Image::Encoding(_) => draw_loading(f, img_area),
+            Image::Encoding(_) => draw_loading(f, img_area, "Loading…"),
             Image::Ready(_) | Image::None => {}
         }
 
@@ -584,14 +702,14 @@ impl Drop for Previewer {
     }
 }
 
-fn draw_loading(f: &mut Frame, area: Rect) {
+fn draw_loading(f: &mut Frame, area: Rect, text: &str) {
     if area.height == 0 {
         return;
     }
     let y = area.y + area.height / 2;
     let line = Rect::new(area.x, y, area.width, 1);
     f.render_widget(
-        Paragraph::new("Loading…")
+        Paragraph::new(text)
             .style(Style::default().fg(Color::Gray))
             .alignment(ratatui::layout::Alignment::Center),
         line,
@@ -690,7 +808,7 @@ mod tests {
 
     fn wait_loaded(p: &mut Previewer, path: &Path) {
         let start = Instant::now();
-        while !p.entries.iter().any(|e| e.path == path) {
+        while !p.entries.iter().any(|e| e.target.path == path) {
             assert!(start.elapsed() < Duration::from_secs(10), "load timed out");
             p.poll();
             std::thread::sleep(Duration::from_millis(5));
@@ -707,7 +825,7 @@ mod tests {
         assert_eq!(p.current(), Some(a.as_path()));
         wait_loaded(&mut p, &a);
         wait_loaded(&mut p, &b);
-        let e = p.entries.iter().find(|e| e.path == a).unwrap();
+        let e = p.entries.iter().find(|e| e.target.path == a).unwrap();
         assert!(matches!(e.image, Image::Ready(_)));
         assert_eq!(e.info.len(), 1);
 
@@ -754,7 +872,7 @@ mod tests {
             .set_modified(later)
             .unwrap();
         p.show(a.clone(), vec![]);
-        assert!(p.entries.iter().all(|e| e.path != a));
+        assert!(p.entries.iter().all(|e| e.target.path != a));
         assert!(p.busy());
     }
 
@@ -769,7 +887,7 @@ mod tests {
         assert!(p.busy());
         wait_loaded(&mut p, &a);
         assert!(!p.busy());
-        let e = p.entries.iter().find(|e| e.path == a).unwrap();
+        let e = p.entries.iter().find(|e| e.target.path == a).unwrap();
         let Image::Ready(protocol) = &e.image else {
             panic!("no image");
         };
@@ -792,39 +910,101 @@ mod tests {
         assert!(e.info[0].starts_with("Cannot decode image"));
     }
 
+    fn poppler() -> bool {
+        let tools = document::Tools::detect();
+        tools.pdftoppm.is_some() && tools.pdfinfo.is_some()
+    }
+
+    /// Needs poppler (`pdftoppm`, `pdfinfo`); skipped without it.
+    #[test]
+    fn turns_document_pages_and_prefetches_the_next_one() {
+        if !poppler() {
+            eprintln!("skipped: pdftoppm / pdfinfo not found");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("doc.pdf");
+        std::fs::write(&pdf, document::tests::tiny_pdf(3)).unwrap();
+        let png = write_png(dir.path(), "z.png");
+        let mut p = Previewer::new(Picker::halfblocks());
+        let cache = p._cache.0.clone();
+        assert!(cache.is_dir());
+        p.show(pdf.clone(), vec![png.clone()]);
+        // Nothing to turn before the page count is known.
+        assert_eq!(p.page(), None);
+        assert_eq!(p.step_page(1, true), None);
+        p.wait_idle();
+        assert_eq!(p.page(), Some((0, 3)));
+        assert_eq!(p.title().as_deref(), Some("doc.pdf  1/3"));
+        let e = p.entries.iter().find(|e| e.target.path == pdf).unwrap();
+        assert!(matches!(e.image, Image::Ready(_)));
+        assert!(e.info[0].starts_with("PDF  "), "{:?}", e.info);
+
+        assert_eq!(p.step_page(1, true), Some(1));
+        assert_eq!(p.page(), Some((1, 3)));
+        // The next page and the neighbouring file are still wanted.
+        let pages: Vec<usize> = p.wanted.iter().map(|t| t.page).collect();
+        assert_eq!(pages, [1, 2, 0]);
+        assert_eq!(p.wanted[2].path, png);
+        assert_eq!(p.current(), Some(pdf.as_path()));
+        p.wait_idle();
+        assert_eq!(p.title().as_deref(), Some("doc.pdf  2/3"));
+        // Page 3 was prefetched: no load needed.
+        assert_eq!(p.step_page(5, true), Some(1));
+        assert!(p.queue.lock().loads.is_empty());
+        assert_eq!(p.step_page(1, true), Some(0));
+        assert_eq!(p.step_page(usize::MAX, false), Some(2));
+        assert_eq!(p.page(), Some((0, 3)));
+        // Images have no pages.
+        p.show(png.clone(), vec![]);
+        assert_eq!(p.page(), None);
+        assert_eq!(p.step_page(1, true), None);
+
+        // `close` keeps the converted pages on disk; dropping (kura
+        // exiting) removes them.
+        p.close();
+        assert!(std::fs::read_dir(&cache).unwrap().next().is_some());
+        drop(p);
+        assert!(!cache.exists());
+    }
+
     #[test]
     fn new_request_replaces_pending_loads() {
         let q = Queue::default();
-        let paths: Vec<PathBuf> = ["a", "b", "c"].iter().map(PathBuf::from).collect();
+        let paths: Vec<Target> = ["a", "b", "c"]
+            .iter()
+            .map(|p| Target::first(PathBuf::from(p)))
+            .collect();
         q.set_loads(&paths);
         q.set_loads(&paths[2..]);
         let jobs = q.lock();
         assert_eq!(jobs.loads.len(), 1);
-        assert!(matches!(&jobs.loads[0], Job::Load(path) if path == &paths[2]));
+        assert!(matches!(&jobs.loads[0], Job::Load(t) if t == &paths[2]));
     }
 
     #[test]
     fn eviction_keeps_the_shown_entry() {
         let mut p = Previewer::new(Picker::halfblocks());
-        p.wanted = vec![PathBuf::from("0")];
+        p.wanted = vec![Target::first(PathBuf::from("0"))];
         for i in 0..CACHE_ENTRIES + 3 {
             p.entries.push(Entry {
-                path: PathBuf::from(i.to_string()),
+                target: Target::first(PathBuf::from(i.to_string())),
                 stamp: None,
                 title: String::new(),
                 info: vec![],
+                pages: None,
                 image: Image::None,
                 bytes: 1,
             });
         }
         p.evict();
         assert_eq!(p.entries.len(), CACHE_ENTRIES);
-        assert!(p.entries.iter().any(|e| e.path == Path::new("0")));
+        assert!(p.entries.iter().any(|e| e.target.path == Path::new("0")));
 
         // Byte limit: one huge entry besides the shown one is dropped.
         p.entries[1].bytes = CACHE_BYTES;
         p.evict();
         assert!(p.entries.iter().all(|e| e.bytes < CACHE_BYTES));
-        assert!(p.entries.iter().any(|e| e.path == Path::new("0")));
+        assert!(p.entries.iter().any(|e| e.target.path == Path::new("0")));
     }
 }

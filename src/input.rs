@@ -166,6 +166,11 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Up, Command::MoveUp(1)),
     (KeyCode::Home, Command::GoTop),
     (KeyCode::End, Command::GoBottom),
+    // Pages of a PDF / Office document.
+    (KeyCode::PageDown, Command::PageDown(1)),
+    (KeyCode::Char(']'), Command::PageDown(1)),
+    (KeyCode::PageUp, Command::PageUp(1)),
+    (KeyCode::Char('['), Command::PageUp(1)),
     (KeyCode::Enter, Command::Back),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
@@ -975,14 +980,30 @@ mod tests {
             run(&viewer(), &[ch('2'), KeyCode::PageDown]),
             [Command::PageDown(2)]
         );
-        // Not in the preview; the file list has the page keys but no Ctrl
-        // keys (see `arrow_and_navigation_keys_in_the_file_list`).
-        assert!(run(&Mode::Preview, &[KeyCode::PageDown, KeyCode::PageUp]).is_empty());
+        // The preview turns document pages with the page keys (see
+        // `preview_page_keys`) but has no Ctrl keys; neither has the file
+        // list (see `arrow_and_navigation_keys_in_the_file_list`).
         for mode in [Mode::Filer, Mode::Preview] {
             assert!(run_keys(&mode, &[ctrl('f'), ctrl('b'), ctrl('d'), ctrl('u')]).is_empty());
         }
         // Other Ctrl keys still act as the plain key.
         assert_eq!(run_keys(&viewer(), &[ctrl('j')]), [Command::MoveDown(1)]);
+    }
+
+    #[test]
+    fn preview_page_keys() {
+        let p = Mode::Preview;
+        assert_eq!(run(&p, &[KeyCode::PageDown]), [Command::PageDown(1)]);
+        assert_eq!(run(&p, &[ch(']')]), [Command::PageDown(1)]);
+        assert_eq!(run(&p, &[KeyCode::PageUp]), [Command::PageUp(1)]);
+        assert_eq!(run(&p, &[ch('[')]), [Command::PageUp(1)]);
+        // A count turns that many pages.
+        assert_eq!(run(&p, &[ch('3'), ch(']')]), [Command::PageDown(3)]);
+        assert_eq!(run(&p, &[ch('2'), KeyCode::PageUp]), [Command::PageUp(2)]);
+        // `j` / `k` still step between files.
+        assert_eq!(run(&p, &[ch('j')]), [Command::MoveDown(1)]);
+        // `[` / `]` mean nothing in the file list.
+        assert!(run(&Mode::Filer, &[ch(']'), ch('[')]).is_empty());
     }
 
     #[test]

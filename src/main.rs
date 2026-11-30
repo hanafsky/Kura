@@ -8,6 +8,7 @@ mod columns;
 mod command;
 mod delete_confirm;
 mod diff;
+mod document;
 mod editor;
 mod fs_utils;
 mod git;

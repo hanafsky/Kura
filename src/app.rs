@@ -341,13 +341,24 @@ pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
     format!("{reason}: {name}")
 }
 
-/// For each listed entry, whether it is an image or a video (folders are
-/// not). Media is previewed only from the local filesystem.
+/// For each listed entry, whether it is an image, a video or a document
+/// that can be previewed (folders are not; see [`media::is_previewable`]).
+/// Media is previewed only from the local filesystem.
 pub fn media_flags(pane: &Pane) -> Vec<bool> {
     let local = pane.local_dir().is_some();
     pane.items
         .iter()
-        .map(|e| local && !e.is_dir && media::is_media(e.path()))
+        .map(|e| local && !e.is_dir && media::is_previewable(e.path()))
+        .collect()
+}
+
+/// The paths of `pane`'s entries at `indices` worth prefetching (see
+/// [`media::prefetchable`]).
+pub fn prefetch_paths(pane: &Pane, indices: Vec<usize>) -> Vec<PathBuf> {
+    indices
+        .into_iter()
+        .map(|i| pane.items[i].path().to_path_buf())
+        .filter(|p| media::prefetchable(p))
         .collect()
 }
 
@@ -799,21 +810,31 @@ impl App {
     }
 
     /// Show `path` in [`App::preview`] and prefetch the media entries
-    /// around the cursor. False if `path` is not an image / video. Cheap to
-    /// repeat: cached entries are reused unless their file changed.
+    /// around the cursor. False if `path` is not an image / video / a
+    /// document that can be previewed. Cheap to repeat: cached entries are
+    /// reused unless their file changed.
     fn show_media(&mut self, path: &std::path::Path) -> bool {
         let local = self.current_pane().local_dir().is_some();
-        if !local || !media::is_media(path) || path.is_dir() {
+        if !local || !media::is_previewable(path) || path.is_dir() {
             return false;
         }
         let pane = self.current_pane();
         let flags = media_flags(pane);
-        let prefetch = preview::prefetch_around(&flags, pane.selected, true)
-            .into_iter()
-            .map(|i| pane.items[i].path().to_path_buf())
-            .collect();
+        let around = preview::prefetch_around(&flags, pane.selected, true);
+        let prefetch = prefetch_paths(pane, around);
         self.preview.show(path.to_path_buf(), prefetch);
         true
+    }
+
+    /// What to install to preview `path`, if it is a local document this
+    /// machine has no commands for.
+    pub fn missing_preview_hint(&self, path: &std::path::Path) -> Option<String> {
+        let local = self.current_pane().local_dir().is_some();
+        let kind = crate::document::kind(path).filter(|_| local && !path.is_dir())?;
+        let tools = crate::document::Tools::get();
+        crate::document::choose_backend(kind, tools)
+            .is_none()
+            .then(|| crate::document::missing_hint(kind, tools))
     }
 
     /// `P`: turn the pane preview in the opposite pane on or off.
@@ -848,6 +869,7 @@ impl App {
         if !is_media {
             self.preview.hide();
         }
+        let hint = path.as_deref().and_then(|p| self.missing_preview_hint(p));
         let mut error = None;
         let pane = self.current_pane();
         let fs = pane.fs.clone();
@@ -858,6 +880,9 @@ impl App {
                 if is_media {
                     // Shown by `App::preview`; nothing to read here.
                     return PreviewContent::Message(String::new());
+                }
+                if let Some(hint) = hint {
+                    return PreviewContent::Message(hint);
                 }
                 text_view::load_preview(&*fs, p).unwrap_or_else(|e| {
                     error = Some(e.clone());
