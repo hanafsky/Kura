@@ -199,6 +199,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         draw_paste_conflict(f, pending);
     }
 
+    if let Mode::ConfirmTransfer { pending, reason } = &app.mode {
+        draw_confirm_transfer(f, pending, reason);
+    }
+
     if let Mode::Sort { selected } = &app.mode {
         // Tall enough for every row (borders included), within the screen.
         let area = f.area();
@@ -291,6 +295,37 @@ fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usiz
     let mut state = ListState::default().with_selected(Some(selected));
     f.render_widget(Clear, popup);
     f.render_stateful_widget(List::new(items).block(block), popup, &mut state);
+}
+
+/// Warning before `c` / `m` / `p` bring a place denied to AI into a
+/// folder AI may use.
+fn draw_confirm_transfer(f: &mut Frame, pending: &crate::paste::PendingPaste, reason: &str) {
+    let verb = pending.transfer.verb();
+    let lines = vec![
+        Line::from(Span::styled(
+            reason.to_string(),
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from("The destination is a folder AI may use,"),
+        Line::from("so an agent could read it there."),
+        Line::from(""),
+        Line::from(format!(
+            "y: {} anyway   other keys: cancel",
+            verb.to_lowercase()
+        )),
+    ];
+    let popup = centered_rect(60, 40, f.area());
+    let block = Block::default()
+        .title(format!(" {verb} into the agent's folder? "))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let paragraph = Paragraph::new(lines)
+        .block(block)
+        .alignment(Alignment::Center)
+        .wrap(ratatui::widgets::Wrap { trim: false });
+    f.render_widget(Clear, popup);
+    f.render_widget(paragraph, popup);
 }
 
 /// Collision dialog shown while pasting (or copying / moving to the other

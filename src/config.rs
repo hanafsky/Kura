@@ -36,6 +36,8 @@ pub enum Kind {
     OneOf(&'static [&'static str]),
     /// `WIDTHxHEIGHT` in pixels, e.g. `"12x32"`.
     CellSize,
+    /// A list of strings (paths or patterns).
+    List,
 }
 
 /// One setting of the config file: `[section] key = value`.
@@ -171,6 +173,27 @@ pub const SETTINGS: &[Setting] = &[
         None,
         "Show the size and date columns (default false)",
     ),
+    setting(
+        "ai",
+        "allow",
+        Kind::List,
+        None,
+        "More folders requests from an AI may touch (besides the start folder and its worktrees); \"host:/path\" for an ssh host",
+    ),
+    setting(
+        "ai",
+        "deny",
+        Kind::List,
+        None,
+        "Places requests from an AI may never touch, e.g. \"~/.ssh\", \"*.pem\", \".env\"",
+    ),
+    setting(
+        "ai",
+        "claude_settings",
+        Kind::Bool,
+        None,
+        "Also deny what Claude Code's permissions.deny Read(...) rules deny (default true)",
+    ),
 ];
 
 /// The setting `section.key`.
@@ -185,6 +208,7 @@ pub fn find_setting(section: &str, key: &str) -> Option<&'static Setting> {
 pub enum Value {
     Text(String),
     Bool(bool),
+    List(Vec<String>),
 }
 
 /// The settings given in the config file (the keys are separate).
@@ -221,6 +245,23 @@ impl Settings {
             Some((_, Value::Bool(b))) => Some(*b),
             _ => None,
         }
+    }
+
+    /// The strings of a list setting (empty when not given).
+    pub fn list(&self, section: &str, key: &str) -> Vec<String> {
+        match self
+            .values
+            .iter()
+            .find(|((s, k), _)| *s == section && *k == key)
+        {
+            Some((_, Value::List(l))) => l.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `[ai] claude_settings` (default true).
+    pub fn ai_claude_settings(&self) -> bool {
+        self.flag("ai", "claude_settings").unwrap_or(true)
     }
 
     /// The value of the setting read from `env`, in the form that
@@ -403,6 +444,19 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
         let checked = match (s.kind, value.get_ref()) {
             (Kind::Bool, DeValue::Boolean(b)) => Ok(Value::Bool(*b)),
             (Kind::Bool, v) => Err(format!("must be true or false, not {}", type_name(v))),
+            (Kind::List, DeValue::Array(items)) => items
+                .iter()
+                .map(|i| match i.get_ref() {
+                    DeValue::String(t) if !t.trim().is_empty() => Ok(t.to_string()),
+                    DeValue::String(_) => Err("must not have empty strings".to_string()),
+                    v => Err(format!(
+                        "must be a list of strings, not of {}",
+                        type_name(v)
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::List),
+            (Kind::List, v) => Err(format!("must be a list of strings, not {}", type_name(v))),
             (_, DeValue::String(t)) => check_text(s.kind, t).map(|()| Value::Text(t.to_string())),
             (_, v) => Err(format!("must be a string, not {}", type_name(v))),
         };
@@ -551,6 +605,20 @@ pub struct Loaded {
     pub keys: Keymap,
     /// The mistakes for the status line (see [`errors_summary`]).
     pub errors: Option<String>,
+    /// Why `[ai] deny` may be missing ([`ai_deny_unsure`]); the AI guard
+    /// then refuses every request from an AI.
+    pub ai_unsure: Option<String>,
+}
+
+/// Whether a mistake may have dropped `[ai] deny`: a mistake in it or in
+/// `[ai]`, a syntax error (which may hide it) or a file that could not be
+/// read. Then nobody knows what is denied, and the AI guard refuses
+/// everything (see [`crate::guard`]).
+pub fn ai_deny_unsure(errors: &[ConfigError]) -> Option<String> {
+    errors
+        .iter()
+        .find(|e| e.item.is_empty() || e.item == "ai" || e.item == "ai.deny")
+        .map(ToString::to_string)
 }
 
 impl Loaded {
@@ -561,6 +629,7 @@ impl Loaded {
         Loaded {
             keys: config.keys,
             errors: errors_summary(path.as_deref(), &errors),
+            ai_unsure: ai_deny_unsure(&errors),
         }
     }
 }
@@ -924,6 +993,45 @@ filer2 = "quit"
                 }
             }
         }
+    }
+
+    #[test]
+    fn mistakes_that_may_drop_ai_deny_are_found() {
+        assert_eq!(ai_deny_unsure(&errors("[ai]\ndeny = [\".env\"]\n")), None);
+        // A bad allow only narrows what AI may use.
+        assert_eq!(ai_deny_unsure(&errors("[ai]\nallow = 1\n")), None);
+        assert_eq!(ai_deny_unsure(&errors("[general]\nwatch = \"x\"\n")), None);
+        for text in [
+            "[ai]\ndeny = \".env\"\n",
+            "ai = 1\n",
+            "[ai]\ndeny = [\".env\"\n",
+        ] {
+            assert!(ai_deny_unsure(&errors(text)).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_ai_section_takes_lists() {
+        let text = "[ai]\nallow = [\"~/notes\", \"srv:/app\"]\ndeny = [\".env\"]\nclaude_settings = false\n";
+        let (config, errs) = parse(text);
+        assert!(errs.is_empty(), "{errs:?}");
+        let s = &config.settings;
+        assert_eq!(s.list("ai", "allow"), ["~/notes", "srv:/app"]);
+        assert_eq!(s.list("ai", "deny"), [".env"]);
+        assert!(!s.ai_claude_settings());
+        // Defaults.
+        let (config, _) = parse("");
+        assert!(config.settings.list("ai", "deny").is_empty());
+        assert!(config.settings.ai_claude_settings());
+        // Mistakes keep the default.
+        let errs = errors("[ai]\nallow = \"~/x\"\ndeny = [1]\n");
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert_eq!(errs[0].reason, "must be a list of strings, not a string");
+        assert_eq!(
+            errs[1].reason,
+            "must be a list of strings, not of an integer"
+        );
+        assert_eq!(errors("[ai]\ndeny = [\" \"]\n").len(), 1);
     }
 
     #[test]

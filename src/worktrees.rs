@@ -216,6 +216,21 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<String, Stri
     }
 }
 
+/// The other worktrees of the repository `dir` is in, for the folders an
+/// AI may use ([`crate::guard`]). The worktree `dir` lies inside is left
+/// out (the start folder itself is allowed), as are bare ones. None outside
+/// a repository.
+pub fn other_worktrees(dir: &Path) -> Vec<PathBuf> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let here = real(dir);
+    git_worktrees(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| !w.bare && !here.starts_with(real(&w.path)))
+        .map(|w| w.path)
+        .collect()
+}
+
 /// `git worktree list --porcelain` in `dir`.
 fn git_worktrees(dir: &Path) -> Result<Vec<Worktree>, String> {
     let out = Command::new("git")

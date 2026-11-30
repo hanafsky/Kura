@@ -40,6 +40,10 @@ image_protocol = "kitty"
 [agent]
 send_confirm = "always"
 
+[ai]
+allow = ["~/notes"]
+deny = ["~/.ssh", "*.pem", ".env"]
+
 [startup]
 sort = "mtime"
 reverse = true
@@ -83,6 +87,16 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` | `Y` writes paths relative to the directory kura was started in, or absolute paths. |
 | `send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` | In herdr, `always` makes `Y` ask which agent to send to even when there is only one. |
 | `log` | a path; `~/` is the home directory | `KURA_AGENT_LOG` | The log of files edited by the agent, read by `A`. The hook that writes it does not read this file: give it the same path (see [Agents](@/docs/agents.md)). |
+
+### `[ai]`
+
+What requests from an AI (`kura msg`) may touch; see [AI and safety](@/docs/ai-safety.md).
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| `allow` | a list of folders: absolute, `~/…`, relative to the start folder, or `"host:/path"` for an ssh host | Folders an AI may use besides the start folder and its git worktrees. |
+| `deny` | a list of patterns, e.g. `["~/.ssh", "*.pem", ".env"]`; `"host:/path"` for an ssh host | Places an AI may never touch, even inside the allowed folders. |
+| `claude_settings` | `true` (default) · `false` | Also deny what the `Read(...)` rules of Claude Code's `permissions.deny` deny. |
 
 ### `[startup]`
 

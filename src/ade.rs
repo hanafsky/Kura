@@ -308,15 +308,22 @@ impl HerdrClient {
     }
 }
 
+/// Said when `Y` hands over a path that `[ai] deny` or Claude Code's
+/// `Read` rules deny.
+pub const DENIED_WARNING: &str = "includes a path denied to AI ([ai] deny / Claude Code)";
+
 /// `Y`: send the marked entries (or the cursor entry) as `@path`
 /// references to an agent pane in herdr; elsewhere copy them to the
 /// clipboard. With several agents a dialog asks which one.
 pub fn send_at_paths(app: &mut App) {
+    let paths = target_paths(app);
+    let denied = paths.iter().any(|p| app.guard.denied(p).is_some());
     let Ade::Herdr(env) = app.ade.clone() else {
-        clipboard::copy_at_paths(app);
+        if !paths.is_empty() && clipboard::copy_paths(app, &paths) && denied {
+            app.notify_error(format!("Copied {} path(s); {DENIED_WARNING}", paths.len()));
+        }
         return;
     };
-    let paths = target_paths(app);
     if paths.is_empty() {
         return;
     }
@@ -328,7 +335,11 @@ pub fn send_at_paths(app: &mut App) {
         }
     };
     let mut targets = send_targets(agents, &env);
-    if opens_target_dialog(targets.len(), env.send_confirm_always) {
+    // A path denied to AI is never sent without asking.
+    if opens_target_dialog(targets.len(), env.send_confirm_always || denied) {
+        if denied {
+            app.notify_error(format!("Send to which agent? {DENIED_WARNING}"));
+        }
         let back = Box::new(std::mem::replace(&mut app.mode, Mode::Filer));
         app.mode = Mode::SendTarget {
             targets,
@@ -338,10 +349,14 @@ pub fn send_at_paths(app: &mut App) {
         };
     } else if targets.is_empty() {
         if clipboard::copy_paths(app, &paths) {
-            app.notify_info(format!(
-                "No agent pane found; copied {} path(s)",
-                paths.len()
-            ));
+            let n = paths.len();
+            if denied {
+                app.notify_error(format!(
+                    "No agent pane found; copied {n} path(s); {DENIED_WARNING}"
+                ));
+            } else {
+                app.notify_info(format!("No agent pane found; copied {n} path(s)"));
+            }
         }
     } else {
         send_to(app, &env, &targets.remove(0), &paths);

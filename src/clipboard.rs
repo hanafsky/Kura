@@ -20,7 +20,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::actions::target_paths;
 use crate::app::App;
 
 pub const CLIPBOARD_ENV: &str = "KURA_CLIPBOARD";
@@ -298,14 +297,6 @@ pub fn path_style() -> PathStyle {
     PathStyle::from_env_value(crate::config::env_or(PATH_STYLE_ENV).as_deref())
 }
 
-/// Copy the marked entries (or the cursor entry) as `@path` references.
-pub fn copy_at_paths(app: &mut App) {
-    let paths = target_paths(app);
-    if !paths.is_empty() {
-        copy_paths(app, &paths);
-    }
-}
-
 /// Copy `paths` as `@path` references and report it. Returns whether the
 /// copy succeeded (the marks are cleared then).
 pub fn copy_paths(app: &mut App, paths: &[PathBuf]) -> bool {
@@ -330,7 +321,7 @@ fn deliver(text: &str, plan: &Plan) -> Result<(), String> {
 
 #[cfg(test)]
 thread_local! {
-    /// Text the last `copy_at_paths` would have put on the clipboard.
+    /// Text the last `copy_paths` would have put on the clipboard.
     pub static LAST_COPY: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
 }

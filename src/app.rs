@@ -506,6 +506,13 @@ pub struct App {
     /// Keys changed by the config file, shown by the key help (`?`); the
     /// key translation has its own copy. Empty (the defaults) in tests.
     pub keymap: crate::keymap::Keymap,
+    /// What requests from an AI may touch ([`crate::guard`]). Only the
+    /// start folder until `main` builds it from the config file and
+    /// Claude Code's settings (never in tests).
+    pub guard: crate::guard::Policy,
+    /// Log of the requests from an AI (`ai-actions.log`); `None` if no
+    /// location could be worked out (and in tests, which set their own).
+    pub ai_log: Option<PathBuf>,
 }
 
 impl App {
@@ -533,7 +540,7 @@ impl App {
             graphics_info: String::new(),
             graphics_retry: None,
             message: None,
-            launch_dir,
+            launch_dir: launch_dir.clone(),
             last_search: None,
             pending_edit: None,
             open_external: crate::media::open_external,
@@ -556,6 +563,12 @@ impl App {
             ssh_config: SshConfig::from_env(),
             progress: Box::new(crate::progress::Silent),
             keymap: crate::keymap::Keymap::default(),
+            guard: crate::guard::Policy::only(&launch_dir),
+            ai_log: if cfg!(test) {
+                None
+            } else {
+                crate::guard::log_path_from_env()
+            },
         })
     }
 
