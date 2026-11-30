@@ -12,6 +12,7 @@ Rust製の、ターミナル上で動作するシンプルな2ペインファイ
 - 動画プレビュー：サムネイルと再生時間・コーデック・解像度などの情報（`ffmpeg` と `ffprobe` が必要）
 - PDF と Office 文書（pptx、docx、xlsx、odp など）のページ送り付きプレビュー（poppler か MuPDF、Office 文書にはさらに LibreOffice が必要。無い macOS では Quick Look で 1 ページ目を表示）
 - テキストビューアと反対側ペインのプレビュー（`P`）でのシンタックスハイライト。`P` では画像・動画もその場で表示
+- 自分の外部コマンドを登録できる（設定ファイルの `[[commands]]`）：キーかメニュー（`:`）から、両方のペインのファイルを渡して実行。シェルは通さない
 - ssh の接続先をペインで開く（`S`）：SFTP で一覧・プレビュー・ローカルとの間のコピー・名前の変更・削除・フォルダ作成。接続には手元の `ssh` と `~/.ssh/config` を使う
 - 反対のペインへ 1 キーでコピー・移動（`c` / `m`、`F5` / `F6`）、両方のペインを同じフォルダに揃える（`<` / `>`）
 - テキストビューアとプレビュー（`P`）での Markdown の整形表示（見出し・リスト・引用・表・リンク・ハイライト付きコードブロック）。ビューアでは `m`、プレビューでは `T` で元のテキストに切り替え
@@ -156,6 +157,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `b`: 現在のペインのディレクトリをお気に入りに登録します。登録済みなら解除します。ステータスラインに `Bookmarked ~/foo` / `Removed bookmark ~/foo` と出ます。ssh の接続先のディレクトリも登録できます（[お気に入り](#お気に入り) を参照）。
 - `B`: お気に入りを登録した順に現在のペインに並べ、ペインが今いるディレクトリに `*` を付けます。表示は `H` の一覧と同じです（`host:/path`、ホームは `~`、消えたローカルのディレクトリは薄く `(gone)` 付き）。一覧では `j` / `k` または `↓` / `↑`（数字プレフィックス付きも可）、`gg` / `G` または `Home` / `End` で移動し、`Enter` でそこへ移り（切断済みの接続先には接続し直します）、`d` で選んでいるお気に入りを消し、`B`・`q`・`Esc` でファイル一覧に戻ります。開けないディレクトリはステータスラインにエラーを出します。
 - `S`: `~/.ssh/config` の ssh の接続先を現在のペインに並べ、選んだ接続先を SFTP でそのペインに開きます。先頭の行 `Local` でローカルに戻ります（[ssh の接続先](#ssh-の接続先) を参照）。一覧では `j` / `k` または `↓` / `↑`、`gg` / `G` または `Home` / `End` で移動し、`Enter` で開き、`S`・`q`・`Esc` でファイル一覧に戻ります。
+- `:`: 設定ファイルの[外部コマンド](#外部コマンド)を今のペインに一覧で出します。`j` / `k` で動き、`Enter` で実行、`:`・`q`・`Esc` でファイル一覧に戻ります。
 - `r`: 選択中のファイル名を変更します。下部にリネーム用プロンプトが表示されます。
 - `F`: 現在のディレクトリにフォルダを作ります。下部に名前を入れて `Enter`（`Esc` でやめる）。
 - `s`: ソートモードを開き、ポップアップで最終更新日、作成日、ファイル容量、名前順、拡張子順を選択できます。更新日・作成日は古い順、容量は大きい順です。拡張子順は最後の `.` より後ろ（大文字と小文字は区別しない）で並べ、同じ拡張子の中は名前順です。拡張子の無いファイル（`.gitignore` のように `.` で始まるだけの名前を含む）は先頭にまとめます。`Reverse order: on/off` の行（またはポップアップの中で `r`）で逆順に切り替え、最後の行の `Directories first: on/off` でディレクトリを先に並べるかを切り替えます（既定は on）。逆順はディレクトリとファイルの中でそれぞれ効きます。並べ方と逆順の設定はペインごとに保たれ、別のディレクトリに移っても変わりません。ペインのタイトルの右端に、今の並べ方と向きを `mtime ↓`（新しい順）のように出します。`↑` は昇順（A→Z、古い→新しい、小さい→大きい）、`↓` は降順です。
@@ -241,7 +243,7 @@ columns = true
 
 | モード（`[keys.<モード>]`） | 操作 |
 | --- | --- |
-| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `help` |
+| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `command_menu` `help` |
 | `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
@@ -251,7 +253,25 @@ columns = true
 | `hosts` （`S`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_hosts` `back` `help` |
 | `history` （`H`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_history` `back` `help` |
 | `bookmarks` （`B`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_bookmarks` `remove_bookmark` `back` `help` |
+| `commands` （`:`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `command_menu` `back` `help` |
 | `sort` （`s`） | `quit` `move_down` `move_up` `sort_confirm` `sort_reverse` `back` `help` |
+
+#### 外部コマンド
+
+`[[commands]]` で自分のコマンドを登録し、ファイル一覧で `key` のキーを押すか、メニュー（`:`）から実行します。`run` は決してシェルに渡しません。文字列なら空白で区切って引数にし（`'...'` と `"..."` の中の空白は区切らない）、配列なら要素がそのまま引数です。置き換え記号は引数ごとに置き換えるので、空白や引用符の入った名前も 1 つの引数のままです。記号：`{file}`（カーソルのエントリ）、`{files}`（印を付けたエントリ、無ければカーソルのエントリ。1 つずつ別の引数）、`{dir}`、`{other_dir}`・`{other_file}`（反対のペインのフォルダとエントリ）、`{name}`、`{stem}`、`{ext}`。`{{` / `}}` は波括弧そのもの。同じパスを `KURA_FILE`、`KURA_FILES`（1 行に 1 つ）、`KURA_DIR`、`KURA_OTHER_DIR`、`KURA_OTHER_FILE` でも渡します。シェルが要るときは `run = ["sh", "-c", "..."]` と書いてそこで読みます。`mode = "terminal"`（既定）は画面をコマンドに渡し、終わったら戻ります。Enter を待つのは失敗したときだけです（`wait = "on_error"`。`"always"` / `"never"` も選べる）。`"background"` は入力なしで裏で実行し、結果をステータスラインに出します（動いている間に終了しようとすると確かめます）。今のペインのフォルダで実行し、終わったら両方のペインを読み直します。ssh の接続先のペインでは実行しません（`remote = "refuse"`）。詳しくはサイトの [設定ファイル](https://hanafsky.com/Kura/ja/docs/config/#external-commands) のページを参照してください。
+
+```toml
+[[commands]]
+name = "Zip the selection"
+run = "zip -r archive.zip {files}"
+key = "Z"
+mode = "background"
+
+[[commands]]
+name = "Shrink the image into the other pane"
+run = "magick {file} -resize 50% {other_dir}/{stem}-small.{ext}"
+mode = "background"
+```
 
 ### コマンドライン引数
 

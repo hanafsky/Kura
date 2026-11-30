@@ -13,6 +13,7 @@ A simple terminal-based two-pane file manager written in Rust using ratatui and 
 - PDF and Office document (pptx, docx, xlsx, odp, …) preview with page turning (requires poppler or MuPDF, plus LibreOffice for Office documents; Quick Look on macOS shows the first page without them)
 - Syntax highlighting in the text viewer and in the preview of the opposite pane (`P`), which shows images and videos in place too
 - Copy or move to the other pane with one key (`c` / `m`, `F5` / `F6`), and open the same folder in both panes (`<` / `>`)
+- External commands of your own (`[[commands]]` in the config file): run with a key or from the menu (`:`), with the files of both panes filled in, never through a shell
 - ssh hosts in a pane (`S`): browse, preview, copy to and from the local disk, rename, delete and create folders over SFTP, using your own `ssh` and `~/.ssh/config`
 - Rendered Markdown (headings, lists, quotes, tables, links, highlighted code blocks) in the text viewer and the preview (`P`); `m` (in the viewer) or `T` (for the preview) switches to the source
 
@@ -157,6 +158,7 @@ On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used
 - `b`: Bookmark the current pane's directory, or remove its bookmark if it has one; the status line says `Bookmarked ~/foo` / `Removed bookmark ~/foo`. Directories on an ssh host can be bookmarked too (see [Bookmarks](#bookmarks)).
 - `B`: List the bookmarks in the current pane, in the order they were added; `*` marks the directory the pane is in. They show like the `H` list (`host:/path`, the home as `~`, missing local directories dimmed and marked `(gone)`). In the list, `j` / `k` or `↓` / `↑` (with numeric prefixes), `gg` / `G` or `Home` / `End` move, `Enter` goes there (a host that is no longer connected is connected again), `d` removes the highlighted bookmark, and `B`, `q` or `Esc` returns to the file list. A directory that cannot be opened is reported in the status line.
 - `S`: List the ssh hosts of `~/.ssh/config` in the current pane and open the chosen one there over SFTP; the first row, `Local`, brings the pane back to the local disk (see [ssh hosts](#ssh-hosts)). In the list, `j` / `k` or `↓` / `↑`, `gg` / `G` or `Home` / `End` move, `Enter` opens, and `S`, `q` or `Esc` returns to the file list.
+- `:`: List the [external commands](#external-commands) of the config file in the current pane; `j` / `k` move, `Enter` runs the highlighted one, and `:`, `q` or `Esc` returns to the file list.
 - `r`: Rename the selected file; an inline prompt appears at the bottom.
 - `F`: Create a folder in the current directory; type its name at the bottom and press `Enter` (`Esc` cancels).
 - `s`: Open a sort popup to choose ordering (modified/created/size/alphabetical/extension). Modified and created dates are oldest first, size is largest first. Extension order sorts by the part after the last `.` (case-insensitive), by name within the same extension; files without an extension (including names like `.gitignore`) come first. The row `Reverse order: on/off` (or `r` in the popup) reverses the order, and the last row, `Directories first: on/off`, toggles listing directories before files (on by default); directories and files are each reversed. The order and the reverse setting are kept per pane, also when moving to another directory. The right end of the pane title shows the current order and its direction, e.g. `mtime ↓` (newest first): `↑` is ascending (A to Z, old to new, small to large), `↓` descending.
@@ -242,7 +244,7 @@ An environment variable that is set (and not empty) wins over the file.
 
 | Mode (`[keys.<mode>]`) | Actions |
 | --- | --- |
-| `filer` (file list) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `help` |
+| `filer` (file list) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `command_menu` `help` |
 | `visual` (`V`) | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` (text viewer) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` (`D`) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
@@ -252,7 +254,25 @@ An environment variable that is set (and not empty) wins over the file.
 | `hosts` (`S`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_hosts` `back` `help` |
 | `history` (`H`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_history` `back` `help` |
 | `bookmarks` (`B`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_bookmarks` `remove_bookmark` `back` `help` |
+| `commands` (`:`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `command_menu` `back` `help` |
 | `sort` (`s`) | `quit` `move_down` `move_up` `sort_confirm` `sort_reverse` `back` `help` |
+
+#### External commands
+
+`[[commands]]` adds a command of your own, run with its `key` in the file list or from the menu (`:`). `run` is never handed to a shell: a string is split into words at blanks (`'...'` and `"..."` keep blanks), a list is taken as the words, and each placeholder is filled into its word, so names with spaces or quotes stay one argument. Placeholders: `{file}` (entry under the cursor), `{files}` (marked entries or the one under the cursor, one argument each), `{dir}`, `{other_dir}`, `{other_file}` (the other pane's folder and entry), `{name}`, `{stem}`, `{ext}`; `{{` / `}}` are braces. The same paths are in `KURA_FILE`, `KURA_FILES` (one per line), `KURA_DIR`, `KURA_OTHER_DIR` and `KURA_OTHER_FILE`; for a shell, write `run = ["sh", "-c", "..."]` and read them there. `mode = "terminal"` (default) hands the screen to the command and comes back when it ends, waiting for Enter only if it failed (`wait = "on_error"`; `"always"` / `"never"`); `"background"` runs it without input and shows how it ended in the status line (quitting while one runs asks first). It runs in the current pane's folder, both panes are read again afterwards, and a pane on an ssh host refuses it (`remote = "refuse"`). See the [Configuration file](https://hanafsky.com/Kura/docs/config/#external-commands) page.
+
+```toml
+[[commands]]
+name = "Zip the selection"
+run = "zip -r archive.zip {files}"
+key = "Z"
+mode = "background"
+
+[[commands]]
+name = "Shrink the image into the other pane"
+run = "magick {file} -resize 50% {other_dir}/{stem}-small.{ext}"
+mode = "background"
+```
 
 ### Command-line arguments
 

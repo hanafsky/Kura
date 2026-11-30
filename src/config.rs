@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 use toml::de::{DeTable, DeValue};
 use toml::Spanned;
 
+use crate::external::{External, RunMode, Template};
 use crate::fs_utils::SortBy;
 use crate::keymap::{self, Key, KeyMode, Keymap};
 
@@ -327,6 +328,8 @@ fn expand_home(path: &str, home: Option<&OsStr>) -> PathBuf {
 pub struct Config {
     pub settings: Settings,
     pub keys: Keymap,
+    /// External commands (`[[commands]]`); their keys are in `keys`.
+    pub commands: Vec<External>,
 }
 
 /// A mistake in the config file. The item it is about keeps its default.
@@ -404,8 +407,13 @@ pub fn parse(text: &str) -> (Config, Vec<ConfigError>) {
         });
     }
     let mut config = Config::default();
+    let mut commands = None;
     for (section, value) in doc.get_ref() {
         let name = section.get_ref().as_ref();
+        if name == "commands" {
+            commands = Some(value);
+            continue;
+        }
         let DeValue::Table(table) = value.get_ref() else {
             let reason = if SETTINGS.iter().any(|s| s.section == name) || name == "keys" {
                 format!("must be a table ([{name}])")
@@ -422,6 +430,10 @@ pub fn parse(text: &str) -> (Config, Vec<ConfigError>) {
         } else {
             ck.error(section, name, "unknown section");
         }
+    }
+    // After the keys: a command's key must not be one [keys.filer] changes.
+    if let Some(value) = commands {
+        check_commands(&mut ck, value, &mut config);
     }
     // Syntax errors come first; recovering from one may give a value the
     // checks reject too, on the same line, which says nothing new.
@@ -534,6 +546,175 @@ fn check_keys(ck: &mut Checker, table: &DeTable, keymap: &mut Keymap) {
     }
 }
 
+/// The fields of a `[[commands]]` entry.
+const COMMAND_FIELDS: &[&str] = &["name", "run", "key", "mode", "wait", "remote"];
+
+/// `[[commands]]`: the external commands ([`crate::external`]). A command
+/// with a mistake is left out. Its key is bound in the file list, unless
+/// `[keys.filer]` or an earlier command already uses that key.
+fn check_commands(ck: &mut Checker, value: &Spanned<DeValue>, config: &mut Config) {
+    let DeValue::Array(entries) = value.get_ref() else {
+        ck.error(value, "commands", "must be a list of tables ([[commands]])");
+        return;
+    };
+    let mut keys: Vec<Key> = Vec::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let item = format!("commands[{}]", i + 1);
+        let DeValue::Table(table) = entry.get_ref() else {
+            ck.error(entry, item, "must be a table ([[commands]])");
+            continue;
+        };
+        if let Some(cmd) = check_command(ck, &item, entry, table, &config.keys, &keys) {
+            if let Some(key) = cmd.key {
+                keys.push(key);
+                let index = config.commands.len();
+                config.keys.bind(
+                    KeyMode::Filer,
+                    key,
+                    Some(crate::command::Command::RunExternal(index)),
+                );
+            }
+            config.commands.push(cmd);
+        }
+    }
+}
+
+/// One `[[commands]]` entry; `None` (and the mistakes reported) if it has
+/// one. `taken` are the keys of the earlier commands.
+fn check_command(
+    ck: &mut Checker,
+    item: &str,
+    entry: &Spanned<DeValue>,
+    table: &DeTable,
+    keymap: &Keymap,
+    taken: &[Key],
+) -> Option<External> {
+    let before = ck.errors.len();
+    let field = |name: &str| {
+        table
+            .iter()
+            .find(|(k, _)| k.get_ref() == name)
+            .map(|(_, v)| v)
+    };
+    let text = |ck: &mut Checker, name: &str| -> Option<String> {
+        let v = field(name)?;
+        match v.get_ref() {
+            DeValue::String(t) if !t.trim().is_empty() => Some(t.to_string()),
+            DeValue::String(_) => {
+                ck.error(v, format!("{item}.{name}"), "must not be empty");
+                None
+            }
+            other => {
+                let reason = format!("must be a string, not {}", type_name(other));
+                ck.error(v, format!("{item}.{name}"), reason);
+                None
+            }
+        }
+    };
+    for (key, _) in table {
+        if !COMMAND_FIELDS.contains(&key.get_ref().as_ref()) {
+            let reason = format!("unknown field (fields: {})", COMMAND_FIELDS.join(", "));
+            ck.error(key, format!("{item}.{}", key.get_ref()), reason);
+        }
+    }
+    let name = text(ck, "name");
+    if name.is_none() && field("name").is_none() {
+        ck.error(entry, item, "needs a name");
+    }
+    let run = match field("run") {
+        None => {
+            ck.error(entry, item, "needs run (the program and its arguments)");
+            None
+        }
+        Some(v) => {
+            let words = match v.get_ref() {
+                DeValue::String(t) => crate::external::split_words(t),
+                DeValue::Array(items) => items
+                    .iter()
+                    .map(|i| match i.get_ref() {
+                        DeValue::String(t) => Ok(t.to_string()),
+                        other => Err(format!(
+                            "must be a list of strings, not of {}",
+                            type_name(other)
+                        )),
+                    })
+                    .collect(),
+                other => Err(format!(
+                    "must be a string or a list of strings, not {}",
+                    type_name(other)
+                )),
+            };
+            let text = match v.get_ref() {
+                DeValue::String(t) => t.to_string(),
+                _ => words
+                    .as_ref()
+                    .map(|w| crate::external::join_words(w))
+                    .unwrap_or_default(),
+            };
+            match words.and_then(|w| Template::parse(&w)) {
+                Ok(t) => Some((t, text)),
+                Err(reason) => {
+                    ck.error(v, format!("{item}.run"), reason);
+                    None
+                }
+            }
+        }
+    };
+    let key = text(ck, "key").and_then(|k| {
+        let v = field("key")?;
+        let key_item = format!("{item}.key");
+        match Key::parse(&k) {
+            Err(reason) => {
+                ck.error(v, key_item, reason);
+                None
+            }
+            Ok(key) if taken.contains(&key) => {
+                let reason = format!("\"{k}\" is already the key of another command");
+                ck.error(v, key_item, reason);
+                None
+            }
+            // The earlier commands' keys are bound by now.
+            Ok(key) if keymap.lookup(KeyMode::Filer, key).is_some() => {
+                let reason = format!("\"{k}\" is already changed in [keys.filer]");
+                ck.error(v, key_item, reason);
+                None
+            }
+            Ok(key) => Some(key),
+        }
+    });
+    let one_of = |ck: &mut Checker, name: &str, allowed: &[&str]| -> Option<String> {
+        let t = text(ck, name)?;
+        if allowed.contains(&t.as_str()) {
+            return Some(t);
+        }
+        let reason = format!("\"{t}\" is not one of {}", allowed.join(", "));
+        ck.error(field(name)?, format!("{item}.{name}"), reason);
+        None
+    };
+    let mode = one_of(ck, "mode", RunMode::NAMES)
+        .and_then(|m| RunMode::from_name(&m))
+        .unwrap_or(RunMode::Terminal);
+    let wait = one_of(ck, "wait", crate::external::Wait::NAMES)
+        .and_then(|w| crate::external::Wait::from_name(&w))
+        .unwrap_or(crate::external::Wait::OnError);
+    let remote = one_of(ck, "remote", crate::external::Remote::NAMES)
+        .and_then(|r| crate::external::Remote::from_name(&r))
+        .unwrap_or(crate::external::Remote::Refuse);
+    if ck.errors.len() > before {
+        return None;
+    }
+    let (run, run_text) = run?;
+    Some(External {
+        name: name?,
+        run,
+        run_text,
+        key,
+        mode,
+        wait,
+        remote,
+    })
+}
+
 /// Where the config file is, and whether it was named by [`CONFIG_ENV`].
 /// Empty values count as unset.
 pub fn config_path(
@@ -603,6 +784,8 @@ pub fn errors_summary(path: Option<&Path>, errors: &[ConfigError]) -> Option<Str
 /// What kura took from the config file at startup.
 pub struct Loaded {
     pub keys: Keymap,
+    /// External commands (`[[commands]]`).
+    pub commands: Vec<External>,
     /// The mistakes for the status line (see [`errors_summary`]).
     pub errors: Option<String>,
     /// Why `[ai] deny` may be missing ([`ai_deny_unsure`]); the AI guard
@@ -628,6 +811,7 @@ impl Loaded {
         init(config.settings);
         Loaded {
             keys: config.keys,
+            commands: config.commands,
             errors: errors_summary(path.as_deref(), &errors),
             ai_unsure: ai_deny_unsure(&errors),
         }
@@ -893,6 +1077,150 @@ filer2 = "quit"
     }
 
     #[test]
+    fn commands_are_read() {
+        let (config, errs) = parse(
+            r#"
+[[commands]]
+name = "Zip"
+run = "zip -r 'my archive.zip' {files}"
+key = "ctrl-z"
+mode = "background"
+wait = "always"
+
+[[commands]]
+name = "Shell"
+run = ["sh", "-c", "convert \"$KURA_FILE\" -resize 50% \"small-$1\"", "sh", "{name}"]
+remote = "refuse"
+"#,
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+        let [zip, shell] = &config.commands[..] else {
+            panic!("{:?}", config.commands);
+        };
+        assert_eq!(zip.name, "Zip");
+        assert_eq!(zip.run_text, "zip -r 'my archive.zip' {files}");
+        assert_eq!(zip.run.args.len(), 4);
+        assert_eq!(
+            zip.run.args[2],
+            [crate::external::Piece::Text("my archive.zip".into())]
+        );
+        assert_eq!(zip.key, Some(Key::ctrl(KeyCode::Char('z'))));
+        assert_eq!(zip.mode, RunMode::Background);
+        assert_eq!(
+            config
+                .keys
+                .lookup(KeyMode::Filer, Key::ctrl(KeyCode::Char('z'))),
+            Some(Some(Command::RunExternal(0)))
+        );
+        assert_eq!(zip.wait, crate::external::Wait::Always);
+        assert_eq!(shell.wait, crate::external::Wait::OnError);
+        assert_eq!(shell.mode, RunMode::Terminal);
+        assert_eq!(shell.key, None);
+        assert_eq!(shell.run.args.len(), 5);
+        assert!(shell.run.uses(crate::external::Var::Name));
+    }
+
+    #[test]
+    fn wrong_commands_are_reported_with_their_line_and_left_out() {
+        let text = r#"[keys.filer]
+"z" = "quit"
+
+[[commands]]
+name = "Ok"
+run = "true"
+key = "k"
+
+[[commands]]
+name = "Bad placeholder"
+run = "cp {flie} {other_dir}"
+
+[[commands]]
+name = "Taken by keys.filer"
+run = "true"
+key = "z"
+
+[[commands]]
+name = "Taken by a command"
+run = "true"
+key = "k"
+
+[[commands]]
+run = ["echo", 1]
+mode = "fast"
+colour = "red"
+
+[[commands]]
+name = "Quote"
+run = "echo 'oops"
+remote = "run"
+
+[[commands]]
+name = "Files inside"
+run = "tar --files={files}"
+"#;
+        let (config, errs) = parse(text);
+        let got: Vec<(Option<usize>, &str)> =
+            errs.iter().map(|e| (e.line, e.item.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                (Some(11), "commands[2].run"),
+                (Some(16), "commands[3].key"),
+                (Some(21), "commands[4].key"),
+                (Some(23), "commands[5]"),
+                (Some(24), "commands[5].run"),
+                (Some(25), "commands[5].mode"),
+                (Some(26), "commands[5].colour"),
+                (Some(30), "commands[6].run"),
+                (Some(31), "commands[6].remote"),
+                (Some(35), "commands[7].run"),
+            ],
+            "{errs:#?}"
+        );
+        let reasons: Vec<&str> = errs.iter().map(|e| e.reason.as_str()).collect();
+        assert!(reasons[0].starts_with("unknown placeholder {flie}"));
+        assert_eq!(reasons[1], "\"z\" is already changed in [keys.filer]");
+        assert_eq!(reasons[2], "\"k\" is already the key of another command");
+        assert_eq!(reasons[3], "needs a name");
+        assert_eq!(reasons[5], "\"fast\" is not one of terminal, background");
+        assert_eq!(reasons[8], "\"run\" is not one of refuse");
+        // Only the good one is kept, with its key; `z` stays as keys.filer says.
+        let names: Vec<&str> = config.commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Ok"]);
+        assert_eq!(
+            config
+                .keys
+                .lookup(KeyMode::Filer, Key::plain(KeyCode::Char('k'))),
+            Some(Some(Command::RunExternal(0)))
+        );
+        assert_eq!(
+            config
+                .keys
+                .lookup(KeyMode::Filer, Key::plain(KeyCode::Char('z'))),
+            Some(Some(Command::Quit))
+        );
+        // A mistake in a command does not make the AI guard refuse all.
+        assert_eq!(ai_deny_unsure(&errs), None);
+        // Neither does a [[commands]] that is not a list of tables.
+        let errs = errors("commands = \"zip\"\n");
+        assert_eq!(errs[0].item, "commands");
+        assert_eq!(ai_deny_unsure(&errs), None);
+    }
+
+    #[test]
+    fn a_command_key_may_come_before_the_keys_it_conflicts_with() {
+        let (config, errs) = parse(
+            "[[commands]]\nname = \"A\"\nrun = \"true\"\nkey = \"z\"\n\n[keys.filer]\n\"z\" = \"quit\"\n",
+        );
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(
+            (errs[0].line, errs[0].item.as_str()),
+            (Some(4), "commands[1].key")
+        );
+        assert!(config.commands.is_empty());
+    }
+
+    #[test]
     fn dialog_and_text_input_commands_are_no_actions() {
         let errs = errors("[keys.filer]\n\"y\" = \"confirm_delete\"\n\"z\" = \"insert_char\"\n");
         assert_eq!(errs.len(), 2);
@@ -991,6 +1319,24 @@ filer2 = "quit"
                 if let Some(env) = s.env {
                     assert!(doc.contains(env), "{file}: {env}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_docs_list_every_placeholder_and_variable_of_the_commands() {
+        let docs = [
+            include_str!("../site/content/docs/config.md"),
+            include_str!("../site/content/docs/config.ja.md"),
+            include_str!("../README.md"),
+            include_str!("../README_ja.md"),
+        ];
+        for doc in docs {
+            for (name, _) in crate::external::VARS {
+                assert!(doc.contains(&format!("`{{{name}}}`")), "{name}");
+            }
+            for var in crate::external::ENV_VARS {
+                assert!(doc.contains(var), "{var}");
             }
         }
     }

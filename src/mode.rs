@@ -89,6 +89,18 @@ pub enum Mode {
         items: Vec<crate::history::DirRow>,
         selected: usize,
     },
+    /// The external commands of the config file (`:`), listed in the
+    /// active pane; see [`crate::external`].
+    Commands {
+        selected: usize,
+    },
+    /// Quitting while external commands still run in the background:
+    /// `y` quits (they keep running), any other key cancels.
+    ConfirmQuit {
+        running: usize,
+        /// The mode to go back to.
+        back: Box<Mode>,
+    },
     /// Choose the agent pane to send `@path` references to (`Y` in herdr
     /// with several agents).
     SendTarget {

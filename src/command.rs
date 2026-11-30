@@ -24,6 +24,8 @@ use crate::paste::ConflictChoice;
 use crate::preview::{prefetch_around, step_media};
 use crate::text_view::{self, TextDoc};
 
+// `CommandMenu` keeps the action name `command_menu`.
+#[allow(clippy::enum_variant_names)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Exit kura.
@@ -82,6 +84,9 @@ pub enum Command {
     /// agent as `@path` references: typed into an agent pane in herdr,
     /// copied to the system clipboard elsewhere.
     CopyAtPaths,
+    /// Quit although external commands still run in the background (`y`
+    /// in the quit dialog; other keys cancel).
+    ConfirmQuit,
     /// Send to the agent highlighted in the target dialog.
     SendConfirm,
     /// Ask for confirmation to delete the marked entries (or the one under the cursor).
@@ -148,6 +153,12 @@ pub enum Command {
     ToggleBookmark,
     /// List the bookmarked folders (`B`), or go back to the file list.
     ToggleBookmarks,
+    /// List the external commands of the config file (`:`), or go back
+    /// to the file list.
+    CommandMenu,
+    /// Run the external command with this index of the config file
+    /// (`[[commands]]`, bound to its `key`).
+    RunExternal(usize),
     /// Remove the highlighted bookmark in the bookmark list (`d`).
     RemoveBookmark,
     /// Ask for the name of a new folder in the active pane (`F`).
@@ -206,10 +217,20 @@ impl App {
         let worktrees = matches!(self.mode, Mode::Worktrees { .. });
         let hosts = matches!(self.mode, Mode::Hosts { .. });
         let dirs = matches!(self.mode, Mode::Dirs { .. });
+        let commands = matches!(self.mode, Mode::Commands { .. });
         let local = self.current_pane().local_dir().is_some();
         let both_local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
         match cmd {
-            Command::Quit => return ControlFlow::Break(()),
+            Command::Quit if !matches!(self.mode, Mode::ConfirmQuit { .. }) => {
+                if self.ask_before_quit() {
+                    return ControlFlow::Break(());
+                }
+            }
+            Command::Quit | Command::ConfirmQuit
+                if matches!(self.mode, Mode::ConfirmQuit { .. }) =>
+            {
+                return ControlFlow::Break(())
+            }
             // Features that work on local files only (`x` uses the OS trash).
             Command::OpenEditor | Command::CopyAtPaths | Command::ToggleWorktrees
                 if filer && !local =>
@@ -236,6 +257,7 @@ impl App {
                 Mode::Worktrees { selected, .. } => *selected = 0,
                 Mode::Hosts { selected, .. } => *selected = 0,
                 Mode::Dirs { selected, .. } => *selected = 0,
+                Mode::Commands { selected } => *selected = 0,
                 Mode::Help { selected, .. } => *selected = 0,
                 Mode::Viewer { offset, at_end, .. } => {
                     *offset = 0;
@@ -253,6 +275,7 @@ impl App {
                 Mode::Worktrees { .. } => self.move_worktree_cursor(usize::MAX, true),
                 Mode::Hosts { .. } => self.move_host_cursor(usize::MAX, true),
                 Mode::Dirs { .. } => self.move_dir_cursor(usize::MAX, true),
+                Mode::Commands { .. } => self.move_external_cursor(usize::MAX, true),
                 Mode::Help { selected, rows, .. } => *selected = rows.len().saturating_sub(1),
                 Mode::Preview => self.preview_to_end(true),
                 Mode::Viewer {
@@ -284,6 +307,7 @@ impl App {
             Command::Open if worktrees => self.open_selected_worktree(),
             Command::Open if hosts => self.open_selected_host(),
             Command::Open if dirs => self.open_selected_dir(),
+            Command::Open if commands => self.run_selected_external(),
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
                     if let Err(e) = (self.open_external)(&p) {
@@ -388,6 +412,9 @@ impl App {
             Command::ToggleBookmarks if filer => self.open_bookmarks(),
             Command::ToggleBookmarks if dirs => self.mode = Mode::Filer,
             Command::RemoveBookmark if dirs => self.remove_selected_bookmark(),
+            Command::CommandMenu if filer => self.open_externals(),
+            Command::CommandMenu if commands => self.mode = Mode::Filer,
+            Command::RunExternal(i) if filer => self.run_external(Origin::User, i),
             Command::MakeDirStart if filer => self.start_make_dir(),
             Command::MakeDirCommit => {
                 if let Mode::MakeDir { buffer } = &mut self.mode {
@@ -457,6 +484,13 @@ impl App {
                     }
                 }
                 Mode::Help { .. } => self.close_help(),
+                Mode::ConfirmQuit { .. } => {
+                    if let Mode::ConfirmQuit { back, .. } =
+                        std::mem::replace(&mut self.mode, Mode::Filer)
+                    {
+                        self.mode = *back;
+                    }
+                }
                 _ => self.mode = Mode::Filer,
             },
             Command::Help => self.open_help(),
@@ -545,7 +579,7 @@ impl App {
 
     /// Append a request from an AI to [`App::ai_log`] (nothing without
     /// one). The error says why the log could not be written.
-    fn log_agent(
+    pub(crate) fn log_agent(
         &self,
         op: &str,
         path: &Path,
@@ -582,7 +616,8 @@ impl App {
             | Mode::Changes { .. }
             | Mode::Worktrees { .. }
             | Mode::Hosts { .. }
-            | Mode::Dirs { .. } => {
+            | Mode::Dirs { .. }
+            | Mode::Commands { .. } => {
                 self.mode = Mode::Filer;
                 true
             }
@@ -596,11 +631,28 @@ impl App {
             | Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
+            | Mode::ConfirmQuit { .. }
             | Mode::SendTarget { .. } => {
                 self.notify_error(format!("Cannot {what}: finish the current prompt first"));
                 false
             }
         }
+    }
+
+    /// `q`: whether to quit now. With external commands still running in
+    /// the background, the quit dialog opens instead.
+    fn ask_before_quit(&mut self) -> bool {
+        self.collect_external();
+        let running = self.jobs.running;
+        if running == 0 {
+            return true;
+        }
+        let back = std::mem::replace(&mut self.mode, Mode::Filer);
+        self.mode = Mode::ConfirmQuit {
+            running,
+            back: Box::new(back),
+        };
+        false
     }
 
     /// `?`: list the keys of the current mode, with the config file's
@@ -609,7 +661,10 @@ impl App {
         let Some(of) = crate::keymap::KeyMode::of(&self.mode) else {
             return;
         };
-        let rows = crate::keymap::help_rows(of, &self.keymap);
+        let mut rows = crate::keymap::help_rows(of, &self.keymap);
+        if of == crate::keymap::KeyMode::Filer {
+            rows.extend(crate::external::help_rows(&self.externals));
+        }
         let back = std::mem::replace(&mut self.mode, Mode::Filer);
         self.mode = Mode::Help {
             of,
@@ -706,6 +761,7 @@ impl App {
             Mode::Worktrees { .. } => self.move_worktree_cursor(n, down),
             Mode::Hosts { .. } => self.move_host_cursor(n, down),
             Mode::Dirs { .. } => self.move_dir_cursor(n, down),
+            Mode::Commands { .. } => self.move_external_cursor(n, down),
             Mode::SendTarget {
                 selected, targets, ..
             } => {

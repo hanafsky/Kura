@@ -73,6 +73,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('H'), Command::ToggleHistory),
     (KeyCode::Char('b'), Command::ToggleBookmark),
     (KeyCode::Char('B'), Command::ToggleBookmarks),
+    (KeyCode::Char(':'), Command::CommandMenu),
     // `Ctrl-i` arrives as `Tab` in a terminal.
     (KeyCode::Tab, Command::HistoryForward(1)),
     (KeyCode::Char('?'), Command::Help),
@@ -156,6 +157,21 @@ const HISTORY_KEYS: Bindings = &[(KeyCode::Char('H'), Command::ToggleHistory)];
 const BOOKMARK_KEYS: Bindings = &[
     (KeyCode::Char('B'), Command::ToggleBookmarks),
     (KeyCode::Char('d'), Command::RemoveBookmark),
+];
+
+/// External command menu (`:`).
+const COMMANDS_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::Enter, Command::Open),
+    (KeyCode::Char(':'), Command::CommandMenu),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// Visual (range) selection.
@@ -296,6 +312,7 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             lookup(own, code).or_else(|| lookup(DIRS_KEYS, code))
         }
         Mode::Sort { .. } => lookup(SORT_KEYS, code),
+        Mode::Commands { .. } => lookup(COMMANDS_KEYS, code),
         Mode::SendTarget { .. } => lookup(SEND_TARGET_KEYS, code),
         Mode::Help { .. } => lookup(HELP_KEYS, code),
         Mode::Search { .. } => Some(match code {
@@ -331,6 +348,10 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             KeyCode::Char('y' | 'Y') => Command::ConfirmTransfer,
             _ => Command::Back,
         }),
+        Mode::ConfirmQuit { .. } => Some(match code {
+            KeyCode::Char('y' | 'Y') => Command::ConfirmQuit,
+            _ => Command::Back,
+        }),
     }
 }
 
@@ -356,6 +377,7 @@ pub fn default_bindings(mode: KeyMode) -> Vec<(Key, Command)> {
         KeyMode::Hosts => keys(HOSTS_KEYS, false),
         KeyMode::History => [keys(HISTORY_KEYS, false), keys(DIRS_KEYS, false)].concat(),
         KeyMode::Bookmarks => [keys(BOOKMARK_KEYS, false), keys(DIRS_KEYS, false)].concat(),
+        KeyMode::Commands => keys(COMMANDS_KEYS, false),
         KeyMode::Sort => keys(SORT_KEYS, false),
     };
     if matches!(mode, KeyMode::Filer | KeyMode::Visual | KeyMode::Sort) {
@@ -387,7 +409,10 @@ pub fn has_gg(mode: KeyMode) -> bool {
 
 /// Whether digits before a key repeat it (`5j`) in `mode`.
 pub fn has_count(mode: KeyMode) -> bool {
-    !matches!(mode, KeyMode::Visual | KeyMode::Hosts | KeyMode::Sort)
+    !matches!(
+        mode,
+        KeyMode::Visual | KeyMode::Hosts | KeyMode::Commands | KeyMode::Sort
+    )
 }
 
 /// Keys typed so far that are waiting for the rest of a sequence, and the
@@ -447,6 +472,7 @@ impl KeyState {
             Mode::ConfirmDelete { .. }
                 | Mode::PasteConflict { .. }
                 | Mode::ConfirmTransfer { .. }
+                | Mode::ConfirmQuit { .. }
                 | Mode::SendTarget { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
@@ -460,6 +486,7 @@ impl KeyState {
                 | Mode::Worktrees { .. }
                 | Mode::Hosts { .. }
                 | Mode::Dirs { .. }
+                | Mode::Commands { .. }
                 | Mode::Help { .. }
         );
         if code == KeyCode::Char('q') && !text_input && !in_dialog && !q_closes {
@@ -607,6 +634,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
             incoming.run(|request| app.apply_external(request.into_command()));
         }
+        if app.collect_external() {
+            dirty = true;
+        }
         while let Ok(fs_event) = fs_events.try_recv() {
             app.handle_fs_event(&fs_event);
             dirty = true;
@@ -636,6 +666,9 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
         if let Some(path) = app.pending_edit.take() {
             // Changes made meanwhile are queued and handled in the loop.
             crate::editor::edit(terminal, app, &path)?;
+        }
+        if let Some(run) = app.pending_run.take() {
+            crate::external::run_in_terminal(terminal, app, &run)?;
         }
         if let Some(host) = app.pending_connect.take() {
             crate::remote::connect(terminal, app, &host)?;
@@ -1508,6 +1541,7 @@ mod tests {
             },
             KeyMode::History => dirs(crate::history::DirListKind::History),
             KeyMode::Bookmarks => dirs(crate::history::DirListKind::Bookmarks),
+            KeyMode::Commands => Mode::Commands { selected: 0 },
             KeyMode::Sort => Mode::Sort { selected: 0 },
         }
     }
@@ -1529,6 +1563,74 @@ mod tests {
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::from(KeyCode::Char(c))
+    }
+
+    #[test]
+    fn only_y_quits_from_the_quit_dialog() {
+        let m = Mode::ConfirmQuit {
+            running: 1,
+            back: Box::new(Mode::Filer),
+        };
+        assert_eq!(run(&m, &[ch('y')]), [Command::ConfirmQuit]);
+        assert_eq!(run(&m, &[ch('Y')]), [Command::ConfirmQuit]);
+        for k in [ch('q'), ch('n'), KeyCode::Esc, KeyCode::Enter] {
+            assert_eq!(run(&m, &[k]), [Command::Back], "{k:?}");
+        }
+    }
+
+    #[test]
+    fn colon_opens_the_command_menu_and_its_keys_run_or_close() {
+        let f = Mode::Filer;
+        assert_eq!(run(&f, &[ch(':')]), [Command::CommandMenu]);
+        let menu = Mode::Commands { selected: 0 };
+        assert_eq!(
+            run(&menu, &[ch('j'), KeyCode::Up, ch('G'), ch('g'), ch('g')]),
+            [
+                Command::MoveDown(1),
+                Command::MoveUp(1),
+                Command::GoBottom,
+                Command::GoTop
+            ]
+        );
+        assert_eq!(run(&menu, &[KeyCode::Enter]), [Command::Open]);
+        for close in [ch(':'), ch('q'), KeyCode::Esc] {
+            let cmd = if close == ch(':') {
+                Command::CommandMenu
+            } else {
+                Command::Back
+            };
+            assert_eq!(run(&menu, &[close]), [cmd]);
+        }
+        assert_eq!(run(&menu, &[ch('?')]), [Command::Help]);
+        // No count prefix in the menu.
+        assert!(run(&menu, &[ch('5')]).is_empty());
+    }
+
+    #[test]
+    fn a_command_key_from_the_config_runs_it_in_the_file_list_only() {
+        let (config, errs) = crate::config::parse(
+            "[[commands]]\nname = \"Zip\"\nrun = \"zip {files}\"\nkey = \"ctrl-z\"\n\n\
+             [[commands]]\nname = \"Copy\"\nrun = \"cp {file} {other_dir}\"\nkey = \"c\"\n",
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+        let f = Mode::Filer;
+        assert_eq!(
+            run_with(&config.keys, &f, &[ctrl('z')]),
+            [Command::RunExternal(0)]
+        );
+        // Replaces the default `c`; `F5` still copies.
+        assert_eq!(
+            run_with(&config.keys, &f, &[key('c')]),
+            [Command::RunExternal(1)]
+        );
+        assert_eq!(
+            run_with(&config.keys, &f, &[KeyEvent::from(KeyCode::F(5))]),
+            [Command::CopyToOther]
+        );
+        let visual = Mode::Visual {
+            anchor: PathBuf::from("/x"),
+        };
+        assert!(run_with(&config.keys, &visual, &[key('c')]).is_empty());
     }
 
     #[test]
