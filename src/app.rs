@@ -376,6 +376,9 @@ pub struct App {
     /// that scrolling can stop at the last wrapped row (`G`, `j`). `None`
     /// before the viewer was first drawn.
     pub viewer_size: Option<(u16, u16)>,
+    /// Rows of entries a file list shows at the last draw, for `PageDown`
+    /// / `PageUp` there. `None` before the file list was first drawn.
+    pub list_height: Option<u16>,
     /// The agent terminal kura runs in (`Y` sends `@path` to its agents).
     pub ade: crate::ade::Ade,
     /// Log of the files the coding agent changed (`A`); `None` if no
@@ -416,6 +419,7 @@ impl App {
             session_start: SystemTime::now(),
             text_preview: None,
             viewer_size: None,
+            list_height: None,
             ade: crate::ade::Ade::None,
             agent_log: crate::agent_changes::log_path_from_env(),
             homes: crate::home::home_dirs_from_env(),

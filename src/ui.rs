@@ -78,6 +78,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
             .split(content_area);
+        // Inside the borders; both panes are equally high.
+        app.list_height = Some(panes[0].height.saturating_sub(2));
         let left_active = app.active == PaneType::Left;
         match &app.mode {
             // Preview replaces the pane opposite to the active one.
@@ -733,6 +735,20 @@ mod tests {
         (0..h)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect()
+    }
+
+    #[test]
+    fn draw_records_the_file_list_height_for_page_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().to_path_buf(),
+        )
+        .unwrap();
+        assert_eq!(app.list_height, None);
+        // Header, pane border, 4 entry rows, border, status line.
+        full_screen(&mut app, 24, 8);
+        assert_eq!(app.list_height, Some(4));
     }
 
     #[test]
