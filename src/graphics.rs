@@ -18,6 +18,7 @@
 //! size via `KURA_CELL_SIZE`.
 
 use crate::config::Origin;
+use crate::i18n::{tf, Tr};
 use crossterm::event::KeyCode;
 use ratatui_image::picker::{Picker, ProtocolType};
 #[cfg(unix)]
@@ -139,17 +140,25 @@ fn from_query(
             let picker = picker_for(cell, q.replied, forced_protocol);
             let mut notes = Vec::new();
             if let Some(origin) = cell_origin {
-                notes.push(format!("cell size from {}", origin.describe(CELL_SIZE_ENV)));
+                notes.push(tf!(
+                    "cell size from {}",
+                    "セルの大きさ: {}",
+                    origin.describe(CELL_SIZE_ENV)
+                ));
             }
             if let Some(note) = forced_by {
                 notes.push(note);
             } else if picker.protocol_type() == ProtocolType::Halfblocks {
                 let why = if q.no_reply {
-                    "no reply"
+                    Tr::new("no reply", "応答なし")
                 } else {
-                    "no image protocol"
-                };
-                notes.push(format!("{why}; set {PROTOCOL_ENV} to force one"));
+                    Tr::new("no image protocol", "画像のプロトコルなし")
+                }
+                .get();
+                notes.push(tf!(
+                    "{why}; set {PROTOCOL_ENV} to force one",
+                    "{why}; {PROTOCOL_ENV} で指定できる"
+                ));
             }
             let note = (!notes.is_empty()).then(|| notes.join("; "));
             let info = describe(&picker, note);
@@ -171,7 +180,10 @@ fn from_query(
 
 /// Description when the cell size is unknown: why, and what helps.
 fn no_cell_size_info() -> String {
-    format!("Halfblocks: no cell size; resize the pane or set e.g. {CELL_SIZE_ENV}=12x32")
+    tf!(
+        "Halfblocks: no cell size; resize the pane or set e.g. {CELL_SIZE_ENV}=12x32",
+        "Halfblocks: セルの大きさが不明; ペインの大きさを変えるか {CELL_SIZE_ENV}=12x32 などを設定"
+    )
 }
 
 /// `KURA_CELL_SIZE`: the cell size in pixels as `WIDTHxHEIGHT`.
@@ -183,7 +195,7 @@ pub fn parse_cell_size(s: &str) -> Option<(u16, u16)> {
 
 /// `forced by KURA_IMAGE_PROTOCOL`, or by the config file's setting.
 fn forced_note(origin: Origin) -> String {
-    format!("forced by {}", origin.describe(PROTOCOL_ENV))
+    tf!("forced by {}", "指定: {}", origin.describe(PROTOCOL_ENV))
 }
 
 fn describe(picker: &Picker, note: Option<String>) -> String {

@@ -65,8 +65,14 @@ fn exit_message(program: &str, status: ExitStatus) -> Option<String> {
         return None;
     }
     Some(match status.code() {
-        Some(code) => format!("{program} exited with status {code}"),
-        None => format!("{program} was terminated by a signal"),
+        Some(code) => crate::i18n::tf!(
+            "{program} exited with status {code}",
+            "{program} が終了コード {code} で終わった"
+        ),
+        None => crate::i18n::tf!(
+            "{program} was terminated by a signal",
+            "{program} がシグナルで止まった"
+        ),
     })
 }
 

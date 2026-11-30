@@ -9,6 +9,7 @@
 //! whenever a key needs it (so changes by another kura show up) and
 //! written to a temporary file that is then renamed over it.
 
+use crate::i18n::{tt, Tr};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -145,7 +146,10 @@ pub fn write(file: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Status line text when there is nowhere to keep the bookmarks.
-pub const NO_FILE: &str = "Cannot keep bookmarks: set HOME or XDG_STATE_HOME";
+pub const NO_FILE: Tr = Tr::new(
+    "Cannot keep bookmarks: set HOME or XDG_STATE_HOME",
+    "お気に入りを保存できない: HOME か XDG_STATE_HOME を設定する",
+);
 
 impl App {
     /// The bookmarks file and its contents, or `None` with the error shown.
@@ -183,16 +187,22 @@ impl App {
         };
         if parse(&text, &self.homes).contains(&location) {
             if self.write_bookmarks(&file, &without(&text, &location, &self.homes)) {
-                self.notify_info(format!("Removed bookmark {label}"));
+                self.notify_info(tt!(
+                    "Removed bookmark {label}",
+                    "お気に入りから外した: {label}"
+                ));
             }
             return;
         }
         let Some(line) = format_line(&location, &self.homes) else {
-            self.notify_error(format!("Cannot bookmark {label}: unusual characters"));
+            self.notify_error(tt!(
+                "Cannot bookmark {label}: unusual characters",
+                "お気に入りにできない: {label}: 扱えない文字"
+            ));
             return;
         };
         if self.write_bookmarks(&file, &with_line(&text, &line)) {
-            self.notify_info(format!("Bookmarked {label}"));
+            self.notify_info(tt!("Bookmarked {label}", "お気に入りに登録: {label}"));
         }
     }
 
@@ -208,8 +218,11 @@ impl App {
             .collect();
         if items.is_empty() {
             let text = match crate::hints::filer_key(&self.keymap, "toggle_bookmark", 'b') {
-                Some(key) => format!("No bookmarks ({key} adds the current folder)"),
-                None => "No bookmarks".to_string(),
+                Some(key) => tt!(
+                    "No bookmarks ({key} adds the current folder)",
+                    "お気に入りがない ({key} で今のフォルダを登録)"
+                ),
+                None => Tr::new("No bookmarks", "お気に入りがない").into(),
             };
             self.notify_info(text);
             return;
@@ -256,7 +269,10 @@ impl App {
             *selected = (*selected).min(fresh.len().saturating_sub(1));
             *items = fresh;
         }
-        self.notify_info(format!("Removed bookmark {label}"));
+        self.notify_info(tt!(
+            "Removed bookmark {label}",
+            "お気に入りから外した: {label}"
+        ));
     }
 }
 

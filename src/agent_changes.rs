@@ -16,6 +16,7 @@ use std::{
 };
 
 use crate::app::{fs_error_message, App};
+use crate::i18n::{tt, Tr};
 use crate::mode::Mode;
 use crate::watch;
 
@@ -152,7 +153,10 @@ impl App {
     /// Read the log again. `None` (after reporting why) if it cannot be read.
     fn read_changes(&mut self) -> Option<Vec<PathBuf>> {
         let Some(log) = self.agent_log.clone() else {
-            self.notify_error(format!("Cannot find the agent log: set {LOG_ENV}"));
+            self.notify_error(tt!(
+                "Cannot find the agent log: set {LOG_ENV}",
+                "エージェントのログが見つからない: {LOG_ENV} を設定する"
+            ));
             return None;
         };
         match read_log(&log) {
@@ -170,7 +174,10 @@ impl App {
             return;
         };
         if items.is_empty() {
-            self.notify_info("No agent changes logged yet");
+            self.notify_info(Tr::new(
+                "No agent changes logged yet",
+                "エージェントの変更の記録がまだない",
+            ));
         }
         self.mode = Mode::Changes { items, selected: 0 };
     }
@@ -232,7 +239,7 @@ impl App {
             Jump::Entry { dir, name } => (dir, Some(name)),
             Jump::Gone { dir } => (dir, None),
             Jump::Nowhere => {
-                self.notify_error(format!("No longer exists: {}", path.display()));
+                self.notify_error(tt!("No longer exists: {}", "もうない: {}", path.display()));
                 return;
             }
         };
@@ -247,14 +254,17 @@ impl App {
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
         let Some(name) = name else {
-            self.notify_info(format!("No longer exists: {label}"));
+            self.notify_info(tt!("No longer exists: {label}", "もうない: {label}"));
             return;
         };
         let pane = self.current_pane_mut();
         match pane.items.iter().position(|e| e.file_name() == name) {
             Some(i) => pane.selected = i,
             // Hidden by a filter (`.`, `M`, `i`).
-            None => self.notify_info(format!("Hidden by a filter: {label}")),
+            None => self.notify_info(tt!(
+                "Hidden by a filter: {label}",
+                "表示の絞り込みで隠れている: {label}"
+            )),
         }
     }
 
@@ -271,7 +281,7 @@ impl App {
                 .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy();
-            self.notify_error(format!("No longer exists: {label}"));
+            self.notify_error(tt!("No longer exists: {label}", "もうない: {label}"));
         }
     }
 
@@ -614,7 +624,7 @@ mod tests {
             message(&app),
             Some((
                 MessageLevel::Info,
-                crate::command::OPENED_WITH_DEFAULT_APP.to_string()
+                crate::command::OPENED_WITH_DEFAULT_APP.en.to_string()
             ))
         );
         assert!(matches!(app.mode, Mode::Changes { .. }));

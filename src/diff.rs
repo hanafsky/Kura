@@ -5,6 +5,7 @@
 //! ([`classify_lines`]) are pure functions; [`run`] is the only part that
 //! starts a process.
 
+use crate::i18n::Tr;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -31,12 +32,15 @@ pub enum Plan {
     /// `git diff HEAD -- <file>`: working tree against HEAD.
     Head(PathBuf),
     /// Nothing to diff; the reason for the status line.
-    Reason(&'static str),
+    Reason(Tr),
 }
 
-pub const SAME_FILE: &str = "Both panes point to the same file";
-pub const DIRECTORY: &str = "Cannot diff a directory";
-pub const NO_FILE: &str = "No file under the cursor";
+pub const SAME_FILE: Tr = Tr::new(
+    "Both panes point to the same file",
+    "左右のペインが同じファイルを指している",
+);
+pub const DIRECTORY: Tr = Tr::new("Cannot diff a directory", "ディレクトリの差分は取れない");
+pub const NO_FILE: Tr = Tr::new("No file under the cursor", "カーソルの下にファイルがない");
 
 /// Decide what to diff. `active` / `other` are the cursor targets of the
 /// active and the other pane. Paths of files are compared as given, so the
@@ -164,7 +168,7 @@ pub fn title(plan: &Plan, homes: &[PathBuf]) -> String {
             format!("diff: {} <-> {}", show(left), show(right))
         }
         Plan::Head(path) => format!("git diff HEAD: {}", show(path)),
-        Plan::Reason(r) => r.to_string(),
+        Plan::Reason(r) => r.get().to_string(),
     }
 }
 

@@ -15,6 +15,7 @@
 //!   ssh), `osc52`, `native`
 //! - `KURA_AT_PATH`: `relative` (default) or `absolute`
 
+use crate::i18n::tt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -304,11 +305,15 @@ pub fn copy_paths(app: &mut App, paths: &[PathBuf]) -> bool {
     match deliver(&text, &choose_plan(&ClipEnv::current())) {
         Ok(_) => {
             crate::actions::clear_sent_marks(app);
-            app.notify_info(format!("Copied {} path(s)", paths.len()));
+            app.notify_info(tt!(
+                "Copied {} path(s)",
+                "{} 件の @path をコピー",
+                paths.len()
+            ));
             true
         }
         Err(e) => {
-            app.notify_error(format!("Copy failed: {e}"));
+            app.notify_error(tt!("Copy failed: {e}", "コピーできなかった: {e}"));
             false
         }
     }

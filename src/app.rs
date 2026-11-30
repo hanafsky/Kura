@@ -6,6 +6,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use crate::i18n::{tt, Tr};
 use ratatui_image::picker::Picker;
 
 use crate::fs_utils::{sort_entries, SortBy};
@@ -388,7 +389,10 @@ pub fn prefetch_paths(pane: &Pane, indices: Vec<usize>) -> Vec<Listed> {
 
 /// Status line text for a feature that needs a local directory (git,
 /// diff, the editor, the ADE integration) used on another location.
-pub const LOCAL_ONLY: &str = "Only available for local directories";
+pub const LOCAL_ONLY: Tr = Tr::new(
+    "Only available for local directories",
+    "ローカルのディレクトリでのみ使える",
+);
 
 /// Largest file the text viewer (`Enter`) opens from an ssh host.
 pub const REMOTE_VIEW_MAX: u64 = 8 * 1024 * 1024;
@@ -454,7 +458,20 @@ pub enum MessageLevel {
 /// A message shown in the status line until the next key press.
 pub struct Message {
     pub level: MessageLevel,
+    /// As shown, in the language of the screen.
     pub text: String,
+    /// In English, for `kura msg` replies.
+    pub en: String,
+}
+
+impl Message {
+    fn new(level: MessageLevel, text: crate::i18n::Text) -> Message {
+        Message {
+            level,
+            text: text.get().to_string(),
+            en: text.en,
+        }
+    }
 }
 
 pub struct App {
@@ -641,19 +658,13 @@ impl App {
         self.graphics_retry = None;
     }
 
-    pub fn notify_info(&mut self, text: impl Into<String>) {
-        self.message = Some(Message {
-            level: MessageLevel::Info,
-            text: text.into(),
-        });
+    pub fn notify_info(&mut self, text: impl Into<crate::i18n::Text>) {
+        self.message = Some(Message::new(MessageLevel::Info, text.into()));
     }
 
     /// Show an error message in the status line.
-    pub fn notify_error(&mut self, text: impl Into<String>) {
-        self.message = Some(Message {
-            level: MessageLevel::Error,
-            text: text.into(),
-        });
+    pub fn notify_error(&mut self, text: impl Into<crate::i18n::Text>) {
+        self.message = Some(Message::new(MessageLevel::Error, text.into()));
     }
 
     pub fn current_pane(&self) -> &Pane {
@@ -686,7 +697,7 @@ impl App {
     pub fn sync_panes(&mut self, send: bool) {
         // The preview hides the opposite pane (like `D` and `c` / `m`).
         if self.text_preview.is_some() {
-            self.notify_info("Close the preview first");
+            self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
             return;
         }
         let (current, other) = match self.active {
@@ -699,7 +710,10 @@ impl App {
             (other, current)
         };
         if from.location == to.location {
-            self.notify_info("Already in the same directory");
+            self.notify_info(Tr::new(
+                "Already in the same directory",
+                "すでに同じディレクトリ",
+            ));
             return;
         }
         let location = from.location.clone();
@@ -746,7 +760,7 @@ impl App {
     pub fn toggle_git_filter(&mut self) {
         let pane = self.current_pane_mut();
         if pane.git.is_none() {
-            self.notify_info("Not a git repository");
+            self.notify_info(Tr::new("Not a git repository", "git のリポジトリではない"));
             return;
         }
         if let Err(e) = pane.toggle_git_filter() {
@@ -755,9 +769,9 @@ impl App {
             return;
         }
         let text = if pane.git_filter {
-            "Showing changed files only"
+            Tr::new("Showing changed files only", "変更のあるファイルだけ表示")
         } else {
-            "Showing all files"
+            Tr::new("Showing all files", "すべてのファイルを表示")
         };
         self.notify_info(text);
     }
@@ -771,9 +785,9 @@ impl App {
             return;
         }
         let text = if pane.show_hidden {
-            "Showing hidden files"
+            Tr::new("Showing hidden files", "隠しファイルを表示")
         } else {
-            "Hiding hidden files"
+            Tr::new("Hiding hidden files", "隠しファイルを隠す")
         };
         self.notify_info(text);
     }
@@ -783,9 +797,9 @@ impl App {
         let pane = self.current_pane_mut();
         pane.show_columns = !pane.show_columns;
         let text = if pane.show_columns {
-            "Showing size and date"
+            Tr::new("Showing size and date", "サイズと日時を表示")
         } else {
-            "Hiding size and date"
+            Tr::new("Hiding size and date", "サイズと日時を隠す")
         };
         self.notify_info(text);
     }
@@ -794,7 +808,7 @@ impl App {
     pub fn toggle_ignored(&mut self) {
         let pane = self.current_pane_mut();
         if pane.git.is_none() {
-            self.notify_info("Not a git repository");
+            self.notify_info(Tr::new("Not a git repository", "git のリポジトリではない"));
             return;
         }
         if let Err(e) = pane.toggle_ignored() {
@@ -804,11 +818,17 @@ impl App {
         }
         let text = if pane.hide_ignored && !pane.ignore_filter_active() {
             // Everything here is ignored, so the filter hides nothing.
-            "Already inside an ignored directory"
+            Tr::new(
+                "Already inside an ignored directory",
+                "すでに無視されるディレクトリの中",
+            )
         } else if pane.hide_ignored {
-            "Hiding git-ignored files"
+            Tr::new("Hiding git-ignored files", "git に無視されるファイルを隠す")
         } else {
-            "Showing git-ignored files"
+            Tr::new(
+                "Showing git-ignored files",
+                "git に無視されるファイルを表示",
+            )
         };
         self.notify_info(text);
     }
@@ -846,7 +866,7 @@ impl App {
                 self.right.local_dir().is_some(),
             ),
             FsEvent::Error(e) => {
-                self.notify_error(format!("Watch error: {e}"));
+                self.notify_error(tt!("Watch error: {e}", "監視のエラー: {e}"));
                 return;
             }
         };
@@ -863,7 +883,7 @@ impl App {
     /// Re-read both panes by hand (`R`), e.g. with `KURA_WATCH=off`.
     pub fn refresh_all(&mut self) {
         if self.refresh_panes(true, true) {
-            self.notify_info("Refreshed");
+            self.notify_info(Tr::new("Refreshed", "読み直した"));
         }
     }
 
@@ -901,7 +921,10 @@ impl App {
             .get(pane.selected)
             .is_some_and(|e| e.file_name().to_string_lossy() == original.as_str());
         if !still_there {
-            let text = format!("Rename cancelled: {original} is gone");
+            let text = tt!(
+                "Rename cancelled: {original} is gone",
+                "名前の変更をやめた: {original} が消えた"
+            );
             self.mode = Mode::Filer;
             self.notify_error(text);
         }
@@ -1108,7 +1131,10 @@ impl App {
         let size = pane.items.get(pane.selected).map_or(0, Entry::len);
         if pane.local_dir().is_none() && size > REMOTE_VIEW_MAX {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let text = format!("Too large to view over ssh: {name}");
+            let text = tt!(
+                "Too large to view over ssh: {name}",
+                "ssh 越しに見るには大きすぎる: {name}"
+            );
             self.notify_info(text);
             return;
         }

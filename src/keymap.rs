@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use crate::command::Command;
 use crate::delete_confirm::DeleteKind;
 use crate::history::DirListKind;
+use crate::i18n::Tr;
 use crate::mode::Mode;
 
 /// Every action a key can be bound to: name (snake_case of the
@@ -18,154 +19,282 @@ use crate::mode::Mode;
 ///
 /// Dialog and text input commands (typing a character, answering the
 /// delete or paste dialog, ...) are not here: those keys cannot be changed.
-pub const ACTIONS: &[(&str, Command, &str)] = &[
-    ("quit", Command::Quit, "Quit kura"),
-    ("move_down", Command::MoveDown(1), "Move down"),
-    ("move_up", Command::MoveUp(1), "Move up"),
-    ("page_down", Command::PageDown(1), "Page down"),
-    ("page_up", Command::PageUp(1), "Page up"),
-    ("half_page_down", Command::HalfPageDown(1), "Half page down"),
-    ("half_page_up", Command::HalfPageUp(1), "Half page up"),
-    ("go_top", Command::GoTop, "Go to the top"),
-    ("go_bottom", Command::GoBottom, "Go to the bottom"),
+pub const ACTIONS: &[(&str, Command, Tr)] = &[
+    ("quit", Command::Quit, Tr::new("Quit kura", "kura を終了")),
+    (
+        "move_down",
+        Command::MoveDown(1),
+        Tr::new("Move down", "下へ移動"),
+    ),
+    (
+        "move_up",
+        Command::MoveUp(1),
+        Tr::new("Move up", "上へ移動"),
+    ),
+    (
+        "page_down",
+        Command::PageDown(1),
+        Tr::new("Page down", "1 画面下へ"),
+    ),
+    (
+        "page_up",
+        Command::PageUp(1),
+        Tr::new("Page up", "1 画面上へ"),
+    ),
+    (
+        "half_page_down",
+        Command::HalfPageDown(1),
+        Tr::new("Half page down", "半画面下へ"),
+    ),
+    (
+        "half_page_up",
+        Command::HalfPageUp(1),
+        Tr::new("Half page up", "半画面上へ"),
+    ),
+    ("go_top", Command::GoTop, Tr::new("Go to the top", "先頭へ")),
+    (
+        "go_bottom",
+        Command::GoBottom,
+        Tr::new("Go to the bottom", "末尾へ"),
+    ),
     (
         "move_left",
         Command::MoveLeft,
-        "Left pane / parent directory",
+        Tr::new("Left pane / parent directory", "左ペイン／親ディレクトリへ"),
     ),
     (
         "move_right",
         Command::MoveRight,
-        "Right pane / parent directory",
+        Tr::new(
+            "Right pane / parent directory",
+            "右ペイン／親ディレクトリへ",
+        ),
     ),
-    ("open", Command::Open, "Open"),
+    ("open", Command::Open, Tr::new("Open", "開く")),
     (
         "open_external",
         Command::OpenExternal,
-        "Open with the default app",
+        Tr::new("Open with the default app", "既定のアプリで開く"),
     ),
-    ("open_editor", Command::OpenEditor, "Open in the editor"),
-    ("toggle_mark", Command::ToggleMark, "Mark / unmark"),
-    ("visual_start", Command::VisualStart, "Select a range"),
-    ("yank", Command::Yank, "Copy to the clipboard"),
-    ("paste", Command::Paste, "Paste the clipboard here"),
+    (
+        "open_editor",
+        Command::OpenEditor,
+        Tr::new("Open in the editor", "エディタで開く"),
+    ),
+    (
+        "toggle_mark",
+        Command::ToggleMark,
+        Tr::new("Mark / unmark", "マーク／解除"),
+    ),
+    (
+        "visual_start",
+        Command::VisualStart,
+        Tr::new("Select a range", "範囲選択"),
+    ),
+    (
+        "yank",
+        Command::Yank,
+        Tr::new("Copy to the clipboard", "クリップボードにコピー"),
+    ),
+    (
+        "paste",
+        Command::Paste,
+        Tr::new("Paste the clipboard here", "ここに貼り付け"),
+    ),
     (
         "copy_to_other",
         Command::CopyToOther,
-        "Copy to the other pane",
+        Tr::new("Copy to the other pane", "反対のペインへコピー"),
     ),
     (
         "move_to_other",
         Command::MoveToOther,
-        "Move to the other pane",
+        Tr::new("Move to the other pane", "反対のペインへ移動"),
     ),
     (
         "sync_from_other",
         Command::SyncFromOther,
-        "Open the other pane's folder here",
+        Tr::new(
+            "Open the other pane's folder here",
+            "反対のペインのフォルダをここで開く",
+        ),
     ),
     (
         "sync_to_other",
         Command::SyncToOther,
-        "Open this folder in the other pane",
+        Tr::new(
+            "Open this folder in the other pane",
+            "このフォルダを反対のペインで開く",
+        ),
     ),
     (
         "copy_at_paths",
         Command::CopyAtPaths,
-        "Send @paths to an agent / clipboard",
+        Tr::new(
+            "Send @paths to an agent / clipboard",
+            "@path をエージェント／クリップボードへ",
+        ),
     ),
     (
         "delete",
         Command::Delete(DeleteKind::Normal),
-        "Move to the Trash",
+        Tr::new("Move to the Trash", "ゴミ箱へ"),
     ),
     (
         "delete_permanent",
         Command::Delete(DeleteKind::Permanent),
-        "Delete permanently",
+        Tr::new("Delete permanently", "完全に削除"),
     ),
-    ("rename_start", Command::RenameStart, "Rename"),
-    ("search_start", Command::SearchStart, "Search"),
-    ("search_next", Command::SearchNext, "Next match"),
-    ("search_prev", Command::SearchPrev, "Previous match"),
-    ("sort_menu", Command::SortMenu, "Sort menu"),
+    (
+        "rename_start",
+        Command::RenameStart,
+        Tr::new("Rename", "名前を変更"),
+    ),
+    (
+        "search_start",
+        Command::SearchStart,
+        Tr::new("Search", "検索"),
+    ),
+    (
+        "search_next",
+        Command::SearchNext,
+        Tr::new("Next match", "次の一致"),
+    ),
+    (
+        "search_prev",
+        Command::SearchPrev,
+        Tr::new("Previous match", "前の一致"),
+    ),
+    (
+        "sort_menu",
+        Command::SortMenu,
+        Tr::new("Sort menu", "ソートメニュー"),
+    ),
     (
         "toggle_git_filter",
         Command::ToggleGitFilter,
-        "Show only git changes",
+        Tr::new("Show only git changes", "git の変更だけ表示"),
     ),
     (
         "toggle_hidden",
         Command::ToggleHidden,
-        "Show / hide hidden files",
+        Tr::new("Show / hide hidden files", "隠しファイルの表示／非表示"),
     ),
     (
         "toggle_ignored",
         Command::ToggleIgnored,
-        "Show / hide git-ignored files",
+        Tr::new(
+            "Show / hide git-ignored files",
+            "git に無視されるファイルの表示／非表示",
+        ),
     ),
     (
         "toggle_columns",
         Command::ToggleColumns,
-        "Size and date columns",
+        Tr::new("Size and date columns", "サイズと日時の列"),
     ),
-    ("diff", Command::Diff, "Diff"),
+    ("diff", Command::Diff, Tr::new("Diff", "差分")),
     (
         "toggle_text_preview",
         Command::ToggleTextPreview,
-        "Preview in the other pane",
+        Tr::new("Preview in the other pane", "反対のペインにプレビュー"),
     ),
     (
         "toggle_markdown",
         Command::ToggleMarkdown,
-        "Markdown: rendered / source",
+        Tr::new(
+            "Markdown: rendered / source",
+            "Markdown: 整形表示／元のテキスト",
+        ),
     ),
-    ("refresh", Command::Refresh, "Reload"),
+    ("refresh", Command::Refresh, Tr::new("Reload", "読み直す")),
     (
         "toggle_agent_changes",
         Command::ToggleAgentChanges,
-        "Files the agent changed",
+        Tr::new("Files the agent changed", "エージェントが変更したファイル"),
     ),
     (
         "toggle_worktrees",
         Command::ToggleWorktrees,
-        "Git worktrees",
+        Tr::new("Git worktrees", "git の worktree"),
     ),
-    ("toggle_hosts", Command::ToggleHosts, "ssh hosts"),
+    (
+        "toggle_hosts",
+        Command::ToggleHosts,
+        Tr::new("ssh hosts", "ssh の接続先"),
+    ),
     (
         "history_back",
         Command::HistoryBack(1),
-        "Back in the history",
+        Tr::new("Back in the history", "履歴を戻る"),
     ),
     (
         "history_forward",
         Command::HistoryForward(1),
-        "Forward in the history",
+        Tr::new("Forward in the history", "履歴を進む"),
     ),
-    ("toggle_history", Command::ToggleHistory, "Folder history"),
+    (
+        "toggle_history",
+        Command::ToggleHistory,
+        Tr::new("Folder history", "フォルダの履歴"),
+    ),
     (
         "toggle_bookmark",
         Command::ToggleBookmark,
-        "Bookmark this folder / remove",
+        Tr::new(
+            "Bookmark this folder / remove",
+            "このフォルダをお気に入りに登録／解除",
+        ),
     ),
-    ("toggle_bookmarks", Command::ToggleBookmarks, "Bookmarks"),
+    (
+        "toggle_bookmarks",
+        Command::ToggleBookmarks,
+        Tr::new("Bookmarks", "お気に入り"),
+    ),
     (
         "remove_bookmark",
         Command::RemoveBookmark,
-        "Remove the bookmark",
+        Tr::new("Remove the bookmark", "お気に入りから消す"),
     ),
-    ("make_dir_start", Command::MakeDirStart, "New folder"),
-    ("undo", Command::Undo, "Undo the last file operation"),
-    ("command_menu", Command::CommandMenu, "External commands"),
+    (
+        "make_dir_start",
+        Command::MakeDirStart,
+        Tr::new("New folder", "フォルダを作る"),
+    ),
+    (
+        "undo",
+        Command::Undo,
+        Tr::new(
+            "Undo the last file operation",
+            "直前のファイル操作を取り消す",
+        ),
+    ),
+    (
+        "command_menu",
+        Command::CommandMenu,
+        Tr::new("External commands", "外部コマンド"),
+    ),
     (
         "reload_config",
         Command::ReloadConfig,
-        "Read the config file again",
+        Tr::new("Read the config file again", "設定ファイルを読み直す"),
     ),
-    ("sort_confirm", Command::SortConfirm, "Sort by this"),
-    ("sort_reverse", Command::SortReverse, "Reverse the order"),
-    ("back", Command::Back, "Close / back"),
-    ("help", Command::Help, "Key help"),
+    (
+        "sort_confirm",
+        Command::SortConfirm,
+        Tr::new("Sort by this", "この順でソート"),
+    ),
+    (
+        "sort_reverse",
+        Command::SortReverse,
+        Tr::new("Reverse the order", "逆順"),
+    ),
+    (
+        "back",
+        Command::Back,
+        Tr::new("Close / back", "閉じる／戻る"),
+    ),
+    ("help", Command::Help, Tr::new("Key help", "キーの一覧")),
 ];
 
 /// The actions of [`ACTIONS`] an AI may ask for (`kura msg do <action>`):
@@ -207,7 +336,7 @@ pub const AI_ACTIONS: &[&str] = &[
 ];
 
 /// The action `name` if an AI may ask for it ([`AI_ACTIONS`]).
-pub fn ai_action(name: &str) -> Option<&'static (&'static str, Command, &'static str)> {
+pub fn ai_action(name: &str) -> Option<&'static (&'static str, Command, Tr)> {
     AI_ACTIONS
         .contains(&name)
         .then(|| action_by_name(name))
@@ -227,7 +356,7 @@ pub fn action_name(cmd: &Command) -> Option<&'static str> {
 }
 
 /// The action with this name.
-pub fn action_by_name(name: &str) -> Option<&'static (&'static str, Command, &'static str)> {
+pub fn action_by_name(name: &str) -> Option<&'static (&'static str, Command, Tr)> {
     ACTIONS.iter().find(|(n, _, _)| *n == name)
 }
 
@@ -287,21 +416,27 @@ impl KeyMode {
         KeyMode::ALL.into_iter().find(|m| m.name() == name)
     }
 
-    /// Title of the key help.
+    /// Title of the key help (in English, as the agent guide and the
+    /// schema use it).
     pub fn title(self) -> &'static str {
+        self.title_tr().en
+    }
+
+    /// [`KeyMode::title`] in both languages, for the screen.
+    pub fn title_tr(self) -> Tr {
         match self {
-            KeyMode::Filer => "file list",
-            KeyMode::Visual => "range selection",
-            KeyMode::Viewer => "text viewer",
-            KeyMode::Diff => "diff viewer",
-            KeyMode::Preview => "preview",
-            KeyMode::Changes => "agent changes",
-            KeyMode::Worktrees => "worktrees",
-            KeyMode::Hosts => "ssh hosts",
-            KeyMode::History => "folder history",
-            KeyMode::Bookmarks => "bookmarks",
-            KeyMode::Commands => "external commands",
-            KeyMode::Sort => "sort menu",
+            KeyMode::Filer => Tr::new("file list", "ファイル一覧"),
+            KeyMode::Visual => Tr::new("range selection", "範囲選択"),
+            KeyMode::Viewer => Tr::new("text viewer", "テキストビューア"),
+            KeyMode::Diff => Tr::new("diff viewer", "差分ビューア"),
+            KeyMode::Preview => Tr::new("preview", "プレビュー"),
+            KeyMode::Changes => Tr::new("agent changes", "エージェントの変更"),
+            KeyMode::Worktrees => Tr::new("worktrees", "worktree"),
+            KeyMode::Hosts => Tr::new("ssh hosts", "ssh の接続先"),
+            KeyMode::History => Tr::new("folder history", "フォルダの履歴"),
+            KeyMode::Bookmarks => Tr::new("bookmarks", "お気に入り"),
+            KeyMode::Commands => Tr::new("external commands", "外部コマンド"),
+            KeyMode::Sort => Tr::new("sort menu", "ソートメニュー"),
         }
     }
 
@@ -562,7 +697,7 @@ pub fn help_rows(mode: KeyMode, keymap: &Keymap) -> Vec<HelpRow> {
             rows.push(HelpRow {
                 keys: bound.join(" "),
                 action: name,
-                description: description.to_string(),
+                description: description.get().to_string(),
             });
         }
     }
@@ -572,7 +707,9 @@ pub fn help_rows(mode: KeyMode, keymap: &Keymap) -> Vec<HelpRow> {
             rows.push(HelpRow {
                 keys: "1-9".into(),
                 action: "",
-                description: "Repeat the next key (5j)".into(),
+                description: Tr::new("Repeat the next key (5j)", "次のキーを繰り返す（5j）")
+                    .get()
+                    .into(),
             });
         }
     }

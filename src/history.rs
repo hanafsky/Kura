@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::app::{fs_error_message, App};
+use crate::i18n::Tr;
 use crate::mode::Mode;
 use crate::vfs::{Fs, Location};
 
@@ -109,10 +110,11 @@ pub enum DirListKind {
 
 impl DirListKind {
     /// Title of the list's frame.
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> crate::i18n::Tr {
+        use crate::i18n::Tr;
         match self {
-            DirListKind::History => " History ",
-            DirListKind::Bookmarks => " Bookmarks ",
+            DirListKind::History => Tr::new(" History ", " 履歴 "),
+            DirListKind::Bookmarks => Tr::new(" Bookmarks ", " お気に入り "),
         }
     }
 }
@@ -161,9 +163,9 @@ impl App {
         match self.current_pane().history.step(n, back, is_gone) {
             Some(index) => self.go_to_history(index),
             None => self.notify_info(if back {
-                "No older directory"
+                Tr::new("No older directory", "これより前のディレクトリがない")
             } else {
-                "No newer directory"
+                Tr::new("No newer directory", "これより後のディレクトリがない")
             }),
         }
     }

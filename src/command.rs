@@ -4,6 +4,7 @@
 //! them out. Keeping the two apart lets key bindings, IPC and tests drive
 //! the same operations without a terminal.
 
+use crate::i18n::{tt, Tr};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -219,7 +220,8 @@ impl Command {
 
 /// Status line text after `e` opened a document with the default app
 /// instead of the editor.
-pub const OPENED_WITH_DEFAULT_APP: &str = "Opened with the default app";
+pub const OPENED_WITH_DEFAULT_APP: Tr =
+    Tr::new("Opened with the default app", "既定のアプリで開いた");
 
 impl App {
     /// Carry out a command. Returns `Break` when kura should exit.
@@ -411,7 +413,7 @@ impl App {
             // The preview hides the other pane's cursor, so diffing against
             // it would be a surprise.
             Command::Diff if filer && self.text_preview.is_some() => {
-                self.notify_info("Close the preview first")
+                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"))
             }
             Command::Diff if filer => self.show_diff(),
             Command::Refresh if filer => self.refresh_all(),
@@ -444,7 +446,7 @@ impl App {
                         question: record.question(),
                     }
                 }
-                None => self.notify_info("Nothing to undo"),
+                None => self.notify_info(Tr::new("Nothing to undo", "取り消すものがない")),
             },
             Command::ConfirmUndo if matches!(self.mode, Mode::ConfirmUndo { .. }) => {
                 self.mode = Mode::Filer;
@@ -515,7 +517,7 @@ impl App {
                 Mode::Preview => self.close_preview(),
                 Mode::ConfirmDelete { .. } => {
                     self.mode = Mode::Filer;
-                    self.notify_info("Delete cancelled");
+                    self.notify_info(Tr::new("Delete cancelled", "削除をやめた"));
                 }
                 Mode::PasteConflict { .. } => resolve_paste_conflict(self, ConflictChoice::Cancel),
                 Mode::ConfirmTransfer { .. } => crate::actions::confirm_transfer(self, true),
@@ -525,7 +527,7 @@ impl App {
                 }
                 Mode::ConfirmUndo { .. } => {
                     self.mode = Mode::Filer;
-                    self.notify_info("Not undone");
+                    self.notify_info(Tr::new("Not undone", "取り消さなかった"));
                 }
                 Mode::Search { .. } => self.end_search(),
                 Mode::SendTarget { .. } => {
@@ -564,7 +566,7 @@ impl App {
         self.message = None;
         let _ = self.apply_from(Origin::Agent, cmd);
         match &self.message {
-            Some(m) if m.level == crate::app::MessageLevel::Error => Err(m.text.clone()),
+            Some(m) if m.level == crate::app::MessageLevel::Error => Err(m.en.clone()),
             _ => Ok(()),
         }
     }
@@ -692,7 +694,10 @@ impl App {
             | Mode::SendTarget { .. }
             | Mode::Plan
             | Mode::ConfirmUndo { .. } => {
-                self.notify_error(format!("Cannot {what}: finish the current prompt first"));
+                self.notify_error(tt!(
+                    "Cannot {what}: finish the current prompt first",
+                    "{what} できない: 先に入力を終える"
+                ));
                 false
             }
         }
@@ -765,7 +770,10 @@ impl App {
             Some(pos) => pane.selected = pos,
             None => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                self.notify_error(format!("Hidden by a filter: {name}"));
+                self.notify_error(tt!(
+                    "Hidden by a filter: {name}",
+                    "表示の絞り込みで隠れている: {name}"
+                ));
             }
         }
     }
@@ -878,9 +886,9 @@ impl App {
         let steps = self.preview_step_quiet(n, down);
         if steps < n {
             self.notify_info(if down {
-                "No next image or video"
+                Tr::new("No next image or video", "次の画像・動画がない")
             } else {
-                "No previous image or video"
+                Tr::new("No previous image or video", "前の画像・動画がない")
             });
         }
     }
@@ -891,9 +899,9 @@ impl App {
     fn preview_page(&mut self, n: usize, down: bool) {
         match self.preview.step_page(n, down) {
             Some(steps) if steps < n => self.notify_info(if down {
-                "No next page"
+                Tr::new("No next page", "次のページがない")
             } else {
-                "No previous page"
+                Tr::new("No previous page", "前のページがない")
             }),
             _ => {}
         }
@@ -942,9 +950,9 @@ impl App {
             _ => return,
         };
         match source {
-            Some(true) => self.notify_info("Markdown: source"),
-            Some(false) => self.notify_info("Markdown: rendered"),
-            None => self.notify_info("No Markdown shown"),
+            Some(true) => self.notify_info(Tr::new("Markdown: source", "Markdown: 元のテキスト")),
+            Some(false) => self.notify_info(Tr::new("Markdown: rendered", "Markdown: 整形表示")),
+            None => self.notify_info(Tr::new("No Markdown shown", "Markdown を表示していない")),
         }
     }
 
@@ -1015,8 +1023,8 @@ impl App {
                 };
             }
             diff::Outcome::Same => self.notify_info(match plan {
-                diff::Plan::Head(_) => "No changes against HEAD",
-                _ => "Files are identical",
+                diff::Plan::Head(_) => Tr::new("No changes against HEAD", "HEAD との差分なし"),
+                _ => Tr::new("Files are identical", "ファイルは同じ"),
             }),
             diff::Outcome::Error(e) => self.notify_error(e),
         }
@@ -1046,13 +1054,13 @@ impl App {
     /// `n` / `N`: jump to the next / previous match of the last search.
     fn repeat_search(&mut self, from: SearchFrom) {
         let Some(q) = self.last_search.clone() else {
-            self.notify_info("No previous search");
+            self.notify_info(Tr::new("No previous search", "前の検索がない"));
             return;
         };
         let pane = self.current_pane_mut();
         match find_match(&entry_names(pane), &q, pane.selected, from) {
             Some(idx) => pane.selected = idx,
-            None => self.notify_info(format!("Pattern not found: {q}")),
+            None => self.notify_info(tt!("Pattern not found: {q}", "見つからない: {q}")),
         }
     }
 }
@@ -1264,7 +1272,7 @@ mod tests {
             ));
             let _ = app.apply(Command::MoveDown(1));
         }
-        let default_app = Some((MessageLevel::Info, OPENED_WITH_DEFAULT_APP.to_string()));
+        let default_app = Some((MessageLevel::Info, OPENED_WITH_DEFAULT_APP.en.to_string()));
         assert_eq!(
             cases,
             [
@@ -2394,7 +2402,7 @@ mod tests {
         app.guard = deny_policy(tmp.path(), &["a"]);
         let _ = app.apply(Command::CopyAtPaths);
         assert_eq!(last_copy().as_deref(), Some("@a"));
-        assert!(message(&app).contains(crate::ade::DENIED_WARNING));
+        assert!(message(&app).contains(crate::ade::DENIED_WARNING.en));
         let _ = app.apply(Command::MoveDown(1));
         let _ = app.apply(Command::CopyAtPaths);
         assert_eq!(message(&app), "Copied 1 path(s)");
@@ -2551,7 +2559,7 @@ mod tests {
                 &app.mode,
                 Mode::SendTarget { targets, .. } if targets.len() == 1
             ));
-            assert!(message(&app).contains(crate::ade::DENIED_WARNING));
+            assert!(message(&app).contains(crate::ade::DENIED_WARNING.en));
             assert!(sent_texts(&fake).is_empty());
             let _ = app.apply(Command::Back);
             // `b` is not: sent at once, as before.
@@ -3199,7 +3207,7 @@ mod tests {
         }
         let _ = app.apply(Command::Diff);
         assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(message(&app), diff::SAME_FILE);
+        assert_eq!(message(&app), diff::SAME_FILE.en);
 
         let other = tempfile::tempdir().unwrap();
         fs::write(other.path().join("a"), "a").unwrap();
@@ -3212,7 +3220,7 @@ mod tests {
         app.right.refresh().unwrap();
         app.right.selected = 0;
         let _ = app.apply(Command::Diff);
-        assert_eq!(message(&app), diff::DIRECTORY);
+        assert_eq!(message(&app), diff::DIRECTORY.en);
     }
 
     #[test]
@@ -3791,10 +3799,10 @@ mod tests {
         let mut app = app_in(tmp.path());
         assert_eq!(app.bookmarks_file, None);
         let _ = app.apply(Command::ToggleBookmark);
-        assert_eq!(message(&app), crate::bookmarks::NO_FILE);
+        assert_eq!(message(&app), crate::bookmarks::NO_FILE.en);
         app.message = None;
         let _ = app.apply(Command::ToggleBookmarks);
-        assert_eq!(message(&app), crate::bookmarks::NO_FILE);
+        assert_eq!(message(&app), crate::bookmarks::NO_FILE.en);
         assert!(matches!(app.mode, Mode::Filer));
     }
 
@@ -4041,7 +4049,7 @@ mod tests {
             let mut app = app_with(tmp.path(), &memfs);
             app.open_external = |_| panic!("must not open a remote file");
             let _ = app.apply(Command::OpenEditor);
-            assert_eq!(info(&app), LOCAL_ONLY);
+            assert_eq!(info(&app), LOCAL_ONLY.en);
             assert_eq!(app.pending_edit, None);
         }
 
@@ -4063,7 +4071,7 @@ mod tests {
             ] {
                 app.message = None;
                 let _ = app.apply(cmd);
-                assert_eq!(info(&app), LOCAL_ONLY);
+                assert_eq!(info(&app), LOCAL_ONLY.en);
                 assert!(matches!(app.mode, Mode::Filer));
             }
             assert_eq!(app.pending_edit, None);
@@ -4071,7 +4079,7 @@ mod tests {
             app.switch_pane();
             app.message = None;
             let _ = app.apply(Command::Diff);
-            assert_eq!(info(&app), LOCAL_ONLY);
+            assert_eq!(info(&app), LOCAL_ONLY.en);
             app.switch_pane();
 
             // Only the local pane is watched.
@@ -4132,7 +4140,7 @@ mod tests {
             assert!(app.preview.shown_info().unwrap()[0].starts_with("32x8  PNG"));
             // `o` still needs a local file.
             let _ = app.apply(Command::OpenExternal);
-            assert_eq!(info(&app), LOCAL_ONLY);
+            assert_eq!(info(&app), LOCAL_ONLY.en);
         }
 
         #[test]

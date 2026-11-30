@@ -6,6 +6,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use crate::i18n::Tr;
 use crate::progress::{cancelled, Progress, Status};
 use crate::vfs::{Entry, FileKind, Fs, Metadata};
 
@@ -39,12 +40,12 @@ impl SortBy {
 }
 
 /// Sort options in the popup, in row order, with their labels.
-pub const SORT_OPTIONS: &[(SortBy, &str)] = &[
-    (SortBy::Modified, "Last modified date"),
-    (SortBy::Created, "Creation date"),
-    (SortBy::Size, "File size"),
-    (SortBy::Name, "Alphabetical"),
-    (SortBy::Extension, "Extension"),
+pub const SORT_OPTIONS: &[(SortBy, Tr)] = &[
+    (SortBy::Modified, Tr::new("Last modified date", "更新日時")),
+    (SortBy::Created, Tr::new("Creation date", "作成日時")),
+    (SortBy::Size, Tr::new("File size", "サイズ")),
+    (SortBy::Name, Tr::new("Alphabetical", "名前")),
+    (SortBy::Extension, Tr::new("Extension", "拡張子")),
 ];
 
 /// Rows of the sort popup: the sort options plus the "Reverse order" and

@@ -123,7 +123,7 @@ impl App {
             Request::Plan { plan, sender, .. } => {
                 self.no_prompt("send a plan")?;
                 if !self.leave_for_external("send a plan") {
-                    let text = self.message.as_ref().map(|m| m.text.clone());
+                    let text = self.message.as_ref().map(|m| m.en.clone());
                     return Err(Failure::new(text.unwrap_or_default(), "prompt"));
                 }
                 return self.open_plan(plan, sender);
@@ -143,11 +143,11 @@ impl App {
         let mut data = Map::new();
         match &self.message {
             Some(m) if m.level == MessageLevel::Error => Err(Failure::new(
-                m.text.clone(),
+                m.en.clone(),
                 self.last_refusal.unwrap_or("error"),
             )),
             Some(m) => {
-                data.insert("message".into(), Value::String(m.text.clone()));
+                data.insert("message".into(), Value::String(m.en.clone()));
                 Ok(data)
             }
             None => Ok(data),

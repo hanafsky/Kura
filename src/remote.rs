@@ -2,6 +2,7 @@
 //! terminal to `ssh` meanwhile, like the editor), going back to the local
 //! disk, and new folders (`F`, local or remote).
 
+use crate::i18n::{tf, tt, Tr};
 use std::ffi::OsStr;
 use std::io;
 use std::path::PathBuf;
@@ -25,7 +26,10 @@ impl App {
             .map(|c| crate::ssh_config::hosts(&c.config, &c.home))
             .unwrap_or_default();
         if items.is_empty() {
-            self.notify_info("No hosts in ~/.ssh/config");
+            self.notify_info(Tr::new(
+                "No hosts in ~/.ssh/config",
+                "~/.ssh/config に接続先がない",
+            ));
         }
         // Start on the host the pane shows, if any.
         let host = self.current_pane().location.host();
@@ -107,7 +111,7 @@ impl App {
         });
         if let Some(dir) = self.pending_dir.take() {
             if self.open_pending_dir(fs, host, &dir) {
-                self.notify_info(format!("Connected to {host}"));
+                self.notify_info(tt!("Connected to {host}", "{host} に接続"));
             }
             return;
         }
@@ -116,7 +120,7 @@ impl App {
             path: home.clone(),
         };
         match self.current_pane_mut().open(fs, location) {
-            Ok(()) => self.notify_info(format!("Connected to {host}")),
+            Ok(()) => self.notify_info(tt!("Connected to {host}", "{host} に接続")),
             Err(e) => self.notify_error(fs_error_message(&e, &home)),
         }
     }
@@ -132,7 +136,10 @@ impl App {
     /// cursor on it.
     pub fn make_dir(&mut self, name: &str) {
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-            self.notify_error(format!("Invalid folder name: {name}"));
+            self.notify_error(tt!(
+                "Invalid folder name: {name}",
+                "使えないフォルダ名: {name}"
+            ));
             return;
         }
         let pane = self.current_pane_mut();
@@ -141,7 +148,8 @@ impl App {
         if result.is_ok() {
             let local = pane.local_dir().is_some();
             if let Some(a) = crate::undo::Action::created(&path, &pane.fs.clone(), local) {
-                self.undo.push(format!("Created {name}"), vec![a]);
+                self.undo
+                    .push(tf!("Created {name}", "{name} を作成"), vec![a]);
             }
         }
         let pane = self.current_pane_mut();
@@ -150,7 +158,7 @@ impl App {
             pane.selected = pos;
         }
         match result {
-            Ok(()) => self.notify_info(format!("Created {name}")),
+            Ok(()) => self.notify_info(tt!("Created {name}", "{name} を作成")),
             Err(e) => self.notify_error(fs_error_message(&e, &path)),
         }
     }
@@ -179,7 +187,13 @@ pub fn connect<B: Backend<Error = io::Error>>(
     host: &str,
 ) -> io::Result<()> {
     crate::terminal::restore();
-    println!("Connecting to {host}... (Ctrl-C to cancel)");
+    println!(
+        "{}",
+        tf!(
+            "Connecting to {host}... (Ctrl-C to cancel)",
+            "{host} に接続中... (Ctrl-C でやめる)"
+        )
+    );
     let result = crate::ssh::connect(OsStr::new(SSH), host);
     crate::terminal::enter()?;
     // The screen was used by ssh: force a full redraw.

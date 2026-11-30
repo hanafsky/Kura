@@ -102,6 +102,13 @@ pub const SETTINGS: &[Setting] = &[
         "macOS input source selected at startup, or \"off\" to keep the current one",
     ),
     setting(
+        "general",
+        "lang",
+        Kind::OneOf(crate::i18n::CHOICES),
+        Some("KURA_LANG"),
+        "Language of the screen: \"en\", \"ja\" or \"auto\" (from LC_ALL / LC_MESSAGES / LANG)",
+    ),
+    setting(
         "preview",
         "image_protocol",
         Kind::OneOf(&["auto", "kitty", "sixel", "iterm2", "halfblocks"]),
@@ -917,7 +924,11 @@ pub fn errors_summary(path: Option<&Path>, errors: &[ConfigError]) -> Option<Str
     }
     text.push_str(&first.reason);
     if errors.len() > 1 {
-        text.push_str(&format!(" (+{} more)", errors.len() - 1));
+        text.push_str(&crate::i18n::tf!(
+            " (+{} more)",
+            " (ほか {} 件)",
+            errors.len() - 1
+        ));
     }
     Some(text)
 }
@@ -1038,7 +1049,14 @@ pub fn guarded_changes(
     // `o` runs it, like an external command.
     let (before, after) = (old.text("general", "opener"), new.text("general", "opener"));
     if before != after {
-        let show = |v: Option<&str>| v.map_or("(default)".to_string(), |v| format!("\"{v}\""));
+        let show = |v: Option<&str>| {
+            v.map_or(
+                crate::i18n::Tr::new("(default)", "(既定)")
+                    .get()
+                    .to_string(),
+                |v| format!("\"{v}\""),
+            )
+        };
         lines.push(format!(
             "[general] opener: {} -> {}",
             show(before),
@@ -1051,16 +1069,19 @@ pub fn guarded_changes(
         if same_name.contains(&cmd) {
             continue;
         }
-        let what = if same_name.is_empty() {
-            "new"
-        } else {
-            "changed"
-        };
         let ai = if cmd.ai { " (ai = true)" } else { "" };
-        lines.push(format!(
-            "{what} command \"{}\": {}{ai}",
-            cmd.name, cmd.run_text
-        ));
+        let (name, run) = (&cmd.name, &cmd.run_text);
+        lines.push(if same_name.is_empty() {
+            crate::i18n::tf!(
+                "new command \"{name}\": {run}{ai}",
+                "新しいコマンド \"{name}\": {run}{ai}"
+            )
+        } else {
+            crate::i18n::tf!(
+                "changed command \"{name}\": {run}{ai}",
+                "変わったコマンド \"{name}\": {run}{ai}"
+            )
+        });
     }
     lines
 }
@@ -1100,7 +1121,10 @@ impl Origin {
     pub fn describe(self, env: &str) -> String {
         match self {
             Origin::Env => env.to_string(),
-            Origin::Config { section, key } => format!("{section}.{key} in the config file"),
+            Origin::Config { section, key } => crate::i18n::tf!(
+                "{section}.{key} in the config file",
+                "設定ファイルの {section}.{key}"
+            ),
         }
     }
 }

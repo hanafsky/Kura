@@ -3,7 +3,7 @@
 //! Decoding (image crate, ffmpeg) and encoding for the terminal graphics
 //! protocol (ratatui-image's `resize_encode`) both run on worker threads, so
 //! keys keep working while a large image or a video thumbnail loads. The UI
-//! shows "Loading…" meanwhile.
+//! shows Tr::new("Loading…", "読み込み中…") meanwhile.
 //!
 //! - Only the latest request matters: [`Previewer::show`] replaces every load
 //!   that has not started yet, so pressing `j` repeatedly loads the last
@@ -39,6 +39,7 @@
 //! exits. Cached previews are keyed by host and path too, so a file on a
 //! host is never mistaken for a local file at the same path.
 
+use crate::i18n::{tf, Tr};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -153,7 +154,7 @@ fn encode_for(protocol: &mut StatefulProtocol, area: Size) -> Result<(), String>
 fn encode(protocol: &mut StatefulProtocol, size: Size) -> Result<(), String> {
     protocol.resize_encode(&RESIZE, size);
     match protocol.last_encoding_result() {
-        Some(Err(e)) => Err(format!("Cannot encode image: {e}")),
+        Some(Err(e)) => Err(tf!("Cannot encode image: {e}", "画像を変換できない: {e}")),
         _ => Ok(()),
     }
 }
@@ -258,8 +259,9 @@ fn binary_size(bytes: u64) -> String {
 }
 
 fn too_large(len: u64, max: u64) -> String {
-    format!(
+    tf!(
         "Too large to preview over ssh ({}; limit {})",
+        "ssh 越しにプレビューするには大きすぎる ({}; 上限 {})",
         binary_size(len),
         binary_size(max)
     )
@@ -270,7 +272,12 @@ fn too_large(len: u64, max: u64) -> String {
 /// keeps the file name, so its type is still told by its extension. The
 /// error is the line shown in the preview.
 fn fetch(fetch: &Fetch, host: &str, path: &Path, cache: &Path) -> Result<PathBuf, String> {
-    let failed = |e: io::Error| format!("Cannot fetch over ssh: {e}");
+    let failed = |e: io::Error| {
+        tf!(
+            "Cannot fetch over ssh: {e}",
+            "ssh 越しに取ってこられない: {e}"
+        )
+    };
     let (modified, len) = match fetch.stamp {
         Some(s) => s,
         None => {
@@ -972,7 +979,7 @@ impl Previewer {
         self.draw_body(f, inner);
     }
 
-    /// Draw the shown preview's image ("Loading…" until it is ready) and
+    /// Draw the shown preview's image (Tr::new("Loading…", "読み込み中…") until it is ready) and
     /// info lines into `inner`, without a border or title.
     pub fn draw_body(&mut self, f: &mut Frame, inner: Rect) {
         let Some(target) = self.wanted.first().filter(|_| !self.hidden).cloned() else {
@@ -981,14 +988,14 @@ impl Previewer {
         // External commands convert documents; images just load (and
         // files on a host are fetched first).
         let waiting = if document::is_document(&target.path) && target.host.is_none() {
-            "Converting…"
+            Tr::new("Converting…", "変換中…")
         } else {
-            "Loading…"
+            Tr::new("Loading…", "読み込み中…")
         };
         self.queue.lock().area = Some(inner.as_size());
         let entry = self.entries.iter_mut().find(|e| e.target == target);
         let Some(entry) = entry else {
-            draw_loading(f, inner, waiting);
+            draw_loading(f, inner, waiting.get());
             return;
         };
         let img_area = image_area(inner, entry.info.len());
@@ -1026,7 +1033,9 @@ impl Previewer {
                     protocol.as_mut(),
                 );
             }
-            Image::Encoding(_) => draw_loading(f, img_area, "Loading…"),
+            Image::Encoding(_) => {
+                draw_loading(f, img_area, Tr::new("Loading…", "読み込み中…").get())
+            }
             Image::Ready(_) | Image::None => {}
         }
 

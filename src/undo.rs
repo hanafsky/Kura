@@ -21,6 +21,7 @@
 //! action could be taken back, so that one that cannot never blocks the
 //! older ones.
 
+use crate::i18n::{tf, Tr};
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -122,15 +123,26 @@ impl Bin for OsBin {
         let since = at
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        let items = trash::os_limited::list().map_err(|e| format!("Cannot read the Trash: {e}"))?;
+        let items = trash::os_limited::list()
+            .map_err(|e| tf!("Cannot read the Trash: {e}", "ゴミ箱を読めない: {e}"))?;
         let item = items
             .into_iter()
             .filter(|i| i.original_path() == path && i.time_deleted >= since)
             .min_by_key(|i| i.time_deleted)
-            .ok_or_else(|| format!("Not in the Trash any more: {name}"))?;
+            .ok_or_else(|| {
+                tf!(
+                    "Not in the Trash any more: {name}",
+                    "もうゴミ箱にない: {name}"
+                )
+            })?;
         trash::os_limited::restore_all([item]).map_err(|e| match e {
-            trash::Error::RestoreCollision { .. } => format!("Already exists: {name}"),
-            other => format!("Cannot put back from the Trash ({other}): {name}"),
+            trash::Error::RestoreCollision { .. } => {
+                tf!("Already exists: {name}", "すでにある: {name}")
+            }
+            other => tf!(
+                "Cannot put back from the Trash ({other}): {name}",
+                "ゴミ箱から戻せない ({other}): {name}"
+            ),
         })
     }
 
@@ -144,8 +156,9 @@ impl Bin for OsBin {
         )
     )))]
     fn restore(&self, path: &Path, _at: SystemTime) -> Result<(), String> {
-        Err(format!(
+        Err(tf!(
             "kura cannot take things out of the Trash here: use Put Back in Finder for {}",
+            "ここでは kura はゴミ箱から取り出せない: Finder の「戻す」を使う: {}",
             display_name(path)
         ))
     }
@@ -237,10 +250,18 @@ impl Action {
                 ..
             } => {
                 if !src.is_alive() || !dst.is_alive() {
-                    return Err(format!("Not connected any more: {}", display_name(to)));
+                    return Err(tf!(
+                        "Not connected any more: {}",
+                        "もう接続していない: {}",
+                        display_name(to)
+                    ));
                 }
                 if src.exists_no_follow(from) {
-                    return Err(format!("Already exists: {}", display_name(from)));
+                    return Err(tf!(
+                        "Already exists: {}",
+                        "すでにある: {}",
+                        display_name(from)
+                    ));
                 }
                 // Moved back: from the filesystem it went to.
                 let mut copier = Copier {
@@ -264,17 +285,27 @@ impl Action {
             } => {
                 let name = display_name(path);
                 if !local {
-                    return Err(format!("No Trash on an ssh host: {name} was kept"));
+                    return Err(tf!(
+                        "No Trash on an ssh host: {name} was kept",
+                        "ssh の接続先にはゴミ箱がない: {name} は残した"
+                    ));
                 }
                 match stamp(&**fs, path) {
                     Ok(now) if now == *made => bin.trash(path),
-                    Ok(_) => Err(format!("Changed since it was made: {name}")),
+                    Ok(_) => Err(tf!(
+                        "Changed since it was made: {name}",
+                        "作ってから変わった: {name}"
+                    )),
                     Err(e) => Err(fs_error_message(&e, path)),
                 }
             }
             Action::Trashed { path, at } => {
                 if path.symlink_metadata().is_ok() {
-                    return Err(format!("Already exists: {}", display_name(path)));
+                    return Err(tf!(
+                        "Already exists: {}",
+                        "すでにある: {}",
+                        display_name(path)
+                    ));
                 }
                 bin.restore(path, *at)
             }
@@ -292,11 +323,19 @@ impl Record {
     /// The line that asks before undoing.
     pub fn question(&self) -> String {
         let lost = if self.actions.iter().any(Action::replaced) {
-            " (entries it replaced cannot come back)"
+            Tr::new(
+                " (entries it replaced cannot come back)",
+                " (置き換えられたものは戻らない)",
+            )
+            .get()
         } else {
             ""
         };
-        format!("Undo: {}{lost}? (y/n)", self.what)
+        tf!(
+            "Undo: {}{lost}? (y/n)",
+            "取り消す: {}{lost}? (y/n)",
+            self.what
+        )
     }
 
     /// Take back every action, newest first. Returns the status line:
@@ -311,14 +350,15 @@ impl Record {
             }
         }
         match errors.first() {
-            None => (true, format!("Undone: {}", self.what)),
+            None => (true, tf!("Undone: {}", "取り消した: {}", self.what)),
             Some(first) if errors.len() == 1 && done == 0 => {
-                (false, format!("Cannot undo: {first}"))
+                (false, tf!("Cannot undo: {first}", "取り消せない: {first}"))
             }
             Some(first) => (
                 false,
-                format!(
+                tf!(
                     "Cannot undo all: {first} (undone {done}, failed {})",
+                    "すべては取り消せない: {first} (取り消し {done}・失敗 {})",
                     errors.len()
                 ),
             ),

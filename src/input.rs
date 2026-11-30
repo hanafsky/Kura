@@ -4,6 +4,7 @@
 //! few keys that need special handling in [`KeyState::translate`] (count
 //! prefix, `gg` / `G`, `q`, text input, dialogs, `Ctrl` in the viewer).
 
+use crate::i18n::tt;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{backend::Backend, Terminal};
 use std::ops::ControlFlow;
@@ -630,7 +631,10 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
     let mut watcher = match DirWatcher::start(mode, tx, |e| e) {
         Ok(w) => w,
         Err(e) => {
-            app.notify_error(format!("File watching disabled: {e}"));
+            app.notify_error(tt!(
+                "File watching disabled: {e}",
+                "ファイルの監視を止めた: {e}"
+            ));
             None
         }
     };
@@ -648,7 +652,10 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
                     || dir.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                app.notify_error(format!("Cannot watch: {e}: {name}"));
+                app.notify_error(tt!(
+                    "Cannot watch: {e}: {name}",
+                    "監視できない: {e}: {name}"
+                ));
             }
         }
         if dirty {

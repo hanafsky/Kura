@@ -30,6 +30,7 @@ use std::{
 
 use image::DynamicImage;
 
+use crate::i18n::tf;
 use crate::media::MAX_PREVIEW_EDGE;
 
 /// Longest a conversion command may run before it is stopped.
@@ -188,14 +189,26 @@ pub fn backend_for(path: &Path) -> Option<Backend> {
 pub fn missing_hint(kind: DocKind, tools: &Tools) -> String {
     const POPPLER: &str = "poppler (brew install poppler / apt install poppler-utils)";
     match kind {
-        DocKind::Pdf => format!("To preview PDF, install {POPPLER}"),
-        DocKind::Office if tools.soffice.is_some() => {
-            format!("To preview this document, install {POPPLER}")
-        }
+        DocKind::Pdf => tf!(
+            "To preview PDF, install {POPPLER}",
+            "PDF をプレビューするには {POPPLER} を入れる"
+        ),
+        DocKind::Office if tools.soffice.is_some() => tf!(
+            "To preview this document, install {POPPLER}",
+            "この文書をプレビューするには {POPPLER} を入れる"
+        ),
         DocKind::Office if rasterizer(tools).is_some() => {
-            "To preview this document, install LibreOffice (brew install --cask libreoffice / apt install libreoffice)".to_string()
+            const OFFICE: &str =
+                "LibreOffice (brew install --cask libreoffice / apt install libreoffice)";
+            tf!(
+                "To preview this document, install {OFFICE}",
+                "この文書をプレビューするには {OFFICE} を入れる"
+            )
         }
-        DocKind::Office => format!("To preview this document, install LibreOffice and {POPPLER}"),
+        DocKind::Office => tf!(
+            "To preview this document, install LibreOffice and {POPPLER}",
+            "この文書をプレビューするには LibreOffice と {POPPLER} を入れる"
+        ),
     }
 }
 

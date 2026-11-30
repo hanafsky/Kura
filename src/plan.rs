@@ -41,6 +41,7 @@ use serde_json::{json, Map, Value};
 
 use crate::app::{fs_error_message, App};
 use crate::guard::{Policy, Refusal};
+use crate::i18n::{tf, tt, Tr};
 use crate::ipc::{Failure, Outcome, Responder};
 use crate::mode::Mode;
 use crate::undo::Action;
@@ -281,12 +282,15 @@ pub enum Problem {
 }
 
 impl Problem {
-    pub fn text(self) -> &'static str {
+    pub fn text(self) -> crate::i18n::Tr {
+        use crate::i18n::Tr;
         match self {
-            Problem::MissingSource => "source missing",
-            Problem::MissingFolder => "folder missing",
-            Problem::Overwrite => "replaces an entry (to Trash)",
-            Problem::Exists => "already exists",
+            Problem::MissingSource => Tr::new("source missing", "元がない"),
+            Problem::MissingFolder => Tr::new("folder missing", "フォルダがない"),
+            Problem::Overwrite => {
+                Tr::new("replaces an entry (to Trash)", "既存を置き換え (ゴミ箱へ)")
+            }
+            Problem::Exists => Tr::new("already exists", "すでにある"),
         }
     }
 }
@@ -726,8 +730,9 @@ impl App {
         let steps = review.rows.len();
         self.plan = Some(Box::new(review));
         self.mode = Mode::Plan;
-        self.notify_info(format!(
-            "Plan from AI: {steps} step(s); y: run the chosen, n: reject"
+        self.notify_info(tt!(
+            "Plan from AI: {steps} step(s); y: run the chosen, n: reject",
+            "AI からの計画: 手順 {steps}; y: 選んだ手順を実行, n: 却下"
         ));
         let mut data = Map::new();
         data.insert("accepted".into(), Value::Bool(true));
@@ -764,7 +769,10 @@ impl App {
                 // Settled against the disk as it is now.
                 review.settle(&on_disk, false);
                 review.running = Some(0);
-                self.notify_info("Running the plan... (Esc: stop)");
+                self.notify_info(Tr::new(
+                    "Running the plan... (Esc: stop)",
+                    "計画を実行中... (Esc: 止める)",
+                ));
             }
             Command::Back if review.running.is_some() => {
                 for row in &mut review.rows {
@@ -792,7 +800,7 @@ impl App {
         if let Some(reply) = review.reply.take() {
             reply.send(Err(Failure::new("The user rejected the plan", "rejected")));
         }
-        self.notify_info("Plan rejected");
+        self.notify_info(Tr::new("Plan rejected", "計画を却下"));
     }
 
     /// Whether a plan is running (the event loop then calls
@@ -836,7 +844,7 @@ impl App {
                     "log",
                     format!("AI guard refused {op}: cannot write the AI log ({e})"),
                 ),
-                (Ok(()), Ok(())) => match run_step(&step, &*self.bin) {
+                (Ok(()), Ok(())) => match crate::i18n::in_english(|| run_step(&step, &*self.bin)) {
                     Ok(actions) => {
                         if let Some(review) = self.plan.as_mut() {
                             review.done.extend(actions);
@@ -875,25 +883,33 @@ impl App {
         };
         self.mode = Mode::Filer;
         let result = review.result();
-        let title = if review.title.is_empty() {
-            "plan from AI".to_string()
+        let title = &review.title;
+        let what = if title.is_empty() {
+            Tr::new("Ran the plan from AI", "AI からの計画を実行")
+                .get()
+                .to_string()
         } else {
-            format!("plan \"{}\"", review.title)
+            tf!("Ran the plan \"{title}\"", "計画 \"{title}\" を実行")
         };
-        self.undo
-            .push(format!("Ran the {title}"), std::mem::take(&mut review.done));
+        self.undo.push(what, std::mem::take(&mut review.done));
         if let Some(reply) = review.reply.take() {
             reply.send(Ok(result.clone()));
         }
         let _ = self.refresh_panes(true, true);
         let s = &result["summary"];
-        let undo = crate::hints::filer_key(&self.keymap, "undo", 'u')
-            .map(|key| format!(" ({key}: undo)"))
-            .unwrap_or_default();
-        let text = format!(
-            "Plan: done {}, failed {}, skipped {}, refused {}, cancelled {}{undo}",
-            s["done"], s["failed"], s["skipped"], s["refused"], s["cancelled"]
-        );
+        let key = crate::hints::filer_key(&self.keymap, "undo", 'u');
+        let (done, failed, skipped) = (&s["done"], &s["failed"], &s["skipped"]);
+        let (refused, cancelled) = (&s["refused"], &s["cancelled"]);
+        let text = crate::i18n::both(|| {
+            let undo = key
+                .as_ref()
+                .map(|key| tf!(" ({key}: undo)", " ({key}: 取り消し)"))
+                .unwrap_or_default();
+            tf!(
+                "Plan: done {done}, failed {failed}, skipped {skipped}, refused {refused}, cancelled {cancelled}{undo}",
+                "計画: 完了 {done}・失敗 {failed}・飛ばした {skipped}・拒否 {refused}・中止 {cancelled}{undo}"
+            )
+        });
         if s["failed"] == 0 && s["cancelled"] == 0 {
             self.notify_info(text);
         } else {
