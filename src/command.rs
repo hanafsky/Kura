@@ -3146,11 +3146,29 @@ mod tests {
         let msg = app.message.as_ref().unwrap();
         assert_eq!(msg.level, MessageLevel::Error);
         assert!(msg.text.ends_with(": a"), "{}", msg.text);
-        // The history did not move: back still tries a.
+        // The history did not move.
         assert_eq!(app.left.history.index(), 2);
+        // Ctrl-o and Tab skip it, without an error.
+        app.message = None;
         let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(app.left.current_dir(), root);
+        assert!(app.message.is_none());
+        let _ = app.apply(Command::HistoryForward(1));
         assert_eq!(app.left.current_dir(), root.join("b"));
-        assert_eq!(app.message.as_ref().unwrap().level, MessageLevel::Error);
+
+        // Only gone folders in that direction: nothing older / newer.
+        let mut app = app_in(&root.join("c"));
+        let _ = app.apply(Command::ChangeDir(root.join("b")));
+        let _ = app.apply(Command::ChangeDir(root.into()));
+        let _ = app.apply(Command::HistoryBack(2));
+        assert_eq!(app.left.current_dir(), root.join("c"));
+        fs::remove_dir(root.join("b")).unwrap();
+        let _ = app.apply(Command::HistoryForward(1));
+        assert_eq!(app.left.current_dir(), root);
+        fs::remove_dir(root.join("c")).unwrap();
+        let _ = app.apply(Command::HistoryBack(1));
+        assert_eq!(message(&app), "No older directory");
+        assert_eq!(app.left.current_dir(), root);
     }
 
     /// A pane on an ssh host (an in-memory stand-in for the SFTP

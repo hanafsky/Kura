@@ -65,17 +65,36 @@ impl DirHistory {
     }
 
     /// Position up to `n` entries older (`back`) or newer than the current
-    /// one; `None` at that end of the history.
-    pub fn step(&self, n: usize, back: bool) -> Option<usize> {
-        let target = if back {
-            self.index.saturating_sub(n)
-        } else {
-            self.index
-                .saturating_add(n)
-                .min(self.entries.len().saturating_sub(1))
-        };
-        (target != self.index).then_some(target)
+    /// one, not counting the entries `skip` rejects (folders that are
+    /// gone); `None` when there is no such entry in that direction.
+    pub fn step(&self, n: usize, back: bool, skip: impl Fn(&Location) -> bool) -> Option<usize> {
+        let mut found = None;
+        let mut i = self.index;
+        let mut left = n;
+        while left > 0 {
+            i = if back {
+                match i.checked_sub(1) {
+                    Some(i) => i,
+                    None => break,
+                }
+            } else if i + 1 < self.entries.len() {
+                i + 1
+            } else {
+                break;
+            };
+            if !skip(&self.entries[i]) {
+                found = Some(i);
+                left -= 1;
+            }
+        }
+        found
     }
+}
+
+/// A local folder that no longer exists; `Ctrl-o` / `Ctrl-i` skip it.
+/// Folders on an ssh host are never checked.
+pub fn is_gone(location: &Location) -> bool {
+    location.local_path().is_some_and(|p| !p.is_dir())
 }
 
 /// What a directory list (`Mode::Dirs`) shows.
@@ -113,7 +132,7 @@ impl DirRow {
     /// A row for `location`; whether it is missing is checked on the local
     /// disk only (an ssh host may not be connected).
     pub fn new(location: Location) -> Self {
-        let missing = location.local_path().is_some_and(|p| !p.is_dir());
+        let missing = is_gone(&location);
         Self { location, missing }
     }
 }
@@ -140,9 +159,9 @@ pub enum GoTo {
 
 impl App {
     /// `Ctrl-o` / `Ctrl-i` (`Tab`): go `n` directories back or forward in
-    /// the active pane's history.
+    /// the active pane's history, skipping local folders that are gone.
     pub fn history_step(&mut self, n: usize, back: bool) {
-        match self.current_pane().history.step(n, back) {
+        match self.current_pane().history.step(n, back, is_gone) {
             Some(index) => self.go_to_history(index),
             None => self.notify_info(if back {
                 "No older directory"
@@ -346,17 +365,38 @@ mod tests {
 
     #[test]
     fn step_stops_at_the_ends() {
+        let keep = |_: &Location| false;
         let mut h = DirHistory::new(local("/a"));
-        assert_eq!(h.step(1, true), None);
-        assert_eq!(h.step(1, false), None);
+        assert_eq!(h.step(1, true, keep), None);
+        assert_eq!(h.step(1, false, keep), None);
         h.record(&local("/b"));
         h.record(&local("/c"));
-        assert_eq!(h.step(1, true), Some(1));
-        assert_eq!(h.step(5, true), Some(0));
-        assert_eq!(h.step(1, false), None);
+        assert_eq!(h.step(1, true, keep), Some(1));
+        assert_eq!(h.step(5, true, keep), Some(0));
+        assert_eq!(h.step(1, false, keep), None);
         h.set_index(0);
-        assert_eq!(h.step(1, true), None);
-        assert_eq!(h.step(9, false), Some(2));
+        assert_eq!(h.step(1, true, keep), None);
+        assert_eq!(h.step(9, false, keep), Some(2));
+    }
+
+    #[test]
+    fn step_skips_the_folders_that_are_gone() {
+        let mut h = DirHistory::new(local("/a"));
+        for p in ["/gone1", "/b", "/gone2", "/c"] {
+            h.record(&local(p));
+        }
+        let gone = |l: &Location| l.path().to_string_lossy().starts_with("/gone");
+        assert_eq!(h.step(1, true, gone), Some(2)); // /b
+        assert_eq!(h.step(2, true, gone), Some(0)); // /a, not counting the gone ones
+        assert_eq!(h.step(3, true, gone), Some(0)); // as far as it goes
+        h.set_index(0);
+        assert_eq!(h.step(1, false, gone), Some(2));
+        assert_eq!(h.step(2, false, gone), Some(4));
+        // Only gone folders in that direction: nothing to go to.
+        let mut h = DirHistory::new(local("/gone0"));
+        h.record(&local("/gone1"));
+        h.record(&local("/c"));
+        assert_eq!(h.step(1, true, gone), None);
     }
 
     #[test]
