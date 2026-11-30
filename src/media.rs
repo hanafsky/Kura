@@ -48,6 +48,33 @@ pub fn is_image(path: &Path) -> bool {
     )
 }
 
+/// A document that a text editor cannot edit (Office, iWork,
+/// OpenDocument, PDF), by extension (case-insensitive). `e` opens these
+/// with the default application, like `o`, instead of `$EDITOR`.
+pub fn opens_in_default_app(path: &Path) -> bool {
+    matches!(
+        ext_lower(path).as_deref(),
+        Some(
+            "pptx"
+                | "ppt"
+                | "pptm"
+                | "docx"
+                | "doc"
+                | "docm"
+                | "xlsx"
+                | "xls"
+                | "xlsm"
+                | "odp"
+                | "odt"
+                | "ods"
+                | "key"
+                | "pages"
+                | "numbers"
+                | "pdf"
+        )
+    )
+}
+
 /// An image or a video (by extension).
 pub fn is_media(path: &Path) -> bool {
     is_image(path) || is_video(path)
@@ -440,6 +467,48 @@ pub fn open_external(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn office_documents_and_pdf_open_in_the_default_app() {
+        for name in [
+            "a.pptx",
+            "a.ppt",
+            "a.pptm",
+            "a.docx",
+            "a.doc",
+            "a.docm",
+            "a.xlsx",
+            "a.xls",
+            "a.xlsm",
+            "a.odp",
+            "a.odt",
+            "a.ods",
+            "a.key",
+            "a.pages",
+            "a.numbers",
+            "a.pdf",
+            "/x/Slides.PPTX",
+            "Report.Pdf",
+            "a.b.docx",
+        ] {
+            assert!(opens_in_default_app(Path::new(name)), "{name}");
+        }
+        for name in [
+            "a.txt",
+            "a.rs",
+            "a.md",
+            "a.png",
+            "a.mp4",
+            "pdf",
+            "docx",
+            ".docx",
+            "a.pdf.txt",
+            "a.docx~",
+            "Makefile",
+        ] {
+            assert!(!opens_in_default_app(Path::new(name)), "{name}");
+        }
+    }
 
     #[test]
     fn detects_wsl_from_distro_env() {
