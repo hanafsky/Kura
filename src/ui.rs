@@ -222,7 +222,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     _ => "",
                 };
                 let keys = format!(
-                    "j/k: next/prev   {pages}Enter/Esc: close preview   o: open in default app"
+                    "j/k: next/prev   {pages}Enter/Esc/q: close preview   o: open in default app"
                 );
                 // What to do about the missing cell size goes first, where a
                 // narrow pane does not cut it off.

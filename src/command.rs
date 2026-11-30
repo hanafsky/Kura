@@ -2739,6 +2739,23 @@ mod tests {
     }
 
     #[test]
+    fn back_from_the_viewer_and_preview_returns_to_the_list() {
+        // What 'q' does there (see input.rs): back to the list, not quit.
+        let tmp = media_dir();
+        let mut app = app_in(tmp.path());
+        preview_on(&mut app, "a.png");
+        assert!(app.apply(Command::Back).is_continue());
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(selected_name(&app), "a.png");
+        let _ = app.apply(Command::MoveDown(1));
+        let _ = app.apply(Command::Open); // b.txt
+        assert!(matches!(app.mode, Mode::Viewer { diff: false, .. }));
+        assert!(app.apply(Command::Back).is_continue());
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(selected_name(&app), "b.txt");
+    }
+
+    #[test]
     fn open_preview_prefetches_the_neighbours() {
         let tmp = media_dir();
         let mut app = app_in(tmp.path());
