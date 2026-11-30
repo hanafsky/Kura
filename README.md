@@ -412,7 +412,7 @@ See [AI and safety](https://hanafsky.com/Kura/docs/ai-safety/) for the rules.
 
 kura can be opened as a pane of [Herdr](https://herdr.dev/) (the TUI terminal workspace manager for coding agents), next to your agents, in the directory of the focused pane.
 
-Install the `kura` binary first ([Installation](#installation)). The plugin does not build kura; it runs `kura` from the `PATH` of the Herdr server (if you installed with Cargo, make sure `~/.cargo/bin` is on it). Then install the plugin (Herdr 0.9.5 or later):
+Install the `kura` binary first ([Installation](#installation)). The plugin does not build kura; it runs `kura` from the `PATH` of the Herdr server (if you installed with Cargo, make sure `~/.cargo/bin` is on it). On macOS, run `kura --version` once in a terminal first: if the binary was downloaded with a browser, Gatekeeper blocks it, and from a plugin pane that only shows up as a pane that closes at once (see the macOS note under Installation). Then install the plugin (Herdr 0.9.5 or later):
 
 ```bash
 herdr plugin install hanafsky/Kura

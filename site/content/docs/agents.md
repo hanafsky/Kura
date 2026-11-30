@@ -16,7 +16,7 @@ When both 1 and 2 are set (herdr running inside an `hc` terminal), herdr wins.
 
 The plugin opens kura as a pane of [herdr](https://herdr.dev/), next to your agents, in the directory of the focused pane.
 
-Install the `kura` binary first ([Installation](@/docs/install.md)). The plugin does not build kura; it runs `kura` from the `PATH` of the herdr **server** (if you installed with Cargo, make sure `~/.cargo/bin` is on it). Then, with herdr 0.9.5 or later:
+Install the `kura` binary first ([Installation](@/docs/install.md)). The plugin does not build kura; it runs `kura` from the `PATH` of the herdr **server** (if you installed with Cargo, make sure `~/.cargo/bin` is on it). On macOS, run `kura --version` once in a terminal first: if the binary was downloaded with a browser, Gatekeeper blocks it, and from a plugin pane that only shows up as a pane that closes at once (see the macOS note under Installation). Then, with herdr 0.9.5 or later:
 
 ```sh
 herdr plugin install hanafsky/Kura
