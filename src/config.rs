@@ -917,8 +917,9 @@ pub fn settings() -> &'static Settings {
 
 /// What reading the config file again would change that widens what can
 /// run or what an AI may touch, one line each, for the confirmation:
-/// `[ai]` (allow and deny entries added or removed, `claude_settings`)
-/// and the `[[commands]]` added or changed (name and run). Empty when
+/// `[ai]` (allow and deny entries added or removed, `claude_settings`),
+/// `[general] opener` (the program `o` runs) and the `[[commands]]` added
+/// or changed (name and run). Empty when
 /// only other settings or keys change, or commands are only removed.
 pub fn guarded_changes(
     old: &Settings,
@@ -939,6 +940,16 @@ pub fn guarded_changes(
     let (before, after) = (old.ai_claude_settings(), new.ai_claude_settings());
     if before != after {
         lines.push(format!("[ai] claude_settings: {before} -> {after}"));
+    }
+    // `o` runs it, like an external command.
+    let (before, after) = (old.text("general", "opener"), new.text("general", "opener"));
+    if before != after {
+        let show = |v: Option<&str>| v.map_or("(default)".to_string(), |v| format!("\"{v}\""));
+        lines.push(format!(
+            "[general] opener: {} -> {}",
+            show(before),
+            show(after)
+        ));
     }
     for cmd in new_commands {
         let same_name: Vec<&External> =

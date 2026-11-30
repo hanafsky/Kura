@@ -5,7 +5,8 @@
 //! for it. A file with a mistake is not used at all (the current config
 //! stays). So that an AI that edits the file cannot widen what it may
 //! touch or what runs behind the user's back, a change of `[ai]` or an
-//! added or changed external command is shown first and used only on `y`
+//! added or changed external command (or `opener`, the program `o` runs)
+//! is shown first and used only on `y`
 //! ([`crate::config::guarded_changes`]); other changes (keys, settings)
 //! are used at once.
 //!
@@ -157,7 +158,7 @@ mod tests {
         let (tmp, mut app) = setup(ZIP);
         write(
             &tmp,
-            &format!("[keys.filer]\n\"Q\" = \"quit\"\n[general]\nopener = \"zed\"\n{ZIP}"),
+            &format!("[keys.filer]\n\"Q\" = \"quit\"\n[general]\nwatch = \"poll\"\n{ZIP}"),
         );
         let _ = app.apply(Command::ReloadConfig);
         assert!(matches!(app.mode, Mode::Filer));
@@ -168,8 +169,8 @@ mod tests {
             Some(Some(Command::Quit))
         );
         assert_eq!(
-            app.config_file.settings.env_value("KURA_OPENER", None),
-            Some("zed".into())
+            app.config_file.settings.env_value("KURA_WATCH", None),
+            Some("poll".into())
         );
         // Removing a command needs no confirmation either.
         write(&tmp, "");
@@ -211,6 +212,23 @@ mod tests {
             Some(Some(Command::RunExternal(0)))
         );
         assert_eq!(status(&app), RELOADED);
+    }
+
+    #[test]
+    fn a_changed_opener_asks_first() {
+        let (tmp, mut app) = setup("");
+        write(&tmp, "[general]\nopener = \"zed\"\n");
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(changes(&app), ["[general] opener: (default) -> \"zed\""]);
+        let _ = app.apply(Command::ConfirmReload);
+        write(&tmp, "[general]\nopener = \"code -r\"\n");
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(changes(&app), ["[general] opener: \"zed\" -> \"code -r\""]);
+        let _ = app.apply(Command::Back);
+        assert_eq!(
+            app.config_file.settings.env_value("KURA_OPENER", None),
+            Some("zed".into())
+        );
     }
 
     #[test]

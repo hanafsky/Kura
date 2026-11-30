@@ -193,7 +193,7 @@ The graphics protocol is detected automatically and shown in the preview footer.
 
 ### Configuration file
 
-kura reads `$XDG_CONFIG_HOME/kura/config.toml` (`~/.config/kura/config.toml`), or the file named by `KURA_CONFIG`, at startup; without one it runs with the defaults. `Ctrl-r` in the file list (`reload_config`) reads it again: a file with a mistake is not used, and a change of `[ai]` or an added or changed external command is shown first and used only on `y`. A mistake never stops kura: the item keeps its default and the status line shows the first mistake with its line (`config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`). The full reference is on the [Configuration file](https://hanafsky.com/Kura/docs/config/) page.
+kura reads `$XDG_CONFIG_HOME/kura/config.toml` (`~/.config/kura/config.toml`), or the file named by `KURA_CONFIG`, at startup; without one it runs with the defaults. `Ctrl-r` in the file list (`reload_config`) reads it again: a file with a mistake is not used, and a change of `[ai]` or `opener` or an added or changed external command is shown first and used only on `y`. A mistake never stops kura: the item keeps its default and the status line shows the first mistake with its line (`config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`). The full reference is on the [Configuration file](https://hanafsky.com/Kura/docs/config/) page.
 
 ```toml
 [general]
