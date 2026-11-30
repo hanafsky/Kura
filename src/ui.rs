@@ -374,7 +374,7 @@ fn draw_pane(
         .map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let path = e.path();
-            let style = if path.is_dir() {
+            let style = if e.is_dir {
                 Style::default().fg(Color::Blue)
             } else if name.starts_with('.') {
                 Style::default().fg(Color::Red)
@@ -382,10 +382,7 @@ fn draw_pane(
                 let is_executable = {
                     #[cfg(unix)]
                     {
-                        use std::os::unix::fs::PermissionsExt;
-                        e.metadata()
-                            .map(|m| m.permissions().mode() & 0o111 != 0)
-                            .unwrap_or(false)
+                        e.is_executable()
                     }
                     #[cfg(windows)]
                     {
@@ -398,11 +395,7 @@ fn draw_pane(
                     Style::default()
                 }
             };
-            let marker = if pane.marked.contains(&path) {
-                "*"
-            } else {
-                " "
-            };
+            let marker = if pane.marked.contains(path) { "*" } else { " " };
             let mut spans = vec![Span::raw(format!("{marker} "))];
             // The status column only appears inside a repository.
             if pane.git.is_some() {
@@ -412,9 +405,7 @@ fn draw_pane(
                 });
             }
             let recency = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
+                .modified()
                 .and_then(|m| watch::classify(m, now, session_start));
             spans.push(Span::styled(name, style.patch(recency_style(recency))));
             ListItem::new(Line::from(spans))

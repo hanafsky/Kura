@@ -518,10 +518,10 @@ impl App {
         let (idx, steps) = step_media(&flags, pane.selected, n, down);
         if steps > 0 {
             pane.selected = idx;
-            let path = pane.items[idx].path();
+            let path = pane.items[idx].path().to_path_buf();
             let prefetch = prefetch_around(&flags, idx, down)
                 .into_iter()
-                .map(|i| pane.items[i].path())
+                .map(|i| pane.items[i].path().to_path_buf())
                 .collect();
             self.preview.show(path, prefetch);
         }
@@ -692,7 +692,7 @@ mod tests {
     fn marked(app: &App) -> Vec<usize> {
         let pane = app.current_pane();
         (0..pane.items.len())
-            .filter(|&i| pane.marked.contains(&pane.items[i].path()))
+            .filter(|&i| pane.marked.contains(pane.items[i].path()))
             .collect()
     }
 

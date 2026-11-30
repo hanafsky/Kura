@@ -2,6 +2,7 @@ use std::{
     collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -13,10 +14,11 @@ use crate::media;
 use crate::mode::{Mode, PaneType};
 use crate::preview::{self, Previewer};
 use crate::text_view::{self, PanePreview, PreviewContent, TextDoc};
+use crate::vfs::{Entry, FileKind, Fs, LocalFs};
 use crate::watch::{self, FsEvent};
 
 pub struct Pane {
-    pub items: Vec<fs::DirEntry>,
+    pub items: Vec<Entry>,
     pub selected: usize,
     pub current_dir: PathBuf,
     /// Marked entries, by path, so marks survive refreshes and re-sorting.
@@ -34,27 +36,28 @@ pub struct Pane {
     pub show_hidden: bool,
     /// Hide entries ignored by git (toggled with `i`; only inside a repository).
     pub hide_ignored: bool,
+    /// The filesystem `current_dir` is on; every file operation of the
+    /// pane goes through it.
+    pub fs: Arc<dyn Fs>,
 }
 
 /// Read a directory's entries in the given order. Entries that cannot be
 /// read are skipped so that a single bad entry does not hide the whole listing.
 fn read_entries(
+    fs: &dyn Fs,
     path: &Path,
     sort: Option<SortBy>,
     dirs_first: bool,
-) -> io::Result<Vec<fs::DirEntry>> {
-    let mut entries: Vec<fs::DirEntry> = fs::read_dir(path)?.filter_map(Result::ok).collect();
+) -> io::Result<Vec<Entry>> {
+    let mut entries = fs.read_dir(path)?;
     sort_entries(&mut entries, sort, dirs_first);
     Ok(entries)
 }
 
-fn is_dir_entry(e: &fs::DirEntry) -> bool {
-    e.file_type().is_ok_and(|t| t.is_dir())
-}
-
-/// Git status of a listed entry.
-fn entry_status(git: Option<&GitStatus>, e: &fs::DirEntry) -> Option<FileStatus> {
-    git?.lookup(&e.file_name().to_string_lossy(), is_dir_entry(e))
+/// Git status of a listed entry (a symlink to a directory is looked up as
+/// the link itself).
+fn entry_status(git: Option<&GitStatus>, e: &Entry) -> Option<FileStatus> {
+    git?.lookup(&e.file_name().to_string_lossy(), e.kind() == FileKind::Dir)
 }
 
 /// Which entries a pane lists. Every field is the filter actually in
@@ -84,11 +87,7 @@ pub fn is_visible(name: &str, status: Option<FileStatus>, filter: ListFilter) ->
 }
 
 /// Keep only the entries `filter` lets through.
-fn filter_entries(
-    entries: Vec<fs::DirEntry>,
-    git: Option<&GitStatus>,
-    filter: ListFilter,
-) -> Vec<fs::DirEntry> {
+fn filter_entries(entries: Vec<Entry>, git: Option<&GitStatus>, filter: ListFilter) -> Vec<Entry> {
     if filter == ListFilter::default() {
         return entries;
     }
@@ -106,7 +105,8 @@ fn filter_entries(
 
 impl Pane {
     pub fn new(path: PathBuf) -> io::Result<Self> {
-        let entries = read_entries(&path, None, true)?;
+        let fs: Arc<dyn Fs> = Arc::new(LocalFs);
+        let entries = read_entries(&*fs, &path, None, true)?;
         let git = git::read_status(&path);
         Ok(Self {
             items: entries,
@@ -119,12 +119,15 @@ impl Pane {
             git_filter: false,
             show_hidden: true,
             hide_ignored: false,
+            fs,
         })
     }
 
     /// Path of the entry under the cursor.
     pub fn selected_path(&self) -> Option<PathBuf> {
-        self.items.get(self.selected).map(|e| e.path())
+        self.items
+            .get(self.selected)
+            .map(|e| e.path().to_path_buf())
     }
 
     /// Re-read the directory. The cursor stays on the same file (or the
@@ -139,16 +142,16 @@ impl Pane {
     /// entries hidden by the git filter are never acted on.
     fn reload(&mut self) -> io::Result<()> {
         let cursor = self.selected_path();
-        let entries = read_entries(&self.current_dir, self.sort, self.dirs_first)?;
+        let entries = read_entries(&*self.fs, &self.current_dir, self.sort, self.dirs_first)?;
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
         self.restore_cursor(cursor);
-        let present: HashSet<PathBuf> = self.items.iter().map(|e| e.path()).collect();
-        self.marked.retain(|p| present.contains(p));
+        let present: HashSet<&Path> = self.items.iter().map(|e| e.path()).collect();
+        self.marked.retain(|p| present.contains(p.as_path()));
         Ok(())
     }
 
     /// Git status of a listed entry (from the cached status).
-    pub fn git_status_of(&self, e: &fs::DirEntry) -> Option<FileStatus> {
+    pub fn git_status_of(&self, e: &Entry) -> Option<FileStatus> {
         entry_status(self.git.as_ref(), e)
     }
 
@@ -219,14 +222,14 @@ impl Pane {
     /// Mark the entry at `index` (no-op if out of range).
     pub fn mark_index(&mut self, index: usize) {
         if let Some(e) = self.items.get(index) {
-            self.marked.insert(e.path());
+            self.marked.insert(e.path().to_path_buf());
         }
     }
 
     /// Move to `path`. The pane is only updated if the directory can be read;
     /// on error the current directory and listing are left untouched.
     pub fn change_dir(&mut self, path: PathBuf) -> io::Result<()> {
-        let entries = read_entries(&path, self.sort, self.dirs_first)?;
+        let entries = read_entries(&*self.fs, &path, self.sort, self.dirs_first)?;
         self.git = git::read_status(&path);
         self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
         self.current_dir = path;
@@ -279,15 +282,7 @@ pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
 pub fn media_flags(pane: &Pane) -> Vec<bool> {
     pane.items
         .iter()
-        .map(|e| {
-            let path = e.path();
-            let is_dir = match e.file_type() {
-                Ok(t) if t.is_symlink() => path.is_dir(),
-                Ok(t) => t.is_dir(),
-                Err(_) => false,
-            };
-            !is_dir && media::is_media(&path)
-        })
+        .map(|e| !e.is_dir && media::is_media(e.path()))
         .collect()
 }
 
@@ -617,7 +612,7 @@ impl App {
         let mtimes = [&self.left, &self.right]
             .into_iter()
             .flat_map(|p| p.items.iter())
-            .filter_map(|e| e.metadata().and_then(|m| m.modified()).ok())
+            .filter_map(Entry::modified)
             .chain(self.change_mtimes());
         watch::next_expiry(mtimes, now, self.session_start)
     }
@@ -649,7 +644,7 @@ impl App {
         let flags = media_flags(pane);
         let prefetch = preview::prefetch_around(&flags, pane.selected, true)
             .into_iter()
-            .map(|i| pane.items[i].path())
+            .map(|i| pane.items[i].path().to_path_buf())
             .collect();
         self.preview.show(path.to_path_buf(), prefetch);
         true
@@ -716,7 +711,7 @@ impl App {
 
     pub fn on_enter(&mut self) {
         let pane = self.current_pane_mut();
-        let Some(path) = pane.items.get(pane.selected).map(|e| e.path()) else {
+        let Some(path) = pane.selected_path() else {
             return;
         };
         if path.is_dir() {

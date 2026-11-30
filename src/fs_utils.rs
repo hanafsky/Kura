@@ -1,11 +1,12 @@
 use std::{
     cmp::Reverse,
     ffi::{OsStr, OsString},
-    fs::{self, DirEntry},
-    io,
+    fs, io,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+
+use crate::vfs::Entry;
 
 /// Criteria for sorting the file list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,34 +34,22 @@ pub const DIRS_FIRST_ROW: usize = SORT_OPTIONS.len();
 /// Order a directory listing. Entries are first ordered by name (byte
 /// order, the default listing), then stably by `sort`, then directories
 /// are moved before files if `dirs_first` is set.
-pub fn sort_entries(items: &mut [DirEntry], sort: Option<SortBy>, dirs_first: bool) {
-    items.sort_by_key(|e| e.file_name());
+pub fn sort_entries(items: &mut [Entry], sort: Option<SortBy>, dirs_first: bool) {
+    items.sort_by(|a, b| a.file_name().cmp(b.file_name()));
     match sort {
         None => {}
-        Some(SortBy::Modified) => items.sort_by(|a, b| {
-            let ma = a
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(UNIX_EPOCH);
-            let mb = b
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(UNIX_EPOCH);
-            ma.cmp(&mb)
-        }),
-        Some(SortBy::Created) => items.sort_by(|a, b| {
-            let ca = a.metadata().and_then(|m| m.created()).unwrap_or(UNIX_EPOCH);
-            let cb = b.metadata().and_then(|m| m.created()).unwrap_or(UNIX_EPOCH);
-            ca.cmp(&cb)
-        }),
-        Some(SortBy::Size) => {
-            items.sort_by_key(|e| Reverse(e.metadata().map(|m| m.len()).unwrap_or(0)))
+        Some(SortBy::Modified) => {
+            items.sort_by_key(|e| e.modified().unwrap_or(UNIX_EPOCH));
         }
+        Some(SortBy::Created) => {
+            items.sort_by_key(|e| e.created().unwrap_or(UNIX_EPOCH));
+        }
+        Some(SortBy::Size) => items.sort_by_key(|e| Reverse(e.len())),
         Some(SortBy::Name) => items.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase()),
     }
     if dirs_first {
         // Follows symlinks, like opening an entry does.
-        items.sort_by_key(|e| !e.path().is_dir());
+        items.sort_by_key(|e| !e.is_dir);
     }
 }
 

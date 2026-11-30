@@ -35,7 +35,8 @@ pub fn target_paths(app: &App) -> Vec<PathBuf> {
     pane.items
         .iter()
         .map(|e| e.path())
-        .filter(|p| pane.marked.contains(p))
+        .filter(|p| pane.marked.contains(*p))
+        .map(Path::to_path_buf)
         .collect()
 }
 
@@ -51,7 +52,7 @@ pub fn clear_sent_marks(app: &mut App) {
 /// refresh the pane and put the cursor on the renamed entry.
 pub fn rename_selected(app: &mut App, new_name: &str) {
     let pane = app.current_pane_mut();
-    let Some(old) = pane.items.get(pane.selected).map(|e| e.path()) else {
+    let Some(old) = pane.selected_path() else {
         return;
     };
     let newp = old.with_file_name(new_name);
