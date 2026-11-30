@@ -11,7 +11,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | Key | Action |
 | --- | --- |
 | `q` | Quit kura. Not while typing (search, rename) or in a dialog (delete confirmation, paste conflict, send target), and in the diff viewer and the `A` / `W` lists it closes the view instead. |
-| `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` lists. |
+| `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
 | `G` | Go to the bottom. In the text viewer the last line then stays on the bottom row when the terminal is resized, until you scroll up. |
 
@@ -19,9 +19,11 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` | Move down / up |
-| `h` | Left pane: parent directory · right pane: switch to the left pane |
-| `l` | Left pane: switch to the right pane · right pane: parent directory |
+| `j` / `k`, `↓` / `↑` | Move down / up |
+| `h`, `←` | Left pane: parent directory · right pane: switch to the left pane |
+| `l`, `→` | Left pane: switch to the right pane · right pane: parent directory |
+| `Home` / `End` | Top / bottom (like `gg` / `G`) |
+| `PageDown` / `PageUp` | Move one screen down / up |
 | `Enter` | Enter the directory, open a text file in the viewer, or preview an image / video in the other pane |
 | `o` | Open with the default application (`KURA_OPENER` overrides it) |
 | `e` | Open in your editor (`$VISUAL`, `$EDITOR`, `vi`) |
@@ -62,10 +64,10 @@ After `Enter` on a text file.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` | Scroll down / up one line |
+| `j` / `k`, `↓` / `↑` | Scroll down / up one line |
 | `PageDown` / `PageUp`, `Ctrl-f` / `Ctrl-b` | Scroll one screen |
 | `Ctrl-d` / `Ctrl-u` | Scroll half a screen |
-| `gg` / `G` | Top / bottom |
+| `gg` / `G`, `Home` / `End` | Top / bottom |
 | `m` | Markdown: switch between rendered and source |
 | `Enter` | Back to the file list |
 | `q` | Quit kura |
@@ -76,7 +78,7 @@ After `D`.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `PageDown` / `PageUp`, `Ctrl-f` / `Ctrl-b` / `Ctrl-d` / `Ctrl-u`, `gg` / `G` | Scroll, as in the text viewer |
+| `j` / `k`, `↓` / `↑`, `PageDown` / `PageUp`, `Ctrl-f` / `Ctrl-b` / `Ctrl-d` / `Ctrl-u`, `gg` / `G`, `Home` / `End` | Scroll, as in the text viewer |
 | `Enter` / `Esc` / `q` | Back to the file list |
 
 ## Image and video preview
@@ -85,7 +87,7 @@ After `Enter` on an image or video.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` | Next / previous image or video in the list (with a count: `3j`) |
+| `j` / `k`, `↓` / `↑` | Next / previous image or video in the list (with a count: `3j`) |
 | `o` | Open with the default application |
 | `Enter` / `Esc` | Back to the file list |
 
@@ -95,7 +97,7 @@ After `A`.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `gg` / `G` | Move |
+| `j` / `k`, `↓` / `↑`, `gg` / `G` | Move |
 | `Enter` | Go to the file in its directory (closes the list) |
 | `e` | Open the file in your editor |
 | `Y` | Copy / send the file as `@path` |

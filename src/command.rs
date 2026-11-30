@@ -31,9 +31,11 @@ pub enum Command {
     MoveDown(usize),
     /// Move up `n` rows; see [`Command::MoveDown`].
     MoveUp(usize),
-    /// Scroll the text viewer down `n` screens (`PageDown`, `Ctrl-f`).
+    /// Scroll the text viewer down `n` screens (`PageDown`, `Ctrl-f`), or
+    /// move the file list cursor down `n` screens (`PageDown`).
     PageDown(usize),
-    /// Scroll the text viewer up `n` screens (`PageUp`, `Ctrl-b`).
+    /// Scroll the text viewer up `n` screens (`PageUp`, `Ctrl-b`), or move
+    /// the file list cursor up `n` screens (`PageUp`).
     PageUp(usize),
     /// Scroll the text viewer down `n` half screens (`Ctrl-d`).
     HalfPageDown(usize),
@@ -517,8 +519,14 @@ impl App {
 
     /// Page keys in the text viewer: scroll by `n` screens (or half
     /// screens) of the text area at the last draw, stopping at the end.
+    /// In the file list the cursor moves by `n` screens of entries.
     fn scroll_pages(&mut self, n: usize, half: bool, down: bool) {
-        let (Mode::Viewer { .. }, Some((_, h))) = (&self.mode, self.viewer_size) else {
+        let height = match self.mode {
+            Mode::Viewer { .. } => self.viewer_size.map(|(_, h)| h),
+            Mode::Filer => self.list_height,
+            _ => None,
+        };
+        let Some(h) = height else {
             return;
         };
         let page = if half { (h / 2).max(1) } else { h.max(1) };
@@ -1355,6 +1363,36 @@ mod tests {
         app.viewer_size = Some((20, 1));
         let _ = app.apply(Command::HalfPageDown(1));
         assert_eq!(viewer_offset(&app), 1);
+    }
+
+    #[test]
+    fn file_list_pages_move_the_cursor_by_a_screen() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 1..=20 {
+            fs::write(tmp.path().join(format!("f{i:02}")), "").unwrap();
+        }
+        let mut app = app_in(tmp.path());
+        let selected = |app: &App| app.current_pane().selected;
+        // Before the first draw the page size is unknown.
+        let _ = app.apply(Command::PageDown(1));
+        assert_eq!(selected(&app), 0);
+        app.list_height = Some(6);
+        let _ = app.apply(Command::PageDown(1));
+        assert_eq!(selected(&app), 6);
+        // A count moves that many screens.
+        let _ = app.apply(Command::PageDown(2));
+        assert_eq!(selected(&app), 18);
+        // Stops at the last / first entry.
+        let _ = app.apply(Command::PageDown(1));
+        assert_eq!(selected(&app), 19);
+        let _ = app.apply(Command::PageUp(1));
+        assert_eq!(selected(&app), 13);
+        let _ = app.apply(Command::PageUp(5));
+        assert_eq!(selected(&app), 0);
+        // A pane too low for any entry still moves by one.
+        app.list_height = Some(0);
+        let _ = app.apply(Command::PageDown(1));
+        assert_eq!(selected(&app), 1);
     }
 
     #[test]
