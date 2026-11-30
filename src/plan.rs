@@ -887,8 +887,11 @@ impl App {
         }
         let _ = self.refresh_panes(true, true);
         let s = &result["summary"];
+        let undo = crate::hints::filer_key(&self.keymap, "undo", 'u')
+            .map(|key| format!(" ({key}: undo)"))
+            .unwrap_or_default();
         let text = format!(
-            "Plan: done {}, failed {}, skipped {}, refused {}, cancelled {} (u: undo)",
+            "Plan: done {}, failed {}, skipped {}, refused {}, cancelled {}{undo}",
             s["done"], s["failed"], s["skipped"], s["refused"], s["cancelled"]
         );
         if s["failed"] == 0 && s["cancelled"] == 0 {
@@ -1197,6 +1200,31 @@ mod tests {
     }
 
     #[test]
+    fn the_plan_result_names_the_undo_key_in_effect() {
+        use crate::command::Command;
+        use crate::keymap::{Key, KeyMode};
+        for (binds, tail) in [
+            (
+                vec![("u", None), ("U", Some(Command::Undo))],
+                "cancelled 0 (U: undo)",
+            ),
+            (vec![("u", None)], "cancelled 0"),
+        ] {
+            let mut s = setup();
+            for (key, cmd) in binds {
+                s.app
+                    .keymap
+                    .bind(KeyMode::Filer, Key::parse(key).unwrap(), cmd);
+            }
+            send(&mut s.app, json!([{"op": "mkdir", "path": "docs"}])).unwrap();
+            keys(&mut s.app, &[Command::ConfirmPlan]);
+            s.app.run_plan();
+            let text = &s.app.message.as_ref().unwrap().text;
+            assert!(text.ends_with(tail), "{text}");
+        }
+    }
+
+    #[test]
     fn a_plan_opens_the_screen_runs_on_y_and_undoes_with_u() {
         use crate::command::Command;
         let mut s = setup();
@@ -1244,6 +1272,7 @@ mod tests {
             text.starts_with("Plan: done 3, failed 0, skipped 0, refused 1"),
             "{text}"
         );
+        assert!(text.ends_with(" (u: undo)"), "{text}");
         // `u` asks, `y` undoes the whole plan.
         keys(&mut s.app, &[Command::Undo]);
         let Mode::ConfirmUndo { question } = &s.app.mode else {

@@ -501,30 +501,61 @@ pub struct HelpRow {
     pub description: String,
 }
 
+/// Keys and their commands.
+type Bindings = Vec<(Key, Command)>;
+
+/// The keys in effect in `mode` with `keymap` applied: the default keys
+/// the config does not change, and the config's keys (in the order they
+/// were bound). `gg` and the count prefix are not keys of their own.
+fn bindings(mode: KeyMode, keymap: &Keymap) -> (Bindings, Bindings) {
+    let kept = crate::input::default_bindings(mode)
+        .into_iter()
+        .filter(|(k, _)| keymap.lookup(mode, *k).is_none())
+        .collect();
+    let added = keymap
+        .overrides(mode)
+        .iter()
+        .filter_map(|(k, cmd)| cmd.clone().map(|c| (*k, c)))
+        .collect();
+    (kept, added)
+}
+
+/// Whether `a` and `b` are the same action (counts are ignored).
+fn same_action(a: &Command, b: &Command) -> bool {
+    a.clone().with_count(0) == b.clone().with_count(0)
+}
+
+/// The keys of the action `name` in `mode` with `keymap` applied, in the
+/// order of [`bindings`].
+pub fn keys_for(mode: KeyMode, keymap: &Keymap, name: &str) -> Vec<Key> {
+    let Some((_, cmd, _)) = action_by_name(name) else {
+        return Vec::new();
+    };
+    let (kept, added) = bindings(mode, keymap);
+    kept.into_iter()
+        .chain(added)
+        .filter(|(_, c)| same_action(c, cmd))
+        .map(|(k, _)| k)
+        .collect()
+}
+
 /// The keys in effect in `mode` with `keymap` applied, one row per action
 /// (in [`ACTIONS`] order), for the key help (`?`).
 pub fn help_rows(mode: KeyMode, keymap: &Keymap) -> Vec<HelpRow> {
     let overridden = |key: Key| keymap.lookup(mode, key).is_some();
-    // Default keys the config does not change, then the config's keys.
-    let mut keys: Vec<(String, Command)> = crate::input::default_bindings(mode)
-        .into_iter()
-        .filter(|(k, _)| !overridden(*k))
-        .map(|(k, cmd)| (k.label(), cmd))
-        .collect();
+    let label = |(k, cmd): (Key, Command)| (k.label(), cmd);
+    let (kept, added) = bindings(mode, keymap);
+    // Default keys the config does not change, `gg`, then the config's keys.
+    let mut keys: Vec<(String, Command)> = kept.into_iter().map(label).collect();
     if crate::input::has_gg(mode) && !overridden(Key::plain(KeyCode::Char('g'))) {
         keys.push(("gg".into(), Command::GoTop));
     }
-    keys.extend(
-        keymap
-            .overrides(mode)
-            .iter()
-            .filter_map(|(k, cmd)| cmd.clone().map(|c| (k.label(), c))),
-    );
+    keys.extend(added.into_iter().map(label));
     let mut rows: Vec<HelpRow> = Vec::new();
     for (name, cmd, description) in ACTIONS {
         let bound: Vec<&str> = keys
             .iter()
-            .filter(|(_, c)| c.clone().with_count(0) == cmd.clone().with_count(0))
+            .filter(|(_, c)| same_action(c, cmd))
             .map(|(k, _)| k.as_str())
             .collect();
         if !bound.is_empty() {

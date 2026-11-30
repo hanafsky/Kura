@@ -3799,6 +3799,23 @@ mod tests {
     }
 
     #[test]
+    fn the_no_bookmarks_message_names_the_key_in_effect() {
+        use crate::keymap::{Key, KeyMode};
+        let tmp = three_dirs();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = app_with_bookmarks(tmp.path(), state.path());
+        let key = |s| Key::parse(s).unwrap();
+        app.keymap.bind(KeyMode::Filer, key("b"), None);
+        app.keymap
+            .bind(KeyMode::Filer, key("M"), Some(Command::ToggleBookmark));
+        let _ = app.apply(Command::ToggleBookmarks);
+        assert_eq!(message(&app), "No bookmarks (M adds the current folder)");
+        app.keymap.bind(KeyMode::Filer, key("M"), None);
+        let _ = app.apply(Command::ToggleBookmarks);
+        assert_eq!(message(&app), "No bookmarks");
+    }
+
+    #[test]
     fn the_bookmark_list_jumps_and_removes_in_the_order_added() {
         let tmp = three_dirs();
         let state = tempfile::tempdir().unwrap();

@@ -115,14 +115,6 @@ impl DirListKind {
             DirListKind::Bookmarks => " Bookmarks ",
         }
     }
-
-    /// Key help at the bottom of the frame.
-    pub fn help(self) -> &'static str {
-        match self {
-            DirListKind::History => " Enter: open  H/q/Esc: close ",
-            DirListKind::Bookmarks => " Enter: open  d: remove  B/q/Esc: close ",
-        }
-    }
 }
 
 /// One row of a directory list.

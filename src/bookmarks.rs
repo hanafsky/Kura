@@ -207,7 +207,11 @@ impl App {
             .map(DirRow::new)
             .collect();
         if items.is_empty() {
-            self.notify_info("No bookmarks (b adds the current folder)");
+            let text = match crate::hints::filer_key(&self.keymap, "toggle_bookmark", 'b') {
+                Some(key) => format!("No bookmarks ({key} adds the current folder)"),
+                None => "No bookmarks".to_string(),
+            };
+            self.notify_info(text);
             return;
         }
         let here = &self.current_pane().location;
