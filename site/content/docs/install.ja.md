@@ -71,6 +71,20 @@ brew install ffmpeg
 sudo apt install ffmpeg
 ```
 
+## PDF と Office 文書（任意）
+
+PDF のプレビューには poppler（`pdftoppm`、`pdfinfo`）か MuPDF（`mutool`）が、Office 文書にはさらに LibreOffice が必要です。macOS でこれらが無いときは、Quick Look で 1 ページ目を表示します。[PDF と Office 文書](@/docs/preview.ja.md#pdf-to-office-wen-shu) を参照してください。
+
+```sh
+# macOS (Homebrew)
+brew install poppler
+brew install --cask libreoffice
+
+# Debian / Ubuntu / WSL2
+sudo apt install poppler-utils
+sudo apt install libreoffice    # または libreoffice-impress / -writer / -calc
+```
+
 ## kura が使う任意のツール
 
 - `git` — 状態の記号、`M` / `i` のフィルタ、`D`（差分）、`W`（worktree）。

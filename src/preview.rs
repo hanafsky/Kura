@@ -548,9 +548,14 @@ impl Previewer {
                 Done::Loaded(entry) => {
                     // Results nobody waits for any more are dropped.
                     if self.wanted.contains(&entry.target) {
+                        let shown = self.wanted.first() == Some(&entry.target);
+                        let pages = entry.pages;
                         self.entries.retain(|e| e.target != entry.target);
                         self.entries.push(*entry);
                         self.evict();
+                        if shown && pages.is_some_and(|n| n > 1) {
+                            self.prefetch_next_page();
+                        }
                     }
                 }
                 Done::Encoded {
@@ -573,6 +578,24 @@ impl Previewer {
             }
         }
         any
+    }
+
+    /// The shown document's page count just became known: also load the
+    /// page after the shown one, so the first `]` is instant.
+    fn prefetch_next_page(&mut self) {
+        let Some((page, total)) = self.page() else {
+            return;
+        };
+        let (next, steps) = document::step_page(page, total, 1, true);
+        let next = Target {
+            path: self.wanted[0].path.clone(),
+            page: next,
+        };
+        if steps > 0 && !self.wanted.contains(&next) {
+            let mut wanted = self.wanted.clone();
+            wanted.insert(1, next);
+            self.set_wanted(wanted);
+        }
     }
 
     /// Drop least recently used entries beyond the limits, never the shown one.
@@ -936,11 +959,27 @@ mod tests {
         p.wait_idle();
         assert_eq!(p.page(), Some((0, 3)));
         assert_eq!(p.title().as_deref(), Some("doc.pdf  1/3"));
+        // Once the page count is known, the second page is prefetched.
+        let pages: Vec<usize> = p.wanted.iter().map(|t| t.page).collect();
+        assert_eq!(pages, [0, 1, 0]);
+        assert!(p.entries.iter().any(|e| e.target.page == 1));
         let e = p.entries.iter().find(|e| e.target.path == pdf).unwrap();
         assert!(matches!(e.image, Image::Ready(_)));
         assert!(e.info[0].starts_with("PDF  "), "{:?}", e.info);
 
         assert_eq!(p.step_page(1, true), Some(1));
+        // Page 2 was prefetched: only page 3 is left to load.
+        let loads: Vec<usize> = p
+            .queue
+            .lock()
+            .loads
+            .iter()
+            .filter_map(|j| match j {
+                Job::Load(t) => Some(t.page),
+                Job::Encode { .. } => None,
+            })
+            .collect();
+        assert!(loads.iter().all(|&page| page == 2), "{loads:?}");
         assert_eq!(p.page(), Some((1, 3)));
         // The next page and the neighbouring file are still wanted.
         let pages: Vec<usize> = p.wanted.iter().map(|t| t.page).collect();

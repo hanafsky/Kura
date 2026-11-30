@@ -46,7 +46,7 @@ kura does not need these to be set by you; it reads them to adapt.
 | `WSL_DISTRO_NAME` | WSL detection (also from `/proc/sys/kernel/osrelease`): `o` uses `explorer.exe`, `Y` uses `clip.exe`. |
 | `WEZTERM_EXECUTABLE`, `KONSOLE_VERSION` | In WezTerm and Konsole, images use the iTerm2 protocol instead of Kitty / Sixel. |
 | `TERM`, `TERM_PROGRAM`, `LC_TERMINAL` | Read by the image library (ratatui-image) to detect tmux and to guess iTerm2 support. |
-| `PATH` | Where `git`, `ffmpeg` / `ffprobe`, `hc`, the clipboard tools and your editor are looked up. |
+| `PATH` | Where `git`, `ffmpeg` / `ffprobe`, `pdftoppm` / `pdfinfo` / `mutool` / `soffice`, `hc`, the clipboard tools and your editor are looked up. |
 
 ## The herdr plugin
 

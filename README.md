@@ -10,6 +10,7 @@ A simple terminal-based two-pane file manager written in Rust using ratatui and 
 - Vim-like key bindings
 - Image preview in the opposite pane (png, jpeg, gif, bmp, tiff, webp; heic/avif via ffmpeg), rendered with the Kitty / Sixel / iTerm2 graphics protocols when available
 - Video preview: a thumbnail plus duration / codec / resolution info (requires `ffmpeg` and `ffprobe`)
+- PDF and Office document (pptx, docx, xlsx, odp, …) preview with page turning (requires poppler or MuPDF, plus LibreOffice for Office documents; Quick Look on macOS shows the first page without them)
 - Syntax highlighting in the text viewer and in the preview of the opposite pane (`P`), which shows images and videos in place too
 - ssh hosts in a pane (`S`): browse, preview, copy to and from the local disk, rename, delete and create folders over SFTP, using your own `ssh` and `~/.ssh/config`
 - Rendered Markdown (headings, lists, quotes, tables, links, highlighted code blocks) in the text viewer and the preview (`P`); `m` switches to the source
@@ -88,6 +89,21 @@ brew install ffmpeg
 sudo apt install ffmpeg
 ```
 
+### PDF and Office documents (optional)
+
+PDF previews need `pdftoppm` and `pdfinfo` (poppler) or `mutool` (MuPDF). Office documents are converted to PDF with LibreOffice (`soffice`, looked up on `PATH` and at `/Applications/LibreOffice.app/Contents/MacOS/soffice`). On macOS without them, Quick Look (`qlmanage`) shows a thumbnail of the first page.
+
+```bash
+# macOS (Homebrew)
+brew install poppler
+brew install --cask libreoffice
+
+# Debian / Ubuntu / WSL2
+sudo apt install poppler-utils libreoffice
+```
+
+On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used), then check: `pdftoppm -v` and `soffice --version` print their versions, `Enter` on a PDF in kura shows its first page and `]` the next one, and `Enter` on a pptx shows "Converting…" and then the first page.
+
 ## Key Bindings
 
 - `j` / `k` (or `↓` / `↑`): Move down / up within the current pane (or scroll down / up in text viewer mode). Supports numeric prefixes (e.g., `4j` or `4` then `↓` moves down 4 lines, `3k` moves up 3 lines). In text viewer mode, relative line numbers are shown beside each line to indicate how many lines to skip with a numeric prefix.
@@ -105,9 +121,10 @@ sudo apt install ffmpeg
   - `h` (or `←`): Switch to the left pane
   - `l` (or `→`): Go to the parent directory
 
-- `Enter`: Enter the selected directory, open the text viewer for a text file, or show an image / video preview in the opposite pane. Press `Enter` (or `Esc` in preview) again to return to the file manager.
+- `Enter`: Enter the selected directory, open the text viewer for a text file, or show an image / video / PDF / Office document preview in the opposite pane. Press `Enter` (or `Esc` in preview) again to return to the file manager.
   The text viewer highlights source code; the language is detected from the file name / extension or the first line (shebang such as `#!/usr/bin/env python3`) and shown at the bottom left of the frame. Only the first 2000 lines are highlighted (the rest is shown plain) so large files open without a pause. Files that are not valid UTF-8 cannot be opened in the viewer, and text containing NUL bytes is shown without highlighting.
   In the preview, `j` / `k` or `↓` / `↑` (with a count, e.g. `3j`) show the next / previous image or video in the list, and `gg` / `G` or `Home` / `End` the first / last one, skipping folders and other files; the cursor moves along, and the status line tells you when there is no more. Images load in the background ("Loading…" meanwhile), so keys never wait for a large image or a video thumbnail; the previous and next ones are loaded ahead, and up to 5 previews (about 128 MB) are kept until the preview is closed.
+  PDF and Office documents (see [PDF and Office documents (optional)](#pdf-and-office-documents-optional)) are converted in the background ("Converting…" meanwhile; stopped after 60 seconds) and step along with images and videos. `]` / `[` or `PageDown` / `PageUp` (with a count, e.g. `3]`) show the next / previous page; the title shows the page, e.g. `3/12`. Converted pages are kept in a temporary directory per file path and modification time, so opening a file again does not convert it again; it is removed when kura exits. Office documents are converted only when shown, never ahead; LibreOffice runs with its own profile in that directory. Without the commands, `Enter` says what to install.
 - `m`: Switch a Markdown file (`.md`, `.markdown`) between the rendered view and its highlighted source, in the text viewer or in the preview (`P`). Markdown opens rendered; the frame's bottom left shows which view is on. In the preview the choice is kept as the cursor moves to other files, and the status line shows `No Markdown shown` when there is nothing to switch.
   The rendered view keeps the `#` marks of headings (levels 1–3 are coloured), shows list items with `•` / `◦` / `▪` or their number and indents nested lists, prefixes quotes with `│`, draws tables with box lines and columns aligned by display width (a table wider than the pane wraps), shows links as underlined text followed by the URL (images as `[image: alt]`), and highlights fenced code blocks by their language. Long lines wrap between words (Japanese between characters, without starting a row with `、` / `。`) and keep the list indent or quote bar.
 - `P`: Toggle a preview of the entry under the cursor in the opposite pane. It follows the cursor as you move (`j` / `k`, search, …) while all file-list keys keep working; press `P` again to close it. Text files are shown with syntax highlighting (only the first 256 KiB is read); directories and binary files show a short note instead. Images and videos are shown in place too (a video shows its thumbnail and info). They load in the background like the `Enter` preview ("Loading…" meanwhile), so moving the cursor quickly never blocks keys; the images / videos before and after the cursor are loaded ahead, and up to 5 previews (about 128 MB, shared with the `Enter` preview) are kept until `P` is closed. `Enter` on an image switches to the `Enter` preview, which steps through images and videos only with `j` / `k`; closing it returns to the `P` preview. While the preview is open, `D` only shows `Close the preview first` in the status line, since the other pane's cursor is hidden.
@@ -159,7 +176,7 @@ Inside a git repository, a status symbol is shown before each name: `M` modified
 cargo run
 ```
 
-Video previews and HEIC/AVIF images need `ffmpeg` (see [ffmpeg (optional)](#ffmpeg-optional)).
+Video previews and HEIC/AVIF images need `ffmpeg` (see [ffmpeg (optional)](#ffmpeg-optional)); PDF and Office documents need poppler and LibreOffice (see [PDF and Office documents (optional)](#pdf-and-office-documents-optional)).
 
 The graphics protocol is detected automatically and shown in the preview footer. To force one, set `KURA_IMAGE_PROTOCOL` to `kitty`, `sixel`, `iterm2`, or `halfblocks`.
 

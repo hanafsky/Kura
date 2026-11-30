@@ -49,6 +49,7 @@ mv "kura-${TARGET}/kura" ~/.local/bin/
 - **Markdown** は整形して表示（見出し・リスト・表・コードブロック）。`m` で元のテキストに切り替え。
 - **画像**は Kitty・Sixel・iTerm2 の画像プロトコルで表示（使えない端末ではハーフブロック）。
 - **動画**はサムネイルと再生時間・コーデック・解像度（`ffmpeg` が必要）。
+- **PDF と Office 文書**はページ送り付きで（poppler と、Office 文書には LibreOffice が必要）。
 
 詳しくは [ビューアとプレビュー](@/docs/preview.ja.md)。
 {% </feature> %}

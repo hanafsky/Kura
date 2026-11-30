@@ -24,7 +24,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `l`, `→` | Left pane: switch to the right pane · right pane: parent directory |
 | `Home` / `End` | Top / bottom (like `gg` / `G`) |
 | `PageDown` / `PageUp` | Move one screen down / up |
-| `Enter` | Enter the directory, open a text file in the viewer, or preview an image / video in the other pane |
+| `Enter` | Enter the directory, open a text file in the viewer, or preview an image / video / PDF / Office document in the other pane |
 | `o` | Open with the default application (`KURA_OPENER` overrides it) |
 | `e` | Open in your editor (`$VISUAL`, `$EDITOR`, `vi`); Office documents and PDFs with the default application |
 | `v` | Mark / unmark the entry |
@@ -86,12 +86,13 @@ After `D`.
 
 ## Image and video preview
 
-After `Enter` on an image or video.
+After `Enter` on an image, a video or a document.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `↓` / `↑` | Next / previous image or video in the list (with a count: `3j`) |
-| `gg` / `G`, `Home` / `End` | First / last image or video in the list |
+| `j` / `k`, `↓` / `↑` | Next / previous image, video or document in the list (with a count: `3j`) |
+| `gg` / `G`, `Home` / `End` | First / last image, video or document in the list |
+| `]` / `[`, `PageDown` / `PageUp` | Next / previous page of a PDF or Office document (with a count: `3]`) |
 | `o` | Open with the default application |
 | `Enter` / `Esc` | Back to the file list |
 

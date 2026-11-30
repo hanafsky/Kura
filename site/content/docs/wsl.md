@@ -26,6 +26,14 @@ Or turn watching off with `KURA_WATCH=off` and press `R` to reload.
 
 `o` converts the path with `wslpath -w` and opens it with `explorer.exe`, so Windows applications open the file. Set `KURA_OPENER` to use something else (for example `KURA_OPENER="code -r"`).
 
+## PDF and Office previews
+
+Install the Linux packages inside WSL (`sudo apt install poppler-utils libreoffice`); a LibreOffice installed on Windows is not used. To check that they work:
+
+1. `pdftoppm -v` and `soffice --version` print their versions.
+2. In kura, `Enter` on a PDF shows its first page, and `]` the next one.
+3. `Enter` on a pptx or docx shows "Converting…", then its first page. The first conversion in a kura session takes longest, while LibreOffice sets up its profile.
+
 ## Clipboard
 
 `Y` sends OSC 52 and also writes to `clip.exe`, so the text reaches the Windows clipboard even when the terminal ignores OSC 52. `KURA_CLIPBOARD=osc52` or `native` uses only one of the two.
