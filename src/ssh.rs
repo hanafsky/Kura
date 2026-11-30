@@ -39,6 +39,8 @@ pub fn ssh_args(host: &str) -> Vec<String> {
 struct StderrLog {
     lines: Arc<Mutex<VecDeque<String>>>,
     echo: Arc<AtomicBool>,
+    /// `ssh` closed its standard error (it ended).
+    ended: Arc<AtomicBool>,
 }
 
 /// Lines of `ssh`'s output kept for the error message.
@@ -49,6 +51,7 @@ impl StderrLog {
         let log = StderrLog {
             lines: Arc::default(),
             echo: Arc::new(AtomicBool::new(true)),
+            ended: Arc::default(),
         };
         let l = log.clone();
         std::thread::spawn(move || {
@@ -63,6 +66,7 @@ impl StderrLog {
                 }
                 lines.push_back(line);
             }
+            l.ended.store(true, Ordering::Relaxed);
         });
         log
     }
@@ -102,8 +106,13 @@ pub fn connect(program: &OsStr, host: &str) -> Result<(SftpFs, PathBuf), String>
     let started = SftpFs::start(stdout, stdin, Some(child));
     log.echo.store(false, Ordering::Relaxed);
     started.map_err(|e| {
-        // The rest of ssh's message may still be on its way.
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // The rest of ssh's message may still be on its way: wait until
+        // its standard error ends (a ControlMaster left behind may keep it
+        // open, so not for long).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while !log.ended.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         failure_message(host, &log.lines(), &e)
     })
 }

@@ -10,7 +10,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 | Key | Action |
 | --- | --- |
-| `q` | Quit kura. Not while typing (search, rename) or in a dialog (delete confirmation, paste conflict, send target), and in the diff viewer and the `A` / `W` lists it closes the view instead. |
+| `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the diff viewer and the `A` / `W` / `S` lists it closes the view instead. |
 | `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
 | `G` | Go to the bottom. In the text viewer the last line then stays on the bottom row when the terminal is resized, until you scroll up. |

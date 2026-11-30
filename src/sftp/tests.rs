@@ -318,8 +318,10 @@ fn a_silent_server_times_out_and_the_session_stays_broken() {
         Duration::from_millis(100),
     )
     .unwrap();
+    assert!(fs.is_alive());
     let err = fs.metadata(Path::new("/x")).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(!fs.is_alive());
     let started = std::time::Instant::now();
     let err = fs.metadata(Path::new("/y")).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);

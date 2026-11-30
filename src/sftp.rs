@@ -571,6 +571,15 @@ impl SftpFs {
 }
 
 impl Fs for SftpFs {
+    fn is_alive(&self) -> bool {
+        let mut s = self.lock();
+        let exited = s
+            .child
+            .as_mut()
+            .is_some_and(|c| !matches!(c.try_wait(), Ok(None)));
+        s.broken.is_none() && !exited
+    }
+
     fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {
         let names = self.list(dir)?;
         let paths: Vec<PathBuf> = names

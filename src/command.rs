@@ -2926,6 +2926,26 @@ mod tests {
         }
 
         #[test]
+        fn a_broken_session_is_not_reused() {
+            let tmp = abcd();
+            let mut app = app_in(tmp.path());
+            let fs = fake();
+            app.open_remote("web", fs.clone(), "/r".into());
+            fs.kill();
+            app.switch_pane();
+            app.connect_host("web");
+            assert_eq!(app.pending_connect.as_deref(), Some("web"));
+            assert_eq!(app.right.local_dir(), Some(tmp.path()));
+            // The new session replaces the broken one.
+            let fresh = fake();
+            app.open_remote("web", fresh.clone(), "/r".into());
+            assert_eq!(app.connections.len(), 1);
+            app.pending_connect = None;
+            app.connect_host("web");
+            assert_eq!(app.pending_connect, None);
+        }
+
+        #[test]
         fn exit_dir_falls_back_to_the_launch_dir() {
             let tmp = abcd();
             let mut app = app_with(tmp.path(), &fake());

@@ -77,12 +77,15 @@ impl App {
     /// the clipboard) still uses, or else through `ssh` once the event
     /// loop gets the terminal back ([`App::pending_connect`]).
     pub fn connect_host(&mut self, host: &str) {
+        // A session that broke (or whose ssh ended) is not reused; a new
+        // one replaces it.
         self.connections.retain(|c| c.fs.strong_count() > 0);
         let open = self
             .connections
             .iter()
             .find(|c| c.host == host)
-            .and_then(|c| Some((c.fs.upgrade()?, c.home.clone())));
+            .and_then(|c| Some((c.fs.upgrade()?, c.home.clone())))
+            .filter(|(fs, _)| fs.is_alive());
         match open {
             Some((fs, home)) => self.open_remote(host, fs, home),
             None => self.pending_connect = Some(host.to_string()),
@@ -91,13 +94,12 @@ impl App {
 
     /// List `home` of the connected `host` in the active pane.
     pub fn open_remote(&mut self, host: &str, fs: Arc<dyn Fs>, home: PathBuf) {
-        if !self.connections.iter().any(|c| c.host == host) {
-            self.connections.push(Connection {
-                host: host.to_string(),
-                fs: Arc::downgrade(&fs),
-                home: home.clone(),
-            });
-        }
+        self.connections.retain(|c| c.host != host);
+        self.connections.push(Connection {
+            host: host.to_string(),
+            fs: Arc::downgrade(&fs),
+            home: home.clone(),
+        });
         let location = Location::Remote {
             host: host.to_string(),
             path: home.clone(),

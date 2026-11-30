@@ -244,6 +244,12 @@ pub trait Fs: Send + Sync {
     /// Create (or truncate) a file and write it as a stream.
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>>;
 
+    /// Whether the filesystem can still be used (a remote connection may
+    /// have broken or ended).
+    fn is_alive(&self) -> bool {
+        true
+    }
+
     /// Set the Unix permission bits of `path` (used to keep them when a
     /// file is copied from another filesystem). Backends without them
     /// ignore it.
@@ -415,6 +421,8 @@ pub mod mem {
         nodes: Arc<Mutex<BTreeMap<PathBuf, Node>>>,
         /// Entries that are listed but cannot be read (permission denied).
         unreadable: Mutex<std::collections::HashSet<PathBuf>>,
+        /// Stands for a connection that broke ([`Fs::is_alive`]).
+        dead: std::sync::atomic::AtomicBool,
     }
 
     fn denied() -> io::Error {
@@ -472,6 +480,11 @@ pub mod mem {
             }
         }
 
+        /// Make [`Fs::is_alive`] say the connection is gone.
+        pub fn kill(&self) {
+            self.dead.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
         pub fn exists(&self, path: &str) -> bool {
             self.nodes.lock().unwrap().contains_key(Path::new(path))
         }
@@ -522,6 +535,9 @@ pub mod mem {
     }
 
     impl Fs for MemFs {
+        fn is_alive(&self) -> bool {
+            !self.dead.load(std::sync::atomic::Ordering::Relaxed)
+        }
         fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {
             self.check_readable(dir)?;
             let nodes = self.nodes.lock().unwrap();
