@@ -7,6 +7,7 @@ mod cli;
 mod clipboard;
 mod columns;
 mod command;
+mod config;
 mod delete_confirm;
 mod diff;
 mod document;
@@ -19,6 +20,7 @@ mod home;
 mod input;
 mod input_source;
 mod ipc;
+mod keymap;
 mod markdown;
 mod media;
 mod mode;
@@ -55,6 +57,7 @@ fn run(
     launch_dir: PathBuf,
     ipc_rx: Receiver<ipc::Incoming>,
     ipc_error: Option<String>,
+    config: config::Loaded,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
@@ -66,8 +69,15 @@ fn run(
     app.graphics_retry = detected.retry;
     app.ade = ade::Ade::from_env();
     app.progress = Box::new(progress::TerminalProgress::default());
-    if let Some(e) = ipc_error {
-        app.notify_error(e);
+    let mut errors: Vec<String> = ipc_error.into_iter().chain(config.errors).collect();
+    for pane in [&mut app.left, &mut app.right] {
+        if let Err(e) = config::settings().apply_startup(pane) {
+            errors.push(app::fs_error_message(&e, pane.current_dir()));
+        }
+    }
+    app.keymap = config.keys;
+    if !errors.is_empty() {
+        app.notify_error(errors.join("; "));
     }
     run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx)?;
     Ok(app.exit_dir())
@@ -102,11 +112,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ipc_server =
         ipc::Server::start(ipc_tx, |r| r).map_err(|e| format!("kura msg disabled: {e}"));
 
+    // The config file is read once, before the settings are first used.
+    let config = config::Loaded::read();
+
     terminal::install_panic_hook();
-    // Start in ASCII (英数) input so Vim-like keys work immediately.
-    input_source::select(input_source::ASCII_INPUT_SOURCE);
+    // Start in ASCII (英数) input so Vim-like keys work immediately,
+    // unless the config file says otherwise.
+    if let Some(id) = config::settings().input_source() {
+        input_source::select(id);
+    }
     terminal::enter()?;
-    let res = run(left, right, cwd, ipc_rx, ipc_server.as_ref().err().cloned());
+    let ipc_error = ipc_server.as_ref().err().cloned();
+    let res = run(left, right, cwd, ipc_rx, ipc_error, config);
     terminal::restore();
     // Returning the error prints it to stderr after the terminal is restored.
     drop(ipc_server);

@@ -510,7 +510,7 @@ fn wslpath_windows(path: &Path) -> io::Result<String> {
 /// - On WSL, the path is converted with `wslpath -w` and opened by `explorer.exe`.
 /// - Otherwise `open` (macOS) or `xdg-open` is used.
 pub fn open_external(path: &Path) -> io::Result<()> {
-    let override_opener = std::env::var("KURA_OPENER").ok();
+    let override_opener = crate::config::env_or("KURA_OPENER");
     let opener = parse_override(override_opener.as_deref()).unwrap_or_else(|| {
         let distro = std::env::var("WSL_DISTRO_NAME").ok();
         let osrelease = fs::read_to_string("/proc/sys/kernel/osrelease").ok();

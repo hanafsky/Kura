@@ -1,0 +1,893 @@
+//! The config file (`config.toml`): where it is, what it may contain
+//! ([`SETTINGS`], [`crate::keymap`]) and how it is checked ([`parse`]).
+//!
+//! The file is read once at startup (see [`load`] and [`init`]). A setting
+//! that has an environment variable is overridden by it ([`env_or`]).
+//! Mistakes never stop kura: each one is reported with its line and the
+//! item keeps its default. Tests never read a config file, so they always
+//! see the defaults.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use toml::de::{DeTable, DeValue};
+use toml::Spanned;
+
+use crate::fs_utils::SortBy;
+use crate::keymap::{self, Key, KeyMode, Keymap};
+
+/// Environment variable naming the config file to read instead of the
+/// default one.
+pub const CONFIG_ENV: &str = "KURA_CONFIG";
+
+/// The values a setting accepts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// Any string.
+    Text,
+    /// A path; a leading `~/` means the home directory.
+    Path,
+    /// `true` or `false`.
+    Bool,
+    /// One of these strings.
+    OneOf(&'static [&'static str]),
+    /// `WIDTHxHEIGHT` in pixels, e.g. `"12x32"`.
+    CellSize,
+}
+
+/// One setting of the config file: `[section] key = value`.
+#[derive(Debug)]
+pub struct Setting {
+    pub section: &'static str,
+    pub key: &'static str,
+    pub kind: Kind,
+    /// The environment variable that overrides it, if any.
+    pub env: Option<&'static str>,
+    /// For the docs and the schema (`kura config check`, #126).
+    #[allow(dead_code)]
+    pub description: &'static str,
+}
+
+const fn setting(
+    section: &'static str,
+    key: &'static str,
+    kind: Kind,
+    env: Option<&'static str>,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        section,
+        key,
+        kind,
+        env,
+        description,
+    }
+}
+
+/// Sort orders for `[startup] sort`, as shown in the pane title.
+pub const SORT_NAMES: &[&str] = &["name", "ext", "size", "mtime", "ctime"];
+
+/// Every setting besides the keys (`[keys.<mode>]`, see
+/// [`crate::keymap`]).
+pub const SETTINGS: &[Setting] = &[
+    setting(
+        "general",
+        "opener",
+        Kind::Text,
+        Some("KURA_OPENER"),
+        "Program for `o`, e.g. \"code -r\" (run as <program> <args...> <path>)",
+    ),
+    setting(
+        "general",
+        "watch",
+        Kind::OneOf(&["native", "poll", "off"]),
+        Some("KURA_WATCH"),
+        "How the panes notice changes: OS events, a re-scan every second, or not at all",
+    ),
+    setting(
+        "general",
+        "input_source",
+        Kind::Text,
+        None,
+        "macOS input source selected at startup, or \"off\" to keep the current one",
+    ),
+    setting(
+        "preview",
+        "image_protocol",
+        Kind::OneOf(&["auto", "kitty", "sixel", "iterm2", "halfblocks"]),
+        Some("KURA_IMAGE_PROTOCOL"),
+        "Graphics protocol for image previews (auto: detect)",
+    ),
+    setting(
+        "preview",
+        "cell_size",
+        Kind::CellSize,
+        Some("KURA_CELL_SIZE"),
+        "Cell size in pixels for terminals that do not report it, e.g. \"12x32\"",
+    ),
+    setting(
+        "agent",
+        "clipboard",
+        Kind::OneOf(&["auto", "osc52", "native"]),
+        Some("KURA_CLIPBOARD"),
+        "How `Y` copies outside herdr",
+    ),
+    setting(
+        "agent",
+        "at_path",
+        Kind::OneOf(&["relative", "absolute"]),
+        Some("KURA_AT_PATH"),
+        "Paths written by `Y`: relative to the start directory, or absolute",
+    ),
+    setting(
+        "agent",
+        "send_confirm",
+        Kind::OneOf(&["auto", "always"]),
+        Some("KURA_SEND_CONFIRM"),
+        "In herdr, ask which agent to send to even when there is only one (always)",
+    ),
+    setting(
+        "agent",
+        "log",
+        Kind::Path,
+        Some("KURA_AGENT_LOG"),
+        "Log of the files the agent edited, read by `A`",
+    ),
+    setting(
+        "startup",
+        "sort",
+        Kind::OneOf(SORT_NAMES),
+        None,
+        "Sort order of both panes (default: by name, byte order)",
+    ),
+    setting(
+        "startup",
+        "reverse",
+        Kind::Bool,
+        None,
+        "Reverse the sort order",
+    ),
+    setting(
+        "startup",
+        "dirs_first",
+        Kind::Bool,
+        None,
+        "List folders before files (default true)",
+    ),
+    setting(
+        "startup",
+        "hidden",
+        Kind::Bool,
+        None,
+        "Show hidden (dot) files (default true)",
+    ),
+    setting(
+        "startup",
+        "columns",
+        Kind::Bool,
+        None,
+        "Show the size and date columns (default false)",
+    ),
+];
+
+/// The setting `section.key`.
+pub fn find_setting(section: &str, key: &str) -> Option<&'static Setting> {
+    SETTINGS
+        .iter()
+        .find(|s| s.section == section && s.key == key)
+}
+
+/// A value from the config file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Text(String),
+    Bool(bool),
+}
+
+/// The settings given in the config file (the keys are separate).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    /// By `(section, key)` of [`SETTINGS`]; only valid values.
+    values: BTreeMap<(&'static str, &'static str), Value>,
+}
+
+impl Settings {
+    const fn empty() -> Self {
+        Settings {
+            values: BTreeMap::new(),
+        }
+    }
+
+    fn text(&self, section: &str, key: &str) -> Option<&str> {
+        match self
+            .values
+            .iter()
+            .find(|((s, k), _)| *s == section && *k == key)
+        {
+            Some((_, Value::Text(t))) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn flag(&self, section: &str, key: &str) -> Option<bool> {
+        match self
+            .values
+            .iter()
+            .find(|((s, k), _)| *s == section && *k == key)
+        {
+            Some((_, Value::Bool(b))) => Some(*b),
+            _ => None,
+        }
+    }
+
+    /// The value of the setting read from `env`, in the form that
+    /// variable takes. A leading `~/` of a path is expanded with `home`.
+    pub fn env_value(&self, env: &str, home: Option<&OsStr>) -> Option<OsString> {
+        let s = SETTINGS.iter().find(|s| s.env == Some(env))?;
+        let value = self.text(s.section, s.key)?;
+        if s.kind == Kind::Path {
+            return Some(expand_home(value, home).into_os_string());
+        }
+        Some(value.into())
+    }
+
+    /// The input source to select at startup, `None` for "off".
+    pub fn input_source(&self) -> Option<&str> {
+        match self.text("general", "input_source") {
+            Some(v) if v.trim().eq_ignore_ascii_case("off") => None,
+            Some(v) => Some(v.trim()),
+            None => Some(crate::input_source::ASCII_INPUT_SOURCE),
+        }
+    }
+
+    /// Give a pane the `[startup]` view settings and list it again.
+    pub fn apply_startup(&self, pane: &mut crate::app::Pane) -> io::Result<()> {
+        let flag = |key| self.flag("startup", key);
+        if let Some(name) = self.text("startup", "sort") {
+            pane.sort = sort_by_name(name);
+        }
+        pane.reverse = flag("reverse").unwrap_or(pane.reverse);
+        pane.dirs_first = flag("dirs_first").unwrap_or(pane.dirs_first);
+        pane.show_hidden = flag("hidden").unwrap_or(pane.show_hidden);
+        pane.show_columns = flag("columns").unwrap_or(pane.show_columns);
+        if self.values.keys().any(|(s, _)| *s == "startup") {
+            pane.refresh()?;
+        }
+        Ok(())
+    }
+}
+
+/// The sort order with this name (see [`SORT_NAMES`]).
+fn sort_by_name(name: &str) -> Option<SortBy> {
+    [
+        SortBy::Name,
+        SortBy::Extension,
+        SortBy::Size,
+        SortBy::Modified,
+        SortBy::Created,
+    ]
+    .into_iter()
+    .find(|s| s.label() == name)
+}
+
+/// `~/x` as `<home>/x`; other paths as they are.
+fn expand_home(path: &str, home: Option<&OsStr>) -> PathBuf {
+    match (path.strip_prefix("~/"), home.filter(|h| !h.is_empty())) {
+        (Some(rest), Some(home)) => Path::new(home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// Everything read from the config file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Config {
+    pub settings: Settings,
+    pub keys: Keymap,
+}
+
+/// A mistake in the config file. The item it is about keeps its default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigError {
+    /// 1-based line, when the mistake is in the file's text.
+    pub line: Option<usize>,
+    /// What it is about, e.g. `keys.filer.c` (empty for the whole file).
+    pub item: String,
+    pub reason: String,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(line) = self.line {
+            write!(f, "line {line}: ")?;
+        }
+        if !self.item.is_empty() {
+            write!(f, "{}: ", self.item)?;
+        }
+        f.write_str(&self.reason)
+    }
+}
+
+/// The 1-based line of byte offset `pos` in `text`.
+fn line_of(text: &str, pos: usize) -> usize {
+    text.as_bytes()[..pos.min(text.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
+}
+
+/// Collects the mistakes, with their lines.
+struct Checker<'t> {
+    text: &'t str,
+    errors: Vec<ConfigError>,
+}
+
+impl Checker<'_> {
+    fn error<T>(&mut self, at: &Spanned<T>, item: impl Into<String>, reason: impl Into<String>) {
+        self.errors.push(ConfigError {
+            line: Some(line_of(self.text, at.span().start)),
+            item: item.into(),
+            reason: reason.into(),
+        });
+    }
+}
+
+fn type_name(v: &DeValue) -> &'static str {
+    match v {
+        DeValue::String(_) => "a string",
+        DeValue::Integer(_) => "an integer",
+        DeValue::Float(_) => "a number",
+        DeValue::Boolean(_) => "true / false",
+        DeValue::Datetime(_) => "a date",
+        DeValue::Array(_) => "an array",
+        DeValue::Table(_) => "a table",
+    }
+}
+
+/// Read the config file's text. Never fails: the mistakes are returned
+/// (ordered by line) and the items they are about keep their defaults.
+pub fn parse(text: &str) -> (Config, Vec<ConfigError>) {
+    let (doc, syntax) = DeTable::parse_recoverable(text);
+    let mut ck = Checker {
+        text,
+        errors: Vec::new(),
+    };
+    for e in syntax {
+        ck.errors.push(ConfigError {
+            line: e.span().map(|s| line_of(text, s.start)),
+            item: String::new(),
+            reason: e.message().trim().to_string(),
+        });
+    }
+    let mut config = Config::default();
+    for (section, value) in doc.get_ref() {
+        let name = section.get_ref().as_ref();
+        let DeValue::Table(table) = value.get_ref() else {
+            let reason = if SETTINGS.iter().any(|s| s.section == name) || name == "keys" {
+                format!("must be a table ([{name}])")
+            } else {
+                "unknown section".to_string()
+            };
+            ck.error(section, name, reason);
+            continue;
+        };
+        if name == "keys" {
+            check_keys(&mut ck, table, &mut config.keys);
+        } else if SETTINGS.iter().any(|s| s.section == name) {
+            check_section(&mut ck, name, table, &mut config.settings);
+        } else {
+            ck.error(section, name, "unknown section");
+        }
+    }
+    // Syntax errors come first; recovering from one may give a value the
+    // checks reject too, on the same line, which says nothing new.
+    let mut errors = ck.errors;
+    errors.sort_by_key(|e| e.line);
+    errors.dedup_by(|later, first| {
+        first.item.is_empty() && later.line.is_some() && later.line == first.line
+    });
+    (config, errors)
+}
+
+/// `[general]`, `[preview]`, ...: settings of [`SETTINGS`].
+fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mut Settings) {
+    for (key, value) in table {
+        let item = format!("{section}.{}", key.get_ref());
+        let Some(s) = find_setting(section, key.get_ref()) else {
+            ck.error(key, item, "unknown setting");
+            continue;
+        };
+        let checked = match (s.kind, value.get_ref()) {
+            (Kind::Bool, DeValue::Boolean(b)) => Ok(Value::Bool(*b)),
+            (Kind::Bool, v) => Err(format!("must be true or false, not {}", type_name(v))),
+            (_, DeValue::String(t)) => check_text(s.kind, t).map(|()| Value::Text(t.to_string())),
+            (_, v) => Err(format!("must be a string, not {}", type_name(v))),
+        };
+        match checked {
+            Ok(v) => {
+                settings.values.insert((s.section, s.key), v);
+            }
+            Err(reason) => ck.error(value, item, reason),
+        }
+    }
+}
+
+/// Whether the string `t` is a valid value of `kind`.
+fn check_text(kind: Kind, t: &str) -> Result<(), String> {
+    match kind {
+        Kind::OneOf(allowed) if !allowed.contains(&t) => {
+            Err(format!("\"{t}\" is not one of {}", allowed.join(", ")))
+        }
+        Kind::CellSize if crate::graphics::parse_cell_size(t).is_none() => Err(format!(
+            "\"{t}\" is not WIDTHxHEIGHT in pixels, e.g. \"12x32\""
+        )),
+        Kind::Text | Kind::Path if t.trim().is_empty() => Err("must not be empty".into()),
+        _ => Ok(()),
+    }
+}
+
+/// `[keys.<mode>]`: `"<key>" = "<action>"` or `"none"`.
+fn check_keys(ck: &mut Checker, table: &DeTable, keymap: &mut Keymap) {
+    for (mode_name, value) in table {
+        let item = format!("keys.{}", mode_name.get_ref());
+        let Some(mode) = KeyMode::from_name(mode_name.get_ref()) else {
+            let modes: Vec<&str> = KeyMode::ALL.iter().map(|m| m.name()).collect();
+            let reason = format!("unknown mode (modes: {})", modes.join(", "));
+            ck.error(mode_name, item, reason);
+            continue;
+        };
+        let DeValue::Table(keys) = value.get_ref() else {
+            ck.error(value, item, "must be a table of \"key\" = \"action\"");
+            continue;
+        };
+        let allowed = keymap::mode_actions(mode);
+        for (key, action) in keys {
+            let item = format!("{item}.{}", key.get_ref());
+            let parsed = match Key::parse(key.get_ref()) {
+                Ok(k) => k,
+                Err(reason) => {
+                    ck.error(key, item, reason);
+                    continue;
+                }
+            };
+            let DeValue::String(name) = action.get_ref() else {
+                let reason = format!(
+                    "must be an action name (a string), not {}",
+                    type_name(action.get_ref())
+                );
+                ck.error(action, item, reason);
+                continue;
+            };
+            let name = name.as_ref();
+            if name == keymap::UNBIND {
+                keymap.bind(mode, parsed, None);
+                continue;
+            }
+            match keymap::action_by_name(name) {
+                Some((name, cmd, _)) if allowed.contains(name) => {
+                    keymap.bind(mode, parsed, Some(cmd.clone()));
+                }
+                Some(_) => {
+                    let reason = format!("\"{name}\" does nothing in {}", mode.name());
+                    ck.error(action, item, reason);
+                }
+                None => ck.error(action, item, format!("unknown action \"{name}\"")),
+            }
+        }
+    }
+}
+
+/// Where the config file is, and whether it was named by [`CONFIG_ENV`].
+/// Empty values count as unset.
+pub fn config_path(
+    explicit: Option<&OsStr>,
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<(PathBuf, bool)> {
+    let set = |v: Option<&OsStr>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(p) = set(explicit) {
+        return Some((p, true));
+    }
+    let base = set(xdg_config_home).or_else(|| set(home).map(|h| h.join(".config")))?;
+    Some((base.join("kura").join("config.toml"), false))
+}
+
+/// Read the config file named by the environment. No file at the default
+/// place is no mistake; a missing [`CONFIG_ENV`] file is.
+pub fn load() -> (Option<PathBuf>, Config, Vec<ConfigError>) {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let Some((path, explicit)) = config_path(
+        std::env::var_os(CONFIG_ENV).as_deref(),
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        home.as_deref(),
+    ) else {
+        return (None, Config::default(), Vec::new());
+    };
+    let (config, errors) = match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !explicit => (Config::default(), vec![]),
+        Err(e) => {
+            let error = ConfigError {
+                line: None,
+                item: String::new(),
+                // "No such file or directory: config.toml" without the name,
+                // which the status line shows first.
+                reason: crate::app::fs_error_message(&e, Path::new(""))
+                    .trim_end_matches(": ")
+                    .to_string(),
+            };
+            (Config::default(), vec![error])
+        }
+    };
+    (Some(path), config, errors)
+}
+
+/// The status line text for the config file's mistakes: the first one
+/// and how many more there are.
+pub fn errors_summary(path: Option<&Path>, errors: &[ConfigError]) -> Option<String> {
+    let first = errors.first()?;
+    let file = path
+        .and_then(Path::file_name)
+        .map_or_else(|| "config".into(), |n| n.to_string_lossy().into_owned());
+    let mut text = match first.line {
+        Some(line) => format!("{file}:{line}: "),
+        None => format!("{file}: "),
+    };
+    if !first.item.is_empty() {
+        text.push_str(&format!("{}: ", first.item));
+    }
+    text.push_str(&first.reason);
+    if errors.len() > 1 {
+        text.push_str(&format!(" (+{} more)", errors.len() - 1));
+    }
+    Some(text)
+}
+
+/// What kura took from the config file at startup.
+pub struct Loaded {
+    pub keys: Keymap,
+    /// The mistakes for the status line (see [`errors_summary`]).
+    pub errors: Option<String>,
+}
+
+impl Loaded {
+    /// [`load`] the config file and [`init`] its settings.
+    pub fn read() -> Loaded {
+        let (path, config, errors) = load();
+        init(config.settings);
+        Loaded {
+            keys: config.keys,
+            errors: errors_summary(path.as_deref(), &errors),
+        }
+    }
+}
+
+static SETTINGS_IN_USE: OnceLock<Settings> = OnceLock::new();
+static NO_SETTINGS: Settings = Settings::empty();
+
+/// Use these settings from now on (once, at startup).
+pub fn init(settings: Settings) {
+    let _ = SETTINGS_IN_USE.set(settings);
+}
+
+/// The settings of the config file; none before [`init`] (and in tests).
+pub fn settings() -> &'static Settings {
+    SETTINGS_IN_USE.get().unwrap_or(&NO_SETTINGS)
+}
+
+/// The environment variable `env` if it is set (and not empty), else the
+/// config file's setting for it.
+pub fn env_or(env: &str) -> Option<String> {
+    env_os_or(env).map(|v| v.to_string_lossy().into_owned())
+}
+
+/// [`env_or`] for a path.
+pub fn env_os_or(env: &str) -> Option<OsString> {
+    std::env::var_os(env).filter(|v| !v.is_empty()).or_else(|| {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        settings().env_value(env, home.as_deref())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::Command;
+    use crossterm::event::KeyCode;
+
+    fn errors(text: &str) -> Vec<ConfigError> {
+        parse(text).1
+    }
+
+    #[test]
+    fn empty_file_is_the_defaults() {
+        let (config, errs) = parse("");
+        assert_eq!(config, Config::default());
+        assert!(errs.is_empty());
+        assert!(config.keys.is_empty());
+        assert_eq!(
+            config.settings.input_source(),
+            Some(crate::input_source::ASCII_INPUT_SOURCE)
+        );
+    }
+
+    #[test]
+    fn settings_are_read() {
+        let (config, errs) = parse(
+            r#"
+[general]
+opener = "code -r"
+watch = "poll"
+input_source = "off"
+
+[preview]
+image_protocol = "kitty"
+cell_size = "12x32"
+
+[agent]
+clipboard = "osc52"
+at_path = "absolute"
+send_confirm = "always"
+log = "~/agent.log"
+
+[startup]
+sort = "mtime"
+reverse = true
+hidden = false
+"#,
+        );
+        assert_eq!(errs, []);
+        let s = &config.settings;
+        let env = |name| s.env_value(name, Some(OsStr::new("/home/u")));
+        assert_eq!(env("KURA_OPENER"), Some("code -r".into()));
+        assert_eq!(env("KURA_WATCH"), Some("poll".into()));
+        assert_eq!(env("KURA_IMAGE_PROTOCOL"), Some("kitty".into()));
+        assert_eq!(env("KURA_CELL_SIZE"), Some("12x32".into()));
+        assert_eq!(env("KURA_CLIPBOARD"), Some("osc52".into()));
+        assert_eq!(env("KURA_AT_PATH"), Some("absolute".into()));
+        assert_eq!(env("KURA_SEND_CONFIRM"), Some("always".into()));
+        assert_eq!(env("KURA_AGENT_LOG"), Some("/home/u/agent.log".into()));
+        assert_eq!(env("KURA_SOCKET"), None);
+        assert_eq!(s.input_source(), None);
+    }
+
+    #[test]
+    fn every_env_setting_names_a_kura_variable() {
+        for s in SETTINGS {
+            if let Some(env) = s.env {
+                assert!(env.starts_with("KURA_"), "{env}");
+            }
+        }
+    }
+
+    #[test]
+    fn input_source_can_be_another_id() {
+        let (config, _) = parse("[general]\ninput_source = \"com.apple.keylayout.US\"\n");
+        assert_eq!(
+            config.settings.input_source(),
+            Some("com.apple.keylayout.US")
+        );
+        let (config, _) = parse("[general]\ninput_source = \"OFF\"\n");
+        assert_eq!(config.settings.input_source(), None);
+    }
+
+    #[test]
+    fn wrong_settings_are_reported_with_their_line() {
+        let errs = errors(
+            r#"[general]
+watch = "sometimes"
+opener = 3
+colour = "red"
+
+[startup]
+hidden = "yes"
+sort = "date"
+
+[preview]
+cell_size = "big"
+
+[theme]
+x = 1
+"#,
+        );
+        let got: Vec<(Option<usize>, &str)> =
+            errs.iter().map(|e| (e.line, e.item.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                (Some(2), "general.watch"),
+                (Some(3), "general.opener"),
+                (Some(4), "general.colour"),
+                (Some(7), "startup.hidden"),
+                (Some(8), "startup.sort"),
+                (Some(11), "preview.cell_size"),
+                (Some(13), "theme"),
+            ]
+        );
+        assert!(errs[0].reason.contains("native, poll, off"), "{}", errs[0]);
+        assert_eq!(errs[2].reason, "unknown setting");
+        assert_eq!(errs[6].reason, "unknown section");
+    }
+
+    #[test]
+    fn a_wrong_item_keeps_its_default_and_the_rest_is_used() {
+        let (config, errs) = parse("[general]\nwatch = \"sometimes\"\nopener = \"zed\"\n");
+        assert_eq!(errs.len(), 1);
+        let env = |name| config.settings.env_value(name, None);
+        assert_eq!(env("KURA_WATCH"), None);
+        assert_eq!(env("KURA_OPENER"), Some("zed".into()));
+    }
+
+    #[test]
+    fn syntax_errors_have_a_line_and_the_rest_is_still_read() {
+        let (config, errs) =
+            parse("[general]\nopener = \"zed\"\nwatch = \n[keys.filer]\nQ = \"quit\"\n");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].line, Some(3));
+        assert_eq!(
+            config.settings.env_value("KURA_OPENER", None),
+            Some("zed".into())
+        );
+        assert_eq!(
+            config
+                .keys
+                .lookup(KeyMode::Filer, Key::plain(KeyCode::Char('Q'))),
+            Some(Some(Command::Quit))
+        );
+    }
+
+    #[test]
+    fn keys_are_read() {
+        let (config, errs) = parse(
+            r#"
+[keys.filer]
+"c" = "copy_to_other"
+"Q" = "quit"
+"q" = "none"
+"ctrl-n" = "move_down"
+"F2" = "rename_start"
+
+[keys.viewer]
+"space" = "page_down"
+"#,
+        );
+        assert_eq!(errs, []);
+        let k = &config.keys;
+        let key = |s| Key::parse(s).unwrap();
+        assert_eq!(
+            k.lookup(KeyMode::Filer, key("c")),
+            Some(Some(Command::CopyToOther))
+        );
+        assert_eq!(k.lookup(KeyMode::Filer, key("q")), Some(None));
+        assert_eq!(
+            k.lookup(KeyMode::Filer, key("ctrl-n")),
+            Some(Some(Command::MoveDown(1)))
+        );
+        assert_eq!(
+            k.lookup(KeyMode::Filer, key("F2")),
+            Some(Some(Command::RenameStart))
+        );
+        assert_eq!(
+            k.lookup(KeyMode::Viewer, key("space")),
+            Some(Some(Command::PageDown(1)))
+        );
+        assert_eq!(k.lookup(KeyMode::Viewer, key("c")), None);
+    }
+
+    #[test]
+    fn wrong_keys_are_reported_with_their_line() {
+        let errs = errors(
+            r#"[keys.filer]
+"c" = "copy_everything"
+"shift-x" = "delete"
+"v" = 1
+
+[keys.viewer]
+"x" = "paste"
+
+[keys.dialog]
+"y" = "quit"
+
+[keys]
+filer2 = "quit"
+"#,
+        );
+        let got: Vec<(Option<usize>, &str, &str)> = errs
+            .iter()
+            .map(|e| (e.line, e.item.as_str(), e.reason.as_str()))
+            .collect();
+        assert_eq!(got.len(), 6, "{got:?}");
+        assert_eq!(got[0].0, Some(2));
+        assert_eq!(got[0].2, "unknown action \"copy_everything\"");
+        assert_eq!((got[1].0, got[1].1), (Some(3), "keys.filer.shift-x"));
+        assert_eq!(got[2].0, Some(4));
+        assert_eq!(
+            (got[3].0, got[3].2),
+            (Some(7), "\"paste\" does nothing in viewer")
+        );
+        assert_eq!((got[4].0, got[4].1), (Some(9), "keys.dialog"));
+        assert_eq!((got[5].0, got[5].1), (Some(13), "keys.filer2"));
+    }
+
+    #[test]
+    fn dialog_and_text_input_commands_are_no_actions() {
+        let errs = errors("[keys.filer]\n\"y\" = \"confirm_delete\"\n\"z\" = \"insert_char\"\n");
+        assert_eq!(errs.len(), 2);
+        assert!(errs.iter().all(|e| e.reason.starts_with("unknown action")));
+    }
+
+    #[test]
+    fn config_path_prefers_kura_config_then_xdg_then_home() {
+        let os = |s: &'static str| Some(OsStr::new(s));
+        assert_eq!(
+            config_path(os("/c/k.toml"), os("/x"), os("/h")),
+            Some((PathBuf::from("/c/k.toml"), true))
+        );
+        assert_eq!(
+            config_path(None, os("/x"), os("/h")),
+            Some((PathBuf::from("/x/kura/config.toml"), false))
+        );
+        assert_eq!(
+            config_path(os(""), os(""), os("/h")),
+            Some((PathBuf::from("/h/.config/kura/config.toml"), false))
+        );
+        assert_eq!(config_path(None, None, None), None);
+    }
+
+    #[test]
+    fn errors_summary_shows_the_first_and_the_count() {
+        let errs = errors("[general]\nwatch = 1\nopener = 2\n");
+        let path = Path::new("/h/.config/kura/config.toml");
+        assert_eq!(
+            errors_summary(Some(path), &errs).unwrap(),
+            "config.toml:2: general.watch: must be a string, not an integer (+1 more)"
+        );
+        assert_eq!(errors_summary(Some(path), &[]), None);
+    }
+
+    #[test]
+    fn startup_settings_apply_to_a_pane() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(".hidden"), "").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "").unwrap();
+        std::fs::write(tmp.path().join("a.rs"), "").unwrap();
+        let mut pane = crate::app::Pane::new(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(pane.items.len(), 3);
+        let (config, errs) =
+            parse("[startup]\nsort = \"ext\"\nreverse = true\nhidden = false\ncolumns = true\n");
+        assert_eq!(errs, []);
+        config.settings.apply_startup(&mut pane).unwrap();
+        assert_eq!(pane.sort, Some(SortBy::Extension));
+        assert!(pane.reverse && !pane.show_hidden && pane.show_columns);
+        let names: Vec<String> = pane
+            .items
+            .iter()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["b.txt", "a.rs"]);
+    }
+
+    #[test]
+    fn no_startup_settings_leave_the_pane_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pane = crate::app::Pane::new(tmp.path().to_path_buf()).unwrap();
+        Settings::default().apply_startup(&mut pane).unwrap();
+        assert_eq!(pane.sort, None);
+        assert!(pane.show_hidden && pane.dirs_first && !pane.show_columns && !pane.reverse);
+    }
+
+    #[test]
+    fn every_sort_name_is_a_sort_order() {
+        for name in SORT_NAMES {
+            assert!(sort_by_name(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn tests_see_no_settings() {
+        assert_eq!(settings(), &Settings::default());
+    }
+}

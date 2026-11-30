@@ -77,7 +77,7 @@ impl AdeVars {
             herdr_workspace_id: var("HERDR_WORKSPACE_ID"),
             herdr_tab_id: var("HERDR_TAB_ID"),
             hc_terminal_id: var("HC_TERMINAL_ID"),
-            send_confirm: var("KURA_SEND_CONFIRM"),
+            send_confirm: crate::config::env_or("KURA_SEND_CONFIRM"),
         }
     }
 }

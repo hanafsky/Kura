@@ -75,12 +75,8 @@ impl Retry {
 /// before the event loop starts reading input. Takes at most about a second
 /// even if the terminal never answers.
 pub fn detect() -> Detected {
-    let forced = std::env::var(PROTOCOL_ENV)
-        .ok()
-        .and_then(|v| parse_protocol(&v));
-    let cell_env = std::env::var(CELL_SIZE_ENV)
-        .ok()
-        .and_then(|v| parse_cell_size(&v));
+    let forced = crate::config::env_or(PROTOCOL_ENV).and_then(|v| parse_protocol(&v));
+    let cell_env = crate::config::env_or(CELL_SIZE_ENV).and_then(|v| parse_cell_size(&v));
     let query = query_terminal();
     let (picker, info, retry) = from_query(&query, forced, cell_env);
     Detected {
@@ -167,7 +163,7 @@ fn no_cell_size_info() -> String {
 }
 
 /// `KURA_CELL_SIZE`: the cell size in pixels as `WIDTHxHEIGHT`.
-fn parse_cell_size(s: &str) -> Option<(u16, u16)> {
+pub fn parse_cell_size(s: &str) -> Option<(u16, u16)> {
     let (w, h) = s.trim().split_once(['x', 'X'])?;
     let (w, h) = (w.trim().parse::<u16>().ok()?, h.trim().parse::<u16>().ok()?);
     (w > 0 && h > 0).then_some((w, h))

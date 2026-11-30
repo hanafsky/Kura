@@ -89,7 +89,7 @@ impl ClipEnv {
         let osrelease = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
         let non_empty = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty());
         ClipEnv {
-            mode: std::env::var(CLIPBOARD_ENV).ok(),
+            mode: crate::config::env_or(CLIPBOARD_ENV),
             macos: cfg!(target_os = "macos"),
             wsl: crate::media::is_wsl(distro.as_deref(), osrelease.as_deref()),
             wayland: non_empty("WAYLAND_DISPLAY"),
@@ -295,7 +295,7 @@ fn copy_text(text: &str, plan: &Plan) -> Result<(), String> {
 
 /// `@path` style from `KURA_AT_PATH`.
 pub fn path_style() -> PathStyle {
-    PathStyle::from_env_value(std::env::var(PATH_STYLE_ENV).ok().as_deref())
+    PathStyle::from_env_value(crate::config::env_or(PATH_STYLE_ENV).as_deref())
 }
 
 /// Copy the marked entries (or the cursor entry) as `@path` references.

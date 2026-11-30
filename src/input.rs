@@ -16,6 +16,7 @@ use crate::command::Command;
 use crate::delete_confirm::{confirm_key, ConfirmAction, DeleteKind};
 use crate::history::DirListKind;
 use crate::ipc;
+use crate::keymap::{Key, KeyMode, Keymap};
 use crate::mode::Mode;
 use crate::paste::conflict_choice;
 use crate::watch::{self, DirWatcher, FsEvent};
@@ -74,6 +75,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('B'), Command::ToggleBookmarks),
     // `Ctrl-i` arrives as `Tab` in a terminal.
     (KeyCode::Tab, Command::HistoryForward(1)),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// `Ctrl` + key in the file list. Other keys with `Ctrl` act as typed
@@ -100,6 +102,7 @@ const CHANGES_KEYS: Bindings = &[
     (KeyCode::Char('A'), Command::ToggleAgentChanges),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// Worktree list (`W`).
@@ -113,6 +116,7 @@ const WORKTREE_KEYS: Bindings = &[
     (KeyCode::Char('W'), Command::ToggleWorktrees),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// ssh host list (`S`).
@@ -127,6 +131,7 @@ const HOSTS_KEYS: Bindings = &[
     (KeyCode::Char('S'), Command::ToggleHosts),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// Directory lists: the folder history (`H`) and the bookmarks (`B`),
@@ -141,6 +146,7 @@ const DIRS_KEYS: Bindings = &[
     (KeyCode::Enter, Command::Open),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// Folder history list (`H`).
@@ -160,6 +166,7 @@ const VISUAL_KEYS: Bindings = &[
     (KeyCode::Up, Command::MoveUp(1)),
     (KeyCode::Char('V'), Command::Back),
     (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// Text viewer.
@@ -176,6 +183,7 @@ const VIEWER_KEYS: Bindings = &[
     (KeyCode::Enter, Command::Back),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// `Ctrl` + key in the text and diff viewers. Elsewhere `Ctrl` is ignored
@@ -200,6 +208,7 @@ const DIFF_KEYS: Bindings = &[
     (KeyCode::Enter, Command::Back),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// Image / video preview.
@@ -219,6 +228,7 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
+    (KeyCode::Char('?'), Command::Help),
 ];
 
 /// Sort menu.
@@ -230,6 +240,23 @@ const SORT_KEYS: Bindings = &[
     (KeyCode::Enter, Command::SortConfirm),
     (KeyCode::Char('r'), Command::SortReverse),
     (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('?'), Command::Help),
+];
+
+/// Key help (`?`). Its keys cannot be changed.
+const HELP_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::PageDown, Command::PageDown(1)),
+    (KeyCode::PageUp, Command::PageUp(1)),
+    (KeyCode::Enter, Command::Back),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Back),
 ];
 
 /// Agent choice for `Y` (send `@path` in herdr).
@@ -270,6 +297,7 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         }
         Mode::Sort { .. } => lookup(SORT_KEYS, code),
         Mode::SendTarget { .. } => lookup(SEND_TARGET_KEYS, code),
+        Mode::Help { .. } => lookup(HELP_KEYS, code),
         Mode::Search { .. } => Some(match code {
             KeyCode::Char(c) => Command::InsertChar(c),
             KeyCode::Backspace => Command::DeleteChar,
@@ -301,20 +329,83 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
     }
 }
 
-/// Keys typed so far that are waiting for the rest of a sequence.
+/// The default keys of a mode that can be changed, as
+/// [`KeyState::translate`] reads them without a config: its table, its
+/// `Ctrl` keys, `q` where it quits and `G`. `gg` (see [`has_gg`]) and the
+/// count prefix (see [`has_count`]) are not keys of their own.
+pub fn default_bindings(mode: KeyMode) -> Vec<(Key, Command)> {
+    fn keys(table: Bindings, ctrl: bool) -> Vec<(Key, Command)> {
+        table
+            .iter()
+            .map(|(code, cmd)| (Key { code: *code, ctrl }, cmd.clone()))
+            .collect()
+    }
+    let mut out = match mode {
+        KeyMode::Filer => [keys(FILER_KEYS, false), keys(FILER_CTRL_KEYS, true)].concat(),
+        KeyMode::Visual => keys(VISUAL_KEYS, false),
+        KeyMode::Viewer => [keys(VIEWER_KEYS, false), keys(VIEWER_CTRL_KEYS, true)].concat(),
+        KeyMode::Diff => [keys(DIFF_KEYS, false), keys(VIEWER_CTRL_KEYS, true)].concat(),
+        KeyMode::Preview => keys(PREVIEW_KEYS, false),
+        KeyMode::Changes => keys(CHANGES_KEYS, false),
+        KeyMode::Worktrees => keys(WORKTREE_KEYS, false),
+        KeyMode::Hosts => keys(HOSTS_KEYS, false),
+        KeyMode::History => [keys(HISTORY_KEYS, false), keys(DIRS_KEYS, false)].concat(),
+        KeyMode::Bookmarks => [keys(BOOKMARK_KEYS, false), keys(DIRS_KEYS, false)].concat(),
+        KeyMode::Sort => keys(SORT_KEYS, false),
+    };
+    if matches!(mode, KeyMode::Filer | KeyMode::Visual | KeyMode::Sort) {
+        out.push((Key::plain(KeyCode::Char('q')), Command::Quit));
+    }
+    if has_gg(mode) {
+        out.push((Key::plain(KeyCode::Char('G')), Command::GoBottom));
+    }
+    out
+}
+
+/// Whether `gg` and `G` move to the top and bottom in `mode`.
+pub fn has_gg(mode: KeyMode) -> bool {
+    !matches!(mode, KeyMode::Visual | KeyMode::Sort)
+}
+
+/// Whether digits before a key repeat it (`5j`) in `mode`.
+pub fn has_count(mode: KeyMode) -> bool {
+    !matches!(mode, KeyMode::Visual | KeyMode::Hosts | KeyMode::Sort)
+}
+
+/// Keys typed so far that are waiting for the rest of a sequence, and the
+/// keys changed by the config file.
 #[derive(Default)]
 pub struct KeyState {
     /// Numeric count prefix (`5j`); 0 = none.
     prefix: usize,
     /// The previous key was `g` (first half of `gg`).
     last_key_g: bool,
+    /// Keys changed by the config file (empty: the defaults).
+    keymap: Keymap,
 }
 
 impl KeyState {
+    /// With the keys of the config file on top of the defaults.
+    pub fn new(keymap: Keymap) -> Self {
+        KeyState {
+            keymap,
+            ..KeyState::default()
+        }
+    }
+
     /// Turn a key press in the given mode into a command, if it completes one.
     pub fn translate(&mut self, mode: &Mode, key: KeyEvent) -> Option<Command> {
         let code = key.code;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // A key changed by the config file wins over every default,
+        // including `q`, `gg` / `G` and the digits of a count.
+        if let Some(bound) =
+            KeyMode::of(mode).and_then(|m| self.keymap.lookup(m, Key { code, ctrl }))
+        {
+            let count = std::mem::take(&mut self.prefix).max(1);
+            self.last_key_g = false;
+            return bound.map(|cmd| cmd.with_count(count));
+        }
         let viewer_ctrl =
             matches!(mode, Mode::Viewer { .. }) && ctrl && lookup(VIEWER_CTRL_KEYS, code).is_some();
         let filer_ctrl =
@@ -341,6 +432,7 @@ impl KeyState {
                 | Mode::Worktrees { .. }
                 | Mode::Hosts { .. }
                 | Mode::Dirs { .. }
+                | Mode::Help { .. }
         );
         if code == KeyCode::Char('q') && !text_input && !in_dialog && !q_closes {
             return Some(Command::Quit);
@@ -437,7 +529,7 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
     ipc_requests: &mpsc::Receiver<ipc::Incoming>,
 ) -> io::Result<()> {
     let (tx, fs_events) = mpsc::channel::<FsEvent>();
-    let mode = watch::parse_watch_mode(std::env::var(watch::WATCH_ENV).ok().as_deref());
+    let mode = watch::parse_watch_mode(crate::config::env_or(watch::WATCH_ENV).as_deref());
     let mut watcher = match DirWatcher::start(mode, tx, |e| e) {
         Ok(w) => w,
         Err(e) => {
@@ -445,7 +537,7 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             None
         }
     };
-    let mut keys = KeyState::default();
+    let mut keys = KeyState::new(app.keymap.clone());
     for code in typeahead {
         if handle_key(terminal, app, &mut keys, KeyEvent::from(code))?.is_break() {
             return Ok(());
@@ -1335,5 +1427,221 @@ mod tests {
         assert_eq!(run(&prompt, &[KeyCode::Backspace]), [Command::DeleteChar]);
         assert_eq!(run(&prompt, &[KeyCode::Enter]), [Command::MakeDirCommit]);
         assert_eq!(run(&prompt, &[KeyCode::Esc]), [Command::Back]);
+    }
+
+    /// A mode of each kind whose keys can be changed.
+    fn sample(mode: KeyMode) -> Mode {
+        let dirs = |kind| Mode::Dirs {
+            kind,
+            items: Vec::new(),
+            selected: 0,
+        };
+        match mode {
+            KeyMode::Filer => Mode::Filer,
+            KeyMode::Visual => Mode::Visual {
+                anchor: PathBuf::from("/x"),
+            },
+            KeyMode::Viewer => viewer(),
+            KeyMode::Diff => diff_viewer(),
+            KeyMode::Preview => Mode::Preview,
+            KeyMode::Changes => Mode::Changes {
+                items: Vec::new(),
+                selected: 0,
+            },
+            KeyMode::Worktrees => Mode::Worktrees {
+                items: Vec::new(),
+                selected: 0,
+            },
+            KeyMode::Hosts => Mode::Hosts {
+                items: Vec::new(),
+                selected: 0,
+            },
+            KeyMode::History => dirs(crate::history::DirListKind::History),
+            KeyMode::Bookmarks => dirs(crate::history::DirListKind::Bookmarks),
+            KeyMode::Sort => Mode::Sort { selected: 0 },
+        }
+    }
+
+    fn keymap(mode: KeyMode, binds: &[(&str, &str)]) -> Keymap {
+        let mut km = Keymap::default();
+        for (key, action) in binds {
+            let cmd = crate::keymap::action_by_name(action).map(|(_, c, _)| c.clone());
+            km.bind(mode, Key::parse(key).unwrap(), cmd);
+        }
+        km
+    }
+
+    /// Like [`run_keys`], with the keys of a config file.
+    fn run_with(km: &Keymap, mode: &Mode, keys: &[KeyEvent]) -> Vec<Command> {
+        let mut st = KeyState::new(km.clone());
+        keys.iter().filter_map(|&k| st.translate(mode, k)).collect()
+    }
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::from(KeyCode::Char(c))
+    }
+
+    #[test]
+    fn config_keys_add_replace_and_remove_bindings() {
+        let km = keymap(
+            KeyMode::Filer,
+            &[
+                ("c", "none"),
+                ("C", "copy_to_other"),
+                ("ctrl-n", "move_down"),
+            ],
+        );
+        let f = Mode::Filer;
+        assert!(run_with(&km, &f, &[key('c')]).is_empty());
+        assert_eq!(run_with(&km, &f, &[key('C')]), [Command::CopyToOther]);
+        assert_eq!(run_with(&km, &f, &[ctrl('n')]), [Command::MoveDown(1)]);
+        // Other keys keep their defaults.
+        assert_eq!(
+            run_with(&km, &f, &[KeyEvent::from(KeyCode::F(5))]),
+            [Command::CopyToOther]
+        );
+        assert_eq!(run_with(&km, &f, &[key('m')]), [Command::MoveToOther]);
+        assert_eq!(run_with(&km, &f, &[ctrl('o')]), [Command::HistoryBack(1)]);
+    }
+
+    #[test]
+    fn config_keys_apply_only_to_their_mode() {
+        let km = keymap(KeyMode::Filer, &[("j", "none"), ("q", "yank")]);
+        assert!(run_with(&km, &Mode::Filer, &[key('j')]).is_empty());
+        assert_eq!(
+            run_with(&km, &viewer(), &[key('j')]),
+            [Command::MoveDown(1)]
+        );
+        assert_eq!(run_with(&km, &viewer(), &[key('q')]), [Command::Back]);
+        let visual = sample(KeyMode::Visual);
+        assert_eq!(run_with(&km, &visual, &[key('q')]), [Command::Quit]);
+    }
+
+    #[test]
+    fn config_keys_win_over_q_gg_g_and_counts() {
+        let km = keymap(
+            KeyMode::Filer,
+            &[
+                ("q", "yank"),
+                ("Q", "quit"),
+                ("g", "refresh"),
+                ("G", "none"),
+                ("5", "paste"),
+            ],
+        );
+        let f = Mode::Filer;
+        assert_eq!(run_with(&km, &f, &[key('q')]), [Command::Yank]);
+        assert_eq!(run_with(&km, &f, &[key('Q')]), [Command::Quit]);
+        assert_eq!(
+            run_with(&km, &f, &[key('g'), key('g')]),
+            [Command::Refresh, Command::Refresh]
+        );
+        assert!(run_with(&km, &f, &[key('G')]).is_empty());
+        assert_eq!(run_with(&km, &f, &[key('5')]), [Command::Paste]);
+        // Other digits still count, also for a changed key.
+        let km = keymap(KeyMode::Filer, &[("J", "move_down")]);
+        assert_eq!(
+            run_with(&km, &f, &[key('3'), key('J')]),
+            [Command::MoveDown(3)]
+        );
+        assert_eq!(
+            run_with(&km, &f, &[key('1'), key('2'), key('j')]),
+            [Command::MoveDown(12)]
+        );
+        // A changed key ends a pending `g`.
+        assert_eq!(
+            run_with(&km, &f, &[key('g'), key('J'), key('g')]),
+            [Command::MoveDown(1)]
+        );
+    }
+
+    #[test]
+    fn config_keys_never_reach_dialogs_and_text_input() {
+        let mut km = Keymap::default();
+        for mode in KeyMode::ALL {
+            km.bind(mode, Key::plain(KeyCode::Char('y')), None);
+            km.bind(mode, Key::plain(KeyCode::Esc), None);
+        }
+        assert_eq!(
+            run_with(&km, &search(), &[key('y')]),
+            [Command::InsertChar('y')]
+        );
+        assert_eq!(
+            run_with(&km, &rename(), &[KeyEvent::from(KeyCode::Esc)]),
+            [Command::Back]
+        );
+        assert_eq!(
+            run_with(&km, &confirm(), &[key('y')]),
+            [Command::ConfirmDelete]
+        );
+    }
+
+    #[test]
+    fn question_mark_opens_and_closes_the_key_help() {
+        for mode in KeyMode::ALL {
+            assert_eq!(run(&sample(mode), &[ch('?')]), [Command::Help], "{mode:?}");
+        }
+        assert_eq!(run(&search(), &[ch('?')]), [Command::InsertChar('?')]);
+        assert!(run(&confirm(), &[ch('?')]).is_empty());
+        let help = Mode::Help {
+            of: KeyMode::Filer,
+            rows: Vec::new(),
+            selected: 0,
+            back: Box::new(Mode::Filer),
+        };
+        for close in [ch('?'), ch('q'), KeyCode::Esc, KeyCode::Enter] {
+            assert_eq!(run(&help, &[close]), [Command::Back]);
+        }
+        assert_eq!(run(&help, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&help, &[ch('g'), ch('g')]), [Command::GoTop]);
+        assert_eq!(run(&help, &[ch('G')]), [Command::GoBottom]);
+        assert!(run(&help, &[ch('x')]).is_empty());
+    }
+
+    /// Every key the help lists does what the help says, in every mode,
+    /// with and without changed keys.
+    #[test]
+    fn the_key_help_matches_the_key_translation() {
+        let changed: &[(&str, &str)] = &[
+            ("q", "help"),
+            ("Q", "quit"),
+            ("g", "none"),
+            ("G", "go_top"),
+            ("j", "move_up"),
+            ("ctrl-j", "move_down"),
+            ("7", "back"),
+            ("space", "page_down"),
+        ];
+        for mode in KeyMode::ALL {
+            let allowed = crate::keymap::mode_actions(mode);
+            let binds: Vec<(&str, &str)> = changed
+                .iter()
+                .copied()
+                .filter(|(_, a)| *a == "none" || allowed.contains(a))
+                .collect();
+            for km in [Keymap::default(), keymap(mode, &binds)] {
+                let m = sample(mode);
+                for row in crate::keymap::help_rows(mode, &km) {
+                    for k in row.keys.split(' ') {
+                        let keys: Vec<KeyEvent> = match k {
+                            "1-9" => continue,
+                            "gg" => vec![key('g'), key('g')],
+                            _ => {
+                                let key = Key::parse(k).unwrap();
+                                let mods = if key.ctrl {
+                                    KeyModifiers::CONTROL
+                                } else {
+                                    KeyModifiers::NONE
+                                };
+                                vec![KeyEvent::new(key.code, mods)]
+                            }
+                        };
+                        let got = run_with(&km, &m, &keys);
+                        let names: Vec<_> = got.iter().map(crate::keymap::action_name).collect();
+                        assert_eq!(names, [Some(row.action)], "{mode:?} {k}");
+                    }
+                }
+            }
+        }
     }
 }
