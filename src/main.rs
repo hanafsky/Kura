@@ -20,6 +20,9 @@ mod media;
 mod mode;
 mod paste;
 mod preview;
+mod sftp;
+mod ssh;
+mod ssh_config;
 mod terminal;
 #[cfg(all(test, unix))]
 mod test_socket;

@@ -1,0 +1,869 @@
+//! An SFTP (version 3) client: a remote [`Fs`] spoken over a byte stream,
+//! normally the standard input / output of `ssh -s <host> sftp` (see
+//! [`crate::ssh`]).
+//!
+//! Requests are synchronous: one caller at a time holds the session, sends
+//! its requests and waits for the replies. Reads and writes of file contents
+//! send several requests before waiting ([`PIPELINE`] chunks of [`CHUNK`]
+//! bytes), so a large file does not cost one round trip per chunk. Replies
+//! are read on a background thread, which lets a request give up after
+//! [`REPLY_TIMEOUT`] instead of freezing kura on a dead connection.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::time::{Duration, UNIX_EPOCH};
+
+use crate::vfs::{Entry, FileKind, Fs, Metadata};
+
+/// Packet types (draft-ietf-secsh-filexfer-02, SFTP version 3).
+mod fxp {
+    pub const INIT: u8 = 1;
+    pub const VERSION: u8 = 2;
+    pub const OPEN: u8 = 3;
+    pub const CLOSE: u8 = 4;
+    pub const READ: u8 = 5;
+    pub const WRITE: u8 = 6;
+    pub const LSTAT: u8 = 7;
+    pub const SETSTAT: u8 = 9;
+    pub const OPENDIR: u8 = 11;
+    pub const READDIR: u8 = 12;
+    pub const REMOVE: u8 = 13;
+    pub const MKDIR: u8 = 14;
+    pub const RMDIR: u8 = 15;
+    pub const REALPATH: u8 = 16;
+    pub const STAT: u8 = 17;
+    pub const RENAME: u8 = 18;
+    pub const READLINK: u8 = 19;
+    pub const SYMLINK: u8 = 20;
+    pub const STATUS: u8 = 101;
+    pub const HANDLE: u8 = 102;
+    pub const DATA: u8 = 103;
+    pub const NAME: u8 = 104;
+    pub const ATTRS: u8 = 105;
+}
+
+/// Status codes of `SSH_FXP_STATUS`.
+mod status {
+    pub const OK: u32 = 0;
+    pub const EOF: u32 = 1;
+    pub const NO_SUCH_FILE: u32 = 2;
+    pub const PERMISSION_DENIED: u32 = 3;
+    pub const FAILURE: u32 = 4;
+    pub const OP_UNSUPPORTED: u32 = 8;
+}
+
+/// Flags of `SSH_FXP_OPEN`.
+mod open {
+    pub const READ: u32 = 0x01;
+    pub const WRITE: u32 = 0x02;
+    pub const CREAT: u32 = 0x08;
+    pub const TRUNC: u32 = 0x10;
+}
+
+/// Which fields of an attribute block are present.
+mod attr {
+    pub const SIZE: u32 = 0x01;
+    pub const UIDGID: u32 = 0x02;
+    pub const PERMISSIONS: u32 = 0x04;
+    pub const ACMODTIME: u32 = 0x08;
+    pub const EXTENDED: u32 = 0x8000_0000;
+}
+
+/// Bytes asked for or sent per READ / WRITE request (servers accept at
+/// least 32 KiB).
+pub const CHUNK: usize = 32 * 1024;
+/// READ / WRITE requests sent before waiting for their replies.
+pub const PIPELINE: usize = 16;
+/// Longest packet accepted. A length beyond it means the stream is not
+/// SFTP, typically text printed by the remote shell's startup files.
+const MAX_PACKET: usize = 1024 * 1024;
+/// How long a request waits for its reply once connected.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The message for a stream that is not SFTP.
+pub const NOT_SFTP: &str =
+    "Unexpected data from the server (does the remote shell print text at login?)";
+
+fn protocol_error(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.to_string())
+}
+
+/// A decoded reply (the request id already matched).
+#[derive(Debug)]
+enum Reply {
+    Status(u32, String),
+    Handle(Vec<u8>),
+    Data(Vec<u8>),
+    Name(Vec<(Vec<u8>, Attrs)>),
+    Attrs(Attrs),
+}
+
+/// The attributes kura uses. Missing fields are `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Attrs {
+    size: Option<u64>,
+    permissions: Option<u32>,
+    mtime: Option<u32>,
+}
+
+impl Attrs {
+    fn kind(&self) -> FileKind {
+        match self.permissions.map(|p| p & 0o170000) {
+            Some(0o040000) => FileKind::Dir,
+            Some(0o120000) => FileKind::Symlink,
+            _ => FileKind::File,
+        }
+    }
+
+    fn metadata(&self) -> Metadata {
+        Metadata {
+            kind: self.kind(),
+            len: self.size.unwrap_or(0),
+            modified: self
+                .mtime
+                .map(|t| UNIX_EPOCH + Duration::from_secs(u64::from(t))),
+            created: None,
+            mode: self.permissions.map(|p| p & 0o7777),
+        }
+    }
+}
+
+/// Reads the fields of a packet in order.
+struct Cursor<'a> {
+    buf: &'a [u8],
+}
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
+        if self.buf.len() < n {
+            return Err(protocol_error("Truncated reply from the server"));
+        }
+        let (head, rest) = self.buf.split_at(n);
+        self.buf = rest;
+        Ok(head)
+    }
+
+    fn u8(&mut self) -> io::Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u32(&mut self) -> io::Result<u32> {
+        let b = self.take(4)?;
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn u64(&mut self) -> io::Result<u64> {
+        Ok(u64::from(self.u32()?) << 32 | u64::from(self.u32()?))
+    }
+
+    fn string(&mut self) -> io::Result<&'a [u8]> {
+        let n = self.u32()? as usize;
+        self.take(n)
+    }
+
+    fn attrs(&mut self) -> io::Result<Attrs> {
+        let flags = self.u32()?;
+        let mut a = Attrs::default();
+        if flags & attr::SIZE != 0 {
+            a.size = Some(self.u64()?);
+        }
+        if flags & attr::UIDGID != 0 {
+            self.u32()?;
+            self.u32()?;
+        }
+        if flags & attr::PERMISSIONS != 0 {
+            a.permissions = Some(self.u32()?);
+        }
+        if flags & attr::ACMODTIME != 0 {
+            self.u32()?; // atime
+            a.mtime = Some(self.u32()?);
+        }
+        if flags & attr::EXTENDED != 0 {
+            for _ in 0..self.u32()? {
+                self.string()?;
+                self.string()?;
+            }
+        }
+        Ok(a)
+    }
+}
+
+fn put_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_be_bytes());
+}
+
+fn put_u64(buf: &mut Vec<u8>, v: u64) {
+    buf.extend_from_slice(&v.to_be_bytes());
+}
+
+fn put_bytes(buf: &mut Vec<u8>, b: &[u8]) {
+    put_u32(buf, b.len() as u32);
+    buf.extend_from_slice(b);
+}
+
+fn put_path(buf: &mut Vec<u8>, p: &Path) {
+    put_bytes(buf, p.as_os_str().as_bytes());
+}
+
+/// Parse a reply packet (type, id, payload) into its id and contents.
+fn parse_reply(packet: &[u8]) -> io::Result<(u32, Reply)> {
+    let mut c = Cursor { buf: packet };
+    let ty = c.u8()?;
+    let id = c.u32()?;
+    let reply = match ty {
+        fxp::STATUS => {
+            let code = c.u32()?;
+            // Version 3 servers may leave out the message and language.
+            let msg = c.string().unwrap_or_default();
+            Reply::Status(code, String::from_utf8_lossy(msg).into_owned())
+        }
+        fxp::HANDLE => Reply::Handle(c.string()?.to_vec()),
+        fxp::DATA => Reply::Data(c.string()?.to_vec()),
+        fxp::NAME => {
+            let n = c.u32()?;
+            let mut names = Vec::with_capacity(n.min(1024) as usize);
+            for _ in 0..n {
+                let name = c.string()?.to_vec();
+                c.string()?; // long name (`ls -l` style)
+                names.push((name, c.attrs()?));
+            }
+            Reply::Name(names)
+        }
+        fxp::ATTRS => Reply::Attrs(c.attrs()?),
+        _ => return Err(protocol_error("Unexpected reply from the server")),
+    };
+    Ok((id, reply))
+}
+
+/// The error for a non-OK status.
+fn status_error(code: u32, msg: &str) -> io::Error {
+    let (kind, default) = match code {
+        status::EOF => (io::ErrorKind::UnexpectedEof, "End of file"),
+        status::NO_SUCH_FILE => (io::ErrorKind::NotFound, "No such file"),
+        status::PERMISSION_DENIED => (io::ErrorKind::PermissionDenied, "Permission denied"),
+        status::OP_UNSUPPORTED => (io::ErrorKind::Unsupported, "Not supported by the server"),
+        _ => (io::ErrorKind::Other, "Failure"),
+    };
+    let text = if msg.trim().is_empty() {
+        default
+    } else {
+        msg.trim()
+    };
+    io::Error::new(kind, text.to_string())
+}
+
+fn unexpected() -> io::Error {
+    protocol_error("Unexpected reply from the server")
+}
+
+fn expect_ok(reply: Reply) -> io::Result<()> {
+    match reply {
+        Reply::Status(status::OK, _) => Ok(()),
+        Reply::Status(code, msg) => Err(status_error(code, &msg)),
+        _ => Err(unexpected()),
+    }
+}
+
+fn expect_handle(reply: Reply) -> io::Result<Vec<u8>> {
+    match reply {
+        Reply::Handle(h) => Ok(h),
+        Reply::Status(code, msg) => Err(status_error(code, &msg)),
+        _ => Err(unexpected()),
+    }
+}
+
+fn expect_attrs(reply: Reply) -> io::Result<Attrs> {
+    match reply {
+        Reply::Attrs(a) => Ok(a),
+        Reply::Status(code, msg) => Err(status_error(code, &msg)),
+        _ => Err(unexpected()),
+    }
+}
+
+/// The single name of a REALPATH / READLINK reply.
+fn expect_one_name(reply: Reply) -> io::Result<PathBuf> {
+    match reply {
+        Reply::Name(mut names) if names.len() == 1 => {
+            let (name, _) = names.pop().expect("one name");
+            Ok(PathBuf::from(OsStr::from_bytes(&name)))
+        }
+        Reply::Status(code, msg) => Err(status_error(code, &msg)),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Read one length-prefixed packet. `Ok(None)` at a clean end of stream.
+fn read_packet(r: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+    let mut len = [0u8; 4];
+    match r.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len == 0 || len > MAX_PACKET {
+        return Err(protocol_error(NOT_SFTP));
+    }
+    let mut packet = vec![0; len];
+    r.read_exact(&mut packet)?;
+    Ok(Some(packet))
+}
+
+/// Read packets from `r` on a background thread until the stream ends or
+/// breaks; the last message is the error that ended it.
+fn spawn_reader(mut r: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || loop {
+        let packet = match read_packet(&mut r) {
+            Ok(Some(p)) => Ok(p),
+            Ok(None) => Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "Connection closed",
+            )),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "Connection closed",
+            )),
+            Err(e) => Err(e),
+        };
+        let end = packet.is_err();
+        if tx.send(packet).is_err() || end {
+            return;
+        }
+    });
+    rx
+}
+
+/// The connection: requests out, replies in.
+struct Session {
+    out: Box<dyn Write + Send>,
+    replies: mpsc::Receiver<io::Result<Vec<u8>>>,
+    /// Replies that arrived before the one being waited for.
+    stash: HashMap<u32, Reply>,
+    next_id: u32,
+    /// Why the connection is unusable; every later request fails with it.
+    broken: Option<(io::ErrorKind, String)>,
+    /// How long to wait for a reply (`None`: forever).
+    timeout: Option<Duration>,
+    /// The `ssh` process, stopped when the session ends or breaks.
+    child: Option<Child>,
+}
+
+impl Session {
+    fn check(&self) -> io::Result<()> {
+        match &self.broken {
+            Some((kind, msg)) => Err(io::Error::new(*kind, msg.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Mark the connection unusable (and stop `ssh`); returns the error.
+    fn fail(&mut self, e: io::Error) -> io::Error {
+        if self.broken.is_none() {
+            self.broken = Some((e.kind(), e.to_string()));
+            if let Some(child) = self.child.as_mut() {
+                let _ = child.kill();
+            }
+        }
+        e
+    }
+
+    fn write_packet(&mut self, packet: &[u8]) -> io::Result<()> {
+        let res = self.out.write_all(packet).and_then(|()| self.out.flush());
+        res.map_err(|e| {
+            let e = match e.kind() {
+                io::ErrorKind::BrokenPipe => {
+                    io::Error::new(io::ErrorKind::ConnectionAborted, "Connection closed")
+                }
+                _ => e,
+            };
+            self.fail(e)
+        })
+    }
+
+    /// Send a request whose payload `body` writes; returns its id.
+    fn send(&mut self, ty: u8, body: impl FnOnce(&mut Vec<u8>)) -> io::Result<u32> {
+        self.check()?;
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        let mut packet = vec![0, 0, 0, 0, ty];
+        put_u32(&mut packet, id);
+        body(&mut packet);
+        let len = (packet.len() - 4) as u32;
+        packet[..4].copy_from_slice(&len.to_be_bytes());
+        self.write_packet(&packet)?;
+        Ok(id)
+    }
+
+    /// Wait for the reply to request `id`.
+    fn recv(&mut self, id: u32) -> io::Result<Reply> {
+        loop {
+            if let Some(reply) = self.stash.remove(&id) {
+                return Ok(reply);
+            }
+            self.check()?;
+            let packet = match self.timeout {
+                Some(t) => self.replies.recv_timeout(t).map_err(|e| match e {
+                    mpsc::RecvTimeoutError::Timeout => {
+                        io::Error::new(io::ErrorKind::TimedOut, "The server stopped responding")
+                    }
+                    mpsc::RecvTimeoutError::Disconnected => closed(),
+                }),
+                None => self.replies.recv().map_err(|_| closed()),
+            };
+            let (got, reply) = match packet.and_then(|p| p).and_then(|p| parse_reply(&p)) {
+                Ok(r) => r,
+                Err(e) => return Err(self.fail(e)),
+            };
+            if got == id {
+                return Ok(reply);
+            }
+            self.stash.insert(got, reply);
+        }
+    }
+
+    fn call(&mut self, ty: u8, body: impl FnOnce(&mut Vec<u8>)) -> io::Result<Reply> {
+        let id = self.send(ty, body)?;
+        self.recv(id)
+    }
+
+    fn close_handle(&mut self, handle: &[u8]) -> io::Result<()> {
+        let reply = self.call(fxp::CLOSE, |b| put_bytes(b, handle))?;
+        expect_ok(reply)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Closing ssh's input ends it; do not wait on a hung connection.
+        self.out = Box::new(io::sink());
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn closed() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "Connection closed")
+}
+
+struct Inner {
+    session: Mutex<Session>,
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, Session> {
+        // A panic while holding the lock leaves the session as it was;
+        // carrying on is no worse than any other broken connection.
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A remote filesystem reached over SFTP.
+#[derive(Clone)]
+pub struct SftpFs {
+    inner: Arc<Inner>,
+}
+
+impl SftpFs {
+    /// Speak SFTP with the server at the other end of `reader` / `writer`:
+    /// send `INIT`, wait for `VERSION`, and ask where the session starts
+    /// (the remote home directory). `child` is the `ssh` process, stopped
+    /// when the filesystem is dropped. Waits as long as it takes (the
+    /// user may be typing a password meanwhile); later requests time out
+    /// after [`REPLY_TIMEOUT`].
+    pub fn start(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        child: Option<Child>,
+    ) -> io::Result<(SftpFs, PathBuf)> {
+        Self::start_with_timeout(reader, writer, child, REPLY_TIMEOUT)
+    }
+
+    fn start_with_timeout(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        child: Option<Child>,
+        timeout: Duration,
+    ) -> io::Result<(SftpFs, PathBuf)> {
+        let mut session = Session {
+            out: Box::new(writer),
+            replies: spawn_reader(reader),
+            stash: HashMap::new(),
+            next_id: 1,
+            broken: None,
+            timeout: None,
+            child,
+        };
+        // INIT carries a version instead of a request id.
+        let mut init = vec![0, 0, 0, 5, fxp::INIT];
+        put_u32(&mut init, 3);
+        session.write_packet(&init)?;
+        let packet = session.replies.recv().map_err(|_| closed()).and_then(|p| p);
+        let packet = packet.map_err(|e| session.fail(e))?;
+        let mut c = Cursor { buf: &packet };
+        if c.u8()? != fxp::VERSION {
+            return Err(session.fail(protocol_error(NOT_SFTP)));
+        }
+        if c.u32()? < 3 {
+            return Err(session.fail(protocol_error("The server's SFTP version is too old")));
+        }
+        session.timeout = Some(timeout);
+        let home = session.call(fxp::REALPATH, |b| put_bytes(b, b"."))?;
+        let home = expect_one_name(home)?;
+        let fs = SftpFs {
+            inner: Arc::new(Inner {
+                session: Mutex::new(session),
+            }),
+        };
+        Ok((fs, home))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Session> {
+        self.inner.lock()
+    }
+
+    fn stat_with(&self, ty: u8, path: &Path) -> io::Result<Attrs> {
+        let reply = self.lock().call(ty, |b| put_path(b, path))?;
+        expect_attrs(reply)
+    }
+
+    fn path_ok(&self, ty: u8, path: &Path) -> io::Result<()> {
+        let reply = self.lock().call(ty, |b| put_path(b, path))?;
+        expect_ok(reply)
+    }
+
+    /// Every name in `dir` (without `.` and `..`) and its attributes.
+    fn list(&self, dir: &Path) -> io::Result<Vec<(Vec<u8>, Attrs)>> {
+        let mut s = self.lock();
+        let handle = expect_handle(s.call(fxp::OPENDIR, |b| put_path(b, dir))?)?;
+        let mut names = Vec::new();
+        let result = loop {
+            match s.call(fxp::READDIR, |b| put_bytes(b, &handle)) {
+                Ok(Reply::Name(batch)) => names.extend(batch),
+                Ok(Reply::Status(status::EOF, _)) => break Ok(()),
+                Ok(Reply::Status(code, msg)) => break Err(status_error(code, &msg)),
+                Ok(_) => break Err(unexpected()),
+                Err(e) => break Err(e),
+            }
+        };
+        let closed = s.close_handle(&handle);
+        result?;
+        closed?;
+        names.retain(|(n, _)| n != b"." && n != b"..");
+        Ok(names)
+    }
+
+    fn remove_tree(&self, path: &Path, attrs: &Attrs) -> io::Result<()> {
+        if attrs.kind() != FileKind::Dir {
+            return self.path_ok(fxp::REMOVE, path);
+        }
+        for (name, a) in self.list(path)? {
+            self.remove_tree(&path.join(OsStr::from_bytes(&name)), &a)?;
+        }
+        self.path_ok(fxp::RMDIR, path)
+    }
+}
+
+impl Fs for SftpFs {
+    fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {
+        let names = self.list(dir)?;
+        let paths: Vec<PathBuf> = names
+            .iter()
+            .map(|(n, _)| dir.join(OsStr::from_bytes(n)))
+            .collect();
+        // Whether each symlink points at a directory: one STAT each, sent
+        // together before waiting for the answers.
+        let mut link_is_dir = HashMap::new();
+        {
+            let mut s = self.lock();
+            let mut ids = Vec::new();
+            for (i, (_, a)) in names.iter().enumerate() {
+                if a.kind() == FileKind::Symlink {
+                    ids.push((i, s.send(fxp::STAT, |b| put_path(b, &paths[i]))?));
+                }
+            }
+            for (i, id) in ids {
+                let is_dir = match s.recv(id)? {
+                    Reply::Attrs(a) => a.kind() == FileKind::Dir,
+                    _ => false,
+                };
+                link_is_dir.insert(i, is_dir);
+            }
+        }
+        Ok(names
+            .into_iter()
+            .zip(paths)
+            .enumerate()
+            .map(|(i, ((_, a), path))| {
+                let is_dir = match a.kind() {
+                    FileKind::Dir => true,
+                    FileKind::File => false,
+                    FileKind::Symlink => link_is_dir.get(&i).copied().unwrap_or(false),
+                };
+                Ok(Entry::new(path, Some(a.metadata()), is_dir))
+            })
+            .collect())
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        self.stat_with(fxp::STAT, path).map(|a| a.metadata())
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        self.stat_with(fxp::LSTAT, path).map(|a| a.metadata())
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        let reply = self.lock().call(fxp::REALPATH, |b| put_path(b, path))?;
+        let real = expect_one_name(reply)?;
+        // Some servers resolve paths that do not exist; the trait asks
+        // for an existing one.
+        self.symlink_metadata(&real)?;
+        Ok(real)
+    }
+
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        let reply = self.lock().call(fxp::READLINK, |b| put_path(b, path))?;
+        expect_one_name(reply)
+    }
+
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        // OpenSSH takes the target first, the reverse of the draft; other
+        // servers follow OpenSSH here.
+        let reply = self.lock().call(fxp::SYMLINK, |b| {
+            put_path(b, target);
+            put_path(b, link);
+        })?;
+        expect_ok(reply)
+    }
+
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        let reply = self.lock().call(fxp::MKDIR, |b| {
+            put_path(b, path);
+            put_u32(b, 0); // no attributes
+        })?;
+        // A plain FAILURE is what OpenSSH answers for an existing name.
+        match expect_ok(reply) {
+            Err(e) if e.kind() == io::ErrorKind::Other && self.exists_no_follow(path) => Err(
+                io::Error::new(io::ErrorKind::AlreadyExists, "already exists"),
+            ),
+            r => r,
+        }
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.path_ok(fxp::REMOVE, path)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        let attrs = self.stat_with(fxp::LSTAT, path)?;
+        self.remove_tree(path, &attrs)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let taken = || io::Error::new(io::ErrorKind::AlreadyExists, "already exists");
+        if from != to && self.exists_no_follow(to) {
+            return Err(taken());
+        }
+        let reply = self.lock().call(fxp::RENAME, |b| {
+            put_path(b, from);
+            put_path(b, to);
+        })?;
+        match expect_ok(reply) {
+            Err(e) if e.kind() == io::ErrorKind::Other && self.exists_no_follow(to) => Err(taken()),
+            r => r,
+        }
+    }
+
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
+        let reply = self.lock().call(fxp::OPEN, |b| {
+            put_path(b, path);
+            put_u32(b, open::READ);
+            put_u32(b, 0);
+        })?;
+        let handle = expect_handle(reply)?;
+        Ok(Box::new(SftpReader {
+            fs: self.clone(),
+            handle,
+            offset: 0,
+            buf: Vec::new(),
+            pos: 0,
+            eof: false,
+        }))
+    }
+
+    fn open_write(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
+        let reply = self.lock().call(fxp::OPEN, |b| {
+            put_path(b, path);
+            put_u32(b, open::WRITE | open::CREAT | open::TRUNC);
+            put_u32(b, 0);
+        })?;
+        let handle = expect_handle(reply)?;
+        Ok(Box::new(SftpWriter {
+            fs: self.clone(),
+            handle,
+            offset: 0,
+            buf: Vec::new(),
+        }))
+    }
+
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        let reply = self.lock().call(fxp::SETSTAT, |b| {
+            put_path(b, path);
+            put_u32(b, attr::PERMISSIONS);
+            put_u32(b, mode & 0o7777);
+        })?;
+        expect_ok(reply)
+    }
+}
+
+/// A remote file being read; fetches [`PIPELINE`] chunks at a time.
+struct SftpReader {
+    fs: SftpFs,
+    handle: Vec<u8>,
+    /// Offset of the next byte to fetch.
+    offset: u64,
+    buf: Vec<u8>,
+    pos: usize,
+    eof: bool,
+}
+
+impl SftpReader {
+    /// Fetch the next bytes into `buf`.
+    fn fill(&mut self) -> io::Result<()> {
+        let mut s = self.fs.lock();
+        let mut ids = Vec::with_capacity(PIPELINE);
+        for i in 0..PIPELINE as u64 {
+            let off = self.offset + i * CHUNK as u64;
+            ids.push(s.send(fxp::READ, |b| {
+                put_bytes(b, &self.handle);
+                put_u64(b, off);
+                put_u32(b, CHUNK as u32);
+            })?);
+        }
+        self.buf.clear();
+        self.pos = 0;
+        // Only the bytes up to the first short read are contiguous; the
+        // rest is fetched again by the next call.
+        let mut contiguous = true;
+        let mut first_err = None;
+        for id in ids {
+            match s.recv(id)? {
+                Reply::Data(d) if contiguous => {
+                    contiguous = d.len() == CHUNK;
+                    self.buf.extend_from_slice(&d);
+                }
+                Reply::Data(_) => {}
+                Reply::Status(status::EOF, _) => {
+                    if contiguous {
+                        self.eof = true;
+                    }
+                    contiguous = false;
+                }
+                Reply::Status(code, msg) => {
+                    contiguous = false;
+                    first_err.get_or_insert_with(|| status_error(code, &msg));
+                }
+                _ => {
+                    contiguous = false;
+                    first_err.get_or_insert_with(unexpected);
+                }
+            }
+        }
+        self.offset += self.buf.len() as u64;
+        match first_err {
+            Some(e) if self.buf.is_empty() => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Read for SftpReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.pos == self.buf.len() {
+            if self.eof || out.is_empty() {
+                return Ok(0);
+            }
+            self.fill()?;
+        }
+        let n = out.len().min(self.buf.len() - self.pos);
+        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl Drop for SftpReader {
+    fn drop(&mut self) {
+        let _ = self.fs.lock().close_handle(&self.handle);
+    }
+}
+
+/// A remote file being written; sends [`PIPELINE`] chunks at a time.
+struct SftpWriter {
+    fs: SftpFs,
+    handle: Vec<u8>,
+    offset: u64,
+    buf: Vec<u8>,
+}
+
+impl SftpWriter {
+    /// Send everything buffered and wait until the server accepted it.
+    fn send_buffered(&mut self) -> io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let mut s = self.fs.lock();
+        let mut ids = Vec::new();
+        for chunk in self.buf.chunks(CHUNK) {
+            let off = self.offset;
+            ids.push(s.send(fxp::WRITE, |b| {
+                put_bytes(b, &self.handle);
+                put_u64(b, off);
+                put_bytes(b, chunk);
+            })?);
+            self.offset += chunk.len() as u64;
+        }
+        self.buf.clear();
+        let mut first_err = None;
+        for id in ids {
+            if let Err(e) = expect_ok(s.recv(id)?) {
+                first_err.get_or_insert(e);
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+}
+
+impl Write for SftpWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let room = CHUNK * PIPELINE - self.buf.len();
+        let n = data.len().min(room);
+        self.buf.extend_from_slice(&data[..n]);
+        if self.buf.len() == CHUNK * PIPELINE {
+            self.send_buffered()?;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.send_buffered()
+    }
+}
+
+impl Drop for SftpWriter {
+    fn drop(&mut self) {
+        let _ = self.send_buffered();
+        let _ = self.fs.lock().close_handle(&self.handle);
+    }
+}
+
+#[cfg(test)]
+mod tests;

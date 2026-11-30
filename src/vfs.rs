@@ -223,6 +223,13 @@ pub trait Fs: Send + Sync {
     /// Create (or truncate) a file and write it as a stream.
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>>;
 
+    /// Set the Unix permission bits of `path` (used to keep them when a
+    /// file is copied from another filesystem). Backends without them
+    /// ignore it.
+    fn set_mode(&self, _path: &Path, _mode: u32) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Copy the regular file `src` to `dst` on this filesystem, keeping its
     /// permissions where the backend can.
     fn copy_file(&self, src: &Path, dst: &Path) -> io::Result<()> {
@@ -337,6 +344,11 @@ impl Fs for LocalFs {
 
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         Ok(Box::new(fs::File::create(path)?))
+    }
+
+    fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o7777))
     }
 
     fn copy_file(&self, src: &Path, dst: &Path) -> io::Result<()> {
