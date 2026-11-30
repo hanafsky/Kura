@@ -3092,7 +3092,10 @@ mod tests {
         fn local_only_features_refuse() {
             let tmp = abcd();
             fs::write(tmp.path().join("p.png"), "").unwrap();
-            let memfs = MemFs::with(&[], &[("/r/a.txt", "a"), ("/r/p.png", "")]);
+            let memfs = MemFs::with(
+                &[],
+                &[("/r/a.txt", "a"), ("/r/d.pdf", ""), ("/r/p.png", "")],
+            );
             let mut app = app_with(tmp.path(), &memfs);
             for cmd in [
                 Command::OpenEditor,
@@ -3116,7 +3119,13 @@ mod tests {
 
             // Only the local pane is watched; no media preview elsewhere.
             assert_eq!(app.watch_targets(), vec![tmp.path().to_path_buf()]);
-            assert_eq!(media_flags(&app.left), [false, false]);
+            // Documents neither (and no hint to install anything).
+            assert_eq!(media_flags(&app.left), [false, false, false]);
+            let _ = app.apply(Command::MoveDown(1)); // d.pdf
+            assert_eq!(app.missing_preview_hint(Path::new("/r/d.pdf")), None);
+            let _ = app.apply(Command::Open);
+            assert!(!matches!(app.mode, Mode::Preview));
+            let _ = app.apply(Command::Back);
             let _ = app.apply(Command::MoveDown(1)); // p.png
             let _ = app.apply(Command::Open);
             assert!(!matches!(app.mode, Mode::Preview));
@@ -3124,9 +3133,9 @@ mod tests {
             let _ = app.apply(Command::Back);
             memfs.open_write(Path::new("/r/new")).unwrap();
             app.handle_fs_event(&FsEvent::Rescan);
-            assert_eq!(names(&app), ["a.txt", "p.png"]);
+            assert_eq!(names(&app), ["a.txt", "d.pdf", "p.png"]);
             let _ = app.apply(Command::Refresh);
-            assert_eq!(names(&app), ["a.txt", "new", "p.png"]);
+            assert_eq!(names(&app), ["a.txt", "d.pdf", "new", "p.png"]);
         }
 
         #[test]

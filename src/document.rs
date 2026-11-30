@@ -51,7 +51,7 @@ pub fn kind(path: &Path) -> Option<DocKind> {
     match ext.as_str() {
         "pdf" => Some(DocKind::Pdf),
         "pptx" | "ppt" | "pptm" | "docx" | "doc" | "docm" | "xlsx" | "xls" | "xlsm" | "odp"
-        | "odt" | "ods" | "key" | "pages" | "numbers" | "rtf" => Some(DocKind::Office),
+        | "odt" | "ods" | "key" | "pages" | "numbers" => Some(DocKind::Office),
         _ => None,
     }
 }
@@ -602,8 +602,10 @@ pub(crate) mod tests {
         ] {
             assert_eq!(kind(Path::new(name)), Some(DocKind::Office), "{name}");
         }
+        // RTF is text: it stays in the text viewer.
         for name in [
             "a.txt",
+            "a.rtf",
             "a.png",
             "pdf",
             ".pdf",
