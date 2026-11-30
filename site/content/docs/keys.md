@@ -10,7 +10,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 | Key | Action |
 | --- | --- |
-| `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the diff viewer and the `A` / `W` / `S` lists it closes the view instead. |
+| `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document) and the `A` / `W` / `S` lists it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
 | `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
 | `G` | Go to the bottom. In the text viewer the last line then stays on the bottom row when the terminal is resized, until you scroll up. |
@@ -72,8 +72,7 @@ After `Enter` on a text file.
 | `Ctrl-d` / `Ctrl-u` | Scroll half a screen |
 | `gg` / `G`, `Home` / `End` | Top / bottom |
 | `m` | Markdown: switch between rendered and source |
-| `Enter` | Back to the file list |
-| `q` | Quit kura |
+| `Enter` / `q` | Back to the file list |
 
 ## Diff viewer
 
@@ -94,7 +93,7 @@ After `Enter` on an image, a video or a document.
 | `gg` / `G`, `Home` / `End` | First / last image, video or document in the list |
 | `]` / `[`, `PageDown` / `PageUp` | Next / previous page of a PDF or Office document (with a count: `3]`) |
 | `o` | Open with the default application |
-| `Enter` / `Esc` | Back to the file list |
+| `Enter` / `Esc` / `q` | Back to the file list |
 
 ## Agent changes list
 

@@ -132,6 +132,7 @@ const VIEWER_KEYS: Bindings = &[
     (KeyCode::PageUp, Command::PageUp(1)),
     (KeyCode::Char('m'), Command::ToggleMarkdown),
     (KeyCode::Enter, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
 ];
 
 /// `Ctrl` + key in the text and diff viewers. Elsewhere `Ctrl` is ignored
@@ -173,6 +174,7 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Char('['), Command::PageUp(1)),
     (KeyCode::Enter, Command::Back),
     (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
 ];
 
@@ -276,11 +278,13 @@ impl KeyState {
             mode,
             Mode::ConfirmDelete { .. } | Mode::PasteConflict { .. } | Mode::SendTarget { .. }
         );
-        // In the diff viewer and the agent changes and worktree lists 'q'
-        // closes them (see DIFF_KEYS, CHANGES_KEYS, WORKTREE_KEYS).
+        // In the full-screen views (text / diff viewer, preview) and the
+        // agent changes, worktree and host lists 'q' closes them and returns
+        // to the file list (see VIEWER_KEYS, PREVIEW_KEYS, DIFF_KEYS, ...).
         let q_closes = matches!(
             mode,
-            Mode::Viewer { diff: true, .. }
+            Mode::Viewer { .. }
+                | Mode::Preview
                 | Mode::Changes { .. }
                 | Mode::Worktrees { .. }
                 | Mode::Hosts { .. }
@@ -827,12 +831,16 @@ mod tests {
             Mode::Visual {
                 anchor: PathBuf::new(),
             },
-            viewer(),
-            Mode::Preview,
             Mode::Sort { selected: 0 },
         ] {
             assert_eq!(run(&mode, &[ch('q')]), [Command::Quit]);
         }
+        // The full-screen viewer and preview go back to the file list.
+        for mode in [viewer(), diff_viewer(), Mode::Preview] {
+            assert_eq!(run(&mode, &[ch('q')]), [Command::Back]);
+        }
+        // A count before 'q' is dropped.
+        assert_eq!(run(&viewer(), &[ch('3'), ch('q')]), [Command::Back]);
         assert_eq!(run(&search(), &[ch('q')]), [Command::InsertChar('q')]);
         assert_eq!(run(&rename(), &[ch('q')]), [Command::InsertChar('q')]);
         assert_eq!(run(&confirm(), &[ch('q')]), [Command::Back]);
@@ -951,8 +959,8 @@ mod tests {
         assert_eq!(run(&d, &[ch('g'), ch('g')]), [Command::GoTop]);
         assert_eq!(run(&d, &[ch('G')]), [Command::GoBottom]);
         assert_eq!(run(&d, &[ch('D')]), []);
-        // The plain text viewer keeps its keys.
-        assert_eq!(run(&viewer(), &[ch('q')]), [Command::Quit]);
+        // The plain text viewer keeps its keys ('q' goes back there too).
+        assert_eq!(run(&viewer(), &[ch('q')]), [Command::Back]);
     }
 
     #[test]
