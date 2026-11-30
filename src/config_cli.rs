@@ -95,6 +95,10 @@ fn kind_schema(kind: Kind) -> Value {
         Kind::Bool => json!({"type": "boolean"}),
         Kind::OneOf(values) => json!({"type": "string", "enum": values}),
         Kind::CellSize => json!({"type": "string", "pattern": "^[0-9]+x[0-9]+$"}),
+        Kind::Size => json!({"oneOf": [
+            {"type": "integer", "minimum": 1},
+            {"type": "string", "pattern": "^ *[0-9]+ *([Bb]|[KkMmGg][Ii]?[Bb])? *$"},
+        ]}),
         Kind::List => json!({"type": "array", "items": {"type": "string", "minLength": 1}}),
     }
 }

@@ -22,6 +22,7 @@ use unicode_width::UnicodeWidthStr;
 
 pub fn ui(f: &mut Frame, app: &mut App) {
     app.sync_text_preview();
+    app.report_fetch_error();
     let size = f.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)

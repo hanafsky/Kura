@@ -13,7 +13,7 @@ use crate::git::{self, FileStatus, GitStatus};
 use crate::history::DirHistory;
 use crate::media;
 use crate::mode::{Mode, PaneType};
-use crate::preview::{self, Previewer};
+use crate::preview::{self, Listed, Origin, Previewer};
 use crate::text_view::{self, PanePreview, PreviewContent, TextDoc};
 use crate::vfs::{Entry, FileKind, Fs, LocalFs, Location};
 use crate::watch::{self, FsEvent};
@@ -348,22 +348,41 @@ pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
 
 /// For each listed entry, whether it is an image, a video or a document
 /// that can be previewed (folders are not; see [`media::is_previewable`]).
-/// Media is previewed only from the local filesystem.
+/// Files on an ssh host are fetched for it (see [`crate::preview`]).
 pub fn media_flags(pane: &Pane) -> Vec<bool> {
-    let local = pane.local_dir().is_some();
     pane.items
         .iter()
-        .map(|e| local && !e.is_dir && media::is_previewable(e.path()))
+        .map(|e| !e.is_dir && media::is_previewable(e.path()))
         .collect()
 }
 
-/// The paths of `pane`'s entries at `indices` worth prefetching (see
+/// Where `pane`'s files are, for the media preview.
+pub fn media_origin(pane: &Pane) -> Origin {
+    match (pane.local_dir(), pane.location.host()) {
+        (None, Some(host)) => Origin::Remote {
+            host: host.to_string(),
+            fs: pane.fs.clone(),
+        },
+        _ => Origin::Local,
+    }
+}
+
+/// `entry` for the media preview, with its listed time and size.
+pub fn listed(entry: &Entry) -> Listed {
+    Listed {
+        path: entry.path().to_path_buf(),
+        modified: entry.modified(),
+        len: entry.len(),
+    }
+}
+
+/// `pane`'s entries at `indices` worth prefetching (see
 /// [`media::prefetchable`]).
-pub fn prefetch_paths(pane: &Pane, indices: Vec<usize>) -> Vec<PathBuf> {
+pub fn prefetch_paths(pane: &Pane, indices: Vec<usize>) -> Vec<Listed> {
     indices
         .into_iter()
-        .map(|i| pane.items[i].path().to_path_buf())
-        .filter(|p| media::prefetchable(p))
+        .map(|i| listed(&pane.items[i]))
+        .filter(|f| media::prefetchable(&f.path))
         .collect()
 }
 
@@ -944,23 +963,48 @@ impl App {
     /// document that can be previewed. Cheap to repeat: cached entries are
     /// reused unless their file changed.
     fn show_media(&mut self, path: &std::path::Path) -> bool {
-        let local = self.current_pane().local_dir().is_some();
-        if !local || !media::is_previewable(path) || path.is_dir() {
+        if !media::is_previewable(path) || self.is_dir_in_pane(path) {
             return false;
         }
         let pane = self.current_pane();
+        let shown = pane
+            .items
+            .get(pane.selected)
+            .filter(|e| e.path() == path)
+            .map_or_else(
+                || Listed {
+                    path: path.to_path_buf(),
+                    modified: None,
+                    len: 0,
+                },
+                listed,
+            );
         let flags = media_flags(pane);
         let around = preview::prefetch_around(&flags, pane.selected, true);
         let prefetch = prefetch_paths(pane, around);
-        self.preview.show(path.to_path_buf(), prefetch);
+        self.preview.show_from(media_origin(pane), shown, prefetch);
         true
     }
 
-    /// What to install to preview `path`, if it is a local document this
-    /// machine has no commands for.
+    /// Whether `path` in the active pane is a directory (or, on a host,
+    /// not the entry under the cursor). Locally the disk is asked; on a
+    /// host the listing is used, so that a draw costs no round trip.
+    fn is_dir_in_pane(&self, path: &std::path::Path) -> bool {
+        let pane = self.current_pane();
+        if pane.local_dir().is_some() {
+            return path.is_dir();
+        }
+        pane.items
+            .get(pane.selected)
+            .filter(|e| e.path() == path)
+            .is_none_or(|e| e.is_dir)
+    }
+
+    /// What to install to preview `path`, if it is a document this
+    /// machine has no commands for (documents on an ssh host are
+    /// converted here too).
     pub fn missing_preview_hint(&self, path: &std::path::Path) -> Option<String> {
-        let local = self.current_pane().local_dir().is_some();
-        let kind = crate::document::kind(path).filter(|_| local && !path.is_dir())?;
+        let kind = crate::document::kind(path).filter(|_| !self.is_dir_in_pane(path))?;
         let tools = crate::document::Tools::get();
         crate::document::choose_backend(kind, tools)
             .is_none()
@@ -1022,6 +1066,21 @@ impl App {
         }
         if let Some(e) = error {
             self.notify_error(e);
+        }
+    }
+
+    /// Put why the shown file on an ssh host could not be fetched for the
+    /// preview (too large, connection lost, ...) in the status line, once
+    /// per file shown. Called before every draw.
+    pub fn report_fetch_error(&mut self) {
+        if let Some(reason) = self.preview.take_fetch_error() {
+            let name = self
+                .preview
+                .current()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.notify_error(format!("{reason}: {name}"));
         }
     }
 

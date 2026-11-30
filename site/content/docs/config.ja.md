@@ -89,6 +89,7 @@ columns = true
 | --- | --- | --- | --- |
 | `image_protocol` | `"auto"`（既定） · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` | プレビューの画像プロトコル。`auto` は判定します。 |
 | `cell_size` | ピクセル単位の `"幅x高さ"`（例 `"12x32"`） | `KURA_CELL_SIZE` | 画像のプレビューに使う文字のセルの大きさ。端末が教えてくれないときに指定します。 |
+| `remote_max_size` | 大きさ：`"64MiB"`（既定）、`"200MB"` など（単位は `B`・`KB`・`MB`・`GB`・`KiB`・`MiB`・`GiB`。`MB` は 1000²、`MiB` は 1024²）、またはバイト数の整数 | — | 画像・動画・文書のプレビューのために ssh の接続先から取ってくるファイルの上限（[ssh の接続先](@/docs/ssh.ja.md) を参照）。0 より大きい値にします。「無制限」の書き方はないので、大きな値を書いてください。 |
 
 ### `[agent]`
 

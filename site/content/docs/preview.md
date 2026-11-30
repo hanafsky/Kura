@@ -67,7 +67,9 @@ Turning pages:
 - `j` / `k` still step to the next / previous file (images, videos and documents); a document opens on its first page.
 - The `P` preview shows the first page.
 
-Converting runs in the background ("Converting…" meanwhile), so keys keep working while LibreOffice starts, which can take a few seconds; a conversion is stopped after 60 seconds and the reason is shown. The pages are kept in a temporary directory for each file path and modification time, so opening the same file again does not convert it again; the directory is removed when kura exits. Office documents are converted only when shown, never ahead. Documents on an ssh host are not previewed.
+Converting runs in the background ("Converting…" meanwhile), so keys keep working while LibreOffice starts, which can take a few seconds; a conversion is stopped after 60 seconds and the reason is shown. The pages are kept in a temporary directory for each file path and modification time, so opening the same file again does not convert it again; the directory is removed when kura exits. Office documents are converted only when shown, never ahead.
+
+Images, videos and documents on an ssh host are previewed too: they are fetched into the temporary directory first (up to 64 MiB by default, `[preview] remote_max_size`) and then shown the same way; see [ssh hosts](@/docs/ssh.md#what-works-on-a-host).
 
 ### Graphics protocols
 

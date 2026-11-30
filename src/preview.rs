@@ -29,8 +29,20 @@
 //! 4. [`Previewer::close`] when it is no longer shown, or
 //!    [`Previewer::hide`] to stop showing but keep the cache (the `P` pane
 //!    preview, while the cursor is on a non-media entry).
+//!
+//! Files on an ssh host ([`Origin::Remote`], shown with
+//! [`Previewer::show_from`]) are first fetched over SFTP by the worker into
+//! the session directory (up to `[preview] remote_max_size`, by default
+//! [`REMOTE_PREVIEW_MAX`]), then decoded or
+//! converted like local ones. The fetched copies are keyed by host, path,
+//! modification time and size, and removed with the directory when kura
+//! exits. Cached previews are keyed by host and path too, so a file on a
+//! host is never mistaken for a local file at the same path.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -47,7 +59,13 @@ use ratatui_image::{
     picker::Picker, protocol::StatefulProtocol, Resize, ResizeEncodeRender, StatefulImage,
 };
 
+use crate::vfs::Fs;
 use crate::{document, media};
+
+/// Largest file fetched from an ssh host for a preview, unless the config
+/// file sets `[preview] remote_max_size`. Local files have no limit; over
+/// ssh the whole file is copied first.
+pub const REMOTE_PREVIEW_MAX: u64 = 64 << 20;
 
 /// Media entries prefetched on each side of the shown one.
 pub const PREFETCH: usize = 1;
@@ -141,25 +159,163 @@ fn encode(protocol: &mut StatefulProtocol, size: Size) -> Result<(), String> {
 }
 
 /// Modification time and size, to notice files changed since they were cached.
-type Stamp = Option<(SystemTime, u64)>;
+type Stamp = Option<(Option<SystemTime>, u64)>;
 
 fn stamp(path: &Path) -> Stamp {
     let m = std::fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
+    Some((m.modified().ok(), m.len()))
 }
 
-/// What a preview shows: a file and, for a document, a page (0-based;
-/// always 0 for images and videos).
+/// Where the previewed files are.
+#[derive(Clone)]
+pub enum Origin {
+    Local,
+    /// On the ssh host `host`, read through `fs`.
+    Remote {
+        host: String,
+        fs: Arc<dyn Fs>,
+    },
+}
+
+impl Origin {
+    fn host(&self) -> Option<&str> {
+        match self {
+            Origin::Local => None,
+            Origin::Remote { host, .. } => Some(host),
+        }
+    }
+}
+
+/// A file to show or prefetch, with the modification time and size of
+/// the listing. Files on a host are checked against these (instead of a
+/// round trip on every draw).
+#[derive(Clone, Debug)]
+pub struct Listed {
+    pub path: PathBuf,
+    pub modified: Option<SystemTime>,
+    pub len: u64,
+}
+
+/// What a preview shows: a file (on `host`, or local when None) and, for a
+/// document, a page (0-based; always 0 for images and videos).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Target {
+    host: Option<String>,
     path: PathBuf,
     page: usize,
 }
 
 impl Target {
-    fn first(path: PathBuf) -> Self {
-        Target { path, page: 0 }
+    fn first(host: Option<&str>, path: PathBuf) -> Self {
+        Target {
+            host: host.map(str::to_string),
+            path,
+            page: 0,
+        }
     }
+
+    /// Whether `other` is (a page of) the same file in the same place.
+    fn same_file(&self, other: &Target) -> bool {
+        self.host == other.host && self.path == other.path
+    }
+}
+
+/// Fetches a file from an ssh host before it is loaded.
+#[derive(Clone)]
+struct Fetch {
+    fs: Arc<dyn Fs>,
+    /// From the listing (see [`Listed`]); None: ask the host.
+    stamp: Stamp,
+    /// Largest size fetched.
+    max: u64,
+}
+
+/// Name of the directory a fetched file is kept in, under the session
+/// directory: a hash of the host, the path, the modification time and the
+/// size, so a changed file is fetched again.
+fn fetch_key(host: &str, path: &Path, modified: Option<SystemTime>, len: u64) -> String {
+    let mut h = DefaultHasher::new();
+    host.hash(&mut h);
+    path.hash(&mut h);
+    modified.hash(&mut h);
+    len.hash(&mut h);
+    format!("ssh-{:016x}", h.finish())
+}
+
+/// `bytes` in binary units, as the limit is usually given: `64.0 MiB`.
+fn binary_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut v = bytes as f64 / 1024.0;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    format!("{v:.1} {}", UNITS[i])
+}
+
+fn too_large(len: u64, max: u64) -> String {
+    format!(
+        "Too large to preview over ssh ({}; limit {})",
+        binary_size(len),
+        binary_size(max)
+    )
+}
+
+/// Copy `path` from the host into the session directory `cache` (once per
+/// host, path, modification time and size) and return the local copy. It
+/// keeps the file name, so its type is still told by its extension. The
+/// error is the line shown in the preview.
+fn fetch(fetch: &Fetch, host: &str, path: &Path, cache: &Path) -> Result<PathBuf, String> {
+    let failed = |e: io::Error| format!("Cannot fetch over ssh: {e}");
+    let (modified, len) = match fetch.stamp {
+        Some(s) => s,
+        None => {
+            let m = fetch.fs.metadata(path).map_err(failed)?;
+            (m.modified, m.len)
+        }
+    };
+    if len > fetch.max {
+        return Err(too_large(len, fetch.max));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| failed(io::Error::other("no file name")))?;
+    let dir = cache.join(fetch_key(host, path, modified, len));
+    // Not `create_dir_all`: once the session directory is removed (kura
+    // exiting), late workers must not create it again.
+    match std::fs::create_dir(&dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(failed(e)),
+        _ => {}
+    }
+    let local = dir.join(name);
+    if local.exists() {
+        return Ok(local);
+    }
+    // Two pages of one document may be fetched at once: each into its own
+    // part file, renamed when complete.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let part = dir.join(format!(".part-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+    let copied = (|| {
+        let reader = fetch.fs.open_read(path)?;
+        let mut out = std::fs::File::create(&part)?;
+        let n = io::copy(&mut reader.take(fetch.max.saturating_add(1)), &mut out)?;
+        out.flush()?;
+        Ok(n)
+    })();
+    let result = match copied {
+        // Grew past the limit since it was listed.
+        Ok(n) if n > fetch.max => Err(too_large(n, fetch.max)),
+        Ok(_) => std::fs::rename(&part, &local).map_err(failed),
+        Err(e) => Err(failed(e)),
+    };
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result.map(|()| local)
 }
 
 /// Session directory for converted documents, removed when dropped (when
@@ -200,6 +356,8 @@ struct Entry {
     info: Vec<String>,
     /// Number of pages of a document (see [`media::Loaded::pages`]).
     pages: Option<usize>,
+    /// Why the file could not be fetched from its host (also in `info`).
+    fetch_error: Option<String>,
     image: Image,
     /// Estimated memory: decoded pixels plus about as much for the encoding.
     bytes: usize,
@@ -208,7 +366,8 @@ struct Entry {
 }
 
 enum Job {
-    Load(Target),
+    /// Load a target; files on a host are fetched first.
+    Load(Target, Option<Fetch>),
     Encode {
         target: Target,
         token: u64,
@@ -279,14 +438,14 @@ impl Queue {
         self.jobs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Replace the pending loads (in priority order), skipping paths that
-    /// are being loaded already.
-    fn set_loads(&self, targets: &[Target]) {
+    /// Replace the pending loads (in priority order), skipping targets
+    /// that are being loaded already.
+    fn set_loads(&self, loads: Vec<(Target, Option<Fetch>)>) {
         let mut jobs = self.lock();
-        jobs.loads = targets
-            .iter()
-            .filter(|t| !jobs.running.contains(*t))
-            .map(|t| Job::Load(t.clone()))
+        jobs.loads = loads
+            .into_iter()
+            .filter(|(t, _)| !jobs.running.contains(t))
+            .map(|(t, fetch)| Job::Load(t, fetch))
             .collect();
         self.ready.notify_all();
     }
@@ -315,7 +474,7 @@ impl Queue {
                 return None;
             }
             if let Some(job) = jobs.encodes.pop_front().or_else(|| jobs.loads.pop_front()) {
-                if let Job::Load(target) = &job {
+                if let Job::Load(target, _) = &job {
                     jobs.running.insert(target.clone());
                 }
                 jobs.busy += 1;
@@ -353,10 +512,27 @@ fn worker(queue: Arc<Queue>, cache: PathBuf, tx: mpsc::Sender<Done>) {
 
 fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
     match job {
-        Job::Load(target) => {
+        Job::Load(target, remote) => {
             let (picker, generation) = queue.picker();
-            let stamp = stamp(&target.path);
-            let done = media::load(&target.path, target.page, cache).map(|loaded| {
+            let (stamp, source) = match (&remote, &target.host) {
+                (Some(f), Some(host)) => (f.stamp, fetch(f, host, &target.path, cache)),
+                _ => (stamp(&target.path), Ok(target.path.clone())),
+            };
+            let fetch_error = source.as_ref().err().cloned();
+            let loaded = match source {
+                Ok(local) => media::load(&local, target.page, cache),
+                Err(reason) => Some(media::Loaded {
+                    title: target
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    image: None,
+                    info: vec![reason],
+                    pages: None,
+                }),
+            };
+            let done = loaded.map(|loaded| {
                 let bytes = loaded.image.as_ref().map_or(0, |i| i.as_bytes().len() * 2);
                 let mut info = loaded.info;
                 let image = match loaded.image {
@@ -383,6 +559,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     title: loaded.title,
                     info,
                     pages: loaded.pages,
+                    fetch_error,
                     image,
                     bytes,
                     generation,
@@ -419,6 +596,16 @@ pub struct Previewer {
     /// Nothing is shown, but `wanted` keeps loading into the cache
     /// ([`Previewer::hide`]).
     hidden: bool,
+    /// Where the wanted files are (all in one place: one pane's).
+    origin: Origin,
+    /// Modification time and size of the wanted files from the listing
+    /// (used for files on a host).
+    listed: HashMap<PathBuf, Stamp>,
+    /// Largest file fetched from a host (`[preview] remote_max_size`).
+    remote_max: u64,
+    /// The shown file whose fetch error was last reported (see
+    /// [`Previewer::take_fetch_error`]).
+    reported: Option<Target>,
     next_token: u64,
     /// Converted documents; removed with the previewer (at exit), not by
     /// [`Previewer::close`], so opening a document again is quick.
@@ -441,6 +628,10 @@ impl Previewer {
             entries: Vec::new(),
             wanted: Vec::new(),
             hidden: false,
+            origin: Origin::Local,
+            listed: HashMap::new(),
+            remote_max: crate::config::settings().remote_preview_max(),
+            reported: None,
             next_token: 0,
             _cache: cache,
         }
@@ -460,6 +651,14 @@ impl Previewer {
         self.wanted.iter().map(|t| t.path.as_path()).collect()
     }
 
+    /// Info lines of the shown entry, once loaded.
+    #[cfg(test)]
+    pub fn shown_info(&self) -> Option<&[String]> {
+        let shown = self.wanted.first().filter(|_| !self.hidden)?;
+        let e = self.entries.iter().find(|e| &e.target == shown)?;
+        Some(&e.info)
+    }
+
     /// Wait (up to 30 s) until the shown entry and its prefetches are
     /// loaded and received.
     #[cfg(test)]
@@ -471,25 +670,91 @@ impl Previewer {
         }
     }
 
-    /// Show `path` (the first page of a document; loading it in the
-    /// background if needed) and prefetch `prefetch`. Loads requested
-    /// earlier that have not started are dropped.
+    /// Show the local file `path` (the first page of a document; loading
+    /// it in the background if needed) and prefetch `prefetch`. Loads
+    /// requested earlier that have not started are dropped.
+    #[cfg(test)]
     pub fn show(&mut self, path: PathBuf, prefetch: Vec<PathBuf>) {
+        let listed = |path| Listed {
+            path,
+            modified: None,
+            len: 0,
+        };
+        let prefetch = prefetch.into_iter().map(listed).collect();
+        self.show_from(Origin::Local, listed(path), prefetch);
+    }
+
+    /// Show `shown` from `origin` and prefetch `prefetch`, like
+    /// [`Previewer::show`]. Local files are checked for changes on disk;
+    /// files on a host by the listing's modification time and size. On a
+    /// host only images are prefetched: a video or a document may be large
+    /// and is fetched only when shown.
+    pub fn show_from(&mut self, origin: Origin, shown: Listed, mut prefetch: Vec<Listed>) {
         self.hidden = false;
-        let wanted = std::iter::once(path)
-            .chain(prefetch)
-            .map(Target::first)
+        if matches!(origin, Origin::Remote { .. }) {
+            prefetch.retain(|f| media::is_image(&f.path));
+        }
+        let files: Vec<Listed> = std::iter::once(shown).chain(prefetch).collect();
+        self.listed = files
+            .iter()
+            .map(|f| (f.path.clone(), Some((f.modified, f.len))))
+            .collect();
+        let host = origin.host().map(str::to_string);
+        self.origin = origin;
+        let wanted = files
+            .into_iter()
+            .map(|f| Target::first(host.as_deref(), f.path))
             .collect();
         self.set_wanted(wanted);
+    }
+
+    /// Fetch files up to `max` bytes from hosts (as if set in the config).
+    #[cfg(test)]
+    pub fn set_remote_max(&mut self, max: u64) {
+        self.remote_max = max;
+    }
+
+    /// Why the shown file could not be fetched from its host, once per
+    /// file shown: None again until another file has been shown, so that
+    /// the status line is not told the same thing on every draw.
+    pub fn take_fetch_error(&mut self) -> Option<String> {
+        let Some(shown) = self.wanted.first().filter(|_| !self.hidden) else {
+            self.reported = None;
+            return None;
+        };
+        if self.reported.as_ref().is_some_and(|r| r.same_file(shown)) {
+            return None;
+        }
+        self.reported = None;
+        let reason = self
+            .entries
+            .iter()
+            .find(|e| e.target.same_file(shown))?
+            .fetch_error
+            .clone()?;
+        self.reported = Some(shown.clone());
+        Some(reason)
+    }
+
+    /// The current modification time and size of `target`'s file.
+    fn stamp_of(&self, target: &Target) -> Stamp {
+        match target.host {
+            None => stamp(&target.path),
+            Some(_) => self.listed.get(&target.path).copied().flatten(),
+        }
     }
 
     fn set_wanted(&mut self, wanted: Vec<Target>) {
         self.wanted = wanted;
         // Forget cached entries whose file changed since.
-        let paths: HashSet<&Path> = self.wanted.iter().map(|t| t.path.as_path()).collect();
-        self.entries.retain(|e| {
-            !paths.contains(e.target.path.as_path()) || stamp(&e.target.path) == e.stamp
-        });
+        let stale: Vec<Target> = self
+            .entries
+            .iter()
+            .filter(|e| self.wanted.iter().any(|t| t.same_file(&e.target)))
+            .filter(|e| self.stamp_of(&e.target) != e.stamp)
+            .map(|e| e.target.clone())
+            .collect();
+        self.entries.retain(|e| !stale.contains(&e.target));
         // Most recently used: the shown entry, then its neighbours.
         for t in self.wanted.iter().rev() {
             if let Some(i) = self.entries.iter().position(|e| &e.target == t) {
@@ -497,13 +762,23 @@ impl Previewer {
                 self.entries.push(e);
             }
         }
-        let missing: Vec<Target> = self
+        let missing: Vec<(Target, Option<Fetch>)> = self
             .wanted
             .iter()
             .filter(|t| !self.entries.iter().any(|e| &e.target == *t))
-            .cloned()
+            .map(|t| {
+                let fetch = match (&self.origin, &t.host) {
+                    (Origin::Remote { fs, .. }, Some(_)) => Some(Fetch {
+                        fs: fs.clone(),
+                        stamp: self.stamp_of(t),
+                        max: self.remote_max,
+                    }),
+                    _ => None,
+                };
+                (t.clone(), fetch)
+            })
             .collect();
-        self.queue.set_loads(&missing);
+        self.queue.set_loads(missing);
     }
 
     /// The shown page (0-based) and the number of pages, once known, of
@@ -513,7 +788,7 @@ impl Previewer {
         let total = self
             .entries
             .iter()
-            .filter(|e| e.target.path == shown.path)
+            .filter(|e| e.target.same_file(shown))
             .find_map(|e| e.pages)?;
         Some((shown.page, total))
     }
@@ -525,20 +800,20 @@ impl Previewer {
         let (page, total) = self.page()?;
         let (to, steps) = document::step_page(page, total, n, forward);
         if steps > 0 {
-            let path = self.wanted[0].path.clone();
+            let shown = self.wanted[0].clone();
             let mut wanted = vec![Target {
-                path: path.clone(),
                 page: to,
+                ..shown.clone()
             }];
             let (next, more) = document::step_page(to, total, 1, forward);
             if more > 0 {
                 wanted.push(Target {
-                    path: path.clone(),
                     page: next,
+                    ..shown.clone()
                 });
             }
             // Keep prefetching the neighbouring files.
-            wanted.extend(self.wanted.iter().filter(|t| t.path != path).cloned());
+            wanted.extend(self.wanted.iter().filter(|t| !t.same_file(&shown)).cloned());
             self.set_wanted(wanted);
         }
         Some(steps)
@@ -636,8 +911,8 @@ impl Previewer {
         };
         let (next, steps) = document::step_page(page, total, 1, true);
         let next = Target {
-            path: self.wanted[0].path.clone(),
             page: next,
+            ..self.wanted[0].clone()
         };
         if steps > 0 && !self.wanted.contains(&next) {
             let mut wanted = self.wanted.clone();
@@ -666,8 +941,9 @@ impl Previewer {
     /// Title of the shown preview (the file name until it is loaded),
     /// with the page of a document (`3/12`).
     pub fn title(&self) -> Option<String> {
-        let path = self.current()?;
-        let mut title = match self.entries.iter().find(|e| e.target.path == path) {
+        let shown = self.wanted.first().filter(|_| !self.hidden)?;
+        let path = &shown.path;
+        let mut title = match self.entries.iter().find(|e| e.target.same_file(shown)) {
             Some(e) => e.title.clone(),
             None => path
                 .file_name()
@@ -702,8 +978,9 @@ impl Previewer {
         let Some(target) = self.wanted.first().filter(|_| !self.hidden).cloned() else {
             return;
         };
-        // External commands convert documents; images just load.
-        let waiting = if document::is_document(&target.path) {
+        // External commands convert documents; images just load (and
+        // files on a host are fetched first).
+        let waiting = if document::is_document(&target.path) && target.host.is_none() {
             "Converting…"
         } else {
             "Loading…"
@@ -1017,6 +1294,39 @@ mod tests {
         tools.pdftoppm.is_some() && tools.pdfinfo.is_some()
     }
 
+    /// A PDF on a host is fetched once and converted here; its pages turn
+    /// like a local one's. Needs poppler; skipped without it.
+    #[test]
+    fn turns_the_pages_of_a_document_on_a_host() {
+        if !poppler() {
+            eprintln!("skipped: pdftoppm / pdfinfo not found");
+            return;
+        }
+        let path = Path::new("/srv/doc.pdf");
+        let fs = host_fs(&[(path, &document::tests::tiny_pdf(3))]);
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show_from(on("web", &fs), listed(&fs, path), vec![]);
+        p.wait_idle();
+        assert_eq!(p.page(), Some((0, 3)));
+        assert_eq!(p.step_page(1, true), Some(1));
+        p.wait_idle();
+        assert_eq!(p.title().as_deref(), Some("doc.pdf  2/3"));
+        assert!(p.shown_info().unwrap()[0].starts_with("PDF  "));
+        assert!(p.wanted.iter().all(|t| t.host.as_deref() == Some("web")));
+        // Fetched once for all pages.
+        let fetched: Vec<PathBuf> = std::fs::read_dir(&p._cache.0)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|d| d.file_name().unwrap().to_string_lossy().starts_with("ssh-"))
+            .collect();
+        assert_eq!(fetched.len(), 1);
+        let names: Vec<_> = std::fs::read_dir(&fetched[0])
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from("doc.pdf")]);
+    }
+
     /// Needs poppler (`pdftoppm`, `pdfinfo`); skipped without it.
     #[test]
     fn turns_document_pages_and_prefetches_the_next_one() {
@@ -1054,7 +1364,7 @@ mod tests {
             .loads
             .iter()
             .filter_map(|j| match j {
-                Job::Load(t) => Some(t.page),
+                Job::Load(t, _) => Some(t.page),
                 Job::Encode { .. } => None,
             })
             .collect();
@@ -1086,31 +1396,316 @@ mod tests {
         assert!(!cache.exists());
     }
 
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(w, h)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    /// An in-memory "host" with `files` (path, bytes).
+    fn host_fs(files: &[(&Path, &[u8])]) -> Arc<crate::vfs::mem::MemFs> {
+        let fs = crate::vfs::mem::MemFs::with(&[], &[]);
+        for (path, bytes) in files {
+            for dir in path
+                .ancestors()
+                .skip(1)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
+                let _ = fs.create_dir(dir);
+            }
+            let mut w = fs.open_write(path).unwrap();
+            w.write_all(bytes).unwrap();
+            w.flush().unwrap();
+        }
+        fs
+    }
+
+    fn on(host: &str, fs: &Arc<crate::vfs::mem::MemFs>) -> Origin {
+        Origin::Remote {
+            host: host.into(),
+            fs: fs.clone(),
+        }
+    }
+
+    fn listed(fs: &crate::vfs::mem::MemFs, path: &Path) -> Listed {
+        let m = fs.metadata(path).unwrap();
+        Listed {
+            path: path.to_path_buf(),
+            modified: m.modified,
+            len: m.len,
+        }
+    }
+
+    fn info_of(p: &Previewer, host: Option<&str>, path: &Path) -> Vec<String> {
+        let target = Target::first(host, path.to_path_buf());
+        let e = p.entries.iter().find(|e| e.target == target);
+        e.map(|e| e.info.clone()).unwrap_or_default()
+    }
+
+    fn wait_for(p: &mut Previewer, host: Option<&str>, path: &Path) {
+        let target = Target::first(host, path.to_path_buf());
+        let start = Instant::now();
+        while !p.entries.iter().any(|e| e.target == target) {
+            assert!(start.elapsed() < Duration::from_secs(10), "load timed out");
+            p.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn files_on_a_host_are_fetched_into_the_session_directory() {
+        let path = Path::new("/srv/pics/p.png");
+        let fs = host_fs(&[(path, &png_bytes(32, 8))]);
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show_from(on("web", &fs), listed(&fs, path), vec![]);
+        assert_eq!(p.current(), Some(path));
+        assert_eq!(p.title().as_deref(), Some("p.png"));
+        assert!(p.busy());
+        wait_for(&mut p, Some("web"), path);
+        assert!(info_of(&p, Some("web"), path)[0].starts_with("32x8  PNG"));
+        let e = p.entries.iter().find(|e| e.target.path == path).unwrap();
+        assert!(matches!(e.image, Image::Ready(_)));
+
+        // The copy keeps its name, under a directory keyed by the file.
+        let cache = p._cache.0.clone();
+        let m = fs.metadata(path).unwrap();
+        let copy = cache
+            .join(fetch_key("web", path, m.modified, m.len))
+            .join("p.png");
+        assert_eq!(std::fs::read(&copy).unwrap(), png_bytes(32, 8));
+        // Removed when kura exits.
+        drop(p);
+        assert!(!cache.exists());
+    }
+
+    #[test]
+    fn a_file_on_a_host_is_not_mistaken_for_a_local_file_at_the_same_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = write_png(dir.path(), "a.png"); // 16x8
+        let fs = host_fs(&[(&local, &png_bytes(32, 8))]);
+        let other = host_fs(&[(&local, &png_bytes(10, 4))]);
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show(local.clone(), vec![]);
+        wait_for(&mut p, None, &local);
+
+        // Same path on a host: loaded again, not taken from the cache.
+        p.show_from(on("web", &fs), listed(&fs, &local), vec![]);
+        assert!(p.busy());
+        wait_for(&mut p, Some("web"), &local);
+        // Same path on another host, with the same name and time.
+        p.show_from(on("db", &other), listed(&other, &local), vec![]);
+        wait_for(&mut p, Some("db"), &local);
+
+        assert!(info_of(&p, None, &local)[0].starts_with("16x8  PNG"));
+        assert!(info_of(&p, Some("web"), &local)[0].starts_with("32x8  PNG"));
+        assert!(info_of(&p, Some("db"), &local)[0].starts_with("10x4  PNG"));
+        assert!(p.shown_info().unwrap()[0].starts_with("10x4  PNG"));
+        // Back to the local file: still the local one.
+        p.show(local.clone(), vec![]);
+        assert!(p.shown_info().unwrap()[0].starts_with("16x8  PNG"));
+    }
+
+    #[test]
+    fn fetch_keys_tell_hosts_paths_times_and_sizes_apart() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let a = Path::new("/x/a.png");
+        let key = fetch_key("web", a, Some(t), 10);
+        assert_eq!(key, fetch_key("web", a, Some(t), 10));
+        for other in [
+            fetch_key("db", a, Some(t), 10),
+            fetch_key("web", Path::new("/x/b.png"), Some(t), 10),
+            fetch_key("web", a, Some(t + Duration::from_secs(1)), 10),
+            fetch_key("web", a, None, 10),
+            fetch_key("web", a, Some(t), 11),
+        ] {
+            assert_ne!(key, other);
+        }
+    }
+
+    #[test]
+    fn a_fetched_file_is_reused_until_the_listing_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Path::new("/srv/a.png");
+        let fs = host_fs(&[(path, &png_bytes(32, 8))]);
+        let f = Fetch {
+            fs: fs.clone(),
+            stamp: None,
+            max: REMOTE_PREVIEW_MAX,
+        };
+        let copy = fetch(&f, "web", path, dir.path()).unwrap();
+        // Fetched once: no need to read the host again.
+        fs.make_unreadable("/srv/a.png");
+        let f = Fetch {
+            fs: fs.clone(),
+            stamp: Some((None, png_bytes(32, 8).len() as u64)),
+            max: REMOTE_PREVIEW_MAX,
+        };
+        assert_eq!(fetch(&f, "web", path, dir.path()).unwrap(), copy);
+        // A new size in the listing means a new file: fetched again.
+        let changed = Fetch {
+            stamp: Some((None, 7)),
+            ..f.clone()
+        };
+        let e = fetch(&changed, "web", path, dir.path()).unwrap_err();
+        assert!(e.starts_with("Cannot fetch over ssh: "), "{e}");
+        // A failed fetch leaves no part file behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, [std::ffi::OsString::from("a.png")]);
+    }
+
+    #[test]
+    fn a_changed_file_on_a_host_is_fetched_again() {
+        let path = Path::new("/srv/a.png");
+        let fs = host_fs(&[(path, &png_bytes(32, 8))]);
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show_from(on("web", &fs), listed(&fs, path), vec![]);
+        wait_for(&mut p, Some("web"), path);
+        // Same listing: cached, nothing to load.
+        p.show_from(on("web", &fs), listed(&fs, path), vec![]);
+        assert!(!p.busy());
+        // Rewritten (the listing shows another size): loaded again.
+        let mut w = fs.open_write(path).unwrap();
+        w.write_all(&png_bytes(400, 300)).unwrap();
+        drop(w);
+        p.show_from(on("web", &fs), listed(&fs, path), vec![]);
+        assert!(p.busy());
+        p.wait_idle();
+        assert!(p.shown_info().unwrap()[0].starts_with("400x300  PNG"));
+    }
+
+    #[test]
+    fn files_on_a_host_over_the_limit_are_not_fetched() {
+        let path = Path::new("/srv/huge.png");
+        let fs = host_fs(&[(path, b"x")]);
+        // Unreadable: a fetch would fail with another message.
+        fs.make_unreadable("/srv/huge.png");
+        let mut p = Previewer::new(Picker::halfblocks());
+        let huge = Listed {
+            path: path.to_path_buf(),
+            modified: None,
+            len: 100 << 20,
+        };
+        p.show_from(on("web", &fs), huge.clone(), vec![]);
+        p.wait_idle();
+        assert_eq!(
+            p.shown_info().unwrap(),
+            ["Too large to preview over ssh (100.0 MiB; limit 64.0 MiB)"]
+        );
+        // Also for the status line, once while the file is shown.
+        assert_eq!(
+            p.take_fetch_error().as_deref(),
+            Some("Too large to preview over ssh (100.0 MiB; limit 64.0 MiB)")
+        );
+        assert_eq!(p.take_fetch_error(), None);
+        p.show_from(on("web", &fs), huge.clone(), vec![]);
+        assert_eq!(p.take_fetch_error(), None);
+        assert_eq!(p.title().as_deref(), Some("huge.png"));
+        let e = p.entries.iter().find(|e| e.target.path == path).unwrap();
+        assert!(matches!(e.image, Image::None));
+    }
+
+    #[test]
+    fn the_limit_comes_from_the_config_and_applies_while_fetching() {
+        let small = Path::new("/srv/small.png");
+        let big = Path::new("/srv/big.png");
+        let fs = host_fs(&[(small, &png_bytes(4, 4)), (big, &[7u8; 2000])]);
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.set_remote_max(1000);
+        p.show_from(on("web", &fs), listed(&fs, small), vec![]);
+        p.wait_idle();
+        assert!(p.shown_info().unwrap()[0].starts_with("4x4  PNG"));
+        assert_eq!(p.take_fetch_error(), None);
+        // The listing said it was small, but it grew: stopped at the limit.
+        let grown = Listed {
+            len: 10,
+            ..listed(&fs, big)
+        };
+        p.show_from(on("web", &fs), grown, vec![]);
+        p.wait_idle();
+        let reason = "Too large to preview over ssh (1001 B; limit 1000 B)";
+        assert_eq!(p.shown_info().unwrap(), [reason]);
+        assert_eq!(p.take_fetch_error().as_deref(), Some(reason));
+        // Another file in between: told again when it is shown again.
+        p.show_from(on("web", &fs), listed(&fs, small), vec![]);
+        assert_eq!(p.take_fetch_error(), None);
+        p.show_from(on("web", &fs), listed(&fs, big), vec![]);
+        p.wait_idle();
+        assert_eq!(
+            p.take_fetch_error().as_deref(),
+            Some("Too large to preview over ssh (2.0 KiB; limit 1000 B)")
+        );
+    }
+
+    #[test]
+    fn sizes_are_shown_in_binary_units() {
+        assert_eq!(binary_size(0), "0 B");
+        assert_eq!(binary_size(1023), "1023 B");
+        assert_eq!(binary_size(1536), "1.5 KiB");
+        assert_eq!(binary_size(64 << 20), "64.0 MiB");
+        assert_eq!(binary_size(200_000_000), "190.7 MiB");
+        assert_eq!(binary_size(3 << 30), "3.0 GiB");
+    }
+
+    #[test]
+    fn only_images_are_prefetched_from_a_host() {
+        let fs = host_fs(&[]);
+        let mut p = Previewer::new(Picker::halfblocks());
+        let file = |name: &str| Listed {
+            path: PathBuf::from(name),
+            modified: None,
+            len: 1,
+        };
+        p.hide();
+        p.show_from(
+            on("web", &fs),
+            file("/a.mp4"),
+            vec![file("/b.png"), file("/c.mp4"), file("/d.pdf")],
+        );
+        assert_eq!(p.wanted(), [Path::new("/a.mp4"), Path::new("/b.png")]);
+        // Locally everything given is prefetched.
+        p.show_from(
+            Origin::Local,
+            file("/a.mp4"),
+            vec![file("/b.png"), file("/c.mp4")],
+        );
+        assert_eq!(p.wanted().len(), 3);
+    }
+
     #[test]
     fn new_request_replaces_pending_loads() {
         let q = Queue::new(Picker::halfblocks());
         let paths: Vec<Target> = ["a", "b", "c"]
             .iter()
-            .map(|p| Target::first(PathBuf::from(p)))
+            .map(|p| Target::first(None, PathBuf::from(p)))
             .collect();
-        q.set_loads(&paths);
-        q.set_loads(&paths[2..]);
+        let loads = |t: &[Target]| t.iter().map(|t| (t.clone(), None)).collect();
+        q.set_loads(loads(&paths));
+        q.set_loads(loads(&paths[2..]));
         let jobs = q.lock();
         assert_eq!(jobs.loads.len(), 1);
-        assert!(matches!(&jobs.loads[0], Job::Load(t) if t == &paths[2]));
+        assert!(matches!(&jobs.loads[0], Job::Load(t, _) if t == &paths[2]));
     }
 
     #[test]
     fn eviction_keeps_the_shown_entry() {
         let mut p = Previewer::new(Picker::halfblocks());
-        p.wanted = vec![Target::first(PathBuf::from("0"))];
+        p.wanted = vec![Target::first(None, PathBuf::from("0"))];
         for i in 0..CACHE_ENTRIES + 3 {
             p.entries.push(Entry {
-                target: Target::first(PathBuf::from(i.to_string())),
+                target: Target::first(None, PathBuf::from(i.to_string())),
                 stamp: None,
                 title: String::new(),
                 info: vec![],
                 pages: None,
+                fetch_error: None,
                 image: Image::None,
                 bytes: 1,
                 generation: 0,
