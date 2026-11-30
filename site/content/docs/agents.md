@@ -29,17 +29,17 @@ It provides two actions:
 | `kura.open` | in a split to the right of the focused pane |
 | `kura.open-popup` | in a popup (90% of the terminal) over the layout |
 
-Bind them in `~/.config/herdr/config.toml`. Other plugins suggest the same keys (herdr-file-viewer suggests `prefix+f` too), so check the `[[keys.command]]` entries already in your config and pick free keys:
+Bind them in `~/.config/herdr/config.toml`, for example to `prefix+u`. Herdr already uses many prefix keys by default (`prefix+h`/`j`/`k`/`l` move between panes, for instance), and other plugins suggest keys of their own (herdr-file-viewer suggests `prefix+f`). `u` is free in herdr's defaults, but check the `[[keys.command]]` entries already in your config first and pick free keys:
 
 ```toml
 [[keys.command]]
-key = "prefix+f"
+key = "prefix+u"
 type = "plugin_action"
 command = "kura.open"
 description = "open kura"
 
 [[keys.command]]
-key = "prefix+shift+f"
+key = "prefix+shift+u"
 type = "plugin_action"
 command = "kura.open-popup"
 description = "open kura (popup)"

@@ -267,17 +267,17 @@ herdr plugin install hanafsky/Kura
 | `kura.open` | フォーカス中のペインの右に分割して開く |
 | `kura.open-popup` | レイアウトの上にポップアップ（端末の 90%）で開く |
 
-`~/.config/herdr/config.toml` でキーに割り当てます。たとえば `prefix+f` なら次のとおりです。
+`~/.config/herdr/config.toml` でキーに割り当てます。herdr は既定で多くの prefix のキーを使っており（たとえば `prefix+h`・`j`・`k`・`l` はペインの移動）、他のプラグインも独自のキーを勧めています（herdr-file-viewer は `prefix+f`）。設定にある `[[keys.command]]` を先に確かめ、空いているキーを選んでください。herdr の既定で空いている `prefix+u` にするなら次のとおりです。
 
 ```toml
 [[keys.command]]
-key = "prefix+f"
+key = "prefix+u"
 type = "plugin_action"
 command = "kura.open"
 description = "open kura"
 
 [[keys.command]]
-key = "prefix+shift+f"
+key = "prefix+shift+u"
 type = "plugin_action"
 command = "kura.open-popup"
 description = "open kura (popup)"
