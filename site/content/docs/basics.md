@@ -45,7 +45,7 @@ Marks and the cursor stay on the same files when the list is reloaded or re-sort
 ## Opening files elsewhere
 
 - `o` opens the entry with the default application (`open` on macOS, `explorer.exe` on WSL), for example a video in QuickTime. Set `KURA_OPENER` to use another program.
-- `e` opens the file or directory in your editor (`$VISUAL`, else `$EDITOR`, else `vi`). kura leaves the screen while the editor runs and comes back, reloaded, when it exits.
+- `e` opens the file or directory in your editor (`$VISUAL`, else `$EDITOR`, else `vi`). kura leaves the screen while the editor runs and comes back, reloaded, when it exits. Office documents (`pptx`, `docx`, `xlsx`, `key`, `pages`, `numbers`, `odt`, …) and PDFs are opened with the default application instead, like `o`.
 
 ## Filters
 
