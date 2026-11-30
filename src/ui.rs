@@ -776,24 +776,29 @@ fn draw_help(
         .map(|r| UnicodeWidthStr::width(r.keys.as_str()))
         .max()
         .unwrap_or(0);
+    let action_width = rows
+        .iter()
+        .map(|r| UnicodeWidthStr::width(r.action))
+        .max()
+        .unwrap_or(0);
+    // Keys, then the action name (for the config file), then what it does:
+    // a narrow pane cuts the description off rather than the name.
     let items: Vec<ListItem> = rows
         .iter()
         .map(|row| {
             let pad = width.saturating_sub(UnicodeWidthStr::width(row.keys.as_str()));
-            let mut spans = vec![
+            let action_pad = action_width.saturating_sub(UnicodeWidthStr::width(row.action));
+            ListItem::new(Line::from(vec![
                 Span::styled(
                     format!("{}{}  ", row.keys, " ".repeat(pad)),
                     Style::default().fg(Color::Green),
                 ),
+                Span::styled(
+                    format!("{}{}  ", row.action, " ".repeat(action_pad)),
+                    Style::default().fg(Color::Cyan),
+                ),
                 Span::raw(row.description),
-            ];
-            if !row.action.is_empty() {
-                spans.push(Span::styled(
-                    format!("  {}", row.action),
-                    Style::default().fg(Color::DarkGray),
-                ));
-            }
-            ListItem::new(Line::from(spans))
+            ]))
         })
         .collect();
     let mut state = ListState::default();

@@ -164,6 +164,7 @@ On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used
   On an ssh host, which has no trash, `x` asks for permanent deletion like `X` (the dialog says `no Trash on <host>`).
   kura cannot list or restore items in the trash. On macOS, open the Trash in Finder and drag the item back (or use "Put Back" where it is shown).
 - `X`: Permanently delete the selected entry or all marked entries from disk, after a "Confirm Permanent Deletion" dialog. This cannot be undone.
+- `?`: List the keys of the current mode, with the changes of the [config file](#configuration-file): keys, action name and what it does (`j` / `k` move, `?` / `q` / `Esc` go back).
 - `q`: Quit the application (in the file list, also while the `P` preview is shown). In the text viewer and the `Enter` preview, `q` returns to the file list instead.
 
 ## Color Map
@@ -186,6 +187,70 @@ cargo run
 Video previews and HEIC/AVIF images need `ffmpeg` (see [ffmpeg (optional)](#ffmpeg-optional)); PDF and Office documents need poppler and LibreOffice (see [PDF and Office documents (optional)](#pdf-and-office-documents-optional)).
 
 The graphics protocol is detected automatically and shown in the preview footer. To force one, set `KURA_IMAGE_PROTOCOL` to `kitty`, `sixel`, `iterm2`, or `halfblocks`. If the terminal does not tell the cell size in pixels, kura uses half blocks and says so in the footer; resizing the pane fixes it, or set `KURA_CELL_SIZE` (e.g. `12x32`). This happens in panes opened by the herdr plugin (herdr 0.9.5 gives them no pixel size until their first resize). Plugin panes inherit the environment of the herdr server, so export `KURA_CELL_SIZE` in your shell profile and restart the server (`herdr server stop`, then `herdr`). A popup cannot be resized on its own: resize the terminal window, or use `KURA_CELL_SIZE`. Windows Terminal draws Sixel images on a fixed 10x20 virtual cell, so they look coarser there than in Kitty-protocol terminals.
+
+### Configuration file
+
+kura reads `$XDG_CONFIG_HOME/kura/config.toml` (`~/.config/kura/config.toml`), or the file named by `KURA_CONFIG`, once at startup; without one it runs with the defaults. A mistake never stops kura: the item keeps its default and the status line shows the first mistake with its line (`config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`). The full reference is on the [Configuration file](https://hanafsky.com/Kura/docs/config/) page.
+
+```toml
+[general]
+opener = "code -r"
+watch = "poll"
+input_source = "off"
+
+[preview]
+image_protocol = "kitty"
+
+[agent]
+send_confirm = "always"
+
+[startup]
+sort = "mtime"
+reverse = true
+hidden = false
+columns = true
+
+[keys.filer]
+"Q" = "quit"
+"q" = "none"
+"ctrl-n" = "move_down"
+"F2" = "rename_start"
+
+[keys.viewer]
+"space" = "page_down"
+```
+
+| Setting | Values | Variable |
+| --- | --- | --- |
+| `[general] opener` | a command, e.g. `"code -r"` | `KURA_OPENER` |
+| `[general] watch` | `"native"` (default) · `"poll"` · `"off"` | `KURA_WATCH` |
+| `[general] input_source` | macOS input source ID (default `"com.apple.keylayout.ABC"`), or `"off"` to not switch | — |
+| `[preview] image_protocol` | `"auto"` (default) · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` |
+| `[preview] cell_size` | `"12x32"` (pixels) | `KURA_CELL_SIZE` |
+| `[agent] clipboard` | `"auto"` (default) · `"osc52"` · `"native"` | `KURA_CLIPBOARD` |
+| `[agent] at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` |
+| `[agent] send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` |
+| `[agent] log` | a path (`~/` is the home); the hook must write the same file | `KURA_AGENT_LOG` |
+| `[startup] sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"` (unset: name, byte order) | — |
+| `[startup] reverse` / `dirs_first` / `hidden` / `columns` | `true` / `false` (defaults `false` / `true` / `true` / `false`) | — |
+
+An environment variable that is set (and not empty) wins over the file.
+
+`[keys.<mode>]` binds a key to an action, or removes its binding with `"none"`; other keys keep their defaults. Keys are written `"a"`, `"A"`, `"<"`, `"ctrl-o"`, `"F5"`, `"enter"`, `"esc"`, `"tab"`, `"space"`, `"pagedown"`, … (`Ctrl-i` arrives as `"tab"`). A key in the file wins over its default in that mode, also over `q`, `G`, the `g` of `gg` and the digits of a count; a count still applies (`3J` with `"J" = "move_down"`). Each mode is separate, only the actions below can be bound in each, and the keys of dialogs, typing and the key help cannot be changed. `?` lists the keys in effect.
+
+| Mode (`[keys.<mode>]`) | Actions |
+| --- | --- |
+| `filer` (file list) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `help` |
+| `visual` (`V`) | `quit` `move_down` `move_up` `back` `help` |
+| `viewer` (text viewer) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
+| `diff` (`D`) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
+| `preview` (`Enter` on media) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `back` `help` |
+| `changes` (`A`) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `open_editor` `copy_at_paths` `refresh` `toggle_agent_changes` `back` `help` |
+| `worktrees` (`W`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `refresh` `toggle_worktrees` `back` `help` |
+| `hosts` (`S`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_hosts` `back` `help` |
+| `history` (`H`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_history` `back` `help` |
+| `bookmarks` (`B`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_bookmarks` `remove_bookmark` `back` `help` |
+| `sort` (`s`) | `quit` `move_down` `move_up` `sort_confirm` `sort_reverse` `back` `help` |
 
 ### Command-line arguments
 

@@ -4,7 +4,7 @@ description = "Every key, mode by mode, as defined in src/input.rs."
 weight = 3
 +++
 
-This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky/Kura/blob/main/src/input.rs). Keys are case-sensitive: `y` and `Y` do different things.
+This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky/Kura/blob/main/src/input.rs). Keys are case-sensitive: `y` and `Y` do different things. These are the defaults; the [config file](@/docs/config.md) can change them, and `?` lists the keys in effect.
 
 ## Keys that work almost everywhere
 
@@ -13,6 +13,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document) and the `A` / `W` / `S` / `H` / `B` lists it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
 | `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` / `H` / `B` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
+| `?` | List the keys of the current mode, with the changes of the [config file](@/docs/config.md): keys, action name and what it does. `j` / `k`, `gg` / `G` move; `?`, `q`, `Esc` or `Enter` go back. Not while typing or in a dialog. |
 | `G` | Go to the bottom. In the text viewer the last line then stays on the bottom row when the terminal is resized, until you scroll up. |
 
 ## File list

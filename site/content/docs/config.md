@@ -1,0 +1,204 @@
++++
+title = "Configuration file"
+description = "config.toml: settings, startup view and key bindings, with every action name."
+weight = 11
++++
+
+kura runs without a config file. When there is one, it can change the settings that environment variables change today, how the panes look at startup, and the keys.
+
+## Where it is
+
+kura reads the first of these:
+
+1. the file named by `KURA_CONFIG`
+2. `$XDG_CONFIG_HOME/kura/config.toml`
+3. `~/.config/kura/config.toml`
+
+The file is read **once, when kura starts**: restart kura after editing it. No file at the default place is fine; a missing `KURA_CONFIG` file is reported.
+
+## Mistakes
+
+A mistake never stops kura. It starts, the item with the mistake keeps its default, and the status line shows the first mistake with its line, e.g.
+
+```
+config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)
+```
+
+Mistakes are: TOML syntax errors, an unknown section, setting, mode, key or action, a value of the wrong type or not in the list, and an action that does nothing in the mode it is bound in.
+
+## Example
+
+```toml
+[general]
+opener = "code -r"
+watch = "poll"
+input_source = "off"
+
+[preview]
+image_protocol = "kitty"
+
+[agent]
+send_confirm = "always"
+
+[startup]
+sort = "mtime"
+reverse = true
+hidden = false
+columns = true
+
+[keys.filer]
+"Q" = "quit"          # quit with Q ...
+"q" = "none"          # ... and not with q
+"ctrl-n" = "move_down"
+"F2" = "rename_start"
+
+[keys.viewer]
+"space" = "page_down"
+```
+
+## Settings
+
+A setting that has an environment variable is overridden by it: when the variable is set (and not empty), the file's value is not used. See [Environment variables](@/docs/environment.md).
+
+### `[general]`
+
+| Setting | Values | Variable | Effect |
+| --- | --- | --- | --- |
+| `opener` | a command, e.g. `"code -r"` | `KURA_OPENER` | Program for `o`. Split on whitespace and run as `<program> <args...> <path>`. |
+| `watch` | `"native"` (default) · `"poll"` · `"off"` | `KURA_WATCH` | How the panes notice changes: OS events, a re-scan every second, or not at all (`R` reloads). |
+| `input_source` | an input source ID, or `"off"` | — | macOS only: the input source selected when kura starts, so Vim-like keys work at once. Default `"com.apple.keylayout.ABC"` (ASCII). `"off"` keeps the current one. |
+
+### `[preview]`
+
+| Setting | Values | Variable | Effect |
+| --- | --- | --- | --- |
+| `image_protocol` | `"auto"` (default) · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` | Graphics protocol for previews; `auto` detects it. |
+| `cell_size` | `"WIDTHxHEIGHT"` in pixels, e.g. `"12x32"` | `KURA_CELL_SIZE` | Cell size for image previews, for terminals that do not report it. |
+
+### `[agent]`
+
+| Setting | Values | Variable | Effect |
+| --- | --- | --- | --- |
+| `clipboard` | `"auto"` (default) · `"osc52"` · `"native"` | `KURA_CLIPBOARD` | How `Y` copies: OSC 52 plus the native tool (OSC 52 only over ssh), OSC 52 only, or the native tool only. |
+| `at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` | `Y` writes paths relative to the directory kura was started in, or absolute paths. |
+| `send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` | In herdr, `always` makes `Y` ask which agent to send to even when there is only one. |
+| `log` | a path; `~/` is the home directory | `KURA_AGENT_LOG` | The log of files edited by the agent, read by `A`. The hook that writes it does not read this file: give it the same path (see [Agents](@/docs/agents.md)). |
+
+### `[startup]`
+
+How both panes start. The keys still change them afterwards (`s`, `.`, `L`).
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| `sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"` | Sort order, as shown in the pane title. Unset: by name in byte order. |
+| `reverse` | `true` · `false` (default) | Reverse the sort order. |
+| `dirs_first` | `true` (default) · `false` | List folders before files. |
+| `hidden` | `true` (default) · `false` | Show hidden (dot) files. |
+| `columns` | `true` · `false` (default) | Show the size and date columns. |
+
+## Keys
+
+`[keys.<mode>]` changes the keys of one mode: each line binds a key to an [action](#actions), or removes its binding with `"none"`. Keys not written keep their defaults ([Key reference](@/docs/keys.md)).
+
+```toml
+[keys.filer]
+"c" = "copy_to_other"
+"x" = "none"
+```
+
+Press `?` to list the keys of the current mode, with the changes of the config file.
+
+### Modes
+
+| Mode | Where |
+| --- | --- |
+| `filer` | The file list (also while the `P` preview is shown) |
+| `visual` | Range selection (`V`) |
+| `viewer` | Text viewer |
+| `diff` | Diff viewer (`D`) |
+| `preview` | Full-screen preview of an image, video or document (`Enter`) |
+| `changes` | Files changed by the agent (`A`) |
+| `worktrees` | Worktree list (`W`) |
+| `hosts` | ssh host list (`S`) |
+| `history` | Folder history (`H`) |
+| `bookmarks` | Bookmark list (`B`) |
+| `sort` | Sort menu (`s`) |
+
+The keys of dialogs (delete confirmation, paste conflict, send target), of typing (search, rename, new folder) and of the key help itself cannot be changed.
+
+### Writing keys
+
+| Key | Written |
+| --- | --- |
+| A character | `"a"`, `"A"`, `"<"`, `"?"`, `"5"` (case-sensitive: `"A"` is Shift-a) |
+| Ctrl + a key | `"ctrl-o"`, `"ctrl-d"` |
+| Function keys | `"F1"` … `"F12"` |
+| Named keys | `"enter"`, `"esc"`, `"tab"`, `"backtab"`, `"backspace"`, `"space"`, `"up"`, `"down"`, `"left"`, `"right"`, `"home"`, `"end"`, `"pageup"`, `"pagedown"`, `"insert"`, `"delete"` |
+
+Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as `Tab`, so bind `"tab"`.
+
+### How changed keys work
+
+- A key written in the file wins over its default in that mode, also over `q`, `G`, the `g` of `gg` and the digits of a count: binding `"g"` to something else turns `gg` off there, binding `"5"` makes `5` no count there.
+- A count still applies to a changed key that takes one (`move_down`, `page_down`, `history_back`, …): with `"J" = "move_down"`, `3J` moves 3 rows.
+- Each mode is separate: changing `x` in `[keys.filer]` changes nothing in the viewer.
+- Only actions that do something in a mode can be bound there (see the table below); binding `paste` in `[keys.viewer]` is a mistake.
+
+### Actions
+
+| Action | What it does | Modes |
+| --- | --- | --- |
+| `quit` | Quit kura | all |
+| `move_down` | Move down | all |
+| `move_up` | Move up | all |
+| `page_down` | Page down | filer, viewer, diff, preview, changes |
+| `page_up` | Page up | filer, viewer, diff, preview, changes |
+| `half_page_down` | Half page down | viewer, diff |
+| `half_page_up` | Half page up | viewer, diff |
+| `go_top` | Go to the top | all but visual, sort |
+| `go_bottom` | Go to the bottom | all but visual, sort |
+| `move_left` | Left pane / parent directory | filer |
+| `move_right` | Right pane / parent directory | filer |
+| `open` | Open | filer, changes, worktrees, hosts, history, bookmarks |
+| `open_external` | Open with the default app | filer, preview |
+| `open_editor` | Open in the editor | filer, changes |
+| `toggle_mark` | Mark / unmark | filer |
+| `visual_start` | Select a range | filer |
+| `yank` | Copy to kura's clipboard | filer |
+| `paste` | Paste the clipboard here | filer |
+| `copy_to_other` | Copy to the other pane | filer |
+| `move_to_other` | Move to the other pane | filer |
+| `sync_from_other` | Open the other pane's folder here | filer |
+| `sync_to_other` | Open this folder in the other pane | filer |
+| `copy_at_paths` | Send `@path`s to an agent / the clipboard | filer, changes |
+| `delete` | Move to the Trash (asks first) | filer |
+| `delete_permanent` | Delete permanently (asks first) | filer |
+| `rename_start` | Rename | filer |
+| `search_start` | Search | filer |
+| `search_next` | Next match | filer |
+| `search_prev` | Previous match | filer |
+| `sort_menu` | Sort menu | filer |
+| `toggle_git_filter` | Show only git changes | filer |
+| `toggle_hidden` | Show / hide hidden files | filer |
+| `toggle_ignored` | Show / hide git-ignored files | filer |
+| `toggle_columns` | Size and date columns | filer |
+| `diff` | Diff | filer |
+| `toggle_text_preview` | Preview in the other pane | filer |
+| `toggle_markdown` | Markdown: rendered / source | filer, viewer |
+| `refresh` | Reload | filer, changes, worktrees |
+| `toggle_agent_changes` | Files the agent changed | filer, changes |
+| `toggle_worktrees` | Git worktrees | filer, worktrees |
+| `toggle_hosts` | ssh hosts | filer, hosts |
+| `history_back` | Back in the folder history | filer |
+| `history_forward` | Forward in the folder history | filer |
+| `toggle_history` | Folder history | filer, history |
+| `toggle_bookmark` | Bookmark this folder / remove it | filer |
+| `toggle_bookmarks` | Bookmarks | filer, bookmarks |
+| `remove_bookmark` | Remove the bookmark | bookmarks |
+| `make_dir_start` | New folder | filer |
+| `sort_confirm` | Sort by the highlighted order | sort |
+| `sort_reverse` | Reverse the order | sort |
+| `back` | Close / back | all but filer |
+| `help` | Key help (`?`) | all |
+
+The names are the commands of [`src/command.rs`](https://github.com/hanafsky/Kura/blob/main/src/command.rs) in snake_case (`delete_permanent` is `Delete` with the permanent kind).

@@ -1,0 +1,204 @@
++++
+title = "設定ファイル"
+description = "config.toml：設定、起動時の表示、キー割り当て。操作名の一覧つき。"
+weight = 11
++++
+
+kura は設定ファイルが無くても動きます。設定ファイルがあれば、今は環境変数で変えている設定、起動時のペインの表示、キー割り当てを変えられます。
+
+## 置き場所
+
+次のうち最初に見つかったものを読みます。
+
+1. `KURA_CONFIG` で指定したファイル
+2. `$XDG_CONFIG_HOME/kura/config.toml`
+3. `~/.config/kura/config.toml`
+
+ファイルを読むのは **kura の起動時の 1 回だけ** です。書き換えたら kura を起動し直してください。既定の場所にファイルが無いのは誤りではありません。`KURA_CONFIG` で指定したファイルが無いときは誤りとして知らせます。
+
+## 誤りの扱い
+
+誤りがあっても kura は止まりません。そのまま起動し、誤りのある項目だけ既定値になります。最初の誤りを行番号付きでステータスラインに出します。例：
+
+```
+config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)
+```
+
+誤りになるのは、TOML の文法の誤り、知らないセクション・設定・モード・キー・操作名、型の違いや一覧に無い値、そのモードでは何もしない操作の割り当てです。
+
+## 例
+
+```toml
+[general]
+opener = "code -r"
+watch = "poll"
+input_source = "off"
+
+[preview]
+image_protocol = "kitty"
+
+[agent]
+send_confirm = "always"
+
+[startup]
+sort = "mtime"
+reverse = true
+hidden = false
+columns = true
+
+[keys.filer]
+"Q" = "quit"          # Q で終了し……
+"q" = "none"          # ……q では終了しない
+"ctrl-n" = "move_down"
+"F2" = "rename_start"
+
+[keys.viewer]
+"space" = "page_down"
+```
+
+## 設定
+
+環境変数のある設定は、**環境変数が優先** します。環境変数が設定されていれば（空でなければ）、ファイルの値は使いません。[環境変数](@/docs/environment.ja.md) を参照。
+
+### `[general]`
+
+| 設定 | 値 | 環境変数 | 効果 |
+| --- | --- | --- | --- |
+| `opener` | コマンド（例 `"code -r"`） | `KURA_OPENER` | `o` で使うプログラム。空白で区切り、`<program> <args...> <path>` の形で実行します。 |
+| `watch` | `"native"`（既定） · `"poll"` · `"off"` | `KURA_WATCH` | ペインが変更に気づく方法。OS のイベント、1 秒ごとの読み直し、監視なし（`R` で読み直す）。 |
+| `input_source` | 入力ソースの ID、または `"off"` | — | macOS のみ。kura の起動時に選ぶ入力ソース（Vim 風のキーがすぐ効くように）。既定は `"com.apple.keylayout.ABC"`（英数）。`"off"` で切り替えません。 |
+
+### `[preview]`
+
+| 設定 | 値 | 環境変数 | 効果 |
+| --- | --- | --- | --- |
+| `image_protocol` | `"auto"`（既定） · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` | プレビューの画像プロトコル。`auto` は判定します。 |
+| `cell_size` | ピクセル単位の `"幅x高さ"`（例 `"12x32"`） | `KURA_CELL_SIZE` | 画像のプレビューに使う文字のセルの大きさ。端末が教えてくれないときに指定します。 |
+
+### `[agent]`
+
+| 設定 | 値 | 環境変数 | 効果 |
+| --- | --- | --- | --- |
+| `clipboard` | `"auto"`（既定） · `"osc52"` · `"native"` | `KURA_CLIPBOARD` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。 |
+| `at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` | `Y` で書くパス。kura を起動したディレクトリからの相対パスか、絶対パスか。 |
+| `send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` | herdr の中で `always` にすると、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
+| `log` | パス（`~/` はホームディレクトリ） | `KURA_AGENT_LOG` | `A` が読む、エージェントが編集したファイルのログ。ログを書くフックはこのファイルを読まないので、フックにも同じパスを渡してください（[エージェント](@/docs/agents.ja.md) を参照）。 |
+
+### `[startup]`
+
+起動時の両ペインの表示です。起動した後はキー（`s`、`.`、`L`）でいつもどおり変えられます。
+
+| 設定 | 値 | 効果 |
+| --- | --- | --- |
+| `sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"` | 並べ替えの順（ペインのタイトルに出る名前）。未設定なら名前のバイト順。 |
+| `reverse` | `true` · `false`（既定） | 並べ替えを逆順にする。 |
+| `dirs_first` | `true`（既定） · `false` | フォルダをファイルより先に並べる。 |
+| `hidden` | `true`（既定） · `false` | 隠しファイル（`.` で始まる名前）を表示する。 |
+| `columns` | `true` · `false`（既定） | サイズと日時の列を表示する。 |
+
+## キー
+
+`[keys.<モード>]` で、そのモードのキーを変えます。1 行ごとに、キーを[操作](#actions)に割り当てるか、`"none"` で割り当てを外します。書いていないキーは既定のままです（[キー操作の一覧](@/docs/keys.ja.md)）。
+
+```toml
+[keys.filer]
+"c" = "copy_to_other"
+"x" = "none"
+```
+
+`?` で、今のモードで効くキーを、設定ファイルの変更を反映して一覧で出します。
+
+### モード
+
+| モード | 場面 |
+| --- | --- |
+| `filer` | ファイル一覧（`P` のプレビューを出している時も） |
+| `visual` | 範囲選択（`V`） |
+| `viewer` | テキストビューア |
+| `diff` | 差分ビューア（`D`） |
+| `preview` | 画像・動画・文書の全画面のプレビュー（`Enter`） |
+| `changes` | エージェントが変更したファイル（`A`） |
+| `worktrees` | worktree の一覧（`W`） |
+| `hosts` | ssh の接続先の一覧（`S`） |
+| `history` | フォルダの履歴（`H`） |
+| `bookmarks` | お気に入りの一覧（`B`） |
+| `sort` | 並べ替えのメニュー（`s`） |
+
+ダイアログ（削除の確認・同名の衝突・送り先の選択）、文字の入力中（検索・リネーム・フォルダ作成）、キーのヘルプ自身のキーは変えられません。
+
+### キーの書き方
+
+| キー | 書き方 |
+| --- | --- |
+| 1 文字 | `"a"`、`"A"`、`"<"`、`"?"`、`"5"`（大文字と小文字は区別。`"A"` は Shift-a） |
+| Ctrl + キー | `"ctrl-o"`、`"ctrl-d"` |
+| ファンクションキー | `"F1"` 〜 `"F12"` |
+| 名前のあるキー | `"enter"`、`"esc"`、`"tab"`、`"backtab"`、`"backspace"`、`"space"`、`"up"`、`"down"`、`"left"`、`"right"`、`"home"`、`"end"`、`"pageup"`、`"pagedown"`、`"insert"`、`"delete"` |
+
+名前の大文字と小文字は区別しません（`"Enter"`、`"CTRL-O"`）。端末は `Ctrl-i` を `Tab` として送るので、`"tab"` に割り当ててください。
+
+### 変えたキーの効き方
+
+- ファイルに書いたキーは、そのモードの既定より優先します。`q`、`G`、`gg` の `g`、回数の数字よりも優先します。`"g"` を別の操作に割り当てるとそのモードでは `gg` が効かなくなり、`"5"` を割り当てるとそのモードでは `5` は回数になりません。
+- 回数をとる操作（`move_down`、`page_down`、`history_back` など）に割り当てたキーには、回数が掛かります。`"J" = "move_down"` なら `3J` で 3 行動きます。
+- モードごとに独立です。`[keys.filer]` で `x` を変えても、ビューアの `x` は変わりません。
+- 割り当てられるのは、そのモードで何かをする操作だけです（下の表）。`[keys.viewer]` に `paste` を書くと誤りになります。
+
+### 操作の名前 {#actions}
+
+| 操作 | 動作 | モード |
+| --- | --- | --- |
+| `quit` | kura を終了 | すべて |
+| `move_down` | 下へ | すべて |
+| `move_up` | 上へ | すべて |
+| `page_down` | 1 画面下へ | filer, viewer, diff, preview, changes |
+| `page_up` | 1 画面上へ | filer, viewer, diff, preview, changes |
+| `half_page_down` | 半画面下へ | viewer, diff |
+| `half_page_up` | 半画面上へ | viewer, diff |
+| `go_top` | 先頭へ | visual, sort 以外 |
+| `go_bottom` | 末尾へ | visual, sort 以外 |
+| `move_left` | 左ペイン／親ディレクトリ | filer |
+| `move_right` | 右ペイン／親ディレクトリ | filer |
+| `open` | 開く | filer, changes, worktrees, hosts, history, bookmarks |
+| `open_external` | 既定のアプリで開く | filer, preview |
+| `open_editor` | エディタで開く | filer, changes |
+| `toggle_mark` | マーク／解除 | filer |
+| `visual_start` | 範囲選択を始める | filer |
+| `yank` | kura のクリップボードにコピー | filer |
+| `paste` | ここに貼り付け | filer |
+| `copy_to_other` | 反対のペインへコピー | filer |
+| `move_to_other` | 反対のペインへ移動 | filer |
+| `sync_from_other` | 反対のペインのフォルダをここで開く | filer |
+| `sync_to_other` | このフォルダを反対のペインで開く | filer |
+| `copy_at_paths` | `@path` をエージェントへ送る／クリップボードへ | filer, changes |
+| `delete` | ゴミ箱へ（確認あり） | filer |
+| `delete_permanent` | 完全に削除（確認あり） | filer |
+| `rename_start` | 名前を変える | filer |
+| `search_start` | 検索 | filer |
+| `search_next` | 次の一致 | filer |
+| `search_prev` | 前の一致 | filer |
+| `sort_menu` | 並べ替えのメニュー | filer |
+| `toggle_git_filter` | git の変更だけ表示 | filer |
+| `toggle_hidden` | 隠しファイルの表示／非表示 | filer |
+| `toggle_ignored` | git が無視するファイルの表示／非表示 | filer |
+| `toggle_columns` | サイズと日時の列 | filer |
+| `diff` | 差分 | filer |
+| `toggle_text_preview` | 反対のペインにプレビュー | filer |
+| `toggle_markdown` | Markdown の整形表示／ソース | filer, viewer |
+| `refresh` | 読み直す | filer, changes, worktrees |
+| `toggle_agent_changes` | エージェントが変更したファイル | filer, changes |
+| `toggle_worktrees` | git の worktree | filer, worktrees |
+| `toggle_hosts` | ssh の接続先 | filer, hosts |
+| `history_back` | フォルダの履歴を戻る | filer |
+| `history_forward` | フォルダの履歴を進む | filer |
+| `toggle_history` | フォルダの履歴 | filer, history |
+| `toggle_bookmark` | このフォルダをお気に入りに登録／解除 | filer |
+| `toggle_bookmarks` | お気に入り | filer, bookmarks |
+| `remove_bookmark` | お気に入りから外す | bookmarks |
+| `make_dir_start` | 新しいフォルダ | filer |
+| `sort_confirm` | 選んだ順で並べ替え | sort |
+| `sort_reverse` | 逆順にする | sort |
+| `back` | 閉じる／戻る | filer 以外 |
+| `help` | キーのヘルプ（`?`） | すべて |
+
+名前は [`src/command.rs`](https://github.com/hanafsky/Kura/blob/main/src/command.rs) のコマンドを snake_case にしたものです（`delete_permanent` は完全削除の `Delete`）。

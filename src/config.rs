@@ -887,6 +887,35 @@ filer2 = "quit"
     }
 
     #[test]
+    fn the_docs_list_every_setting_mode_and_action() {
+        let docs = [
+            ("config.md", include_str!("../site/content/docs/config.md")),
+            (
+                "config.ja.md",
+                include_str!("../site/content/docs/config.ja.md"),
+            ),
+            ("README.md", include_str!("../README.md")),
+            ("README_ja.md", include_str!("../README_ja.md")),
+        ];
+        for (file, doc) in docs {
+            let names = KeyMode::ALL
+                .iter()
+                .map(|m| m.name())
+                .chain(keymap::ACTIONS.iter().map(|(n, _, _)| *n));
+            for name in names {
+                assert!(doc.contains(&format!("`{name}`")), "{file}: {name}");
+            }
+            for s in SETTINGS {
+                assert!(doc.contains(&format!("[{}]", s.section)), "{file}: {s:?}");
+                assert!(doc.contains(s.key), "{file}: {s:?}");
+                if let Some(env) = s.env {
+                    assert!(doc.contains(env), "{file}: {env}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tests_see_no_settings() {
         assert_eq!(settings(), &Settings::default());
     }

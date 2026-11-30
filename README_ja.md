@@ -163,6 +163,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
   kura からゴミ箱の一覧表示や復元はできません。macOS では Finder でゴミ箱を開き、項目をドラッグして戻してください（「戻す」が表示される場合はそれも使えます）。
 - `x` は、ゴミ箱の無い ssh の接続先では `X` と同じ完全削除の確認を出します（ダイアログに `no Trash on <host>` と出ます）。
 - `X`: カーソル行またはマークされたすべてのエントリをディスクから完全に削除します。「Confirm Permanent Deletion」ダイアログで確認します。元に戻せません。
+- `?`: 今のモードで効くキーを、[設定ファイル](#設定ファイル) の変更を反映して一覧で出します（キー・操作名・動作。`j` / `k` で動き、`?` / `q` / `Esc` で戻る）。
 - `q`: アプリケーションを終了します（ファイル一覧では `P` のプレビューを出している時も同じ）。テキストビューアと `Enter` のプレビューでは、終了せずにファイル一覧に戻ります。
 
 ## カラーマップ
@@ -185,6 +186,70 @@ cargo run
 動画プレビューと HEIC/AVIF 画像の表示には `ffmpeg` が必要です（[ffmpeg（任意）](#ffmpeg任意) を参照）。PDF と Office 文書には poppler と LibreOffice が必要です（[PDF と Office 文書（任意）](#pdf-と-office-文書任意) を参照）。
 
 画像の表示方式は自動判定され、プレビュー下部に表示されます。強制したい場合は環境変数 `KURA_IMAGE_PROTOCOL` に `kitty` / `sixel` / `iterm2` / `halfblocks` を指定してください。端末が文字のピクセルサイズを教えてくれないときは、ハーフブロックで表示し、下部にその旨を出します。ペインの大きさを変えると直ります。`KURA_CELL_SIZE`（例 `12x32`）で指定することもできます。herdr のプラグインで開いたペインがこれに当たります（herdr 0.9.5 は、最初にリサイズするまでピクセルサイズを渡しません）。プラグインのペインは herdr サーバの環境を引き継ぐので、`KURA_CELL_SIZE` はシェルの設定で export してから、サーバを起動し直してください（`herdr server stop` のあと `herdr`）。popup はそれだけでは大きさを変えられないので、端末のウィンドウの大きさを変えるか、`KURA_CELL_SIZE` を使ってください。Windows Terminal は Sixel の画像を 10x20 の仮想セルで描くため、Kitty の画像プロトコルの端末より粗く見えます。
+
+### 設定ファイル
+
+kura は起動時に 1 回だけ、`$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）、または `KURA_CONFIG` で指定したファイルを読みます。無ければ既定値で動きます。誤りがあっても kura は止まらず、その項目だけ既定値にして、最初の誤りを行番号付きでステータスラインに出します（`config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`）。詳しくはサイトの [設定ファイル](https://hanafsky.com/Kura/ja/docs/config/) のページを参照してください。
+
+```toml
+[general]
+opener = "code -r"
+watch = "poll"
+input_source = "off"
+
+[preview]
+image_protocol = "kitty"
+
+[agent]
+send_confirm = "always"
+
+[startup]
+sort = "mtime"
+reverse = true
+hidden = false
+columns = true
+
+[keys.filer]
+"Q" = "quit"
+"q" = "none"
+"ctrl-n" = "move_down"
+"F2" = "rename_start"
+
+[keys.viewer]
+"space" = "page_down"
+```
+
+| 設定 | 値 | 環境変数 |
+| --- | --- | --- |
+| `[general] opener` | コマンド（例 `"code -r"`） | `KURA_OPENER` |
+| `[general] watch` | `"native"`（既定） · `"poll"` · `"off"` | `KURA_WATCH` |
+| `[general] input_source` | macOS の入力ソースの ID（既定 `"com.apple.keylayout.ABC"`）、切り替えないなら `"off"` | — |
+| `[preview] image_protocol` | `"auto"`（既定） · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` |
+| `[preview] cell_size` | `"12x32"`（ピクセル） | `KURA_CELL_SIZE` |
+| `[agent] clipboard` | `"auto"`（既定） · `"osc52"` · `"native"` | `KURA_CLIPBOARD` |
+| `[agent] at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` |
+| `[agent] send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` |
+| `[agent] log` | パス（`~/` はホーム）。フックも同じファイルに書くこと | `KURA_AGENT_LOG` |
+| `[startup] sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"`（未設定なら名前のバイト順） | — |
+| `[startup] reverse` / `dirs_first` / `hidden` / `columns` | `true` / `false`（既定は `false` / `true` / `true` / `false`） | — |
+
+環境変数が設定されていれば（空でなければ）、ファイルより環境変数が優先します。
+
+`[keys.<モード>]` で、キーを操作に割り当てるか、`"none"` で割り当てを外します。書いていないキーは既定のままです。キーは `"a"`、`"A"`、`"<"`、`"ctrl-o"`、`"F5"`、`"enter"`、`"esc"`、`"tab"`、`"space"`、`"pagedown"` などと書きます（`Ctrl-i` は `"tab"` として届きます）。ファイルに書いたキーは、そのモードの既定より優先し、`q`、`G`、`gg` の `g`、回数の数字よりも優先します。回数は掛かります（`"J" = "move_down"` なら `3J`）。モードごとに独立で、割り当てられるのは下の表の操作だけです。ダイアログ、文字の入力中、キーのヘルプのキーは変えられません。`?` で今効いているキーを一覧できます。
+
+| モード（`[keys.<モード>]`） | 操作 |
+| --- | --- |
+| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `help` |
+| `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
+| `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
+| `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
+| `preview` （メディアで `Enter`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `back` `help` |
+| `changes` （`A`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `open_editor` `copy_at_paths` `refresh` `toggle_agent_changes` `back` `help` |
+| `worktrees` （`W`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `refresh` `toggle_worktrees` `back` `help` |
+| `hosts` （`S`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_hosts` `back` `help` |
+| `history` （`H`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_history` `back` `help` |
+| `bookmarks` （`B`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_bookmarks` `remove_bookmark` `back` `help` |
+| `sort` （`s`） | `quit` `move_down` `move_up` `sort_confirm` `sort_reverse` `back` `help` |
 
 ### コマンドライン引数
 
