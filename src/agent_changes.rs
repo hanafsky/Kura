@@ -264,7 +264,8 @@ impl App {
             return;
         };
         if path.exists() {
-            self.pending_edit = Some(path);
+            let is_dir = path.is_dir();
+            self.edit_or_open(path, is_dir);
         } else {
             let label = path
                 .file_name()
@@ -590,6 +591,33 @@ mod tests {
         assert_eq!(copied.as_deref(), Some("@src/a.rs"));
         assert!(matches!(app.mode, Mode::Changes { .. }));
         assert_eq!(app.current_pane().marked_count(), 1);
+    }
+
+    thread_local! {
+        static OPENED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn e_opens_an_office_document_with_the_default_app() {
+        let (proj, _state, mut app) = setup(&["deck.pptx"]);
+        fs::write(proj.path().join("deck.pptx"), "").unwrap();
+        app.open_external = |p| {
+            OPENED.with(|o| o.borrow_mut().push(p.to_path_buf()));
+            Ok(())
+        };
+        let _ = app.apply(Command::ToggleAgentChanges);
+        let _ = app.apply(Command::OpenEditor);
+        assert_eq!(app.pending_edit, None);
+        let opened = OPENED.with(|o| o.borrow_mut().drain(..).collect::<Vec<_>>());
+        assert_eq!(opened, [proj.path().join("deck.pptx")]);
+        assert_eq!(
+            message(&app),
+            Some((
+                MessageLevel::Info,
+                crate::command::OPENED_WITH_DEFAULT_APP.to_string()
+            ))
+        );
+        assert!(matches!(app.mode, Mode::Changes { .. }));
     }
 
     #[test]

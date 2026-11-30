@@ -422,6 +422,10 @@ pub struct App {
     /// File to open in `$EDITOR` once the event loop gets control back
     /// (set by `e`; the loop owns the terminal, so it runs the editor).
     pub pending_edit: Option<PathBuf>,
+    /// Opens a file with the default application (`o`, and `e` on Office
+    /// documents / PDF). [`crate::media::open_external`]; tests swap it so
+    /// that no application is launched.
+    pub open_external: fn(&Path) -> io::Result<()>,
     /// When kura started; files changed after it are highlighted.
     pub session_start: SystemTime,
     /// Text preview of the entry under the cursor in the opposite pane
@@ -480,6 +484,7 @@ impl App {
             launch_dir,
             last_search: None,
             pending_edit: None,
+            open_external: crate::media::open_external,
             session_start: SystemTime::now(),
             text_preview: None,
             viewer_size: None,

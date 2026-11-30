@@ -15,7 +15,7 @@ use crate::app::{fs_error_message, media_flags, App, Pane, LOCAL_ONLY};
 use crate::delete_confirm::DeleteKind;
 use crate::diff;
 use crate::fs_utils::{apply_sort, find_match, SearchFrom, SortBy, DIRS_FIRST_ROW, SORT_MENU_ROWS};
-use crate::media::open_external;
+use crate::media::opens_in_default_app;
 use crate::mode::{Mode, PaneType};
 use crate::paste::ConflictChoice;
 use crate::preview::{prefetch_around, step_media};
@@ -151,6 +151,10 @@ impl Command {
     }
 }
 
+/// Status line text after `e` opened a document with the default app
+/// instead of the editor.
+pub const OPENED_WITH_DEFAULT_APP: &str = "Opened with the default app";
+
 impl App {
     /// Carry out a command. Returns `Break` when kura should exit.
     ///
@@ -231,12 +235,12 @@ impl App {
             Command::Open if hosts => self.open_selected_host(),
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
-                    if let Err(e) = open_external(&p) {
+                    if let Err(e) = (self.open_external)(&p) {
                         self.notify_error(fs_error_message(&e, &p));
                     }
                 }
             }
-            Command::OpenEditor if filer => self.pending_edit = self.selected_path(),
+            Command::OpenEditor if filer => self.edit_selected(),
             Command::OpenEditor if changes => self.edit_change(),
             Command::ToggleMark if filer => toggle_mark(self.current_pane_mut()),
             Command::VisualStart if filer => {
@@ -623,6 +627,31 @@ impl App {
         }
     }
 
+    /// `e` on the file list: Office documents and PDFs (see
+    /// [`opens_in_default_app`]) open with the default application like
+    /// `o`; anything else, directories included, in `$EDITOR`.
+    fn edit_selected(&mut self) {
+        let pane = self.current_pane();
+        let Some(entry) = pane.items.get(pane.selected) else {
+            return;
+        };
+        let (path, is_dir) = (entry.path().to_path_buf(), entry.is_dir);
+        self.edit_or_open(path, is_dir);
+    }
+
+    /// `e` on `path`: queue it for `$EDITOR`, or open an Office document /
+    /// PDF with the default application right away.
+    pub(crate) fn edit_or_open(&mut self, path: PathBuf, is_dir: bool) {
+        if is_dir || !opens_in_default_app(&path) {
+            self.pending_edit = Some(path);
+            return;
+        }
+        match (self.open_external)(&path) {
+            Ok(()) => self.notify_info(OPENED_WITH_DEFAULT_APP),
+            Err(e) => self.notify_error(fs_error_message(&e, &path)),
+        }
+    }
+
     /// Enter on the file list: media preview, else directory / text viewer.
     fn open_selected(&mut self) {
         let previewed = self.selected_path().is_some_and(|p| self.open_preview(&p));
@@ -786,6 +815,68 @@ mod tests {
         let _ = app.apply(Command::MoveDown(1));
         let _ = app.apply(Command::OpenEditor);
         assert_eq!(app.pending_edit, Some(tmp.path().join("a")));
+    }
+
+    thread_local! {
+        /// Paths given to [`record_open`] on this test's thread.
+        static OPENED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Stand-in for `media::open_external` that launches nothing.
+    fn record_open(path: &Path) -> std::io::Result<()> {
+        OPENED.with(|o| o.borrow_mut().push(path.to_path_buf()));
+        Ok(())
+    }
+
+    fn opened() -> Vec<PathBuf> {
+        OPENED.with(|o| o.borrow_mut().drain(..).collect())
+    }
+
+    #[test]
+    fn open_editor_opens_office_documents_and_pdf_with_the_default_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["b.PPTX", "c.pdf", "d.txt"] {
+            fs::write(tmp.path().join(name), "").unwrap();
+        }
+        // A directory with a document-like name is still edited.
+        fs::create_dir(tmp.path().join("a.docx")).unwrap();
+        let mut app = app_in(tmp.path());
+        app.open_external = record_open;
+        let mut cases = Vec::new();
+        for _ in 0..4 {
+            app.message = None;
+            let _ = app.apply(Command::OpenEditor);
+            cases.push((
+                selected_name(&app),
+                app.pending_edit.take().is_some(),
+                app.message.as_ref().map(|m| (m.level, m.text.clone())),
+                opened().len(),
+            ));
+            let _ = app.apply(Command::MoveDown(1));
+        }
+        let default_app = Some((MessageLevel::Info, OPENED_WITH_DEFAULT_APP.to_string()));
+        assert_eq!(
+            cases,
+            [
+                ("a.docx".to_string(), true, None, 0),
+                ("b.PPTX".to_string(), false, default_app.clone(), 1),
+                ("c.pdf".to_string(), false, default_app, 1),
+                ("d.txt".to_string(), true, None, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn open_editor_reports_a_failing_default_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.xlsx"), "").unwrap();
+        let mut app = app_in(tmp.path());
+        app.open_external = |_| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let _ = app.apply(Command::OpenEditor);
+        assert_eq!(app.pending_edit, None);
+        let msg = app.message.as_ref().unwrap();
+        assert_eq!(msg.level, MessageLevel::Error);
+        assert!(msg.text.contains("a.xlsx"), "{}", msg.text);
     }
 
     #[test]
@@ -2781,6 +2872,17 @@ mod tests {
             let msg = app.message.as_ref().unwrap();
             assert_eq!(msg.level, MessageLevel::Error);
             assert_eq!(msg.text, "Permission denied: sub (pasted 0, failed 1)");
+        }
+
+        #[test]
+        fn open_editor_on_a_remote_document_is_refused() {
+            let tmp = abcd();
+            let memfs = MemFs::with(&[], &[("/r/a.pptx", "")]);
+            let mut app = app_with(tmp.path(), &memfs);
+            app.open_external = |_| panic!("must not open a remote file");
+            let _ = app.apply(Command::OpenEditor);
+            assert_eq!(info(&app), LOCAL_ONLY);
+            assert_eq!(app.pending_edit, None);
         }
 
         #[test]

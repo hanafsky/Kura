@@ -26,7 +26,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `PageDown` / `PageUp` | Move one screen down / up |
 | `Enter` | Enter the directory, open a text file in the viewer, or preview an image / video in the other pane |
 | `o` | Open with the default application (`KURA_OPENER` overrides it) |
-| `e` | Open in your editor (`$VISUAL`, `$EDITOR`, `vi`) |
+| `e` | Open in your editor (`$VISUAL`, `$EDITOR`, `vi`); Office documents and PDFs with the default application |
 | `v` | Mark / unmark the entry |
 | `V` | Start a range selection ([Visual](#visual-selection)) |
 | `y` | Copy the selection to kura's clipboard |
@@ -103,7 +103,7 @@ After `A`.
 | `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
 | `PageDown` / `PageUp` | Move one screen down / up |
 | `Enter` | Go to the file in its directory (closes the list) |
-| `e` | Open the file in your editor |
+| `e` | Open the file in your editor (Office documents and PDFs with the default application) |
 | `Y` | Copy / send the file as `@path` |
 | `R` | Read the log again |
 | `A` / `q` / `Esc` | Back to the file list |
