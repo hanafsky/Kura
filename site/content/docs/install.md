@@ -71,6 +71,20 @@ brew install ffmpeg
 sudo apt install ffmpeg
 ```
 
+## PDF and Office documents (optional)
+
+PDF previews need poppler (`pdftoppm`, `pdfinfo`) or MuPDF (`mutool`); Office documents need LibreOffice as well. On macOS without them, Quick Look shows the first page. See [PDF and Office documents](@/docs/preview.md#pdf-and-office-documents).
+
+```sh
+# macOS (Homebrew)
+brew install poppler
+brew install --cask libreoffice
+
+# Debian / Ubuntu / WSL2
+sudo apt install poppler-utils
+sudo apt install libreoffice    # or libreoffice-impress / -writer / -calc
+```
+
 ## Optional tools kura can use
 
 - `git` — status marks, `M` / `i` filters, `D` (diff) and `W` (worktrees).

@@ -215,10 +215,17 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             Mode::Search { query } => format!("/{query}"),
             Mode::Rename { original, buffer } => format!("rename: {original} -> {buffer}"),
             Mode::MakeDir { buffer } => format!("new folder: {buffer}"),
-            Mode::Preview => format!(
-                "j/k: next/prev   Enter/Esc: close preview   o: open in default app   [{}]",
-                app.graphics_info
-            ),
+            Mode::Preview => {
+                // Page keys only for a document with more than one page.
+                let pages = match app.preview.page() {
+                    Some((_, total)) if total > 1 => "]/[: page   ",
+                    _ => "",
+                };
+                format!(
+                    "j/k: next/prev   {pages}Enter/Esc: close preview   o: open in default app   [{}]",
+                    app.graphics_info
+                )
+            }
             _ => String::new(),
         };
         let paragraph = Paragraph::new(prompt);

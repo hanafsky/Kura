@@ -11,7 +11,7 @@ use crate::actions::{
     copy_selection, delete_items, paste, rename_selected, resolve_paste_conflict, target_paths,
     toggle_mark,
 };
-use crate::app::{fs_error_message, media_flags, App, Pane, LOCAL_ONLY};
+use crate::app::{fs_error_message, media_flags, prefetch_paths, App, Pane, LOCAL_ONLY};
 use crate::delete_confirm::DeleteKind;
 use crate::diff;
 use crate::fs_utils::{
@@ -33,11 +33,13 @@ pub enum Command {
     MoveDown(usize),
     /// Move up `n` rows; see [`Command::MoveDown`].
     MoveUp(usize),
-    /// Scroll the text viewer down `n` screens (`PageDown`, `Ctrl-f`), or
-    /// move the file list cursor down `n` screens (`PageDown`).
+    /// Scroll the text viewer down `n` screens (`PageDown`, `Ctrl-f`),
+    /// move the file list cursor down `n` screens (`PageDown`), or show the
+    /// `n`-th next page of a document in the preview (`PageDown`, `]`).
     PageDown(usize),
-    /// Scroll the text viewer up `n` screens (`PageUp`, `Ctrl-b`), or move
-    /// the file list cursor up `n` screens (`PageUp`).
+    /// Scroll the text viewer up `n` screens (`PageUp`, `Ctrl-b`), move
+    /// the file list cursor up `n` screens (`PageUp`), or show the `n`-th
+    /// previous page in the preview (`PageUp`, `[`).
     PageUp(usize),
     /// Scroll the text viewer down `n` half screens (`Ctrl-d`).
     HalfPageDown(usize),
@@ -186,6 +188,10 @@ impl App {
             Command::Diff if filer && !both_local => self.notify_info(LOCAL_ONLY),
             Command::MoveDown(n) => self.move_by(n, true),
             Command::MoveUp(n) => self.move_by(n, false),
+            Command::PageDown(n) if matches!(self.mode, Mode::Preview) => {
+                self.preview_page(n, true)
+            }
+            Command::PageUp(n) if matches!(self.mode, Mode::Preview) => self.preview_page(n, false),
             Command::PageDown(n) => self.scroll_pages(n, false, true),
             Command::PageUp(n) => self.scroll_pages(n, false, false),
             Command::HalfPageDown(n) => self.scroll_pages(n, true, true),
@@ -588,6 +594,20 @@ impl App {
         }
     }
 
+    /// `PageDown` / `PageUp` (`]` / `[`) in the preview: show the `n`-th
+    /// next / previous page of a document. Nothing happens for images and
+    /// videos, or before the document is converted.
+    fn preview_page(&mut self, n: usize, down: bool) {
+        match self.preview.step_page(n, down) {
+            Some(steps) if steps < n => self.notify_info(if down {
+                "No next page"
+            } else {
+                "No previous page"
+            }),
+            _ => {}
+        }
+    }
+
     /// `Home` / `End` (`gg` / `G`) in the preview: show the first / last
     /// image or video of the list. Nothing to report when already there.
     fn preview_to_end(&mut self, down: bool) {
@@ -602,10 +622,7 @@ impl App {
         if steps > 0 {
             pane.selected = idx;
             let path = pane.items[idx].path().to_path_buf();
-            let prefetch = prefetch_around(&flags, idx, down)
-                .into_iter()
-                .map(|i| pane.items[i].path().to_path_buf())
-                .collect();
+            let prefetch = prefetch_paths(pane, prefetch_around(&flags, idx, down));
             self.preview.show(path, prefetch);
         }
         steps
@@ -667,9 +684,19 @@ impl App {
     /// Enter on the file list: media preview, else directory / text viewer.
     fn open_selected(&mut self) {
         let previewed = self.selected_path().is_some_and(|p| self.open_preview(&p));
-        if !previewed {
-            self.on_enter();
+        if previewed {
+            return;
         }
+        // A PDF / Office document without the commands to preview it:
+        // say what to install instead of opening it as text.
+        if let Some(hint) = self
+            .selected_path()
+            .and_then(|p| self.missing_preview_hint(&p))
+        {
+            self.notify_info(hint);
+            return;
+        }
+        self.on_enter();
     }
 
     /// `D`: diff the entries under the cursors of both panes and show it in
@@ -2790,6 +2817,75 @@ mod tests {
         assert_eq!(selected_name(&app), "e.jpg");
     }
 
+    /// Needs poppler (`pdftoppm`, `pdfinfo`); skipped without it.
+    #[test]
+    fn preview_page_keys_turn_document_pages() {
+        let tools = crate::document::Tools::detect();
+        if tools.pdftoppm.is_none() || tools.pdfinfo.is_none() {
+            eprintln!("skipped: pdftoppm / pdfinfo not found");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.png"), "x").unwrap();
+        fs::write(
+            tmp.path().join("b.pdf"),
+            crate::document::tests::tiny_pdf(3),
+        )
+        .unwrap();
+        fs::write(tmp.path().join("c.txt"), "x").unwrap();
+        let mut app = app_in(tmp.path());
+        preview_on(&mut app, "b.pdf");
+        // Not converted yet: the page keys wait quietly.
+        let _ = app.apply(Command::PageDown(1));
+        assert!(app.message.is_none());
+        app.preview.wait_idle();
+        assert_eq!(app.preview.page(), Some((0, 3)));
+
+        let _ = app.apply(Command::PageDown(1));
+        assert_eq!(app.preview.page(), Some((1, 3)));
+        let _ = app.apply(Command::PageDown(5));
+        assert_eq!(app.preview.page(), Some((2, 3)));
+        assert_eq!(message(&app), "No next page");
+        app.message = None;
+        let _ = app.apply(Command::PageUp(2));
+        assert_eq!(app.preview.page(), Some((0, 3)));
+        assert!(app.message.is_none());
+        let _ = app.apply(Command::PageUp(1));
+        assert_eq!(message(&app), "No previous page");
+        // The cursor stays on the document while turning pages.
+        assert_eq!(selected_name(&app), "b.pdf");
+        assert!(matches!(app.mode, Mode::Preview));
+
+        // `j` / `k` go on stepping between files; a document opens on its
+        // first page again.
+        let _ = app.apply(Command::PageDown(2));
+        let _ = app.apply(Command::MoveUp(1));
+        assert_eq!(shown(&app), "a.png");
+        app.message = None;
+        // Images have no pages: nothing happens.
+        let _ = app.apply(Command::PageDown(1));
+        assert!(app.message.is_none());
+        assert_eq!(selected_name(&app), "a.png");
+        let _ = app.apply(Command::MoveDown(1));
+        assert_eq!(shown(&app), "b.pdf");
+        app.preview.wait_idle();
+        assert_eq!(app.preview.page(), Some((0, 3)));
+    }
+
+    #[test]
+    fn office_documents_are_not_prefetched() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a.png", "b.pptx", "c.pdf", "d.docx", "e.mp4"] {
+            fs::write(tmp.path().join(name), "x").unwrap();
+        }
+        let app = app_in(tmp.path());
+        let names: Vec<String> = prefetch_paths(&app.left, (0..5).collect())
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.png", "c.pdf", "e.mp4"]);
+    }
+
     /// Move the cursor onto `name` with `P` on (syncing as each draw does).
     fn cursor_to(app: &mut App, name: &str) {
         while selected_name(app) != name {
@@ -2996,7 +3092,10 @@ mod tests {
         fn local_only_features_refuse() {
             let tmp = abcd();
             fs::write(tmp.path().join("p.png"), "").unwrap();
-            let memfs = MemFs::with(&[], &[("/r/a.txt", "a"), ("/r/p.png", "")]);
+            let memfs = MemFs::with(
+                &[],
+                &[("/r/a.txt", "a"), ("/r/d.pdf", ""), ("/r/p.png", "")],
+            );
             let mut app = app_with(tmp.path(), &memfs);
             for cmd in [
                 Command::OpenEditor,
@@ -3020,7 +3119,13 @@ mod tests {
 
             // Only the local pane is watched; no media preview elsewhere.
             assert_eq!(app.watch_targets(), vec![tmp.path().to_path_buf()]);
-            assert_eq!(media_flags(&app.left), [false, false]);
+            // Documents neither (and no hint to install anything).
+            assert_eq!(media_flags(&app.left), [false, false, false]);
+            let _ = app.apply(Command::MoveDown(1)); // d.pdf
+            assert_eq!(app.missing_preview_hint(Path::new("/r/d.pdf")), None);
+            let _ = app.apply(Command::Open);
+            assert!(!matches!(app.mode, Mode::Preview));
+            let _ = app.apply(Command::Back);
             let _ = app.apply(Command::MoveDown(1)); // p.png
             let _ = app.apply(Command::Open);
             assert!(!matches!(app.mode, Mode::Preview));
@@ -3028,9 +3133,9 @@ mod tests {
             let _ = app.apply(Command::Back);
             memfs.open_write(Path::new("/r/new")).unwrap();
             app.handle_fs_event(&FsEvent::Rescan);
-            assert_eq!(names(&app), ["a.txt", "p.png"]);
+            assert_eq!(names(&app), ["a.txt", "d.pdf", "p.png"]);
             let _ = app.apply(Command::Refresh);
-            assert_eq!(names(&app), ["a.txt", "new", "p.png"]);
+            assert_eq!(names(&app), ["a.txt", "d.pdf", "new", "p.png"]);
         }
 
         #[test]

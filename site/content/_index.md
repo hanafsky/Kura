@@ -49,6 +49,7 @@ The left pane lists a git repository — `?` untracked, `+` has changes, `!` ign
 - **Markdown** rendered — headings, lists, tables, code blocks; `m` shows the source.
 - **Images** through the Kitty, Sixel or iTerm2 graphics protocols (half blocks elsewhere).
 - **Video** as a thumbnail with duration, codec and resolution (needs `ffmpeg`).
+- **PDF and Office documents** page by page (needs poppler, and LibreOffice for Office files).
 
 More in [Viewer and preview](@/docs/preview.md).
 {% </feature> %}

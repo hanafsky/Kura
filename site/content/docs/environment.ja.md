@@ -46,7 +46,7 @@ weight = 6
 | `WSL_DISTRO_NAME` | WSL の判定（`/proc/sys/kernel/osrelease` も見ます）。`o` は `explorer.exe` を、`Y` は `clip.exe` を使います。 |
 | `WEZTERM_EXECUTABLE`、`KONSOLE_VERSION` | WezTerm と Konsole では、画像に Kitty / Sixel ではなく iTerm2 のプロトコルを使います。 |
 | `TERM`、`TERM_PROGRAM`、`LC_TERMINAL` | 画像のライブラリ（ratatui-image）が、tmux の検出と iTerm2 対応の推測に使います。 |
-| `PATH` | `git`、`ffmpeg` / `ffprobe`、`hc`、クリップボードのツール、エディタを探す場所。 |
+| `PATH` | `git`、`ffmpeg` / `ffprobe`、`pdftoppm` / `pdfinfo` / `mutool` / `soffice`、`hc`、クリップボードのツール、エディタを探す場所。 |
 
 ## herdr プラグイン
 

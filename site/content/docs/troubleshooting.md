@@ -20,6 +20,8 @@ kura reports problems in the status line at the bottom. Here is what the common 
 
 **Videos and HEIC / AVIF images do not preview.** Install `ffmpeg` (it includes `ffprobe`) and make sure it is on `PATH`.
 
+**PDF or Office documents do not preview.** Install poppler (and LibreOffice for Office documents) and make sure `pdftoppm`, `pdfinfo` and `soffice` are on `PATH`; `Enter` on the file says what is missing. If a conversion fails or takes longer than 60 seconds, the preview shows the reason; `o` opens the file with the default application instead.
+
 **A file does not open in the viewer.** The viewer opens only valid UTF-8 text. Use `o` to open the file with another application.
 
 **`D` says `Close the preview first`.** The `P` preview hides the other pane's cursor; press `P` to close it.

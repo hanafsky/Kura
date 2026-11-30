@@ -37,7 +37,7 @@ The rendered view:
 
 - Text files are highlighted; only the first 256 KiB is read.
 - Directories and binary files show a short note.
-- Images and videos are shown in place (a video as its thumbnail and info).
+- Images and videos are shown in place (a video as its thumbnail and info), and PDF / Office documents as their first page (see [PDF and Office documents](#pdf-and-office-documents)).
 - Images load in the background ("Loading…" meanwhile), so moving quickly never blocks keys. The images / videos before and after the cursor are loaded ahead, and up to 5 previews (about 128 MB, shared with the `Enter` preview) are kept until `P` is closed.
 - `Enter` on an image switches to the `Enter` preview below; closing it returns to the `P` preview.
 - While the preview is open, `D` only says `Close the preview first`, because the other pane's cursor is hidden.
@@ -51,6 +51,23 @@ The rendered view:
 - `j` / `k` (with counts, `3j`) show the next / previous image or video in the list, skipping folders and other files; the cursor moves along and the status line tells you when there is no more.
 - Loading happens in the background as in the `P` preview.
 - `o` opens the file with the default application; `Enter` or `Esc` returns to the file list.
+
+## PDF and Office documents
+
+`Enter` on a PDF or an Office document (pptx, ppt, docx, doc, xlsx, xls, odp, odt, ods, …) shows its pages in the other pane, using commands found on `PATH`:
+
+- **PDF**: `pdftoppm` and `pdfinfo` (poppler), or `mutool` (MuPDF).
+- **Office documents**: LibreOffice (`soffice`, also looked up at `/Applications/LibreOffice.app/Contents/MacOS/soffice` on macOS) converts them to PDF, then poppler or MuPDF shows the pages. LibreOffice runs with its own profile in a temporary directory, so it does not touch the settings of a LibreOffice you have open.
+- **macOS without those**: Quick Look (`qlmanage -t`) shows a thumbnail of the first page, without page turning.
+- With none of them, `Enter` (and the `P` preview) says what to install.
+
+Turning pages:
+
+- `]` / `[` or `PageDown` / `PageUp` show the next / previous page (with a count: `3]`); the frame's title shows the page, e.g. `3/12`, and the status line tells you at the first / last page.
+- `j` / `k` still step to the next / previous file (images, videos and documents); a document opens on its first page.
+- The `P` preview shows the first page.
+
+Converting runs in the background ("Converting…" meanwhile), so keys keep working while LibreOffice starts, which can take a few seconds; a conversion is stopped after 60 seconds and the reason is shown. The pages are kept in a temporary directory for each file path and modification time, so opening the same file again does not convert it again; the directory is removed when kura exits. Office documents are converted only when shown, never ahead. Documents on an ssh host are not previewed.
 
 ### Graphics protocols
 

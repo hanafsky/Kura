@@ -10,6 +10,8 @@ use std::{
 
 use image::{DynamicImage, ImageReader};
 
+use crate::document;
+
 /// Longest edge (in pixels) kept in memory for previews.
 pub const MAX_PREVIEW_EDGE: u32 = 2048;
 
@@ -21,6 +23,9 @@ pub struct Loaded {
     pub image: Option<DynamicImage>,
     /// Text lines shown below the image (metadata or error messages).
     pub info: Vec<String>,
+    /// Number of pages of a document (PDF, Office); None for images and
+    /// videos, or when the document could not be read.
+    pub pages: Option<usize>,
 }
 
 fn ext_lower(path: &Path) -> Option<String> {
@@ -78,6 +83,19 @@ pub fn opens_in_default_app(path: &Path) -> bool {
 /// An image or a video (by extension).
 pub fn is_media(path: &Path) -> bool {
     is_image(path) || is_video(path)
+}
+
+/// An image, a video, or a document this machine has the commands to
+/// preview (see [`document::backend_for`]).
+pub fn is_previewable(path: &Path) -> bool {
+    is_media(path) || document::backend_for(path).is_some()
+}
+
+/// Worth loading before it is shown: everything but Office documents,
+/// which start LibreOffice (seconds of CPU) for a file that may never be
+/// looked at.
+pub fn prefetchable(path: &Path) -> bool {
+    document::kind(path) != Some(document::DocKind::Office)
 }
 
 pub fn is_video(path: &Path) -> bool {
@@ -175,15 +193,67 @@ fn decode_image(path: &Path) -> io::Result<DynamicImage> {
     }
 }
 
-/// Decode an image or a video thumbnail; None if `path` is neither.
-/// Slow (image decoding, ffmpeg): call it off the UI thread.
-pub fn load(path: &Path) -> Option<Loaded> {
+/// Decode an image, a video thumbnail or page `page` (0-based) of a
+/// document; None if `path` is none of them. Documents are converted
+/// under `cache` (see [`crate::document`]). Slow (image decoding, ffmpeg,
+/// document conversion): call it off the UI thread.
+pub fn load(path: &Path, page: usize, cache: &Path) -> Option<Loaded> {
     if is_image(path) {
         Some(load_image(path))
     } else if is_video(path) {
         Some(load_video(path))
+    } else if document::is_document(path) {
+        Some(load_document(path, page, cache))
     } else {
         None
+    }
+}
+
+fn load_document(path: &Path, page: usize, cache: &Path) -> Loaded {
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let format = ext_lower(path).unwrap_or_default().to_uppercase();
+    let title = file_name(path);
+    let Some(kind) = document::kind(path) else {
+        return Loaded {
+            title,
+            image: None,
+            info: vec![],
+            pages: None,
+        };
+    };
+    let tools = document::Tools::get();
+    let Some(backend) = document::choose_backend(kind, tools) else {
+        return Loaded {
+            title,
+            image: None,
+            info: vec![document::missing_hint(kind, tools)],
+            pages: None,
+        };
+    };
+    let converter = document::Converter {
+        backend: &backend,
+        cache,
+        timeout: document::CONVERT_TIMEOUT,
+    };
+    match converter.render(path, page) {
+        Ok(r) => {
+            let mut line = format!("{format}  {}", human_size(size));
+            if r.first_page_only {
+                line.push_str("  (Quick Look: first page only)");
+            }
+            Loaded {
+                title,
+                image: Some(shrink(r.image)),
+                info: vec![line],
+                pages: Some(r.pages),
+            }
+        }
+        Err(e) => Loaded {
+            title,
+            image: None,
+            info: vec![format!("Cannot preview: {e}")],
+            pages: None,
+        },
     }
 }
 
@@ -203,12 +273,14 @@ fn load_image(path: &Path) -> Loaded {
                 title: file_name(path),
                 image: Some(shrink(img)),
                 info,
+                pages: None,
             }
         }
         Err(e) => Loaded {
             title: file_name(path),
             image: None,
             info: vec![format!("Cannot decode image: {e}")],
+            pages: None,
         },
     }
 }
@@ -339,6 +411,7 @@ fn load_video(path: &Path) -> Loaded {
         title: file_name(path),
         image,
         info,
+        pages: None,
     }
 }
 
