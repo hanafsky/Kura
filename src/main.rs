@@ -197,6 +197,7 @@ fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
                 std::env::var_os(ipc::SOCKET_ENV).as_deref(),
                 env("HERDR_ENV").as_deref(),
                 env("HERDR_WORKSPACE_ID").as_deref(),
+                env("HC_TERMINAL_ID").as_deref(),
             );
             send_message(&target, message, cwd)
         }

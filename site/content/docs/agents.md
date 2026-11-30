@@ -140,17 +140,18 @@ The message goes to:
 1. the socket given with `--socket <PATH>`, else
 2. the kura in the herdr pane given with `--pane <PANE_ID>`, or in the Herdr.app terminal given with `--terminal <TERMINAL_ID>`, else
 3. `$KURA_SOCKET` — kura sets it for the programs it starts (the editor opened with `e`, …), so they reach their own kura, else
-4. inside herdr (`HERDR_ENV=1`), the kura in the sender's herdr workspace, else
-5. the most recently started kura that is still running.
+4. inside herdr (`HERDR_ENV=1`), the kura in the sender's herdr workspace — and no other: when none runs there, nothing is sent;
+5. inside Herdr.app (`HC_TERMINAL_ID`), which has no workspaces, nothing is sent: name the kura;
+6. outside both, the most recently started kura that is still running.
 
-When several kura run in the sender's workspace, nothing is sent: `kura msg` lists them as `candidates` and exits with status 2; choose one with `--pane`. `kura msg list` shows every running kura with its process id, herdr pane and workspace, Herdr.app terminal and start folder (the folder only when the AI guard allows it). Each kura records these when it starts.
+When several kura run in the sender's workspace (`ambiguous`), or none runs there or the sender is in Herdr.app (`not_here`), nothing is sent: `kura msg` lists the kura as `candidates` and exits with status 2; choose one with `--pane` or `--terminal`. `kura msg list` shows every running kura with its process id, herdr pane and workspace, Herdr.app terminal and start folder (the folder only when the AI guard allows it). Each kura records these when it starts.
 
 Each kura listens on `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock` (or `<temp dir>/kura-<uid>/kura-<pid>.sock` without `XDG_RUNTIME_DIR`); the socket is removed on exit.
 
 ### Actions, commands and state
 
 - `kura msg do <action> [--count N]` carries out an action of the [key map](@/docs/config.md) — only those listed below. Deleting, renaming, moving, pasting, quitting, reloading the config, opening files in other programs and every other action are refused (`"reason":"not_exposed"`).
-- `kura msg run <name>` runs an [external command](@/docs/config.md) — only one whose `[[commands]]` entry has `ai = true`. The paths it would be given are checked like any other.
+- `kura msg run <name>` runs an [external command](@/docs/config.md) — only one whose `[[commands]]` entry has `ai = true`, which must run with `mode = "background"` (it never takes over your screen). It gets only the paths its `run` uses — as placeholders and as their `KURA_*` variables (`KURA_FILE` only for `{file}`, …) — and those are checked like any other.
 - `kura msg state` prints the mode, the active pane, whether the preview is open and, for each pane, its folder, the entry under the cursor and the marked entries: `{"ok":true,"state":{"mode":"filer","active":"left","preview":false,"left":{"hidden":false,"dir":"/home/me/project","host":null,"cursor":"a.txt","marked":["a.txt"]},"right":{"hidden":true}}}`. A pane in a place the AI guard keeps from AI shows only `"hidden": true`, and entries it keeps from AI are left out.
 
 The actions `kura msg do` accepts:
@@ -174,7 +175,7 @@ The actions `kura msg do` accepts:
 
 - kura answers after carrying out the command. `do`, `run`, `state` and `list` print one line of JSON: `{"ok":true}` (with `"message"` when the status line says something), or `{"ok":false,"error":"...","reason":"..."}`. `reveal` and `cd` print nothing on success and the reason on stderr.
 - `reason` is `outside` (not in the folders AI may use), `denied` (`[ai] deny` or a Claude Code `Read` rule), `not_exposed`, `prompt` (a prompt or dialog is open), `viewer` (the text viewer or the gallery is open: only `back` works there), `unknown` (no such command), `ambiguous`, `broken` (kura could not read its AI rules), `busy` or `error`.
-- Exit status: 0 done; 1 refused or failed; 2 no kura reached (`no_kura`, `ambiguous` with `candidates`, or `unreachable`).
+- Exit status: 0 done; 1 refused or failed; 2 no kura reached (`no_kura`, `ambiguous` or `not_here` with `candidates`, or `unreachable`).
 - `reveal` and `cd` close views (text viewer, preview, sort menu, agent changes list) first. While a prompt or dialog is open (search, rename, delete confirmation) every command except `state` is refused, so an AI never answers a question meant for you.
 - `kura msg` counts as a request from an AI: it may only touch the start folder, its worktrees and `[ai] allow`, and never the places that `[ai] deny` or Claude Code's `Read(...)` deny rules deny. The folders a pane would move to and, for `copy_to_other`, every entry copied (with what is inside it) and where it goes are checked first. The screen can be read by an agent in the same terminal, so while the preview is on, the entry it would show is checked too (if it is refused, the preview is closed before it is drawn). Every request is written to the AI log. See [AI and safety](@/docs/ai-safety.md).
 - A command kura cannot take within 3 seconds (for example while the editor started with `e` is open) is dropped and reported as timed out.

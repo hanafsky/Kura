@@ -26,6 +26,7 @@ use serde_json::{json, Map, Value};
 use crate::actions::target_paths;
 use crate::app::{App, MessageLevel, Pane};
 use crate::command::Command;
+use crate::external::RunMode;
 use crate::guard::{Origin, Refusal};
 use crate::ipc::{Failure, Outcome, Request};
 use crate::keymap::KeyMode;
@@ -322,7 +323,8 @@ impl App {
                 let text = format!("No command named \"{name}\" in [[commands]]");
                 Err(self.agent_failure(text, "unknown"))
             }
-            [i] if self.externals[i].ai => {
+            // `kura config check` refuses `ai = true` without background.
+            [i] if self.externals[i].ai && self.externals[i].mode == RunMode::Background => {
                 self.run_external(Origin::Agent, i);
                 Ok(())
             }
@@ -407,7 +409,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::external::{External, RunMode, Template, Wait};
+    use crate::external::{External, Template, Wait};
     use ratatui_image::picker::Picker;
     use std::fs;
 
@@ -680,7 +682,7 @@ mod tests {
             run: Template::parse(&words).unwrap(),
             run_text: run.into(),
             key: None,
-            mode: RunMode::Terminal,
+            mode: RunMode::Background,
             wait: Wait::Never,
             remote: crate::external::Remote::Refuse,
             ai,
@@ -703,11 +705,19 @@ mod tests {
         assert!(s.app.pending_run.is_none());
         assert_eq!(reason(run(&mut s.app, "Nope")), "unknown");
         assert_eq!(reason(run(&mut s.app, "Twice")), "ambiguous");
-        assert_eq!(run(&mut s.app, "Shared"), Ok(Map::new()));
-        assert!(s.app.pending_run.take().is_some());
+        let data = run(&mut s.app, "Shared").unwrap();
+        assert_eq!(data["message"], "Shared: running");
+        assert_eq!(s.app.jobs.running, 1);
         // Its paths are checked like any other.
         select(&mut s.app, ".env");
         assert_eq!(reason(run(&mut s.app, "Shared")), "denied");
+        assert_eq!(s.app.jobs.running, 1);
+        // A terminal command (which `kura config check` refuses with ai =
+        // true) would take over the screen: not run.
+        let mut terminal = command("Screen", "true", true);
+        terminal.mode = RunMode::Terminal;
+        s.app.externals.push(terminal);
+        assert_eq!(reason(run(&mut s.app, "Screen")), "not_exposed");
         assert!(s.app.pending_run.is_none());
     }
 

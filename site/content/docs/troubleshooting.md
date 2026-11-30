@@ -58,5 +58,6 @@ kura reports problems in the status line at the bottom. Here is what the common 
 - `kura is busy (timed out); nothing was done` — kura could not take the command within 3 seconds, for example while the editor started with `e` is open.
 - `Cannot reveal: finish the current prompt first` (or `cd`, `do …`, `run …`) — a prompt or dialog is open in kura.
 - `several kura run in this herdr workspace; …` (exit status 2) — more than one kura could be meant. Pick one from the `candidates` (or `kura msg list`) with `--pane <PANE_ID>`, `--terminal <TERMINAL_ID>` or `--socket <PATH>`.
+- `no kura runs in this herdr workspace` / `kura msg runs in Herdr.app` (exit status 2, `not_here`) — sent from inside herdr or Herdr.app without naming a kura, and none runs in the sender's workspace (Herdr.app has none). Name one with `--pane`, `--terminal` or `--socket`.
 - The message reaches the wrong kura — name it with `--pane` / `--terminal` / `--socket`; `kura msg list` shows which kura runs in which pane.
 - `AI guard refused do …: not an operation AI may use` — only the actions listed in [`kura msg`](@/docs/agents.md#kura-msg) can be asked for, and `kura msg run` only runs commands with `ai = true`.

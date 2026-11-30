@@ -13,7 +13,7 @@ kura is a two-pane TUI file manager. Its config file (TOML) changes settings, ke
 Rules:
 
 - Never widen `[ai]` (add to `allow`, remove from `deny`, set `claude_settings = false`) unless the user asked for exactly that. Do not add `[ai]` to get access to files for yourself.
-- Never set `ai = true` on a command unless the user asked for exactly that: it lets an AI run the command.
+- Never set `ai = true` on a command unless the user asked for exactly that: it lets an AI run the command. `ai = true` needs `mode = "background"` (otherwise `kura config check` reports it); such a command gets only the paths its `run` uses, as placeholders and their `KURA_*` variables.
 - External commands run with the user's rights. Prefer local tools the user already has; do not add commands that send files to the network or delete files unless the user asked for that.
 - A command key replaces the default key of the file list (see the actions below). Pick a key the user named; otherwise warn which default key it replaces, or leave `key` out (the command is then in the menu `:`).
 
@@ -108,9 +108,9 @@ kura msg list                       # the running kura
 ```
 
 - `do`, `run`, `state` and `list` print one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error":"...","reason":"..."}`. `reason` is one of `outside` (not in the folders AI may use), `denied` (`[ai] deny` or a Claude Code `Read` rule), `not_exposed` (not an action or command AI may use), `prompt` (the user has a prompt or dialog open), `viewer` (the text viewer or the gallery is open: only `back` works there), `unknown` (no such command), `ambiguous`, `broken` (kura could not read its AI rules), `busy` or `error`. `reveal` and `cd` print nothing on success and the reason on stderr.
-- Exit status: 0 done, 1 refused or failed, 2 no kura reached (`reason`: `no_kura`, `ambiguous` with the `candidates`, or `unreachable`).
+- Exit status: 0 done, 1 refused or failed, 2 no kura reached (`reason`: `no_kura`, `ambiguous` or `not_here` with the `candidates`, or `unreachable`).
 - `state` answers `{"ok":true,"state":{"mode":"filer","active":"left","preview":false,"left":{"hidden":false,"dir":"/abs/dir","host":null,"cursor":"a.txt","marked":["a.txt"]},"right":{"hidden":true}}}`. A pane in a place AI may not use shows only `"hidden": true`, and entries AI may not use are left out.
-- Which kura: a program started by kura (`KURA_SOCKET`) reaches that kura. Otherwise `--pane <herdr pane id>` or `--terminal <hc terminal id>` names it; inside herdr the kura in your workspace is used; else the most recently started one. When several run in your workspace, nothing is sent: pick one from `candidates` (or `kura msg list`) with `--pane`.
+- Which kura: a program started by kura (`KURA_SOCKET`) reaches that kura. Otherwise `--pane <herdr pane id>` or `--terminal <hc terminal id>` names it (or `--socket`). Without those, inside herdr only the kura in your workspace is used; inside Herdr.app (`HC_TERMINAL_ID`) nothing is sent; outside both, the most recently started one. When it is not clear (several in your workspace: `ambiguous`; none there or in Herdr.app: `not_here`), nothing is sent: pick one from `candidates` (or `kura msg list`) with `--pane` / `--terminal`.
 - While the user has a prompt or dialog open (rename, delete confirmation, ...), `do` and `run` are refused. Never try to answer the user's dialogs.
 - When a request is refused, do not try another way to reach the path or to do the same thing: ask the user.
 

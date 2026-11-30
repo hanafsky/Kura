@@ -7,9 +7,10 @@
 //! `<temp dir>/kura-<uid>` (created private, mode 0700). Its path is put in
 //! `KURA_SOCKET`, so programs kura starts (the editor, a shell in it)
 //! reach their own kura. Otherwise `kura msg` picks one ([`pick`]): the
-//! kura in the herdr pane (`--pane`) or hc terminal (`--terminal`) given,
-//! else the one in the sender's herdr workspace, else the most recently
-//! started kura that still answers.
+//! kura in the herdr pane (`--pane`) or hc terminal (`--terminal`) given;
+//! else, from inside herdr, the one in the sender's workspace (none other);
+//! from inside Herdr.app, none (it must be named); from outside both, the
+//! most recently started kura that still answers.
 //!
 //! The protocol is one JSON object per line, answered by one line:
 //! `{"cmd":"reveal","path":"/abs/file"}` → `{"ok":true}` or
@@ -592,14 +593,26 @@ pub enum Target {
     Pane(String),
     /// The kura in this hc terminal (`--terminal`).
     Terminal(String),
-    /// The kura in the sender's herdr workspace, when the sender runs in
-    /// herdr and one runs there; else the most recently started one.
-    Auto { herdr_workspace: Option<String> },
+    /// Nothing named: chosen by where the sender runs ([`SentFrom`]).
+    Auto(SentFrom),
+}
+
+/// Where `kura msg` runs, when it does not name the kura.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SentFrom {
+    /// Outside herdr and Herdr.app: the most recently started kura.
+    Outside,
+    /// In herdr (`HERDR_ENV=1`): the kura in this workspace
+    /// (`HERDR_WORKSPACE_ID`); none other.
+    Herdr { workspace: Option<String> },
+    /// In Herdr.app (`HC_TERMINAL_ID`), which has no workspaces: the kura
+    /// must be named.
+    Hc,
 }
 
 /// The [`Target`] of `kura msg`: `--socket`, else `--pane` / `--terminal`,
-/// else `KURA_SOCKET` (when not empty), else [`Target::Auto`] with the
-/// sender's herdr workspace (`HERDR_WORKSPACE_ID` when `HERDR_ENV=1`).
+/// else `KURA_SOCKET` (when not empty), else [`Target::Auto`] for where
+/// the sender runs (herdr wins over Herdr.app, as in [`crate::ade`]).
 pub fn target(
     socket: Option<&Path>,
     pane: Option<&str>,
@@ -607,6 +620,7 @@ pub fn target(
     env_socket: Option<&OsStr>,
     herdr_env: Option<&str>,
     herdr_workspace: Option<&str>,
+    hc_terminal: Option<&str>,
 ) -> Target {
     let set = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     if let Some(s) = socket {
@@ -621,10 +635,15 @@ pub fn target(
     if let Some(s) = env_socket.filter(|v| !v.is_empty()) {
         return Target::Socket(PathBuf::from(s));
     }
-    let in_herdr = set(herdr_env).as_deref() == Some("1");
-    Target::Auto {
-        herdr_workspace: set(herdr_workspace).filter(|_| in_herdr),
+    if set(herdr_env).as_deref() == Some("1") {
+        return Target::Auto(SentFrom::Herdr {
+            workspace: set(herdr_workspace),
+        });
     }
+    if set(hc_terminal).is_some() {
+        return Target::Auto(SentFrom::Hc);
+    }
+    Target::Auto(SentFrom::Outside)
 }
 
 /// A running kura found in the socket directory, with what it said about
@@ -669,6 +688,8 @@ pub enum Pick {
     /// Several match: none is chosen.
     Ambiguous(Vec<usize>),
     NoMatch,
+    /// Kura run, but none where the sender runs: none is chosen.
+    NotHere,
 }
 
 /// Pick the kura `target` means among `candidates` (newest first).
@@ -697,15 +718,15 @@ pub fn pick(candidates: &[Candidate], target: &Target) -> Pick {
         Target::Socket(_) => Pick::NoMatch,
         Target::Pane(id) => matching("herdr_pane", id),
         Target::Terminal(id) => matching("hc_terminal", id),
-        Target::Auto {
-            herdr_workspace: Some(ws),
-        } => match matching("herdr_workspace", ws) {
-            Pick::NoMatch => latest(),
+        Target::Auto(SentFrom::Outside) => latest(),
+        _ if candidates.is_empty() => Pick::NoMatch,
+        Target::Auto(SentFrom::Herdr {
+            workspace: Some(ws),
+        }) => match matching("herdr_workspace", ws) {
+            Pick::NoMatch => Pick::NotHere,
             other => other,
         },
-        Target::Auto {
-            herdr_workspace: None,
-        } => latest(),
+        Target::Auto(_) => Pick::NotHere,
     }
 }
 
@@ -713,9 +734,9 @@ pub fn pick(candidates: &[Candidate], target: &Target) -> Pick {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unreachable {
     pub error: String,
-    /// `no_kura`, `ambiguous` or `unreachable`.
+    /// `no_kura`, `ambiguous`, `not_here` or `unreachable`.
     pub reason: &'static str,
-    /// The kura to choose from, when several match.
+    /// The kura to choose from, when it is not clear which is meant.
     pub candidates: Vec<Value>,
 }
 
@@ -760,9 +781,9 @@ fn send_in(dir: &Path, target: &Target, request: &Request) -> Result<Reply, Unre
     };
     let mut stream = match target {
         Target::Socket(path) => connect(path)?,
-        Target::Auto {
-            herdr_workspace: None,
-        } => connect_latest(dir).map_err(|e| Unreachable::new(e, "no_kura"))?,
+        Target::Auto(SentFrom::Outside) => {
+            connect_latest(dir).map_err(|e| Unreachable::new(e, "no_kura"))?
+        }
         _ => {
             let found = candidates(dir);
             match pick(&found, target) {
@@ -788,6 +809,17 @@ fn send_in(dir: &Path, target: &Target, request: &Request) -> Result<Reply, Unre
                         _ => NO_KURA.into(),
                     };
                     return Err(Unreachable::new(error, "no_kura"));
+                }
+                Pick::NotHere => {
+                    let error = match target {
+                        Target::Auto(SentFrom::Hc) => "kura msg runs in Herdr.app: name the kura with --terminal, --pane or --socket (see kura msg list)",
+                        _ => "no kura runs in this herdr workspace: name one with --pane, --terminal or --socket (see kura msg list)",
+                    };
+                    return Err(Unreachable {
+                        error: error.into(),
+                        reason: "not_here",
+                        candidates: found.iter().map(Candidate::to_json).collect(),
+                    });
                 }
             }
         }
@@ -1060,36 +1092,54 @@ mod tests {
     fn target_order_socket_pane_env_workspace() {
         let flag = Path::new("/f.sock");
         let env = OsStr::new("/e.sock");
-        let t =
-            |socket, pane, terminal, env, herdr, ws| target(socket, pane, terminal, env, herdr, ws);
+        let t = |socket, pane, terminal, env, herdr, ws, hc| {
+            target(socket, pane, terminal, env, herdr, ws, hc)
+        };
         assert_eq!(
-            t(Some(flag), Some("p1"), None, Some(env), None, None),
+            t(Some(flag), Some("p1"), None, Some(env), None, None, None),
             Target::Socket(flag.to_path_buf())
         );
         assert_eq!(
-            t(None, Some("p1"), None, Some(env), None, None),
+            t(None, Some("p1"), None, Some(env), None, None, None),
             Target::Pane("p1".into())
         );
         assert_eq!(
-            t(None, None, Some("t1"), Some(env), None, None),
+            t(None, None, Some("t1"), Some(env), None, None, None),
             Target::Terminal("t1".into())
         );
         assert_eq!(
-            t(None, None, None, Some(env), Some("1"), Some("w")),
+            t(None, None, None, Some(env), Some("1"), Some("w"), Some("t")),
             Target::Socket(PathBuf::from(env))
         );
-        // The herdr workspace counts only inside herdr.
+        let herdr = |ws: Option<&str>| {
+            Target::Auto(SentFrom::Herdr {
+                workspace: ws.map(String::from),
+            })
+        };
         assert_eq!(
-            t(None, None, None, Some(OsStr::new("")), Some("1"), Some("w")),
-            Target::Auto {
-                herdr_workspace: Some("w".into())
-            }
+            t(
+                None,
+                None,
+                None,
+                Some(OsStr::new("")),
+                Some("1"),
+                Some("w"),
+                None
+            ),
+            herdr(Some("w"))
+        );
+        // herdr wins over Herdr.app (herdr running inside an hc terminal).
+        assert_eq!(
+            t(None, None, None, None, Some("1"), None, Some("t")),
+            herdr(None)
         );
         assert_eq!(
-            t(None, Some(" "), None, None, None, Some("w")),
-            Target::Auto {
-                herdr_workspace: None
-            }
+            t(None, None, None, None, None, Some("w"), Some("t")),
+            Target::Auto(SentFrom::Hc)
+        );
+        assert_eq!(
+            t(None, Some(" "), None, None, None, Some("w"), Some(" ")),
+            Target::Auto(SentFrom::Outside)
         );
     }
 
@@ -1123,17 +1173,28 @@ mod tests {
         assert_eq!(pick(&all, &Target::Pane("p9".into())), Pick::NoMatch);
         assert_eq!(pick(&all, &Target::Terminal("t2".into())), Pick::One(1));
         assert_eq!(pick(&all, &Target::Terminal("t1".into())), Pick::NoMatch);
-        let auto = |ws: Option<&str>| Target::Auto {
-            herdr_workspace: ws.map(String::from),
+        let herdr = |ws: Option<&str>| {
+            Target::Auto(SentFrom::Herdr {
+                workspace: ws.map(String::from),
+            })
         };
         // Several in the sender's workspace: none is chosen.
-        assert_eq!(pick(&all, &auto(Some("w1"))), Pick::Ambiguous(vec![0, 2]));
-        assert_eq!(pick(&all, &auto(Some("w2"))), Pick::One(1));
-        // None there, or not in herdr: the most recent one.
-        assert_eq!(pick(&all, &auto(Some("w9"))), Pick::One(0));
-        assert_eq!(pick(&all, &auto(None)), Pick::One(0));
-        assert_eq!(pick(&[], &auto(Some("w1"))), Pick::NoMatch);
-        assert_eq!(pick(&[], &auto(None)), Pick::NoMatch);
+        assert_eq!(pick(&all, &herdr(Some("w1"))), Pick::Ambiguous(vec![0, 2]));
+        assert_eq!(pick(&all, &herdr(Some("w2"))), Pick::One(1));
+        // None there: none is chosen either (not the most recent one).
+        assert_eq!(pick(&all, &herdr(Some("w9"))), Pick::NotHere);
+        assert_eq!(pick(&all, &herdr(None)), Pick::NotHere);
+        // Herdr.app has no workspaces: the kura must be named.
+        assert_eq!(pick(&all, &Target::Auto(SentFrom::Hc)), Pick::NotHere);
+        // Outside both: the most recent one.
+        assert_eq!(pick(&all, &Target::Auto(SentFrom::Outside)), Pick::One(0));
+        for sender in [
+            SentFrom::Outside,
+            SentFrom::Hc,
+            SentFrom::Herdr { workspace: None },
+        ] {
+            assert_eq!(pick(&[], &Target::Auto(sender)), Pick::NoMatch);
+        }
         // The same pane twice (should not happen): not chosen either.
         let twice = vec![
             cand(1, Some("p"), None, None),
@@ -1456,18 +1517,27 @@ mod tests {
         assert!(seen_two.try_recv().is_err());
 
         // Both run in the sender's workspace: neither is chosen.
-        let auto = Target::Auto {
-            herdr_workspace: Some("w1".into()),
-        };
+        let auto = Target::Auto(SentFrom::Herdr {
+            workspace: Some("w1".into()),
+        });
         let err = send_in(&dir, &auto, &req).unwrap_err();
         assert_eq!(err.reason, "ambiguous");
         assert_eq!(err.candidates.len(), 2);
         assert_eq!(err.to_json()["candidates"][0]["herdr_pane"], "p2");
-        // Elsewhere: the most recent one.
-        let auto = Target::Auto {
-            herdr_workspace: Some("w9".into()),
-        };
-        assert!(send_in(&dir, &auto, &req).unwrap().ok);
+        // From another workspace or Herdr.app: none is chosen.
+        for sender in [
+            SentFrom::Herdr {
+                workspace: Some("w9".into()),
+            },
+            SentFrom::Hc,
+        ] {
+            let err = send_in(&dir, &Target::Auto(sender), &req).unwrap_err();
+            assert_eq!(err.reason, "not_here");
+            assert_eq!(err.candidates.len(), 2);
+        }
+        // Outside both: the most recent one.
+        let outside = Target::Auto(SentFrom::Outside);
+        assert!(send_in(&dir, &outside, &req).unwrap().ok);
         assert_eq!(seen_two.recv_timeout(IO_TIMEOUT), Ok(Request::State));
 
         let err = send_in(&dir, &Target::Pane("p9".into()), &req).unwrap_err();
