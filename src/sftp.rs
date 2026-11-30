@@ -320,14 +320,16 @@ fn spawn_reader(mut r: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<
     std::thread::spawn(move || loop {
         let packet = match read_packet(&mut r) {
             Ok(Some(p)) => Ok(p),
-            Ok(None) => Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "Connection closed",
-            )),
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "Connection closed",
-            )),
+            Ok(None) => Err(closed()),
+            // A reset (Linux, unread input left) is the other end closing.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                Err(closed())
+            }
             Err(e) => Err(e),
         };
         let end = packet.is_err();
