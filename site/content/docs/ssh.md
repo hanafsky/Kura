@@ -34,14 +34,17 @@ A server that stops answering for 30 seconds ends the connection; the pane then 
 | Moving around, sorting, search, hidden files (`.`) | yes |
 | Size and date columns (`L`), as read with the listing | yes |
 | Text viewer (`Enter`, files up to 8 MiB) and preview (`P`) | yes |
+| Image, video, PDF and Office previews (`Enter` and `P`, files up to 64 MiB) | yes, fetched first (see below) |
 | Copy with `y` / `p` between the host and a local pane, both ways (files and folders) | yes, with progress |
 | Copy (`c`) and move (`m`) to the other pane: between the host and a local pane, within the host, or to another host | yes, with progress |
 | Copy within the host | yes |
 | Rename (`r`), new folder (`F`), delete (`x` / `X`) | yes |
 | Copy from one host to another with `y` / `p` | no (use `c` / `m`) |
-| git status, `M` / `i`, diff (`D`), image and video previews, `e`, `o`, `Y`, `W`, file watching | not yet: `Only available for local directories` |
+| git status, `M` / `i`, diff (`D`), `e`, `o`, `Y`, `W`, file watching | not yet: `Only available for local directories` |
 
 Copies to or from a host show their progress in the status line (`Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`). `Esc` stops: the file being copied is removed, the ones already copied stay, and an overwrite that was stopped leaves the original. Permissions are copied along. A move (`m`) removes a source only after it was copied completely; within one host it is a rename. A move shows `Moving 3/10 …` instead of `Copying`.
+
+To preview an image, a video, a PDF or an Office document on a host, kura copies it over SFTP into its temporary directory (`$TMPDIR/kura-<pid>-<n>/`) in the background, then shows it as it would a local file: "Loading…" meanwhile, and keys keep working. Thumbnails (`ffmpeg`) and conversions (poppler, MuPDF, LibreOffice) run on this machine, so they need those commands here, not on the host. Files over 64 MiB are not fetched; the preview says `Too large to preview over ssh (70.0 MB; limit 64.0 MB)` instead. A fetched file is kept for its host, path, modification time and size, so showing it again does not fetch it again unless it changed (press `R` to see changes, as the listing's time and size are used); the copies are removed when kura exits. Only the images next to the cursor are loaded ahead; videos and documents are fetched only when shown. `o` (open with the default application) is still local only.
 
 A host has no trash, so `x` asks for permanent deletion like `X` (the dialog says `no Trash on <host>`).
 
