@@ -4,7 +4,8 @@
 //! They are kept in `$XDG_STATE_HOME/kura/bookmarks` (else
 //! `~/.local/state/kura/bookmarks`), one folder per line in the order they
 //! were added, so the file can be edited by hand: a local folder is its
-//! absolute path, a folder on an ssh host is `host:/path`. The file is read
+//! absolute path (`~/...` under the home), a folder on an ssh host is
+//! `host:/path`. The file is read
 //! whenever a key needs it (so changes by another kura show up) and
 //! written to a temporary file that is then renamed over it.
 
@@ -37,14 +38,21 @@ pub fn bookmarks_path_from_env() -> Option<PathBuf> {
 }
 
 /// The folder a line of the file names. An absolute local path is a local
-/// folder (checked first, so `C:\dir` on Windows is not a host `C`);
-/// otherwise `host:/path` (split at the first `:`, the path starting with
-/// `/`) is a folder on an ssh host. Anything else (blank lines, notes) is
-/// not a bookmark.
-pub fn parse_line(line: &str) -> Option<Location> {
+/// folder (checked first, so `C:\dir` on Windows is not a host `C`), and so
+/// are `~` and `~/dir`, under the first of `homes` (see
+/// [`crate::home::home_dirs`]); otherwise `host:/path` (split at the first
+/// `:`, the path starting with `/`) is a folder on an ssh host. Anything
+/// else (blank lines, notes, `~` without a home) is not a bookmark.
+pub fn parse_line(line: &str, homes: &[PathBuf]) -> Option<Location> {
     let line = line.trim_end_matches('\r');
     if line.trim().is_empty() {
         return None;
+    }
+    if line == "~" {
+        return Some(Location::Local(homes.first()?.clone()));
+    }
+    if let Some(rest) = line.strip_prefix("~/") {
+        return Some(Location::Local(homes.first()?.join(rest)));
     }
     let path = Path::new(line);
     if path.is_absolute() {
@@ -60,20 +68,25 @@ pub fn parse_line(line: &str) -> Option<Location> {
     })
 }
 
-/// The line of the file for `location`; `None` if it cannot be written
-/// on one line.
-pub fn format_line(location: &Location) -> Option<String> {
+/// The line of the file for `location`, with a local folder under one of
+/// `homes` as `~/dir` (`~` for the home itself); `None` if it cannot be
+/// written on one line.
+pub fn format_line(location: &Location, homes: &[PathBuf]) -> Option<String> {
     let line = match location {
-        Location::Local(p) => p.to_str()?.to_string(),
+        Location::Local(p) => match homes.iter().find_map(|h| p.strip_prefix(h).ok()) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+            Some(rest) => format!("~/{}", rest.to_str()?),
+            None => p.to_str()?.to_string(),
+        },
         Location::Remote { host, path } => format!("{host}:{}", path.to_str()?),
     };
     (!line.contains(['\n', '\r'])).then_some(line)
 }
 
 /// The bookmarked folders in `text`, in file order, each once.
-pub fn parse(text: &str) -> Vec<Location> {
+pub fn parse(text: &str, homes: &[PathBuf]) -> Vec<Location> {
     let mut out: Vec<Location> = Vec::new();
-    for location in text.lines().filter_map(parse_line) {
+    for location in text.lines().filter_map(|l| parse_line(l, homes)) {
         if !out.contains(&location) {
             out.push(location);
         }
@@ -81,12 +94,13 @@ pub fn parse(text: &str) -> Vec<Location> {
     out
 }
 
-/// `text` without the lines naming `location`; other lines (including ones
-/// that are not bookmarks) are kept as they are.
-pub fn without(text: &str, location: &Location) -> String {
+/// `text` without the lines naming `location` (compared with `~`
+/// expanded); other lines (including ones that are not bookmarks) are kept
+/// as they are.
+pub fn without(text: &str, location: &Location, homes: &[PathBuf]) -> String {
     let mut out = String::new();
     for line in text.lines() {
-        if parse_line(line).as_ref() != Some(location) {
+        if parse_line(line, homes).as_ref() != Some(location) {
             out.push_str(line);
             out.push('\n');
         }
@@ -167,13 +181,13 @@ impl App {
         let Some((file, text)) = self.read_bookmarks() else {
             return;
         };
-        if parse(&text).contains(&location) {
-            if self.write_bookmarks(&file, &without(&text, &location)) {
+        if parse(&text, &self.homes).contains(&location) {
+            if self.write_bookmarks(&file, &without(&text, &location, &self.homes)) {
                 self.notify_info(format!("Removed bookmark {label}"));
             }
             return;
         }
-        let Some(line) = format_line(&location) else {
+        let Some(line) = format_line(&location, &self.homes) else {
             self.notify_error(format!("Cannot bookmark {label}: unusual characters"));
             return;
         };
@@ -188,7 +202,10 @@ impl App {
         let Some((_, text)) = self.read_bookmarks() else {
             return;
         };
-        let items: Vec<DirRow> = parse(&text).into_iter().map(DirRow::new).collect();
+        let items: Vec<DirRow> = parse(&text, &self.homes)
+            .into_iter()
+            .map(DirRow::new)
+            .collect();
         if items.is_empty() {
             self.notify_info("No bookmarks (b adds the current folder)");
             return;
@@ -220,11 +237,14 @@ impl App {
         let Some((file, text)) = self.read_bookmarks() else {
             return;
         };
-        let text = without(&text, &location);
+        let text = without(&text, &location, &self.homes);
         if !self.write_bookmarks(&file, &text) {
             return;
         }
-        let fresh: Vec<DirRow> = parse(&text).into_iter().map(DirRow::new).collect();
+        let fresh: Vec<DirRow> = parse(&text, &self.homes)
+            .into_iter()
+            .map(DirRow::new)
+            .collect();
         if let Mode::Dirs {
             items, selected, ..
         } = &mut self.mode
@@ -265,12 +285,15 @@ mod tests {
     #[test]
     fn lines_are_local_paths_or_host_paths() {
         assert_eq!(
-            parse_line("/home/u/a:b"),
+            parse_line("/home/u/a:b", &[]),
             Some(Location::Local("/home/u/a:b".into()))
         );
-        assert_eq!(parse_line("web:/srv/x"), Some(remote("web", "/srv/x")));
-        assert_eq!(parse_line("web:/srv/x\r"), Some(remote("web", "/srv/x")));
-        assert_eq!(parse_line("user@web:/"), Some(remote("user@web", "/")));
+        assert_eq!(parse_line("web:/srv/x", &[]), Some(remote("web", "/srv/x")));
+        assert_eq!(
+            parse_line("web:/srv/x\r", &[]),
+            Some(remote("web", "/srv/x"))
+        );
+        assert_eq!(parse_line("user@web:/", &[]), Some(remote("user@web", "/")));
         for bad in [
             "",
             "  ",
@@ -280,7 +303,7 @@ mod tests {
             ":/x",
             "a/b:/x",
         ] {
-            assert_eq!(parse_line(bad), None, "{bad:?}");
+            assert_eq!(parse_line(bad, &[]), None, "{bad:?}");
         }
     }
 
@@ -291,10 +314,10 @@ mod tests {
             Location::Local("/home/u/my dir".into()),
             remote("web", "/srv/a:b"),
         ] {
-            let line = format_line(&location).unwrap();
-            assert_eq!(parse_line(&line), Some(location));
+            let line = format_line(&location, &[]).unwrap();
+            assert_eq!(parse_line(&line, &[]), Some(location));
         }
-        assert_eq!(format_line(&Location::Local("/a\nb".into())), None);
+        assert_eq!(format_line(&Location::Local("/a\nb".into()), &[]), None);
     }
 
     #[cfg(unix)]
@@ -302,17 +325,48 @@ mod tests {
     fn removing_keeps_the_other_lines_and_the_order() {
         let text = "/a\n# note\nweb:/b\n/a\n/c";
         assert_eq!(
-            parse(text),
+            parse(text, &[]),
             [
                 Location::Local("/a".into()),
                 remote("web", "/b"),
                 Location::Local("/c".into())
             ]
         );
-        let text = without(text, &Location::Local("/a".into()));
+        let text = without(text, &Location::Local("/a".into()), &[]);
         assert_eq!(text, "# note\nweb:/b\n/c\n");
         assert_eq!(with_line("/x", "/y"), "/x\n/y\n");
         assert_eq!(with_line("", "/y"), "/y\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_home_is_written_and_read_as_a_tilde() {
+        // As `home_dirs` gives them: canonical first, then as set.
+        let homes = [PathBuf::from("/private/h"), PathBuf::from("/h")];
+        let local = |p: &str| Location::Local(p.into());
+        assert_eq!(parse_line("~", &homes), Some(local("/private/h")));
+        assert_eq!(
+            parse_line("~/src/a", &homes),
+            Some(local("/private/h/src/a"))
+        );
+        assert_eq!(parse_line("~/x", &[]), None);
+        assert_eq!(parse_line("~user/x", &homes), None);
+        assert_eq!(format_line(&local("/private/h"), &homes).unwrap(), "~");
+        assert_eq!(
+            format_line(&local("/private/h/src"), &homes).unwrap(),
+            "~/src"
+        );
+        assert_eq!(format_line(&local("/h/src"), &homes).unwrap(), "~/src");
+        // Outside the home (`/hx` is not under `/h`) and on a host: as is.
+        assert_eq!(format_line(&local("/hx"), &homes).unwrap(), "/hx");
+        assert_eq!(
+            format_line(&remote("web", "/private/h/a"), &homes).unwrap(),
+            "web:/private/h/a"
+        );
+        // `~/a` and the absolute path are the same bookmark.
+        let text = "~/a\n/private/h/a\n/b\n";
+        assert_eq!(parse(text, &homes), [local("/private/h/a"), local("/b")]);
+        assert_eq!(without(text, &local("/private/h/a"), &homes), "/b\n");
     }
 
     #[test]

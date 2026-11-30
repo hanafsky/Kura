@@ -3234,6 +3234,33 @@ mod tests {
     }
 
     #[test]
+    fn folders_under_the_home_are_saved_as_a_tilde() {
+        let tmp = three_dirs();
+        let state = tempfile::tempdir().unwrap();
+        // Pane paths are canonical, like the home kura expands `~` to.
+        let root = &tmp.path().canonicalize().unwrap();
+        let mut app = app_with_bookmarks(root, state.path());
+        app.homes = crate::home::home_dirs(Some(root.as_os_str()));
+        let _ = app.apply(Command::ChangeDir(root.join("a")));
+        let _ = app.apply(Command::ToggleBookmark);
+        assert_eq!(message(&app), "Bookmarked ~/a");
+        assert_eq!(bookmark_file(&app), "~/a\n");
+        // A hand-written `~/b` is read as the folder, and `b` removes it.
+        let file = app.bookmarks_file.clone().unwrap();
+        fs::write(&file, "~/a\n~/b\n").unwrap();
+        let _ = app.apply(Command::ToggleBookmarks);
+        assert_eq!(
+            bookmark_rows(&app),
+            [(root.join("a"), false), (root.join("b"), false)]
+        );
+        let _ = app.apply(Command::Back);
+        let _ = app.apply(Command::ChangeDir(root.join("b")));
+        let _ = app.apply(Command::ToggleBookmark);
+        assert_eq!(message(&app), "Removed bookmark ~/b");
+        assert_eq!(bookmark_file(&app), "~/a\n");
+    }
+
+    #[test]
     fn without_a_place_for_the_file_b_and_capital_b_report_it() {
         let tmp = three_dirs();
         let mut app = app_in(tmp.path());
