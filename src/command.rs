@@ -2544,7 +2544,7 @@ mod tests {
     /// `Fs`, local-only features refuse.
     mod elsewhere {
         use super::*;
-        use crate::vfs::{mem::MemFs, Location};
+        use crate::vfs::{mem::MemFs, Fs, Location};
         use crate::watch::FsEvent;
         use std::sync::Arc;
 
@@ -2660,9 +2660,13 @@ mod tests {
             let _ = app.apply(Command::MoveDown(1)); // p.png
             let _ = app.apply(Command::Open);
             assert!(!matches!(app.mode, Mode::Preview));
-            // A watcher event never re-reads it.
+            // A watcher event never re-reads it; `R` does.
+            let _ = app.apply(Command::Back);
+            memfs.open_write(Path::new("/r/new")).unwrap();
             app.handle_fs_event(&FsEvent::Rescan);
-            assert_eq!(app.left.current_dir(), Path::new("/r"));
+            assert_eq!(names(&app), ["a.txt", "p.png"]);
+            let _ = app.apply(Command::Refresh);
+            assert_eq!(names(&app), ["a.txt", "new", "p.png"]);
         }
 
         #[test]
