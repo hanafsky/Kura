@@ -369,9 +369,13 @@ impl KeyState {
             self.last_key_g = false;
             return lookup(FILER_CTRL_KEYS, code).map(|cmd| cmd.with_count(count));
         }
-        // The viewer's page keys (`Ctrl-b` ...) do nothing in the file list,
-        // rather than acting as the plain letter (`b` bookmarks).
-        if matches!(mode, Mode::Filer) && ctrl && lookup(VIEWER_CTRL_KEYS, code).is_some() {
+        // The viewer's page keys (`Ctrl-b` ...) do nothing in the file list
+        // and the directory lists, rather than acting as the plain letter
+        // (`b` bookmarks, `d` removes a bookmark).
+        if matches!(mode, Mode::Filer | Mode::Dirs { .. })
+            && ctrl
+            && lookup(VIEWER_CTRL_KEYS, code).is_some()
+        {
             self.last_key_g = false;
             return None;
         }
@@ -1249,6 +1253,7 @@ mod tests {
         assert!(run(&list, &[ch('H')]).is_empty());
         assert!(run(&list, &[ch('b')]).is_empty());
         assert!(run(&list, &[ch('x')]).is_empty());
+        assert!(run_keys(&list, &[ctrl('d'), ctrl('b')]).is_empty());
         assert_eq!(run(&search(), &[ch('b')]), [Command::InsertChar('b')]);
     }
 
