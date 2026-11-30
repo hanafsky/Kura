@@ -14,6 +14,10 @@
 //!
 //! While a prompt or dialog holds the user's input, `do` and `run` are
 //! refused, so that an AI never answers a question meant for the user.
+//! The preview shows files on the screen, which an agent in the same
+//! terminal can read (herdr's `pane.read`): the entry it would show is
+//! checked too, and in the text viewer and the gallery an AI may only
+//! close them.
 
 use std::path::{Path, PathBuf};
 
@@ -37,12 +41,15 @@ pub enum Touch {
     Source(Location),
     /// Where `c` would put a copy (the folder and each new entry).
     Dest(Location),
+    /// An entry the preview would show on the screen (which an agent in
+    /// the same terminal can read).
+    Shown(Location),
 }
 
 impl Touch {
     fn location(&self) -> &Location {
         match self {
-            Touch::Folder(l) | Touch::Source(l) | Touch::Dest(l) => l,
+            Touch::Folder(l) | Touch::Source(l) | Touch::Dest(l) | Touch::Shown(l) => l,
         }
     }
 }
@@ -95,8 +102,14 @@ impl App {
             Request::Do { action, count } => self.agent_do(&action, count)?,
             Request::Run { name } => self.agent_run(&name)?,
             other => {
+                let op = match other {
+                    Request::Reveal { .. } => "reveal",
+                    _ => "cd",
+                };
                 if let Some(cmd) = other.into_command() {
-                    let _ = self.apply_external(cmd);
+                    if self.apply_external(cmd).is_ok() {
+                        self.check_shown(op)?;
+                    }
                 }
             }
         }
@@ -159,6 +172,12 @@ impl App {
         let Some((_, cmd, _)) = crate::keymap::ai_action(action) else {
             return Err(self.refuse_agent(&op, Refusal::NotExposed));
         };
+        // The text viewer and the gallery show a file the user opened;
+        // an AI may only close them.
+        if matches!(self.mode, Mode::Viewer { .. } | Mode::Preview) && action != "back" {
+            let text = format!("Cannot {op} in the viewer or the preview: only back closes it");
+            return Err(self.agent_failure(text, "viewer"));
+        }
         let cmd = cmd.clone().with_count(count);
         let touches = self.touches(&cmd);
         for touch in &touches {
@@ -176,7 +195,28 @@ impl App {
             self.logged_or_refuse(&op, logged)?;
         }
         let _ = self.apply(cmd);
-        Ok(())
+        self.check_shown(&op)
+    }
+
+    /// After an action from an AI: when the preview is on, the entry it
+    /// would show next must be one an AI may use, or the preview is closed
+    /// before it is drawn.
+    fn check_shown(&mut self, op: &str) -> Result<(), Failure> {
+        if self.text_preview.is_none() || matches!(self.mode, Mode::Preview) {
+            return Ok(());
+        }
+        let pane = self.current_pane();
+        let Some(path) = pane.selected_path() else {
+            return Ok(());
+        };
+        let place = pane.location.with_path(path.clone());
+        let Err(refusal) = self.guard.check(&place) else {
+            return Ok(());
+        };
+        self.toggle_text_preview();
+        let _ = self.log_agent(op, &path, &Err(refusal.clone()));
+        let text = format!("{}; the preview was closed", refusal.message(op));
+        Err(self.agent_failure(text, refusal.reason()))
     }
 
     /// Nothing from an AI runs unrecorded.
@@ -222,6 +262,13 @@ impl App {
                     .into_iter()
                     .collect()
             }
+            // The entry the preview would show (afterwards it follows the
+            // cursor: [`App::check_shown`]).
+            Command::ToggleTextPreview if !preview => current
+                .selected_path()
+                .map(|p| Touch::Shown(current.location.with_path(p)))
+                .into_iter()
+                .collect(),
             Command::CopyToOther if !preview => {
                 let sources = target_paths(self);
                 if sources.is_empty() {
@@ -662,6 +709,40 @@ mod tests {
         select(&mut s.app, ".env");
         assert_eq!(reason(run(&mut s.app, "Shared")), "denied");
         assert!(s.app.pending_run.is_none());
+    }
+
+    #[test]
+    fn the_preview_never_shows_what_ai_may_not_use() {
+        let mut s = setup();
+        select(&mut s.app, ".env");
+        assert_eq!(reason(act(&mut s.app, "toggle_text_preview")), "denied");
+        assert!(s.app.text_preview.is_none());
+        select(&mut s.app, "a.txt");
+        assert_eq!(act(&mut s.app, "toggle_text_preview"), Ok(Map::new()));
+        assert!(s.app.text_preview.is_some());
+        // Moving onto a denied entry closes the preview before it is drawn.
+        let err = act(&mut s.app, "move_up").unwrap_err();
+        assert_eq!(err.reason, "denied");
+        assert!(
+            err.error.ends_with("the preview was closed"),
+            "{}",
+            err.error
+        );
+        assert!(s.app.text_preview.is_none());
+        // `cd` lands the cursor on the first entry, which the preview
+        // would show.
+        s.app.left.change_dir_local(s.proj.join("sub")).unwrap();
+        s.app.toggle_text_preview();
+        let cd = Request::Cd {
+            path: s.proj.join("box"),
+        };
+        assert_eq!(reason(s.app.handle_request(cd)), "denied");
+        assert!(s.app.text_preview.is_none());
+        // In the gallery and the text viewer an AI may only close them.
+        s.app.mode = Mode::Preview;
+        assert_eq!(reason(act(&mut s.app, "move_down")), "viewer");
+        assert_eq!(reason(act(&mut s.app, "go_bottom")), "viewer");
+        assert!(act(&mut s.app, "back").is_ok());
     }
 
     #[test]

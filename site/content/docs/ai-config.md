@@ -100,7 +100,7 @@ Then press **`Ctrl-r`** in kura's file list to read the file again (see [Reading
 The agent writes a file that decides what kura runs and what an AI may touch through kura, so:
 
 - **A change of `[ai]`, of an external command or of `opener` asks you first.** On `Ctrl-r`, kura lists the `[ai]` entries added or removed, the commands added or changed (name and what they run) and a new `opener`. `y` uses the file; any other key keeps the current config. Read the list before you press `y`.
-- Only your key reloads the config and only your keys run external commands; an agent cannot do either through `kura msg`.
+- Only your key reloads the config. An agent can run an external command through `kura msg run` only when its entry has `ai = true` — and a new `ai = true` is in the list `Ctrl-r` shows. Do not let the agent add it unless you want that.
 - A mistake that may drop `[ai] deny` makes kura refuse every request from an AI until it is fixed — another reason to run `kura config check`.
 
 See [AI and safety](@/docs/ai-safety.md) for what an AI may touch.

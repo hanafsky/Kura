@@ -107,7 +107,7 @@ kura msg reveal src/main.rs         # show the entry, cursor on it
 kura msg list                       # the running kura
 ```
 
-- `do`, `run`, `state` and `list` print one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error":"...","reason":"..."}`. `reason` is one of `outside` (not in the folders AI may use), `denied` (`[ai] deny` or a Claude Code `Read` rule), `not_exposed` (not an action or command AI may use), `prompt` (the user has a prompt or dialog open), `unknown` (no such command), `ambiguous`, `broken` (kura could not read its AI rules), `busy` or `error`. `reveal` and `cd` print nothing on success and the reason on stderr.
+- `do`, `run`, `state` and `list` print one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error":"...","reason":"..."}`. `reason` is one of `outside` (not in the folders AI may use), `denied` (`[ai] deny` or a Claude Code `Read` rule), `not_exposed` (not an action or command AI may use), `prompt` (the user has a prompt or dialog open), `viewer` (the text viewer or the gallery is open: only `back` works there), `unknown` (no such command), `ambiguous`, `broken` (kura could not read its AI rules), `busy` or `error`. `reveal` and `cd` print nothing on success and the reason on stderr.
 - Exit status: 0 done, 1 refused or failed, 2 no kura reached (`reason`: `no_kura`, `ambiguous` with the `candidates`, or `unreachable`).
 - `state` answers `{"ok":true,"state":{"mode":"filer","active":"left","preview":false,"left":{"hidden":false,"dir":"/abs/dir","host":null,"cursor":"a.txt","marked":["a.txt"]},"right":{"hidden":true}}}`. A pane in a place AI may not use shows only `"hidden": true`, and entries AI may not use are left out.
 - Which kura: a program started by kura (`KURA_SOCKET`) reaches that kura. Otherwise `--pane <herdr pane id>` or `--terminal <hc terminal id>` names it; inside herdr the kura in your workspace is used; else the most recently started one. When several run in your workspace, nothing is sent: pick one from `candidates` (or `kura msg list`) with `--pane`.
@@ -118,7 +118,7 @@ The actions AI may use (`kura msg do <action>`); every other action (deleting, r
 
 {{AI_ACTIONS}}
 
-Folders a pane would move to (`move_left` / `move_right` to the parent, `sync_*`, `history_*`) and, for `copy_to_other`, every entry copied (with what is inside it) and where it goes are checked by the AI guard first.
+Folders a pane would move to (`move_left` / `move_right` to the parent, `sync_*`, `history_*`) and, for `copy_to_other`, every entry copied (with what is inside it) and where it goes are checked by the AI guard first. While the preview (`toggle_text_preview`) is on, the entry it would show must be one AI may use too; otherwise the preview is closed and the request refused.
 
 ## Examples
 

@@ -2,8 +2,8 @@
 //! kura (which runs with the user's rights, outside any agent sandbox)
 //! cannot be used to carry files an agent may not read to where it can.
 //!
-//! - Requests from an AI ([`Origin::Agent`]: `kura msg`, later plans and
-//!   external commands) may only touch the *allowed* folders: the folder
+//! - Requests from an AI ([`Origin::Agent`]: `kura msg`, the external
+//!   commands it runs, later plans) may only touch the *allowed* folders: the folder
 //!   kura was started in, its git worktrees and `[ai] allow` of the config
 //!   file (`host:/path` for an ssh host). Inside them, the *denied* places
 //!   are refused: `[ai] deny` and the `Read(...)` rules of Claude Code's
@@ -33,7 +33,7 @@ use serde_json::Value;
 pub enum Origin {
     /// A key pressed in kura.
     User,
-    /// `kura msg` (and later plans and external commands run by an AI).
+    /// `kura msg`, the external commands it runs (and later plans).
     Agent,
 }
 
