@@ -5,7 +5,7 @@
 //! prefix, `gg` / `G`, `q`, text input, dialogs, `Ctrl` in the viewer).
 
 use crate::i18n::tt;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::{backend::Backend, Terminal};
 use std::ops::ControlFlow;
 use std::sync::mpsc;
@@ -20,6 +20,7 @@ use crate::history::DirListKind;
 use crate::ipc;
 use crate::keymap::{Key, KeyMode, Keymap};
 use crate::mode::Mode;
+use crate::mouse::MouseState;
 use crate::paste::conflict_choice;
 use crate::watch::{self, DirWatcher, FsEvent};
 
@@ -83,6 +84,9 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('*'), Command::InvertMarks),
     (KeyCode::Char('|'), Command::Mask),
     (KeyCode::Char('='), Command::CompareDirs),
+    (KeyCode::Char('{'), Command::NarrowPane),
+    (KeyCode::Char('}'), Command::WidenPane),
+    (KeyCode::Char('_'), Command::EqualPanes),
     // `Ctrl-i` arrives as `Tab` in a terminal.
     (KeyCode::Tab, Command::HistoryForward(1)),
     (KeyCode::Char('?'), Command::Help),
@@ -273,6 +277,9 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
+    (KeyCode::Char('{'), Command::NarrowPane),
+    (KeyCode::Char('}'), Command::WidenPane),
+    (KeyCode::Char('_'), Command::EqualPanes),
     (KeyCode::Char('?'), Command::Help),
 ];
 
@@ -714,6 +721,7 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         }
     };
     let mut keys = KeyState::new(app.keymap.clone());
+    let mut mouse = MouseState::default();
     for code in typeahead {
         if handle_key(terminal, app, &mut keys, KeyEvent::from(code))?.is_break() {
             return Ok(());
@@ -752,6 +760,12 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
                         return Ok(());
                     }
                 }
+                // Turned off: not asked for, so not the user's (a stray report).
+                Event::Mouse(_) if !crate::terminal::mouse_on() => {}
+                Event::Mouse(ev) => match handle_mouse(terminal, app, &mut keys, &mut mouse, ev)? {
+                    ControlFlow::Break(()) => return Ok(()),
+                    ControlFlow::Continue(changed) => dirty |= changed,
+                },
                 Event::Resize(..) => {
                     app.on_resize();
                     dirty = true;
@@ -798,25 +812,71 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
     // A status message stays until the next key press.
     app.message = None;
     if let Some(cmd) = keys.translate(&app.mode, key) {
-        if app.apply_from(crate::guard::Origin::User, cmd).is_break() {
+        return run_command(terminal, app, keys, cmd);
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+/// Handle one mouse event ([`crate::mouse`]): `Break` when the app should
+/// quit, else whether the screen changed. A double click acts as the
+/// `Enter` key after the click.
+fn handle_mouse<B: Backend<Error = io::Error> + Write>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    keys: &mut KeyState,
+    mouse: &mut MouseState,
+    ev: MouseEvent,
+) -> io::Result<ControlFlow<(), bool>> {
+    let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
+    let action = mouse.translate(
+        &app.screen,
+        &app.mode,
+        app.pane_ratio,
+        pages,
+        ev,
+        Instant::now(),
+    );
+    let Some(action) = action else {
+        return Ok(ControlFlow::Continue(false));
+    };
+    app.message = None;
+    for cmd in action.commands {
+        if run_command(terminal, app, keys, cmd)?.is_break() {
             return Ok(ControlFlow::Break(()));
         }
-        // The config file may have been read again (`Ctrl-r`).
-        keys.follow(&app.keymap);
-        if let Some(path) = app.pending_edit.take() {
-            // Changes made meanwhile are queued and handled in the loop.
-            crate::editor::edit(terminal, app, &path)?;
-        }
-        if let Some(run) = app.pending_run.take() {
-            crate::external::run_in_terminal(terminal, app, &run)?;
-        }
-        if let Some(host) = app.pending_connect.take() {
-            crate::remote::connect(terminal, app, &host)?;
-        }
-        if app.progress.take_drawn() {
-            // The progress was written over the status line.
-            terminal.clear()?;
-        }
+    }
+    if action.enter && handle_key(terminal, app, keys, KeyEvent::from(KeyCode::Enter))?.is_break() {
+        return Ok(ControlFlow::Break(()));
+    }
+    Ok(ControlFlow::Continue(true))
+}
+
+/// Carry out a command of the user, then what it left for the event loop
+/// (the editor, a command in the terminal, an ssh connection).
+fn run_command<B: Backend<Error = io::Error> + Write>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    keys: &mut KeyState,
+    cmd: Command,
+) -> io::Result<ControlFlow<()>> {
+    if app.apply_from(crate::guard::Origin::User, cmd).is_break() {
+        return Ok(ControlFlow::Break(()));
+    }
+    // The config file may have been read again (`Ctrl-r`).
+    keys.follow(&app.keymap);
+    if let Some(path) = app.pending_edit.take() {
+        // Changes made meanwhile are queued and handled in the loop.
+        crate::editor::edit(terminal, app, &path)?;
+    }
+    if let Some(run) = app.pending_run.take() {
+        crate::external::run_in_terminal(terminal, app, &run)?;
+    }
+    if let Some(host) = app.pending_connect.take() {
+        crate::remote::connect(terminal, app, &host)?;
+    }
+    if app.progress.take_drawn() {
+        // The progress was written over the status line.
+        terminal.clear()?;
     }
     Ok(ControlFlow::Continue(()))
 }
@@ -1020,6 +1080,18 @@ mod tests {
         }
         assert_eq!(run(&f, &[ch('Z')]), []);
         assert_eq!(run(&f, &[KeyCode::Insert]), []);
+    }
+
+    #[test]
+    fn pane_width_keys() {
+        for mode in [Mode::Filer, Mode::Preview] {
+            assert_eq!(
+                run(&mode, &[ch('{'), ch('}'), ch('_')]),
+                [Command::NarrowPane, Command::WidenPane, Command::EqualPanes]
+            );
+        }
+        // Not in the viewer.
+        assert!(run(&viewer(), &[ch('{')]).is_empty());
     }
 
     #[test]

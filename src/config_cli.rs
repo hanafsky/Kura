@@ -100,6 +100,11 @@ fn kind_schema(kind: Kind) -> Value {
             {"type": "string", "pattern": "^ *[0-9]+ *([Bb]|[KkMmGg][Ii]?[Bb])? *$"},
         ]}),
         Kind::List => json!({"type": "array", "items": {"type": "string", "minLength": 1}}),
+        Kind::Percent => json!({
+            "type": "integer",
+            "minimum": config::PERCENT_MIN,
+            "maximum": config::PERCENT_MAX,
+        }),
     }
 }
 

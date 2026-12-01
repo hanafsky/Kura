@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::delete_confirm::DeleteKind;
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneType {
     Left,
     Right,

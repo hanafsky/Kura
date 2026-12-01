@@ -140,6 +140,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `v`: ファイルマネージャモードで現在のエントリを選択／解除します。選択されたエントリは `*` でマークされます。
 - `+` / `-`: 下端に入力したパターンに名前が合うファイルに印を付けます／外します（フォルダは `2024-*/` のように末尾に `/` を付けたときだけ。`;` で区切ったときはそれぞれのパターンごと）。`*` は任意の文字、`?` は 1 文字、`[abc]` はそのどれか（`[a-z]`、`[!a]`）、`;` で区切って複数（`*.jpg;*.png`）。`*` だけでファイル全部、`*;*/` で全部に合います。大文字と小文字は macOS と Windows では区別せず、Linux と ssh の接続先では区別します。`*`: フォルダも含めたすべてのエントリの印を反転します。
 - `=`: 左右のペインのフォルダを比べ、違うものに両方のペインで印を付けます。比べ方は名前（片方にしか無いもの）・更新日時（新しい方のファイルにも）・大きさ・中身（読んで比べる。ローカルのフォルダどうしだけ、`Esc` で止める）。件数をステータスラインに出し（`左だけ 3、右だけ 2、新しい方 4`）、あとは `c` / `m` で印の付いたものを反対側へコピー・移動できます。比べるのは一覧に出ているそのフォルダ直下のエントリだけで、サブフォルダの中は比べません。
+- `{` / `}`: アクティブなペインを狭める／広げます。`_` で左右を同じ幅に戻します。ペインの境界はマウスでもドラッグできます（[マウス](#マウス)）。幅は起動中は保たれ、端末の大きさが変わっても割合を保ちます。起動時の値は `[startup] pane_ratio` です。
 - `y`: カーソル行またはマークされたすべてのエントリをクリップボードにコピーします。
 - `p`: コピーしたエントリを現在のフォルダに貼り付けます。
 - `c` / `F5`: カーソル行またはマークされたすべてのエントリを、反対のペインが開いているフォルダへ確認なしでコピーします。`m` / `F6`: 同じく移動します。同じ名前があるときだけ、`p` と同じダイアログ（上書き・スキップ・両方残す）で尋ねます。同じファイルシステムの中の移動は名前の付け替え（rename）で、ファイルシステムをまたぐときやローカルと ssh の接続先の間（接続先どうしも）は、コピーしてから元を消します。元を消すのはコピーが全部成功した項目だけです（フォルダは中身が全部コピーできたときだけ）。結果はステータスラインに出し（`3 件を ~/proj/docs へ移動`、失敗があれば最初の失敗と `(移動 2・失敗 1)`。英語の画面では `Moved 3 item(s) to ~/proj/docs` と `(moved 2, failed 1)`）、両方のペインを読み直して印を外します。両方のペインが同じフォルダのときは `元と先が同じ`（英語の画面では `Source and destination are the same`）と出すだけで何もせず、フォルダを自分自身の中へコピー・移動しようとしたときも断ります。プレビュー（`P`）が反対のペインを覆っているあいだは、`D` と同じく `先にプレビューを閉じる` と出すだけで何もしません。ssh の接続先との間の移動では、進み具合を `移動中 1/2 …`（英語の画面では `Moving 1/2 …`）と出します。
@@ -177,6 +178,17 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `X`: カーソル行またはマークされたすべてのエントリをディスクから完全に削除します。「完全に削除する確認」ダイアログで確認します。元に戻せません。
 - `?`: 今のモードで効くキーを、[設定ファイル](#設定ファイル) の変更を反映して一覧で出します（キー・操作名・動作。`j` / `k` で動き、`?` / `q` / `Esc` で戻る）。
 - `q`: アプリケーションを終了します（ファイル一覧では `P` のプレビューを出している時も同じ）。テキストビューアと `Enter` のプレビューでは、終了せずにファイル一覧に戻ります。
+
+### マウス
+
+`[general] mouse = false` か `KURA_MOUSE=off` にしない限り、kura はマウスを使います。
+
+- ファイル一覧をクリックすると、そのペインをアクティブにしてカーソルをその行へ動かします。ダブルクリックは `Enter` と同じです。一覧（`A`・`W`・`S`・`H`・`B`・`z`・`:`・`=`・並べ替えのメニュー・`Y` の送り先・計画の手順）では、クリックで行を選び、ダブルクリックは `Enter` と同じです。ただし計画の承認画面と `Y` の送り先では選ぶだけです。
+- ホイールは、下にあるファイル一覧のカーソルを 3 行動かし（アクティブなペインは変わらない）、ほかの一覧も動かし、テキストビューアと差分をスクロールします。`Enter` のプレビューでは次／前のファイル（PDF・Office 文書ではページ）、`P` のプレビューの上では次／前のエントリです。
+- ペインの境界をドラッグすると左右の幅が変わります（どちらも 12 桁より狭くはならない）。
+- 名前の入力中と、確認のダイアログが出ているあいだは何もしません。
+
+kura がマウスを使っているあいだは、ドラッグは文字の選択ではなく kura に届きます。`Shift` を押しながらドラッグすれば文字を選べます（kitty・WezTerm・Alacritty・Ghostty・GNOME Terminal・Windows Terminal など多くの端末）。macOS では iTerm2 は `Option`、Terminal.app は `Fn` です。または `KURA_MOUSE=off` にします。
 
 ## カラーマップ
 
@@ -237,6 +249,7 @@ columns = true
 | `[general] watch` | `"native"`（既定） · `"poll"` · `"off"` | `KURA_WATCH` |
 | `[general] input_source` | macOS の入力ソースの ID（既定 `"com.apple.keylayout.ABC"`）、切り替えないなら `"off"` | — |
 | `[general] lang` | 画面の言語：`"auto"`（既定。`LC_ALL` / `LC_MESSAGES` / `LANG` が `ja` で始まれば日本語） · `"en"` · `"ja"` | `KURA_LANG` |
+| `[general] mouse` | `true`（既定） · `false`：マウスを端末に任せる（環境変数は `off` / `false`） | `KURA_MOUSE` |
 | `[general] zoxide_add` | `false`（既定） · `true`：移動したフォルダを `zoxide add` に渡す（環境変数は `true` / `false`） | `KURA_ZOXIDE_ADD` |
 | `[search] migemo` | `"auto"`（既定。かなと、cmigemo があれば漢字も） · `"kana"` · `"off"`：`/` でローマ字で日本語の名前を探す | `KURA_MIGEMO` |
 | `[search] migemo_dict` | cmigemo の辞書（既定は Homebrew や Linux のパッケージが置く場所を探す） | `KURA_MIGEMO_DICT` |
@@ -252,6 +265,7 @@ columns = true
 | `[ai] claude_settings` | `true`（既定） · `false`：Claude Code の `Read(...)` の禁止も使う | — |
 | `[startup] sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"`（未設定なら名前のバイト順） | — |
 | `[startup] reverse` / `dirs_first` / `hidden` / `columns` | `true` / `false`（既定は `false` / `true` / `true` / `false`） | — |
+| `[startup] pane_ratio` | 左ペインの幅（パーセント）、`10` から `90`（既定 `50`） | — |
 
 環境変数が設定されていれば（空でなければ）、ファイルより環境変数が優先します。
 
@@ -259,11 +273,11 @@ columns = true
 
 | モード（`[keys.<モード>]`） | 操作 |
 | --- | --- |
-| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `compare_dirs` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `zoxide` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
+| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `compare_dirs` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `zoxide` `make_dir_start` `undo` `command_menu` `reload_config` `narrow_pane` `widen_pane` `equal_panes` `help` |
 | `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
-| `preview` （メディアで `Enter`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `back` `help` |
+| `preview` （メディアで `Enter`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `narrow_pane` `widen_pane` `equal_panes` `back` `help` |
 | `changes` （`A`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `open_editor` `copy_at_paths` `refresh` `toggle_agent_changes` `back` `help` |
 | `worktrees` （`W`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `refresh` `toggle_worktrees` `back` `help` |
 | `hosts` （`S`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_hosts` `back` `help` |

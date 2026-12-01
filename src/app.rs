@@ -624,6 +624,12 @@ pub struct App {
     /// Agents that finished their work, in herdr / Herdr.app
     /// ([`crate::agent_events`]); `None` elsewhere and in tests.
     pub agent_watch: Option<crate::agent_events::Watch>,
+    /// Share of the width the left pane takes, in thousandths (`{`, `}`,
+    /// `_`, dragging the border); kept while kura runs.
+    pub pane_ratio: u16,
+    /// Where the last draw put the panes and lists, for the mouse
+    /// ([`crate::mouse`]).
+    pub screen: crate::mouse::ScreenMap,
 }
 
 impl App {
@@ -692,6 +698,8 @@ impl App {
             zoxide: crate::zoxide::Zoxide::default(),
             migemo: crate::migemo::Migemo::default(),
             agent_watch: None,
+            pane_ratio: crate::mouse::EQUAL_RATIO,
+            screen: crate::mouse::ScreenMap::default(),
         })
     }
 

@@ -769,6 +769,7 @@ impl App {
             }
             Command::GoTop => review.selected = 0,
             Command::GoBottom => review.selected = last,
+            Command::SelectRow(row) => review.selected = row.min(last),
             Command::ToggleMark => review.toggle(&on_disk),
             Command::ConfirmPlan if review.running.is_none() => {
                 // Settled against the disk as it is now.
@@ -1353,6 +1354,28 @@ mod tests {
         assert!(!s.proj.join("a.txt").exists());
         assert!(s.proj.join(".env").exists());
         assert!(!s.proj.join("sub/b.txt").exists());
+    }
+
+    #[test]
+    fn a_click_on_a_step_only_chooses_it() {
+        use crate::command::Command;
+        let mut s = setup();
+        let (responder, _answer) = Responder::channel();
+        let request = Request::Plan {
+            plan: plan(json!([
+                {"op": "trash", "path": "a.txt"},
+                {"op": "trash", "path": "b.txt"},
+            ])),
+            wait: true,
+            sender: None,
+        };
+        s.app.handle_incoming(request, responder);
+        keys(&mut s.app, &[Command::SelectRow(1)]);
+        assert_eq!(s.app.plan.as_ref().unwrap().selected, 1);
+        keys(&mut s.app, &[Command::SelectRow(9)]);
+        assert_eq!(s.app.plan.as_ref().unwrap().selected, 1);
+        assert!(s.app.plan.as_ref().unwrap().running.is_none());
+        assert!(s.proj.join("a.txt").exists());
     }
 
     #[test]

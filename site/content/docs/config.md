@@ -84,6 +84,7 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `input_source` | an input source ID, or `"off"` | — | macOS only: the input source selected when kura starts, so Vim-like keys work at once. Default `"com.apple.keylayout.ABC"` (ASCII). `"off"` keeps the current one. |
 | `lang` | `"auto"` (default) · `"en"` · `"ja"` | `KURA_LANG` | Language of the screen (status line, dialogs, list titles, key hints, the key help). `auto` uses Japanese when the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set starts with `ja`, else English. Key names, file names, OS errors, action and setting names stay as they are; what programs read (`kura msg`, `kura config check`, the agent guide) stays English. `Ctrl-r` applies a change. |
 | `zoxide_add` | `false` (default) · `true` | `KURA_ZOXIDE_ADD` | Hand the local folders you move to to `zoxide add`, so that zoxide (and `z` in kura) learns them. Only moves you make, not those asked for by `kura msg`. The variable takes `true` / `false` (also `1` / `0`). Applies at once, also after `Ctrl-r`. |
+| `mouse` | `true` (default) · `false` | `KURA_MOUSE` | Use the mouse: click a pane or a row, double-click to open, scroll with the wheel, drag the border between the panes (see [Mouse](@/docs/keys.md#mouse)). `false` (or `KURA_MOUSE=off`) leaves the mouse to the terminal, for selecting text. The variable takes `off` / `false` / `0` / `no` to turn it off. Read at startup. |
 
 ### `[preview]`
 
@@ -135,6 +136,7 @@ How both panes start. The keys still change them afterwards (`s`, `.`, `L`).
 | `dirs_first` | `true` (default) · `false` | List folders before files. |
 | `hidden` | `true` (default) · `false` | Show hidden (dot) files. |
 | `columns` | `true` · `false` (default) | Show the size and date columns. |
+| `pane_ratio` | a whole number from `10` to `90` (default `50`) | Width of the left pane in percent of the screen. `{` / `}` / `_` and dragging the border change it while kura runs (not saved). |
 
 ## External commands
 
@@ -329,6 +331,9 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `reload_config` | [Read the config file again](#reading-it-again) (`Ctrl-r`) | filer |
 | `sort_confirm` | Sort by the highlighted order | sort |
 | `sort_reverse` | Reverse the order | sort |
+| `narrow_pane` | Make this pane narrower (`{`) | filer, preview |
+| `widen_pane` | Make this pane wider (`}`) | filer, preview |
+| `equal_panes` | Make both panes equally wide (`_`) | filer, preview |
 | `back` | Close / back | all but filer |
 | `help` | Key help (`?`) | all |
 

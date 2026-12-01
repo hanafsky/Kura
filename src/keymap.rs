@@ -365,6 +365,21 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         Tr::new("Reverse the order", "逆順"),
     ),
     (
+        "narrow_pane",
+        Command::NarrowPane,
+        Tr::new("Make this pane narrower", "このペインを狭める"),
+    ),
+    (
+        "widen_pane",
+        Command::WidenPane,
+        Tr::new("Make this pane wider", "このペインを広げる"),
+    ),
+    (
+        "equal_panes",
+        Command::EqualPanes,
+        Tr::new("Make both panes equally wide", "左右のペインを同じ幅に戻す"),
+    ),
+    (
         "back",
         Command::Back,
         Tr::new("Close / back", "閉じる／戻る"),

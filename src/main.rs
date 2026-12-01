@@ -34,6 +34,7 @@ mod markdown;
 mod media;
 mod migemo;
 mod mode;
+mod mouse;
 mod paste;
 mod pattern;
 mod plan;
@@ -94,6 +95,12 @@ fn run(
     }
     app.keymap = config.keys;
     app.externals = config.commands;
+    app.pane_ratio = config.settings.pane_ratio();
+    // After `graphics::detect`, which reads what the terminal answers:
+    // a click meanwhile would not be read as keys.
+    if mouse::mouse_enabled(config::env_or(mouse::MOUSE_ENV).as_deref()) {
+        terminal::set_mouse(true)?;
+    }
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from);

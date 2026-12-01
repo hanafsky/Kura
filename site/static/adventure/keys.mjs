@@ -174,6 +174,9 @@ export const NOT_IN_GAME = {
     "*": ["inverts the marks", "印を反転する"],
     "|": ["shows only the names matching a pattern", "パターンに合う名前だけを表示する"],
     "=": ["compares the two folders and marks what differs", "左右のフォルダを比べて違うものに印を付ける"],
+    "{": ["makes this pane narrower", "このペインを狭める"],
+    "}": ["makes this pane wider", "このペインを広げる"],
+    _: ["makes both panes equally wide", "左右のペインを同じ幅に戻す"],
     // A browser moves the focus with Tab; taking it would trap the keyboard.
     Tab: ["goes forward (same as Ctrl-i; Tab moves the focus in a browser)", "進む（Ctrl-i と同じ）"],
   },
