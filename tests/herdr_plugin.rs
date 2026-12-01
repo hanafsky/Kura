@@ -73,8 +73,19 @@ impl Env {
     }
 }
 
+/// Writes an executable script. The text goes to a side file and `cp`
+/// makes the script, so the tests never hold it open for writing: a child
+/// forked meanwhile by another test's thread would keep that descriptor
+/// until it execs, and running the script then fails with "Text file busy"
+/// on Linux (#168).
 fn write_script(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
+    let mut side = path.as_os_str().to_owned();
+    side.push(".text");
+    let side = PathBuf::from(side);
+    fs::write(&side, body).unwrap();
+    let copied = Command::new("cp").arg(&side).arg(path).status().unwrap();
+    assert!(copied.success(), "cp {} failed", side.display());
+    fs::remove_file(&side).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 

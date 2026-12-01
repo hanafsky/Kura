@@ -801,18 +801,15 @@ pub mod testing {
     /// A fake cmigemo: answers `kaigi` with a pattern for 会議, other
     /// queries with themselves; records its arguments in `args`.
     fn fake_cmigemo(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("cmigemo");
         let args = dir.join("args");
-        std::fs::write(
+        crate::document::tests::write_script(
             &script,
-            format!(
-                "#!/bin/sh\necho \"$@\" >> '{}'\nwhile IFS= read -r q; do\n  case \"$q\" in\n    kaigi) echo '(kaigi|会議|かいぎ|カイギ)';;\n    *) echo \"$q\";;\n  esac\ndone\n",
+            &format!(
+                "echo \"$@\" >> '{}'\nwhile IFS= read -r q; do\n  case \"$q\" in\n    kaigi) echo '(kaigi|会議|かいぎ|カイギ)';;\n    *) echo \"$q\";;\n  esac\ndone",
                 args.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         script
     }
 

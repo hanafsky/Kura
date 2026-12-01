@@ -368,18 +368,15 @@ mod tests {
     /// `dir/added`; other arguments fail.
     #[cfg(unix)]
     fn fake_zoxide(dir: &Path, list: &str) -> OsString {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::write(dir.join("list"), list).unwrap();
         let script = dir.join("zoxide");
         let text = format!(
-            "#!/bin/sh\n\
-             if [ \"$1\" = add ]; then shift; echo \"$*\" >> '{0}/added'; exit 0; fi\n\
+            "if [ \"$1\" = add ]; then shift; echo \"$*\" >> '{0}/added'; exit 0; fi\n\
              [ \"$*\" = 'query --list --score' ] || {{ echo \"bad args: $*\" >&2; exit 2; }}\n\
              cat '{0}/list'\n",
             dir.display()
         );
-        std::fs::write(&script, text).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::document::tests::write_script(&script, &text);
         script.into_os_string()
     }
 
@@ -498,14 +495,11 @@ mod tests {
         assert_eq!(message(&app), "zoxide knows no folders yet");
 
         // zoxide's own error goes to the status line.
-        use std::os::unix::fs::PermissionsExt;
         let failing = fake.path().join("failing");
-        std::fs::write(
+        crate::document::tests::write_script(
             &failing,
-            "#!/bin/sh\necho 'zoxide: database is broken' >&2\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
+            "echo 'zoxide: database is broken' >&2\nexit 1",
+        );
         app.zoxide.program = failing.into_os_string();
         let _ = app.apply(Command::Zoxide);
         assert!(matches!(app.mode, Mode::Filer));
