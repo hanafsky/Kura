@@ -4,6 +4,8 @@ Rust製の、ターミナル上で動作するシンプルな2ペインファイ
 
 **ドキュメント:** <https://hanafsky.com/Kura/ja/> — インストール、すべてのキー、プレビュー、エージェント用ターミナルとの連携、WSL（[English](https://hanafsky.com/Kura/)）。
 
+**ゲームでキーを覚える:** [kura adventure](https://hanafsky.com/Kura/ja/adventure/) — 左右の棚が鏡合わせになった蔵を、ブラウザの中で整理整頓する。
+
 ## 特徴
 
 - 二画面のディレクトリ一覧表示

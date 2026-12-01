@@ -4,6 +4,8 @@ A simple terminal-based two-pane file manager written in Rust using ratatui and 
 
 **Docs:** <https://hanafsky.com/Kura/> — installation, every key, previews, agent terminals, WSL ([日本語](https://hanafsky.com/Kura/ja/)).
 
+**Learn the keys in a game:** [kura adventure](https://hanafsky.com/Kura/adventure/) — tidy up a storehouse whose two shelves mirror each other, in your browser.
+
 ## Features
 
 - Dual-pane directory listing
