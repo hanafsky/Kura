@@ -13,7 +13,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::i18n::{tt, Text, Tr};
 use crate::progress::{Job, Progress, Status};
-use crate::vfs::{Entry, Fs};
+use crate::vfs::{Entry, FileKind, Fs};
 
 /// How the two folders are compared. Whatever is only in one of them is
 /// marked by all of them.
@@ -163,8 +163,17 @@ pub fn compare(left: &[Entry], right: &[Entry], by: CompareBy, ignore_case: bool
                     }
                     _ => {}
                 },
-                CompareBy::Size | CompareBy::Contents if l.len() != r.len() => out.mark_both(l, r),
+                CompareBy::Size if l.len() != r.len() => out.mark_both(l, r),
                 CompareBy::Size => {}
+                // A symlink's size is the link's own: only two plain files
+                // of other sizes differ without reading them.
+                CompareBy::Contents
+                    if l.kind() == FileKind::File
+                        && r.kind() == FileKind::File
+                        && l.len() != r.len() =>
+                {
+                    out.mark_both(l, r)
+                }
                 CompareBy::Contents => {
                     out.to_read
                         .push((l.path().to_path_buf(), r.path().to_path_buf(), l.len()))
@@ -289,7 +298,7 @@ mod tests {
     use super::*;
     use crate::progress::Silent;
     use crate::vfs::mem::MemFs;
-    use crate::vfs::{FileKind, Metadata};
+    use crate::vfs::Metadata;
     use std::time::{Duration, SystemTime};
 
     /// A file `dir/name` of `len` bytes modified `secs` seconds after 1970
@@ -408,6 +417,22 @@ mod tests {
                 ("/l/same".into(), "/r/same".into(), 3)
             ]
         );
+    }
+
+    #[test]
+    fn a_symlink_is_read_whatever_its_size() {
+        let link = Metadata {
+            kind: FileKind::Symlink,
+            len: 40,
+            modified: None,
+            created: None,
+            mode: None,
+        };
+        let l = [Entry::new(PathBuf::from("/l/a"), Some(link), false)];
+        let r = [file("/r", "a", 5, 1, 0)];
+        let o = compare(&l, &r, CompareBy::Contents, false);
+        assert!(o.left.is_empty());
+        assert_eq!(o.to_read.len(), 1);
     }
 
     #[test]

@@ -317,6 +317,12 @@ impl App {
                 .map(|p| Touch::Shown(current.location.with_path(p)))
                 .into_iter()
                 .collect(),
+            // Both folders are read; their names show in the marks and
+            // the counts. Refused (like `c`) while the preview is open.
+            Command::Compare(_) if !preview => vec![
+                Touch::Folder(current.location.clone()),
+                Touch::Folder(other.location.clone()),
+            ],
             Command::CopyToOther if !preview => {
                 let sources = target_paths(self);
                 if sources.is_empty() {
@@ -675,6 +681,28 @@ mod tests {
         select(&mut s.app, "b.txt");
         assert_eq!(reason(act(&mut s.app, "copy_to_other")), "outside");
         assert!(!s.out.join("b.txt").exists());
+    }
+
+    #[test]
+    fn comparing_needs_both_folders_allowed() {
+        let mut s = setup();
+        let data = act(&mut s.app, "compare_names").unwrap();
+        let message = data["message"].as_str().unwrap();
+        assert!(message.starts_with("Left only "), "{message}");
+        // The other pane in a denied folder, or outside.
+        s.app.left.marked.clear();
+        s.app
+            .right
+            .change_dir_local(s.proj.join("secrets"))
+            .unwrap();
+        assert_eq!(reason(act(&mut s.app, "compare_sizes")), "denied");
+        assert!(s.app.left.marked.is_empty() && s.app.right.marked.is_empty());
+        s.app.right.change_dir_local(s.out.clone()).unwrap();
+        assert_eq!(reason(act(&mut s.app, "compare_times")), "outside");
+        assert!(s.app.left.marked.is_empty() && s.app.right.marked.is_empty());
+        // Contents and the menu are not for an AI.
+        assert!(act(&mut s.app, "compare_contents").is_err());
+        assert!(act(&mut s.app, "compare_dirs").is_err());
     }
 
     #[test]

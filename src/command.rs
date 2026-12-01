@@ -378,6 +378,10 @@ impl App {
             Command::UnmarkPattern if filer => self.start_pattern(PatternKind::Unmark),
             Command::Mask if filer => self.start_pattern(PatternKind::Mask),
             Command::InvertMarks if filer => self.invert_marks(),
+            // The preview hides the other pane, whose marks would change.
+            Command::CompareDirs | Command::Compare(_) if filer && self.text_preview.is_some() => {
+                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"))
+            }
             Command::CompareDirs if filer => self.mode = Mode::Compare { selected: 0 },
             Command::CompareDirs if compare => self.mode = Mode::Filer,
             Command::Compare(by) if filer || compare => {
@@ -3529,6 +3533,39 @@ mod tests {
         // The progress is given back to the app.
         let _ = app.apply(Command::Compare(CompareBy::Contents));
         assert_eq!(info_text(&app), "Comparison cancelled");
+    }
+
+    #[test]
+    fn copying_the_marks_leaves_those_of_the_other_pane() {
+        let (_tmp, mut app) = two_folders();
+        let _ = app.apply(Command::Compare(CompareBy::Time));
+        // `a` and `only_l` to the right; `a` is there: overwrite it.
+        let _ = app.apply(Command::CopyToOther);
+        assert!(matches!(app.mode, Mode::PasteConflict { .. }));
+        let _ = app.apply(Command::ResolvePaste(ConflictChoice::Resolve(
+            crate::paste::Resolution::Overwrite,
+            false,
+        )));
+        assert!(matches!(app.mode, Mode::Filer));
+        assert!(app.left.marked.is_empty());
+        assert!(app.right.current_dir().join("only_l").exists());
+        // The right pane's marks are still there for its own `c`.
+        assert_eq!(marked_names(&app.right), ["b", "only_r"]);
+    }
+
+    #[test]
+    fn comparing_waits_for_the_preview_to_close() {
+        let (_tmp, mut app) = two_folders();
+        let _ = app.apply(Command::MoveDown(1));
+        let _ = app.apply(Command::ToggleTextPreview);
+        assert!(app.text_preview.is_some());
+        for cmd in [Command::CompareDirs, Command::Compare(CompareBy::Name)] {
+            app.message = None;
+            let _ = app.apply(cmd);
+            assert!(matches!(app.mode, Mode::Filer));
+            assert_eq!(info_text(&app), "Close the preview first");
+            assert!(app.right.marked.is_empty());
+        }
     }
 
     #[test]

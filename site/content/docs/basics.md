@@ -61,7 +61,7 @@ Marks and the cursor stay on the same files when the list is reloaded or re-sort
 
 Every way marks what is only in one pane, and a file and a folder of the same name. The status line counts the result: `Left only 3, right only 2, newer 4`, or `No differences`. Only the entries the panes list are compared (not what a filter or the mask hides), and only the folder itself: subfolders are not walked into, and a folder in both panes is not compared further. Names are matched ignoring case when both panes are local on macOS or Windows.
 
-The marks are ready for `c` / `m`: compare by time, then `c` in each pane copies the newer files and what the other side is missing across (with the overwrite dialog for the files that exist there).
+The marks are ready for `c` / `m`: compare by time, then `c` copies the marked entries of the active pane (the newer files and what the other side is missing) across, asking before it overwrites a file there. `c` clears the marks of that pane only, so go to the other pane and press `c` again to bring its newer files back. A copy does not always keep the modified time (to and from an ssh host it gets the time of the copy), so to check the result compare by size or contents, not by time.
 
 ## Opening files elsewhere
 
