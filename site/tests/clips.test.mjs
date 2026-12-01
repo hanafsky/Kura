@@ -7,7 +7,8 @@
 // - Every `clip` a docs page names is a recording or one of the videos
 //   recorded on a real screen (site/tools/real-video.py, TITLES), and the
 //   English and Japanese pages show the same clips with their own lang.
-// - A real-screen video that is there comes with all its files.
+// - A real-screen video that is there comes with all its files, and the
+//   videos site/tools/real-record.py records are among those names.
 //
 // No dependencies: node:test and node:assert only.
 
@@ -103,6 +104,15 @@ test("every recording is shown somewhere", () => {
     for (const [name] of clipsOf(f)) used.add(name);
   }
   for (const name of recordings) assert.ok(used.has(name), `${name} is on no page`);
+});
+
+test("the videos real-record.py records are names the docs know", () => {
+  const py = readFileSync(join(site, "tools", "real-record.py"), "utf8");
+  const start = py.indexOf("VIDEOS = {");
+  const block = py.slice(start, py.indexOf("\n}\n", start));
+  const names = [...block.matchAll(/^    "([a-z0-9-]+)": \{/gm)].map((m) => m[1]);
+  assert.ok(names.length > 0);
+  for (const name of names) assert.ok(realNames().includes(name), `${name} is not in TITLES of real-video.py`);
 });
 
 test("a video recorded by hand has all its files", () => {

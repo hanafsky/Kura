@@ -3,8 +3,10 @@
 
 Some features cannot be recorded in a pseudo-terminal by clips.py: images
 and PDFs drawn by the terminal's graphics, the red pen, the mouse, herdr.
-They are recorded by hand on a real screen (see site/recording-real.md)
-and turned by this script into what the docs pages show:
+They are recorded on a real screen (see site/recording-real.md): images,
+PDFs and the red pen by real-record.py, which calls this script, the
+mouse and herdr by hand. This script turns a recording into what the docs
+pages show:
 
     python3 site/tools/real-video.py red-pen ~/Desktop/red-pen.mov
     python3 site/tools/real-video.py mouse take2.mov --start 1.5 --end 24 --crop 1600:900:0:40

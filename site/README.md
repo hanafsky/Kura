@@ -53,10 +53,12 @@ in the `.ja.md`), a component in `templates/components.html`.
 just typed in the corner; it plays while on screen and never by itself with
 `prefers-reduced-motion: reduce`. Without JavaScript the figure keeps the
 list of keys and the MP4 / WebM links. What a pseudo-terminal cannot show
-(images, the red pen, the mouse, herdr) is recorded on a real screen: see
-`recording-real.md` (Japanese) and `tools/real-video.py`, which puts the
-video in `static/clips/real/`; a page naming such a clip shows nothing
-until it is there. `tests/clips.test.mjs` checks the recordings and the
+is recorded on a real screen and put in `static/clips/real/` by
+`tools/real-video.py`; a page naming such a clip shows nothing until it is
+there. Images, PDF pages and the red pen are recorded with one command,
+`python3 site/tools/real-record.py --all` (a script of keys played into kura
+in a Ghostty window; `--dry-run` tries a script without Ghostty); the mouse
+and herdr by hand. See `recording-real.md` (Japanese). `tests/clips.test.mjs` checks the recordings and the
 names the pages use.
 
 The landing page (`templates/index.html`, `static/lp.css`, `static/lp.js`, `static/player.js`):
