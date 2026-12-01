@@ -32,6 +32,7 @@ mod markdown;
 mod media;
 mod mode;
 mod paste;
+mod pattern;
 mod plan;
 mod preview;
 mod progress;

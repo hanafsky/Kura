@@ -14,6 +14,7 @@ use crate::git::{self, FileStatus, GitStatus};
 use crate::history::DirHistory;
 use crate::media;
 use crate::mode::{Mode, PaneType};
+use crate::pattern::Pattern;
 use crate::preview::{self, Listed, Origin, Previewer};
 use crate::text_view::{self, PanePreview, PreviewContent, TextDoc};
 use crate::vfs::{Entry, FileKind, Fs, LocalFs, Location};
@@ -44,6 +45,9 @@ pub struct Pane {
     pub hide_ignored: bool,
     /// Show the size and modified-time columns (toggled with `L`; off by default).
     pub show_columns: bool,
+    /// List only the entries whose name matches, and every folder (`|`).
+    /// Kept when the pane moves to another folder, like the filters.
+    pub mask: Option<Pattern>,
     /// The filesystem `location` is on; every file operation of the
     /// pane goes through it.
     pub fs: Arc<dyn Fs>,
@@ -100,9 +104,20 @@ pub fn is_visible(name: &str, status: Option<FileStatus>, filter: ListFilter) ->
     true
 }
 
-/// Keep only the entries `filter` lets through.
-fn filter_entries(entries: Vec<Entry>, git: Option<&GitStatus>, filter: ListFilter) -> Vec<Entry> {
-    if filter == ListFilter::default() {
+/// Whether the display mask `mask` lists `e`: folders (and links to
+/// them) always, other entries when the name matches.
+pub fn mask_lists(mask: &Pattern, e: &Entry, ignore_case: bool) -> bool {
+    e.is_dir || mask.matches(&e.file_name().to_string_lossy(), ignore_case)
+}
+
+/// Keep only the entries `filter` and the display mask `mask` let through.
+fn filter_entries(
+    entries: Vec<Entry>,
+    git: Option<&GitStatus>,
+    filter: ListFilter,
+    mask: Option<(&Pattern, bool)>,
+) -> Vec<Entry> {
+    if filter == ListFilter::default() && mask.is_none() {
         return entries;
     }
     entries
@@ -112,7 +127,7 @@ fn filter_entries(entries: Vec<Entry>, git: Option<&GitStatus>, filter: ListFilt
                 &e.file_name().to_string_lossy(),
                 entry_status(git, e),
                 filter,
-            )
+            ) && mask.is_none_or(|(m, ignore_case)| mask_lists(m, e, ignore_case))
         })
         .collect()
 }
@@ -139,6 +154,7 @@ impl Pane {
             show_hidden: true,
             hide_ignored: false,
             show_columns: false,
+            mask: None,
             last_local: location.local_path().map(Path::to_path_buf),
             history: DirHistory::new(location.clone()),
             location,
@@ -183,7 +199,12 @@ impl Pane {
             self.reverse,
             self.dirs_first,
         )?;
-        self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
+        self.items = filter_entries(
+            entries,
+            self.git.as_ref(),
+            self.list_filter(),
+            self.mask.as_ref().map(|m| (m, self.ignores_case())),
+        );
         self.restore_cursor(cursor);
         let present: HashSet<&Path> = self.items.iter().map(|e| e.path()).collect();
         self.marked.retain(|p| present.contains(p.as_path()));
@@ -223,6 +244,24 @@ impl Pane {
         let result = self.reload();
         if result.is_err() {
             *flag(self) ^= true;
+        }
+        result
+    }
+
+    /// Whether name patterns ignore case here: on the local filesystem as
+    /// the OS does ([`crate::pattern::local_ignores_case`]); an ssh host is
+    /// taken as case-sensitive, like the Linux it usually runs.
+    pub fn ignores_case(&self) -> bool {
+        self.local_dir().is_some() && crate::pattern::local_ignores_case()
+    }
+
+    /// Set the display mask (`None` lifts it) and re-list using the cached
+    /// git status; the old mask is restored if the directory cannot be read.
+    pub fn set_mask(&mut self, mask: Option<Pattern>) -> io::Result<()> {
+        let old = std::mem::replace(&mut self.mask, mask);
+        let result = self.reload();
+        if result.is_err() {
+            self.mask = old;
         }
         result
     }
@@ -301,7 +340,12 @@ impl Pane {
         self.fs = fs;
         self.history.record(&location);
         self.location = location;
-        self.items = filter_entries(entries, self.git.as_ref(), self.list_filter());
+        self.items = filter_entries(
+            entries,
+            self.git.as_ref(),
+            self.list_filter(),
+            self.mask.as_ref().map(|m| (m, self.ignores_case())),
+        );
         self.selected = 0;
         self.marked.clear();
         Ok(())

@@ -138,6 +138,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
   WSL では `wslpath -w` で変換したパスを `explorer.exe` で開きます。環境変数 `KURA_OPENER` を設定すると任意のプログラムで開けます。値は空白で区切られ、`<program> <args...> <path>` の形で実行されます（例: `KURA_OPENER="code -r"` → `code -r <path>`）。
 - `e`: 選択中のファイルまたはフォルダをエディタで開きます（`$VISUAL`、未設定なら `$EDITOR`、どちらもなければ `vi`）。値は `KURA_OPENER` と同様に空白で区切られます（例: `EDITOR="code -w"`）。エディタの実行中は kura の画面を抜け、終了すると画面を戻して一覧を再読み込みします。エディタでは編集できない Office 文書（`pptx`・`ppt`・`pptm`・`docx`・`doc`・`docm`・`xlsx`・`xls`・`xlsm`・`odp`・`odt`・`ods`・`key`・`pages`・`numbers`）と PDF は、エディタではなく `o` と同じく既定のアプリで開きます（ステータスラインに `既定のアプリで開いた` と出ます。英語の画面では `Opened with the default app`）。
 - `v`: ファイルマネージャモードで現在のエントリを選択／解除します。選択されたエントリは `*` でマークされます。
+- `+` / `-`: 下端に入力したパターンに名前が合うエントリに印を付けます／外します。`*` は任意の文字、`?` は 1 文字、`[abc]` はそのどれか（`[a-z]`、`[!a]`）、`;` で区切って複数（`*.jpg;*.png`）。`*` だけで全部に合います。大文字と小文字は macOS と Windows では区別せず、Linux と ssh の接続先では区別します。`*`: 印を反転します。
 - `y`: カーソル行またはマークされたすべてのエントリをクリップボードにコピーします。
 - `p`: コピーしたエントリを現在のフォルダに貼り付けます。
 - `c` / `F5`: カーソル行またはマークされたすべてのエントリを、反対のペインが開いているフォルダへ確認なしでコピーします。`m` / `F6`: 同じく移動します。同じ名前があるときだけ、`p` と同じダイアログ（上書き・スキップ・両方残す）で尋ねます。同じファイルシステムの中の移動は名前の付け替え（rename）で、ファイルシステムをまたぐときやローカルと ssh の接続先の間（接続先どうしも）は、コピーしてから元を消します。元を消すのはコピーが全部成功した項目だけです（フォルダは中身が全部コピーできたときだけ）。結果はステータスラインに出し（`3 件を ~/proj/docs へ移動`、失敗があれば最初の失敗と `(移動 2・失敗 1)`。英語の画面では `Moved 3 item(s) to ~/proj/docs` と `(moved 2, failed 1)`）、両方のペインを読み直して印を外します。両方のペインが同じフォルダのときは `元と先が同じ`（英語の画面では `Source and destination are the same`）と出すだけで何もせず、フォルダを自分自身の中へコピー・移動しようとしたときも断ります。プレビュー（`P`）が反対のペインを覆っているあいだは、`D` と同じく `先にプレビューを閉じる` と出すだけで何もしません。ssh の接続先との間の移動では、進み具合を `移動中 1/2 …`（英語の画面では `Moving 1/2 …`）と出します。
@@ -148,7 +149,8 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `M`: 現在のペインで、git の変更があるエントリ（とそれを含むフォルダ）だけを表示するかを切り替えます。
 - `.`: 現在のペインで隠しファイル（`.` で始まる名前）を表示するかを切り替えます（既定は表示）。隠している間はペインのタイトルに `[隠しなし]` と表示します。
 - `i`: 現在のペインで、`.gitignore` などで git に無視されるエントリを隠すかを切り替えます（git リポジトリ内でのみ有効）。有効な間はペインのタイトルに `[無視なし]` と表示します。判定はフォルダの読み込み時に取得した git status（`--ignored`）を使い、切り替えのたびに git を起動しません。無視されたフォルダ（`target/` など）の中に入ったときは、中身がすべて無視対象なので何も隠しません。`.git` は無視対象ではないため `i` では隠れません（`.` で隠せます）。
-  `.`・`i`・`M` は組み合わせて使えます。フィルタで隠れたエントリのマークは外れ、操作の対象になりません。
+- `|`: 現在のペインで、パターン（書き方は `+` と同じ）に名前が合うエントリとフォルダだけを表示します。ペインのタイトルに `[絞り込み: *.jpg]` と表示し、空のパターンで解除します。別のフォルダへ移っても絞り込みは続きます。
+  `.`・`i`・`M`・`|` は組み合わせて使えます。フィルタで隠れたエントリのマークは外れ、操作の対象になりません。
 - `L`: 現在のペインで、各行の右にサイズと更新日時の列を出すかを切り替えます（既定は出さない）。サイズは `4.2K`・`13M` のように短く表し（フォルダは `-`）、更新日時は今年なら `11-30 09:56`、それより前なら `2025-03-14` の形です。ペインの幅が狭いときは名前を優先し、日時、次にサイズを省きます。ssh の接続先では、一覧を読んだときの値を出します。
 - `D`: 左右のペインのカーソル下のファイル同士の差分（`git diff --no-index`）を表示します。main のチェックアウトとエージェントの worktree にある同じファイルを比べる、といった使い方を想定しています。削除行は赤、追加行は緑、ハンクの見出し（`@@`）はシアンで表示します。テキストビューアと同じく `j` / `k`、`↓` / `↑`、数値プレフィックス、`gg` / `G`、`Home` / `End`、`PageDown` / `PageUp`、`Ctrl-f` / `Ctrl-b` / `Ctrl-d` / `Ctrl-u` でスクロールでき、`Enter`・`q`・`Esc` でファイル一覧に戻ります。アクティブなペインのカーソルだけが git リポジトリ内のファイルを指している場合（反対側のカーソルがフォルダの場合など）や、左右がリポジトリ内の同じファイルを指している場合（起動直後など）は、そのファイルの `HEAD` との差分（`git diff HEAD`）を表示します。アクティブ側のカーソルがフォルダを指している、左右がリポジトリ外の同じファイルを指している、差分がない、といった理由で表示できない場合は、ステータスラインに理由を表示します。
 - `/`: 検索モードに入ります。クエリを入力すると、ファイルリスト内の一致するエントリ（大文字小文字を区別しない部分一致）にジャンプします。カーソル位置から一覧全体を探し、末尾まで行くと先頭に戻ります。EnterまたはEscで検索を終了します。
@@ -251,7 +253,7 @@ columns = true
 
 | モード（`[keys.<モード>]`） | 操作 |
 | --- | --- |
-| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
+| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
 | `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |

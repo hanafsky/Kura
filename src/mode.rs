@@ -45,6 +45,12 @@ pub enum Mode {
     MakeDir {
         buffer: String,
     },
+    /// A name pattern being typed (`+`, `-`, `|`), applied to the active
+    /// pane with `Enter`; see [`crate::pattern`].
+    Pattern {
+        kind: PatternKind,
+        buffer: String,
+    },
     /// Sort mode: choose a sort order for the file list
     Sort {
         selected: usize,
@@ -139,4 +145,15 @@ pub enum Mode {
         /// The mode to go back to.
         back: Box<Mode>,
     },
+}
+
+/// What a typed name pattern ([`Mode::Pattern`]) is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternKind {
+    /// Mark the matching entries (`+`).
+    Mark,
+    /// Unmark the matching entries (`-`).
+    Unmark,
+    /// List only the matching entries and the folders (`|`); empty lifts it.
+    Mask,
 }

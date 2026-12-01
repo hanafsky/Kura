@@ -68,6 +68,7 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         Mode::Search { .. } => "search",
         Mode::Rename { .. } => "rename",
         Mode::MakeDir { .. } => "make_dir",
+        Mode::Pattern { .. } => "pattern",
         Mode::ConfirmDelete { .. } => "confirm_delete",
         Mode::PasteConflict { .. } => "paste_conflict",
         Mode::ConfirmTransfer { .. } => "confirm_transfer",
