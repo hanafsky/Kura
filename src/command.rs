@@ -590,7 +590,7 @@ impl App {
 
     /// Check a command from an AI against [`App::guard`] and log it. On
     /// success, the command to run, with the checked (resolved) path.
-    fn authorize_agent(&mut self, cmd: Command) -> Result<Command, String> {
+    fn authorize_agent(&mut self, cmd: Command) -> Result<Command, crate::i18n::Text> {
         let (op, path) = match &cmd {
             Command::Reveal(p) => ("reveal", p.clone()),
             Command::ChangeDir(p) => ("cd", p.clone()),
@@ -598,7 +598,11 @@ impl App {
             _ => {
                 let refused = Err(crate::guard::Refusal::Unresolvable);
                 let _ = self.log_agent("other", Path::new(""), &refused);
-                return Err("AI guard refused the request: not an operation AI may use".into());
+                return Err(crate::i18n::Tr::new(
+                    "AI guard refused the request: not an operation AI may use",
+                    "AI ガードが依頼を拒否: AI が使える操作ではない",
+                )
+                .into());
             }
         };
         let result = self.guard.check_local(&path).and_then(|r| {
@@ -618,8 +622,9 @@ impl App {
         );
         if let (Ok(_), Err(e)) = (&result, logged) {
             // Nothing from an AI runs unrecorded.
-            return Err(format!(
-                "AI guard refused {op}: cannot write the AI log ({e})"
+            return Err(crate::i18n::tt!(
+                "AI guard refused {op}: cannot write the AI log ({e})",
+                "AI ガードが {op} を拒否: AI のログを書けない ({e})"
             ));
         }
         match result {

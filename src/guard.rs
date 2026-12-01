@@ -28,6 +28,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::i18n::{tt, Text, Tr};
+
 /// Who asked for an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -61,10 +63,13 @@ impl RuleSource {
         }
     }
 
-    fn describe(&self) -> String {
+    fn describe(&self) -> Text {
         match self {
             RuleSource::Config => "[ai] deny".into(),
-            RuleSource::Claude(file) => format!("a Claude Code Read rule ({file})"),
+            RuleSource::Claude(file) => tt!(
+                "a Claude Code Read rule ({file})",
+                "Claude Code の Read の規則 ({file})"
+            ),
         }
     }
 }
@@ -384,15 +389,16 @@ fn split_remote(entry: &str) -> Option<(&str, &str)> {
 /// What is wrong with an `[ai] allow` entry, when its text alone tells
 /// (`kura config check` reports it too): a `host:` path that is not
 /// absolute, or a pattern.
-pub fn allow_entry_error(entry: &str) -> Option<&'static str> {
+pub fn allow_entry_error(entry: &str) -> Option<Tr> {
     let entry = entry.trim();
     if let Some((_, path)) = split_remote(entry) {
-        return lexical(Path::new(path))
-            .is_none()
-            .then_some("not host:/absolute/path");
+        return lexical(Path::new(path)).is_none().then_some(Tr::new(
+            "not host:/absolute/path",
+            "host:/絶対パス になっていない",
+        ));
     }
     (entry.contains(['*', '?']) || entry.contains(UNKNOWN_SYNTAX))
-        .then_some("patterns are not allowed")
+        .then_some(Tr::new("patterns are not allowed", "パターンは使えない"))
 }
 
 /// `path` with `.` and `..` removed by their text (for ssh hosts, whose
@@ -474,21 +480,48 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// What the AI and the status line are told: why, without naming the
-    /// place.
-    pub fn message(&self, op: &str) -> String {
-        let why = match self {
-            Refusal::Outside => {
-                "the path is outside the folders AI may use (start folder, its worktrees, [ai] allow)"
-                    .to_string()
+    /// Why, without naming the place: English for the AI and the log,
+    /// both languages for the screen.
+    pub fn why(&self) -> Text {
+        match self {
+            Refusal::Outside => Tr::new(
+                "the path is outside the folders AI may use (start folder, its worktrees, [ai] allow)",
+                "AI が使えるフォルダ (起動したフォルダ・その worktree・[ai] allow) の外",
+            )
+            .into(),
+            Refusal::Denied(rule) => {
+                let Text { en, ja } = rule.source.describe();
+                tt!("the path is denied by {en}", "{ja} で禁じられた場所")
             }
-            Refusal::Denied(rule) => format!("the path is denied by {}", rule.source.describe()),
-            Refusal::Remote => "ssh hosts are not allowed for AI ([ai] allow \"host:/path\")".into(),
-            Refusal::Unresolvable => "the path cannot be checked".into(),
-            Refusal::Broken(_) => "kura could not read its AI rules (see the start-up error)".into(),
-            Refusal::NotExposed => "not an operation AI may use (see kura agent-guide)".into(),
-        };
-        format!("AI guard refused {op}: {why}")
+            Refusal::Remote => Tr::new(
+                "ssh hosts are not allowed for AI ([ai] allow \"host:/path\")",
+                "ssh の接続先は AI に許されていない ([ai] allow \"host:/path\")",
+            )
+            .into(),
+            Refusal::Unresolvable => {
+                Tr::new("the path cannot be checked", "パスを確かめられない").into()
+            }
+            Refusal::Broken(_) => Tr::new(
+                "kura could not read its AI rules (see the start-up error)",
+                "kura が AI の規則を読めなかった (起動時のエラーを見る)",
+            )
+            .into(),
+            Refusal::NotExposed => Tr::new(
+                "not an operation AI may use (see kura agent-guide)",
+                "AI が使える操作ではない (kura agent-guide を見る)",
+            )
+            .into(),
+        }
+    }
+
+    /// What the AI (`.en`) and the status line are told: why, without
+    /// naming the place.
+    pub fn message(&self, op: &str) -> Text {
+        let Text { en, ja } = self.why();
+        tt!(
+            "AI guard refused {op}: {en}",
+            "AI ガードが {op} を拒否: {ja}"
+        )
     }
 
     /// One word for programs (the `reason` of a `kura msg` answer).
@@ -502,15 +535,26 @@ impl Refusal {
         }
     }
 
+    /// The [`Refusal::reason`] for a row of the approval screen, in both
+    /// languages.
+    pub fn label(&self) -> Tr {
+        match self {
+            Refusal::Outside | Refusal::Remote => Tr::new("outside", "範囲外"),
+            Refusal::Denied(_) => Tr::new("denied", "禁止の場所"),
+            Refusal::Unresolvable => Tr::new("unresolvable", "確かめられない"),
+            Refusal::Broken(_) => Tr::new("broken", "規則が読めない"),
+            Refusal::NotExposed => Tr::new("not_exposed", "AI が使えない操作"),
+        }
+    }
+
     /// For the log: with the rule that matched.
     pub fn detail(&self) -> String {
         match self {
-            Refusal::Denied(rule) => format!("denied by {}: {}", rule.source.describe(), rule.text),
+            Refusal::Denied(rule) => {
+                format!("denied by {}: {}", rule.source.describe().en, rule.text)
+            }
             Refusal::Broken(why) => format!("rules unreadable: {why}"),
-            other => other
-                .message("")
-                .trim_start_matches("AI guard refused : ")
-                .to_string(),
+            other => other.why().en,
         }
     }
 }
@@ -613,13 +657,16 @@ impl Policy {
     /// Build the policy. The mistakes (unreadable files, bad entries) are
     /// returned for the status line; a Claude Code settings file that
     /// cannot be read refuses every request from an AI.
-    pub fn build(src: &Sources) -> (Policy, Vec<String>) {
+    pub fn build(src: &Sources) -> (Policy, Vec<Text>) {
         let mut errors = Vec::new();
         let mut policy = Policy::default();
         if let Some(why) = &src.config_unsure {
             errors.push(
-                "AI guard: [ai] deny may be missing (config mistake); AI requests are refused"
-                    .into(),
+                Tr::new(
+                    "AI guard: [ai] deny may be missing (config mistake); AI requests are refused",
+                    "AI ガード: 設定の誤りで [ai] deny が抜けたかもしれない。AI からの依頼はすべて拒否する",
+                )
+                .into(),
             );
             policy.broken = Some(format!("config file: {why}"));
         }
@@ -637,7 +684,11 @@ impl Policy {
         for entry in &src.allow {
             let entry = entry.trim();
             if let Some(why) = allow_entry_error(entry) {
-                errors.push(format!("[ai] allow: {why}: {entry}"));
+                let Tr { en, ja } = why;
+                errors.push(tt!(
+                    "[ai] allow: {en}: {entry}",
+                    "[ai] allow: {ja}: {entry}"
+                ));
                 continue;
             }
             if let Some((host, path)) = split_remote(entry) {
@@ -652,7 +703,10 @@ impl Policy {
             let path = match entry.strip_prefix("~/").map(|r| (r, home)) {
                 Some((rest, Some(home))) => home.join(rest),
                 Some((_, None)) => {
-                    errors.push(format!("[ai] allow: no home folder for {entry}"));
+                    errors.push(tt!(
+                        "[ai] allow: no home folder for {entry}",
+                        "[ai] allow: {entry} のホームフォルダがない"
+                    ));
                     continue;
                 }
                 None if entry == "~" => match home {
@@ -663,7 +717,10 @@ impl Policy {
             };
             match lexical(&path) {
                 Some(p) => push_allow(&p),
-                None => errors.push(format!("[ai] allow: bad path: {entry}")),
+                None => errors.push(tt!(
+                    "[ai] allow: bad path: {entry}",
+                    "[ai] allow: 正しくないパス: {entry}"
+                )),
             }
         }
         for entry in &src.deny {
@@ -697,8 +754,9 @@ impl Policy {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                     Err(e) => {
                         let why = format!("{}: {e}", file.label);
-                        errors.push(format!(
-                            "AI guard: cannot read {why}; AI requests are refused"
+                        errors.push(tt!(
+                            "AI guard: cannot read {why}; AI requests are refused",
+                            "AI ガード: {why} を読めない。AI からの依頼はすべて拒否する"
                         ));
                         policy.broken = Some(why);
                         continue;
@@ -713,8 +771,9 @@ impl Policy {
                     }
                     Err(e) => {
                         let why = format!("{}: {e}", file.label);
-                        errors.push(format!(
-                            "AI guard: cannot read {why}; AI requests are refused"
+                        errors.push(tt!(
+                            "AI guard: cannot read {why}; AI requests are refused",
+                            "AI ガード: {why} を読めない。AI からの依頼はすべて拒否する"
                         ));
                         policy.broken = Some(why);
                     }
@@ -1224,7 +1283,7 @@ mod tests {
         let (policy, errors) = Policy::build(&sources(&w));
         assert_eq!(errors.len(), 1);
         assert!(
-            errors[0].contains(".claude/settings.local.json"),
+            errors[0].en.contains(".claude/settings.local.json"),
             "{errors:?}"
         );
         assert!(matches!(
@@ -1309,12 +1368,37 @@ mod tests {
         let (policy, _) = Policy::build(&sources(&w));
         let r = policy.check_local(&w.proj.join("secrets/key")).unwrap_err();
         let msg = r.message("reveal");
-        assert!(!msg.contains("secrets"), "{msg}");
-        assert!(msg.starts_with("AI guard refused reveal:"), "{msg}");
+        for text in [&msg.en, &msg.ja] {
+            assert!(!text.contains("secrets"), "{text}");
+        }
+        assert!(msg.en.starts_with("AI guard refused reveal:"), "{msg:?}");
+        assert!(msg.ja.starts_with("AI ガードが reveal を拒否:"), "{msg:?}");
         assert!(r.detail().contains("Read(./secrets/**)"), "{}", r.detail());
-        assert!(!Refusal::Outside
-            .message("cd")
-            .contains(w.proj.to_str().unwrap()));
+        assert!(r.detail().is_ascii(), "{}", r.detail());
+        let outside = Refusal::Outside.message("cd");
+        assert!(!outside.en.contains(w.proj.to_str().unwrap()));
+        assert!(!outside.ja.contains(w.proj.to_str().unwrap()));
+    }
+
+    #[test]
+    fn mistakes_in_the_rules_are_told_in_both_languages() {
+        let src = Sources {
+            launch_dir: PathBuf::from("/p"),
+            allow: vec!["src/*".into()],
+            config_unsure: Some("line 1: x".into()),
+            ..Default::default()
+        };
+        let (_, errors) = Policy::build(&src);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0]
+            .en
+            .starts_with("AI guard: [ai] deny may be missing"));
+        assert!(errors[0].ja.starts_with("AI ガード: 設定の誤りで"));
+        assert_eq!(errors[1].en, "[ai] allow: patterns are not allowed: src/*");
+        assert_eq!(errors[1].ja, "[ai] allow: パターンは使えない: src/*");
+        // The log keeps the English.
+        let line = log_line("T", "cd", "/p", &Err(Refusal::Broken("x".into())));
+        assert!(line.is_ascii(), "{line}");
     }
 
     #[test]

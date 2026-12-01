@@ -218,7 +218,7 @@ pub struct External {
 /// `'...'` keeps everything as written, `"..."` keeps blanks (and `\"` /
 /// `\\` are a quote / backslash) and `\` outside quotes keeps the next
 /// character. Nothing else of a shell (no `$`, `*`, `|`, `;` ...).
-pub fn split_words(s: &str) -> Result<Vec<String>, String> {
+pub fn split_words(s: &str) -> Result<Vec<String>, Text> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut chars = s.chars();
@@ -235,7 +235,11 @@ pub fn split_words(s: &str) -> Result<Vec<String>, String> {
                     match chars.next() {
                         Some('\'') => break,
                         Some(c) => w.push(c),
-                        None => return Err("unclosed ' (quote)".into()),
+                        None => {
+                            return Err(
+                                Tr::new("unclosed ' (quote)", "' (引用符) が閉じていない").into()
+                            )
+                        }
                     }
                 }
             }
@@ -250,16 +254,16 @@ pub fn split_words(s: &str) -> Result<Vec<String>, String> {
                                 w.push('\\');
                                 w.push(c);
                             }
-                            None => return Err("unclosed \" (quote)".into()),
+                            None => return Err(UNCLOSED_DOUBLE.into()),
                         },
                         Some(c) => w.push(c),
-                        None => return Err("unclosed \" (quote)".into()),
+                        None => return Err(UNCLOSED_DOUBLE.into()),
                     }
                 }
             }
             '\\' => match chars.next() {
                 Some(c) => word.get_or_insert_with(String::new).push(c),
-                None => return Err("\\ at the end".into()),
+                None => return Err(Tr::new("\\ at the end", "最後に \\ がある").into()),
             },
             c => word.get_or_insert_with(String::new).push(c),
         }
@@ -267,6 +271,8 @@ pub fn split_words(s: &str) -> Result<Vec<String>, String> {
     words.extend(word);
     Ok(words)
 }
+
+const UNCLOSED_DOUBLE: Tr = Tr::new("unclosed \" (quote)", "\" (引用符) が閉じていない");
 
 /// `run` given as a list, written as one string that [`split_words`]
 /// reads back: words with blanks, quotes or backslashes (and empty ones)
@@ -282,7 +288,7 @@ pub fn join_words(words: &[String]) -> String {
 }
 
 /// Read the placeholders of one argument. `{{` and `}}` are braces.
-pub fn parse_arg(s: &str) -> Result<Arg, String> {
+pub fn parse_arg(s: &str) -> Result<Arg, Text> {
     let mut pieces = Vec::new();
     let mut text = String::new();
     let mut chars = s.chars().peekable();
@@ -302,14 +308,20 @@ pub fn parse_arg(s: &str) -> Result<Arg, String> {
                     match chars.next() {
                         Some('}') => break,
                         Some(c) => name.push(c),
-                        None => return Err(format!("unclosed {{ in \"{s}\" ({{{{ for a brace)")),
+                        None => {
+                            return Err(tt!(
+                                "unclosed {{ in \"{s}\" ({{{{ for a brace)",
+                                "\"{s}\" の {{ が閉じていない (波括弧そのものは {{{{)"
+                            ))
+                        }
                     }
                 }
                 let Some((_, var)) = VARS.iter().find(|(n, _)| *n == name) else {
                     let known: Vec<String> = VARS.iter().map(|(n, _)| format!("{{{n}}}")).collect();
-                    return Err(format!(
-                        "unknown placeholder {{{name}}} (known: {})",
-                        known.join(" ")
+                    let known = known.join(" ");
+                    return Err(tt!(
+                        "unknown placeholder {{{name}}} (known: {known})",
+                        "知らないプレースホルダ {{{name}}} (使えるもの: {known})"
                     ));
                 };
                 if !text.is_empty() {
@@ -317,7 +329,12 @@ pub fn parse_arg(s: &str) -> Result<Arg, String> {
                 }
                 pieces.push(Piece::Var(*var));
             }
-            '}' => return Err(format!("lone }} in \"{s}\" (}}}} for a brace)")),
+            '}' => {
+                return Err(tt!(
+                    "lone }} in \"{s}\" (}}}} for a brace)",
+                    "\"{s}\" に対のない }} がある (波括弧そのものは }}}})"
+                ))
+            }
             c => text.push(c),
         }
     }
@@ -325,8 +342,9 @@ pub fn parse_arg(s: &str) -> Result<Arg, String> {
         pieces.push(Piece::Text(text));
     }
     if pieces.len() > 1 && pieces.contains(&Piece::Var(Var::Files)) {
-        return Err(format!(
-            "{{files}} must be an argument of its own, not part of \"{s}\""
+        return Err(tt!(
+            "{{files}} must be an argument of its own, not part of \"{s}\"",
+            "{{files}} は \"{s}\" の一部ではなく、ひとつの引数として書く"
         ));
     }
     Ok(pieces)
@@ -335,16 +353,20 @@ pub fn parse_arg(s: &str) -> Result<Arg, String> {
 impl Template {
     /// Read `run` given as words (an array, or a string split by
     /// [`split_words`]).
-    pub fn parse(words: &[String]) -> Result<Template, String> {
+    pub fn parse(words: &[String]) -> Result<Template, Text> {
         if words.first().is_none_or(|w| w.trim().is_empty()) {
-            return Err("must name a program".into());
+            return Err(Tr::new("must name a program", "プログラムを指定する").into());
         }
         let args = words
             .iter()
             .map(|w| parse_arg(w))
             .collect::<Result<Vec<_>, _>>()?;
         if args[0].contains(&Piece::Var(Var::Files)) {
-            return Err("{files} cannot be the program".into());
+            return Err(Tr::new(
+                "{files} cannot be the program",
+                "{files} はプログラムにできない",
+            )
+            .into());
         }
         Ok(Template { args })
     }
@@ -729,8 +751,7 @@ impl App {
         // For an AI, only the paths `run` uses are checked and handed over.
         let (ctx, env) = if origin == Origin::Agent {
             let ctx = ctx.only_used(&ext.run);
-            self.authorize_external(&ctx)
-                .map_err(|e| (e.into(), true))?;
+            self.authorize_external(&ctx).map_err(|e| (e, true))?;
             let env = ctx.env_used(&ext.run);
             (ctx, env)
         } else {
@@ -754,7 +775,7 @@ impl App {
 
     /// For a command an AI asked for: every path it would be given must be
     /// allowed to AI ([`crate::guard::Policy::check_local`]). Logged.
-    fn authorize_external(&mut self, ctx: &Context) -> Result<(), String> {
+    fn authorize_external(&mut self, ctx: &Context) -> Result<(), crate::i18n::Text> {
         let refused = ctx.paths().into_iter().find_map(|p| {
             self.guard
                 .check_local(p)
@@ -768,9 +789,12 @@ impl App {
         let logged = self.log_agent("run", &path, &result);
         match result {
             Err(r) => Err(r.message("run")),
-            Ok(()) => {
-                logged.map_err(|e| format!("AI guard refused run: cannot write the AI log ({e})"))
-            }
+            Ok(()) => logged.map_err(|e| {
+                tt!(
+                    "AI guard refused run: cannot write the AI log ({e})",
+                    "AI ガードが run を拒否: AI のログを書けない ({e})"
+                )
+            }),
         }
     }
 
@@ -1019,15 +1043,15 @@ mod tests {
         assert_eq!(parse_arg("{file}").unwrap(), [Piece::Var(Var::File)]);
         assert_eq!(parse_arg("{{x}}").unwrap(), [Piece::Text("{x}".into())]);
         assert_eq!(parse_arg("").unwrap(), [Piece::Text(String::new())]);
-        let err = parse_arg("{flie}").unwrap_err();
+        let err = parse_arg("{flie}").unwrap_err().en;
         assert!(
             err.starts_with("unknown placeholder {flie} (known: {file} {files}"),
             "{err}"
         );
-        assert!(parse_arg("{file").unwrap_err().starts_with("unclosed {"));
-        assert!(parse_arg("a}b").unwrap_err().starts_with("lone }"));
+        assert!(parse_arg("{file").unwrap_err().en.starts_with("unclosed {"));
+        assert!(parse_arg("a}b").unwrap_err().en.starts_with("lone }"));
         assert_eq!(
-            parse_arg("--in={files}").unwrap_err(),
+            parse_arg("--in={files}").unwrap_err().en,
             "{files} must be an argument of its own, not part of \"--in={files}\""
         );
     }

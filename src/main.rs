@@ -67,7 +67,7 @@ fn run(
     launch_dir: PathBuf,
     ipc_rx: Receiver<ipc::Incoming>,
     ipc_info: std::sync::Arc<ipc::Info>,
-    ipc_error: Option<String>,
+    ipc_error: Option<i18n::Text>,
     config: config::Loaded,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(io::stdout());
@@ -80,10 +80,10 @@ fn run(
     app.graphics_retry = detected.retry;
     app.ade = ade::Ade::from_env();
     app.progress = Box::new(progress::TerminalProgress::default());
-    let mut errors: Vec<String> = ipc_error.into_iter().chain(config.errors).collect();
+    let mut errors: Vec<i18n::Text> = ipc_error.into_iter().chain(config.errors).collect();
     for pane in [&mut app.left, &mut app.right] {
         if let Err(e) = config::settings().apply_startup(pane) {
-            errors.push(app::fs_error_message(&e, pane.current_dir()));
+            errors.push(app::fs_error_message(&e, pane.current_dir()).into());
         }
     }
     app.keymap = config.keys;
@@ -109,7 +109,7 @@ fn run(
     app.publish_dir();
     errors.extend(guard_errors);
     if !errors.is_empty() {
-        app.notify_error(errors.join("; "));
+        app.notify_error(i18n::Text::join(&errors, "; "));
     }
     run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx)?;
     Ok(app.exit_dir())
@@ -143,8 +143,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (ipc_tx, ipc_rx) = std::sync::mpsc::channel();
     let ipc_info =
         std::sync::Arc::new(ipc::Info::new(std::process::id(), &ade::AdeVars::current()));
+    // Before the language is chosen: the error is made in both.
     let ipc_server = ipc::Server::start(ipc_tx, |r| r, ipc_info.clone())
-        .map_err(|e| i18n::tf!("kura msg disabled: {e}", "kura msg は使えない: {e}"));
+        .map_err(|e| i18n::tt!("kura msg disabled: {e}", "kura msg は使えない: {e}"));
 
     // The config file is read once, before the settings are first used.
     let config = config::Loaded::read();

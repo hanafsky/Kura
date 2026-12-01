@@ -48,9 +48,10 @@ impl App {
         };
         let (config, errors) = config::read_file(&path, explicit);
         if let Some(summary) = config::errors_summary(Some(&path), &errors) {
+            let (en, ja) = (summary.en, summary.ja);
             self.notify_error(tt!(
-                "Config not reloaded (run kura config check): {summary}",
-                "設定を読み直さなかった (kura config check で確かめる): {summary}"
+                "Config not reloaded (run kura config check): {en}",
+                "設定を読み直さなかった (kura config check で確かめる): {ja}"
             ));
             return;
         }
@@ -114,8 +115,10 @@ impl App {
         if errors.is_empty() {
             self.notify_info(RELOADED);
         } else {
-            let (en, ja, errors) = (RELOADED.en, RELOADED.ja, errors.join("; "));
-            self.notify_error(tt!("{en}; {errors}", "{ja}; {errors}"));
+            let errors = crate::i18n::Text::join(&errors, "; ");
+            let (en, ja) = (RELOADED.en, RELOADED.ja);
+            let (een, eja) = (errors.en, errors.ja);
+            self.notify_error(tt!("{en}; {een}", "{ja}; {eja}"));
         }
     }
 }
