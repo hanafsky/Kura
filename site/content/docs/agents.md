@@ -117,7 +117,7 @@ Inside herdr and Herdr.app, kura follows the status of the agents and notices wh
 - `"open_changes"`: also opens the `A` list, but only when the file list is shown; over a prompt, a dialog or another list it only says so.
 - `"off"`: nothing.
 
-Which agents: in herdr, those in kura's workspace (other than kura's own pane), through herdr's `events.subscribe`. In Herdr.app, which has no workspaces, the terminals whose working directory contains or lies in the directory kura was started in, through `hc events`. When the connection is lost (herdr restarted, …), kura connects again by itself after a pause. Outside both, nothing runs.
+Which agents: in herdr, those in kura's workspace (other than kura's own pane), through herdr's `events.subscribe`. In Herdr.app, which has no workspaces, the terminals working in the directory kura was started in or below it, through `hc events`; a terminal in a directory above it (the home, …) is not followed. When the connection is lost (herdr restarted, …), kura connects again by itself after a pause. Outside both, nothing runs.
 
 ## `W`: worktrees
 

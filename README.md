@@ -369,7 +369,7 @@ The directories shown in the two panes are watched, and the listing updates by i
 - While the list is open, the log is watched (unless `KURA_WATCH=off`; press `R` then), so new edits show up by themselves. Files changed in the last 10 seconds and since kura started are highlighted like in the file list.
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
 - Only edits made with the file tools are logged. Files changed by shell commands the agent runs (`mv`, `rm`, `sed -i`, formatters, …) are not.
-- Inside herdr and Herdr.app, when an agent of kura's workspace (in Herdr.app: working in or around the start directory) goes from `working` to `idle` / `done`, kura re-reads the panes and the list and says `<agent> finished its work (A: see the changes)`. `[agent] on_done = "open_changes"` also opens the list (only from the file list), `"off"` turns this off. See the [docs](https://hanafsky.com/Kura/docs/agents/#when-an-agent-finishes).
+- Inside herdr and Herdr.app, when an agent of kura's workspace (in Herdr.app: working in the start directory or below it) goes from `working` to `idle` / `done`, kura re-reads the panes and the list and says `<agent> finished its work (A: see the changes)`. `[agent] on_done = "open_changes"` also opens the list (only from the file list), `"off"` turns this off. See the [docs](https://hanafsky.com/Kura/docs/agents/#when-an-agent-finishes).
 
 ### ssh hosts
 

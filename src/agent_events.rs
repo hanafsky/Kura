@@ -13,8 +13,9 @@
 //! - **Herdr.app** (`hc`): `hc events --json`, a snapshot of the terminals
 //!   and then `{"method":"event","params":{"type":"status","terminal":"t7",
 //!   "data":{"status":{"state":"done"}}}}` lines. hc has no workspaces:
-//!   the terminals whose working directory contains, or lies in, the
-//!   directory kura was started in are followed.
+//!   the terminals working in the directory kura was started in (or
+//!   below it) are followed; one in a directory above it (the home, ...)
+//!   is not.
 //!
 //! Elsewhere nothing runs. The reading happens on a background thread; a
 //! lost connection is opened again after a pause that grows up to
@@ -397,11 +398,12 @@ impl HcTerminal {
     }
 
     /// Whether it works on the directory kura was started in (spelled as
-    /// in `roots`): one of its directories contains it or lies in it.
+    /// in `roots`): one of its directories is it or lies in it. A terminal
+    /// in a directory above it (the home, ...) is not.
     pub fn in_scope(&self, roots: &[PathBuf]) -> bool {
         self.dirs
             .iter()
-            .any(|d| roots.iter().any(|r| r.starts_with(d) || d.starts_with(r)))
+            .any(|d| roots.iter().any(|r| d.starts_with(r)))
     }
 }
 
@@ -759,7 +761,7 @@ mod tests {
     }
 
     #[test]
-    fn hc_terminals_in_scope_contain_or_lie_in_the_start_folder() {
+    fn hc_terminals_in_scope_work_in_the_start_folder() {
         let t = |dirs: &[&str]| HcTerminal {
             address: "t1".into(),
             name: "a".into(),
@@ -767,10 +769,12 @@ mod tests {
             state: None,
         };
         let roots = [PathBuf::from("/proj/sub")];
-        assert!(t(&["/proj"]).in_scope(&roots));
         assert!(t(&["/proj/sub"]).in_scope(&roots));
         assert!(t(&["/proj/sub/deeper"]).in_scope(&roots));
         assert!(t(&["/else", "/proj/sub/x"]).in_scope(&roots));
+        // Above the start folder: not followed.
+        assert!(!t(&["/proj"]).in_scope(&roots));
+        assert!(!t(&["/"]).in_scope(&roots));
         assert!(!t(&["/proj/other"]).in_scope(&roots));
         assert!(!t(&["/projector"]).in_scope(&roots));
         assert!(!t(&[]).in_scope(&roots));
@@ -789,11 +793,14 @@ mod tests {
             hc_term("t1", "/p", Some("working")),
             hc_term("t2", "/p", Some("working")),
             hc_term("t3", "/elsewhere", Some("working")),
+            hc_term("t5", "/", Some("working")),
         ]});
         assert_eq!(s.take(line(snap)), None);
         // kura's own terminal and terminals elsewhere are not followed.
         assert_eq!(s.take(status("t1", Some("idle"))), None);
         assert_eq!(s.take(status("t3", Some("done"))), None);
+        // Above the start folder (the home, ...): not followed either.
+        assert_eq!(s.take(status("t5", Some("done"))), None);
         // Working at the snapshot, then done.
         assert_eq!(
             s.take(status("t2", Some("done"))),

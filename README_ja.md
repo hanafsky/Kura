@@ -368,7 +368,7 @@ end
 - 一覧を開いている間はログを監視するので（`KURA_WATCH=off` のときを除く。そのときは `R`）、新しい編集は自動で一覧に加わります。10 秒以内に変更されたファイルと、kura の起動後に変更されたファイルは、ファイル一覧と同じように強調されます。
 - 存在しなくなったファイルは一覧に残り、薄い色で `(削除済み)` と表示されます。`Enter` を押すと、そのファイルがあったフォルダへ移動します。
 - 記録されるのはファイル編集ツールによる変更だけです。エージェントが実行したシェルコマンド（`mv`・`rm`・`sed -i`・フォーマッタなど）による変更は記録されません。
-- herdr と Herdr.app の中では、kura のワークスペースのエージェント（Herdr.app では起動フォルダかその周りで作業している端末）が `working` から `idle` / `done` に変わると、kura はペインと一覧を読み直し、`<エージェント> が作業を終えた（A で変更を見る）` と出します。`[agent] on_done = "open_changes"` なら一覧も開き（ファイル一覧からだけ）、`"off"` なら何もしません。[ドキュメント](https://hanafsky.com/Kura/ja/docs/agents/#when-an-agent-finishes) を参照。
+- herdr と Herdr.app の中では、kura のワークスペースのエージェント（Herdr.app では起動フォルダかその中で作業している端末）が `working` から `idle` / `done` に変わると、kura はペインと一覧を読み直し、`<エージェント> が作業を終えた（A で変更を見る）` と出します。`[agent] on_done = "open_changes"` なら一覧も開き（ファイル一覧からだけ）、`"off"` なら何もしません。[ドキュメント](https://hanafsky.com/Kura/ja/docs/agents/#when-an-agent-finishes) を参照。
 
 ### ssh の接続先
 
