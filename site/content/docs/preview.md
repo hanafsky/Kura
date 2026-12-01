@@ -42,6 +42,8 @@ The rendered view:
 - `Enter` on an image switches to the `Enter` preview below; closing it returns to the `P` preview.
 - While the preview is open, `D` only says `Close the preview first`, because the other pane's cursor is hidden.
 
+{{ <clip name="preview" lang="en" /> }}
+
 ## Image and video preview
 
 `Enter` on an image or video shows it in the other pane.
@@ -51,6 +53,8 @@ The rendered view:
 - `j` / `k` (with counts, `3j`) show the next / previous image or video in the list, skipping folders and other files; the cursor moves along and the status line tells you when there is no more.
 - Loading happens in the background as in the `P` preview.
 - `o` opens the file with the default application; `Enter`, `Esc` or `q` returns to the file list.
+
+{{ <clip name="image-preview" lang="en" /> }}
 
 ## Red pen {#red-pen}
 
@@ -72,6 +76,8 @@ With the mouse on (`[general] mouse = true` or `KURA_MOUSE=on`), a left drag tha
 **Saving.** The marked-up image is written as a PNG next to the file: `shot.annotated.png`, or `deck.p3.annotated.png` for page 3 of a document; an existing name gets `-2`, `-3`, …. When that folder cannot be written, or the file is on an ssh host, it goes to `.kura/annotations/` in the folder kura was started in. The image is the one the preview decoded (at most 2048 pixels on its longest side).
 
 **Sending.** Like `Y` ([Agent terminals](@/docs/agents.md#y-send-path-to-an-agent)): inside herdr the request is typed into the agent pane without pressing Enter, with the same target dialog, `KURA_SEND_CONFIRM` and AI guard checks; elsewhere it is copied to the clipboard. The request is in the language of the screen, e.g. `Look at @shot.annotated.png and fix the parts marked in red. ① make it lighter ② delete this line`. Frames without a note keep their number on the image but are not listed.
+
+{{ <clip name="red-pen" lang="en" /> }}
 
 ## PDF and Office documents
 
@@ -98,6 +104,8 @@ kura asks the terminal at start-up which graphics protocol it supports and uses 
 
 Images are scaled with the cell size in pixels, which kura asks the terminal for (or reads from the window size). Without it kura stays with half blocks, even when a protocol is forced, and the footer says `no cell size`: a made-up size would blur the image and cut it off. Resizing the pane brings the size, and kura then switches to the real protocol; or set `KURA_CELL_SIZE`, e.g. `12x32`. herdr 0.9.5 gives panes opened by a plugin no pixel size until their first resize, so this is what you see when kura is opened with the herdr plugin. Plugin panes inherit the environment of the herdr server, so export `KURA_CELL_SIZE` in your shell profile and restart the server (`herdr server stop`, then `herdr`). A popup cannot be resized on its own: resize the terminal window, or use `KURA_CELL_SIZE`.
 
+{{ <clip name="pdf-preview" lang="en" /> }}
+
 ## Diffs (`D`)
 
 {{ <screen name="diff" caption="D with one changed file in a git repository: its changes against HEAD." /> }}
@@ -106,3 +114,5 @@ Images are scaled with the cell size in pixels, which kura asks the terminal for
 
 - If only the active pane's cursor is on a file inside a git repository (the other is on a directory, say), or both panes point to the same file inside a repository (as right after starting kura), that file's changes against `HEAD` (`git diff HEAD`) are shown.
 - When there is nothing to diff — the active cursor is on a directory, both panes point to the same file outside a repository, or there are no differences — the reason is shown in the status line.
+
+{{ <clip name="diff" lang="en" /> }}

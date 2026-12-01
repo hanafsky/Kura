@@ -91,6 +91,8 @@ The mouse does nothing while a name is typed (search, rename, new folder, patter
 
 **Selecting text.** While kura takes the mouse, a drag goes to kura instead of selecting text. Hold `Shift` while dragging to select text anyway: this works in most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal). On macOS, iTerm2 uses `Option` (⌥) and Terminal.app `Fn` (or turn off View > Allow Mouse Reporting there). `KURA_MOUSE=off` turns the mouse off again for one run.
 
+{{ <clip name="mouse" lang="en" /> }}
+
 ## Visual selection
 
 After `V` in the file list.

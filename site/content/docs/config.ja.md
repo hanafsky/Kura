@@ -86,6 +86,8 @@ columns = true
 | `zoxide_add` | `false`（既定） · `true` | `KURA_ZOXIDE_ADD` | 移動したローカルのフォルダを `zoxide add` に渡し、zoxide（と kura の `z`）に覚えさせます。自分で移動したときだけで、`kura msg` で頼まれた移動は渡しません。環境変数は `true` / `false`（`1` / `0` も可）。すぐ効き、`Ctrl-r` の後も同じです。 |
 | `mouse` | `false`（既定） · `true` | `KURA_MOUSE` | マウスを使う：ペインや行のクリック、ダブルクリックで開く、ホイールでスクロール、ペインの境界のドラッグ（[マウス](@/docs/keys.ja.md#mouse)を参照）。既定では使わず、端末のドラッグで文字を選べます。環境変数は `on` / `true` / `1` / `yes` で有効、それ以外は無効。起動時に読みます。 |
 
+{{ <clip name="language" lang="ja" /> }}
+
 ### `[preview]`
 
 | 設定 | 値 | 環境変数 | 効果 |

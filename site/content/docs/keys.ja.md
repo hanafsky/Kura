@@ -91,6 +91,8 @@ weight = 3
 
 **文字の選択。** kura がマウスを使っているあいだは、ドラッグは文字の選択ではなく kura に届きます。`Shift` を押しながらドラッグすれば文字を選べます（kitty・WezTerm・Alacritty・Ghostty・GNOME Terminal・Windows Terminal など多くの端末）。macOS では iTerm2 は `Option`（⌥）、Terminal.app は `Fn` を押しながらドラッグします（Terminal.app はメニューの「表示」>「マウスの報告を許可」を外しても可）。`KURA_MOUSE=off` でその回だけ無効にもできます。
 
+{{ <clip name="mouse" lang="ja" /> }}
+
 ## 範囲選択
 
 ファイル一覧で `V` を押したあと。

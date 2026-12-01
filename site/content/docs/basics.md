@@ -19,6 +19,10 @@ The keys `h` and `l` point outwards, to the parent directory, and inwards, to th
 
 `Enter` enters the directory under the cursor, opens a text file in the [text viewer](@/docs/preview.md#text-viewer) or shows an image or video [preview](@/docs/preview.md#image-and-video-preview) in the other pane.
 
+{{ <clip name="panes" lang="en" /> }}
+
+{{ <clip name="pane-width" lang="en" /> }}
+
 ## Moving
 
 - `j` / `k` move down / up. A number before them repeats: `4j` moves four entries down.
@@ -28,6 +32,12 @@ The keys `h` and `l` point outwards, to the parent directory, and inwards, to th
 - `b` bookmarks the pane's directory (press it again to remove the bookmark), and `B` lists the bookmarks in the order they were added: pick one and press `Enter` to go there, or `d` to remove it. Directories on an ssh host can be bookmarked too; choosing one connects again if the connection was closed. The bookmarks are kept in `$XDG_STATE_HOME/kura/bookmarks` (by default `~/.local/state/kura/bookmarks`), one directory per line, so you can edit the file by hand: an absolute path or `~/...` (under your home, as `b` writes it) is a local directory, `host:/path` a directory on that ssh host, and other lines are ignored. The file is read each time you press `b` or `B`, so bookmarks added by another kura show up.
 - `z` lists the directories [zoxide](https://github.com/ajeetdsouza/zoxide) knows, best first, if it is installed: type to narrow the list down (every word, ignoring case), move with `↓` / `↑` or `Ctrl-n` / `Ctrl-p`, and press `Enter` to go there (`Esc` closes it). With `[general] zoxide_add = true` (or `KURA_ZOXIDE_ADD=true`) the directories you move to in kura go to `zoxide add` too. See [zoxide list](@/docs/keys.md#zoxide-list).
 - `/` starts a search: type part of a name (case-insensitive) and the cursor jumps to the next match from the cursor, wrapping at the end. Romaji finds Japanese names too: `kaigi` finds `かいぎ.txt`, `カイギ.md` and, with cmigemo, `会議資料.pptx` (see [`[search]`](@/docs/config.md#search)). `Enter` or `Esc` ends the search. Afterwards `n` / `N` jump to the next / previous match.
+
+{{ <clip name="sync-panes" lang="en" /> }}
+
+{{ <clip name="history" lang="en" /> }}
+
+{{ <clip name="search" lang="en" /> }}
 
 ## Marking
 
@@ -39,7 +49,11 @@ The keys `h` and `l` point outwards, to the parent directory, and inwards, to th
 
 Marks and the cursor stay on the same files when the list is reloaded or re-sorted. Commands that act on "the selection" use all marked entries, or the entry under the cursor when nothing is marked.
 
+{{ <clip name="mark-patterns" lang="en" /> }}
+
 ## Copying, renaming, deleting
+
+{{ <clip name="copy-move" lang="en" /> }}
 
 - `c` (or `F5`) copies the selection to the directory open in the other pane; `m` (or `F6`) moves it there. Neither asks first. Within one filesystem a move is a rename; across filesystems (and to or from an ssh host) the entries are copied and a source is removed only after it was copied completely — a folder only if everything in it was. The status line says what happened (`Moved 3 item(s) to ~/proj/docs`; with failures the first one and `(moved 2, failed 1)`), both panes are re-read and the marks cleared. With both panes in the same directory you get `Source and destination are the same`; a folder cannot be copied or moved into itself. While the preview (`P`) covers the other pane, `c` / `m` only say `Close the preview first` (like `D`).
 - `y` copies the selection to kura's clipboard; `p` pastes (copies) it into the active pane's directory. `p` always copies.
@@ -62,6 +76,8 @@ Marks and the cursor stay on the same files when the list is reloaded or re-sort
 Every way marks what is only in one pane, and a file and a folder of the same name. The status line counts the result: `Left only 3, right only 2, newer 4`, or `No differences`. Only the entries the panes list are compared (not what a filter or the mask hides), and only the folder itself: subfolders are not walked into, and a folder in both panes is not compared further. Names are matched ignoring case when both panes are local on macOS or Windows.
 
 The marks are ready for `c` / `m`: compare by time, then `c` copies the marked entries of the active pane (the newer files and what the other side is missing) across, asking before it overwrites a file there. `c` clears the marks of that pane only, so go to the other pane and press `c` again to bring its newer files back. A copy does not always keep the modified time (to and from an ssh host it gets the time of the copy), so to check the result compare by size or contents, not by time.
+
+{{ <clip name="compare" lang="en" /> }}
 
 ## Opening files elsewhere
 

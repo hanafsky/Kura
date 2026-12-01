@@ -52,6 +52,8 @@ The top line shows the title and who sent the plan. On one side the steps, each 
 
 The steps run one by one with their progress shown; each is checked by the AI guard again right before it runs and written to the AI log. While the screen is open, other requests from an AI (`kura msg do`, `run`, `cd`, another plan) are refused.
 
+{{ <clip name="ai-plan" lang="en" /> }}
+
 ## The answer
 
 The agent gets the result of every step, or the rejection:

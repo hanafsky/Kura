@@ -63,6 +63,8 @@ touch "$(herdr plugin config-dir kura)/open-on-worktree-created"
 
 Delete the file to turn it off again; no restart is needed.
 
+{{ <clip name="herdr" lang="en" /> }}
+
 ## `Y`: send @path to an agent
 
 `Y` takes the entry under the cursor or all marked entries and writes them as `@path` references, the form coding agents such as Claude Code read: `@src/main.rs @"docs/my notes.md"`. Paths are relative to the directory kura was started in (paths outside it stay absolute) and separated by spaces; a path with spaces is quoted as `@"..."`. `KURA_AT_PATH=absolute` always writes absolute paths.
