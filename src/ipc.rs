@@ -1505,6 +1505,30 @@ mod tests {
         assert_eq!(err.reason, "unreachable");
     }
 
+    /// Wait until `path` refuses connections. A listener that was just
+    /// dropped can still accept for a moment: a process that another test
+    /// spawns at the same time may inherit its descriptor (on macOS the
+    /// close-on-exec flag is set only after `socket()`, and a fork in
+    /// between keeps it open until the child exits). Once refused, it stays
+    /// dead.
+    fn wait_until_refused(path: &Path) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match UnixStream::connect(path) {
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return,
+                // Accepted by an inherited copy; the probe is closed here.
+                Ok(_) => {}
+                Err(e) => panic!("cannot probe {}: {e}", path.display()),
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} still accepts connections",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn latest_skips_and_removes_dead_sockets() {
         let Some(tmp) = crate::test_socket::short_dir("kura-t-") else {
@@ -1523,6 +1547,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         let dead_path = dir.join(socket_name(2));
         drop(UnixListener::bind(&dead_path).unwrap());
+        wait_until_refused(&dead_path);
         // Files with other names are left alone.
         fs::write(dir.join("notes.txt"), "").unwrap();
 
