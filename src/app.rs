@@ -619,6 +619,8 @@ pub struct App {
     pub plan: Option<Box<crate::plan::Review>>,
     /// zoxide and its list (`z`), see [`crate::zoxide`].
     pub zoxide: crate::zoxide::Zoxide,
+    /// Romaji search of Japanese names, see [`crate::migemo`].
+    pub migemo: crate::migemo::Migemo,
 }
 
 impl App {
@@ -685,6 +687,7 @@ impl App {
             bin: std::sync::Arc::new(crate::undo::OsBin),
             plan: None,
             zoxide: crate::zoxide::Zoxide::default(),
+            migemo: crate::migemo::Migemo::default(),
         })
     }
 

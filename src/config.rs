@@ -201,6 +201,20 @@ pub const SETTINGS: &[Setting] = &[
         "Show the size and date columns (default false)",
     ),
     setting(
+        "search",
+        "migemo",
+        Kind::OneOf(&["auto", "kana", "off"]),
+        Some("KURA_MIGEMO"),
+        "Find Japanese names by romaji in `/`: kana, and kanji when cmigemo is installed (auto, default); kana only; or off",
+    ),
+    setting(
+        "search",
+        "migemo_dict",
+        Kind::Path,
+        Some("KURA_MIGEMO_DICT"),
+        "cmigemo's dictionary (default: looked for where Homebrew and Linux packages put it)",
+    ),
+    setting(
         "ai",
         "allow",
         Kind::List,

@@ -31,6 +31,7 @@ mod ipc;
 mod keymap;
 mod markdown;
 mod media;
+mod migemo;
 mod mode;
 mod paste;
 mod pattern;

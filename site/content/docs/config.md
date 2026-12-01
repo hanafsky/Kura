@@ -102,6 +102,17 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` | In herdr, `always` makes `Y` ask which agent to send to even when there is only one. |
 | `log` | a path; `~/` is the home directory | `KURA_AGENT_LOG` | The log of files edited by the agent, read by `A`. The hook that writes it does not read this file: give it the same path (see [Agents](@/docs/agents.md)). |
 
+### `[search]` {#search}
+
+migemo: `/` (and the `z` list) also finds Japanese names by romaji. `kaigi` finds `かいぎ.txt` and `カイギ.md`; with [cmigemo](https://github.com/koron/cmigemo) installed (`brew install cmigemo`, `apt install cmigemo`) also `会議資料.pptx`. Hepburn and Kunrei spellings both work (`shi` / `si`, `chi` / `ti`, `tsu` / `tu`, `fu` / `hu`, `ji` / `zi`), as do `n` / `nn` for ん, a doubled consonant for っ (`kekka`), the long vowel ー (`-`, the vowel again, or nothing: `ko-hi-`, `kouhii`, `kohi`) and a half-typed last syllable (`kaig`). Names of ASCII letters only are searched as before.
+
+| Setting | Values | Env | Effect |
+| --- | --- | --- | --- |
+| `migemo` | `"auto"` (default) · `"kana"` · `"off"` | `KURA_MIGEMO` | `auto`: kana, and kanji when cmigemo and its dictionary are found (otherwise kana only, without a word). `kana`: kana only, cmigemo is not started. `off`: the plain search. |
+| `migemo_dict` | a path; `~/` is the home directory | `KURA_MIGEMO_DICT` | cmigemo's (UTF-8) dictionary. Unset: `share/migemo/utf-8/migemo-dict` under `/opt/homebrew` or `/usr/local`, or `/usr/share/cmigemo/utf-8/migemo-dict`. A path given that is not there is told in the status line. |
+
+cmigemo runs as one process from the first search in a folder with Japanese names. Changes apply at once, also after `Ctrl-r`.
+
 ### `[ai]`
 
 What requests from an AI (`kura msg`) may touch; see [AI and safety](@/docs/ai-safety.md).

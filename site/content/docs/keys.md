@@ -261,7 +261,7 @@ When `Y` in herdr finds more than one agent (or `KURA_SEND_CONFIRM=always`).
 
 | Key | Search (`/`) | Rename (`r`) |
 | --- | --- | --- |
-| Characters | Type the query; the cursor jumps to the first match from the cursor | Type the new name |
+| Characters | Type the query; the cursor jumps to the first match from the cursor (romaji finds Japanese names too, see [`[search]`](@/docs/config.md#search)) | Type the new name |
 | `Backspace` | Delete a character | Delete a character |
 | `Enter` | End the search | Rename |
 | `Esc` | End the search | Cancel |

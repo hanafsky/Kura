@@ -21,6 +21,8 @@ Most `KURA_*` settings can also be written in the [config file](@/docs/config.md
 | `KURA_AT_PATH` | `absolute` (`abs`) | `Y` writes absolute paths instead of paths relative to the directory kura was started in. |
 | `KURA_SEND_CONFIRM` | `always` | In herdr, `Y` asks which agent to send to even when there is only one. |
 | `KURA_ZOXIDE_ADD` | `true` (`1`, `yes`, `on`) · `false` | Hand the local directories you move to to `zoxide add`. See [`zoxide_add`](@/docs/config.md#general). |
+| `KURA_MIGEMO` | `auto` (default) · `kana` · `off` | Find Japanese names by romaji in `/`: kana, and kanji with cmigemo; kana only; or not at all. See [`[search]`](@/docs/config.md#search). |
+| `KURA_MIGEMO_DICT` | a file path | cmigemo's dictionary. See [`migemo_dict`](@/docs/config.md#search). |
 | `KURA_AGENT_LOG` | a file path | The log of files edited by the agent, read by `A` (and written by the hook). Default: `$XDG_STATE_HOME/kura/agent-changes.log`, i.e. `~/.local/state/kura/agent-changes.log`. |
 | `KURA_CONFIG` | a file path | The [config file](@/docs/config.md) to read instead of `$XDG_CONFIG_HOME/kura/config.toml` (`~/.config/kura/config.toml`). |
 | `KURA_SOCKET` | a socket path | Where `kura msg` sends to (unless `--socket`, `--pane` or `--terminal` is given). kura sets it for the programs it starts (the editor opened with `e`, …) so they reach their own kura. |

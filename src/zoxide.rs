@@ -12,6 +12,7 @@ use std::process::Stdio;
 use crate::app::App;
 use crate::history::{location_label, DirListKind, DirRow};
 use crate::i18n::{tt, Tr};
+use crate::migemo::Search;
 use crate::mode::Mode;
 use crate::vfs::Location;
 
@@ -64,25 +65,29 @@ pub fn parse_list(output: &str) -> Vec<PathBuf> {
 }
 
 /// Whether a folder shown as `label` (with the home as `~`) at `path`
-/// matches what was typed: every word of `query` (split at blanks) is in
-/// the label or the path, ignoring case.
-pub fn matches(label: &str, path: &Path, query: &str) -> bool {
-    let label = label.to_lowercase();
-    let path = path.to_string_lossy().to_lowercase();
-    query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .all(|word| label.contains(&word) || path.contains(&word))
+/// matches what was typed: every word (split at blanks, see [`words`]) is
+/// in the label or the path, ignoring case (and read as romaji with
+/// migemo, see [`crate::migemo`]).
+pub fn matches(label: &str, path: &Path, words: &[Search]) -> bool {
+    let path = path.to_string_lossy();
+    words
+        .iter()
+        .all(|word| word.is_match(label) || word.is_match(&path))
 }
 
-/// The rows of `all` that match `query`, in order.
-pub fn filter(all: &[DirRow], query: &str, homes: &[PathBuf]) -> Vec<DirRow> {
+/// The words of `query` (split at blanks), each made a search by `search`.
+pub fn words(query: &str, search: impl FnMut(&str) -> Search) -> Vec<Search> {
+    query.split_whitespace().map(search).collect()
+}
+
+/// The rows of `all` that match all `words`, in order.
+pub fn filter(all: &[DirRow], words: &[Search], homes: &[PathBuf]) -> Vec<DirRow> {
     all.iter()
         .filter(|row| {
             matches(
                 &location_label(&row.location, homes),
                 row.location.path(),
-                query,
+                words,
             )
         })
         .cloned()
@@ -187,7 +192,22 @@ impl App {
                 self.zoxide.query.pop();
             }
         }
-        let rows = filter(&self.zoxide.all, &self.zoxide.query, &self.homes);
+        let japanese = self
+            .zoxide
+            .all
+            .iter()
+            .any(|row| !row.location.path().as_os_str().is_ascii());
+        let migemo = &mut self.migemo;
+        let mut note = None;
+        let words = words(&self.zoxide.query, |word| {
+            let (search, told) = migemo.search(word, japanese);
+            note = note.take().or(told);
+            search
+        });
+        if let Some(note) = note {
+            self.notify_error(note);
+        }
+        let rows = filter(&self.zoxide.all, &words, &self.homes);
         if let Mode::Dirs {
             items, selected, ..
         } = &mut self.mode
@@ -238,6 +258,33 @@ impl App {
 mod tests {
     use super::*;
 
+    /// The words of `query`, searched as they are.
+    fn plain(query: &str) -> Vec<Search> {
+        words(query, Search::plain)
+    }
+
+    #[test]
+    fn romaji_words_find_japanese_folders() {
+        let homes = [PathBuf::from("/home/u")];
+        let rows: Vec<DirRow> = ["/home/u/かいぎ/2024", "/home/u/メモ", "/home/u/dev"]
+            .iter()
+            .map(|p| DirRow {
+                location: Location::Local(PathBuf::from(p)),
+                missing: false,
+            })
+            .collect();
+        let found = |q: &str| -> Vec<PathBuf> {
+            filter(&rows, &words(q, Search::kana), &homes)
+                .into_iter()
+                .map(|r| r.location.path().to_path_buf())
+                .collect()
+        };
+        assert_eq!(found("kaigi 2024"), [PathBuf::from("/home/u/かいぎ/2024")]);
+        assert_eq!(found("memo"), [PathBuf::from("/home/u/メモ")]);
+        assert_eq!(found("dev"), [PathBuf::from("/home/u/dev")]);
+        assert!(found("kaigi memo").is_empty());
+    }
+
     #[test]
     fn parses_scores_and_paths() {
         let out = "  42.0 /home/u/dev/kura\n   3.5 /home/u/my docs\r\n\n   0.2 /tmp\n";
@@ -270,6 +317,7 @@ mod tests {
     fn every_word_must_match_ignoring_case() {
         let path = Path::new("/home/u/dev/Kura");
         let label = "~/dev/Kura";
+        let matches = |label, path, query| super::matches(label, path, &plain(query));
         assert!(matches(label, path, ""));
         assert!(matches(label, path, "kura"));
         assert!(matches(label, path, "DEV kur"));
@@ -291,7 +339,7 @@ mod tests {
             })
             .collect();
         let paths = |q: &str| -> Vec<PathBuf> {
-            filter(&rows, q, &homes)
+            filter(&rows, &plain(q), &homes)
                 .into_iter()
                 .map(|r| r.location.path().to_path_buf())
                 .collect()
