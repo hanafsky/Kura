@@ -437,7 +437,7 @@ fn must_be_list_of_strings(v: &DeValue) -> Text {
     )
 }
 
-const TRUE_OR_FALSE: Tr = Tr::new("true or false", "true か false");
+const TRUE_OR_FALSE: Tr = Tr::new("true or false", "true か false の値");
 const A_STRING: Tr = Tr::new("a string", "文字列");
 const LIST_OF_STRINGS: Tr = Tr::new("a list of strings", "文字列のリスト");
 const NOT_EMPTY: Tr = Tr::new("must not be empty", "空にしない");
@@ -1465,6 +1465,55 @@ filer2 = "quit"
         );
         assert_eq!((got[4].0, got[4].1), (Some(9), "keys.dialog"));
         assert_eq!((got[5].0, got[5].1), (Some(13), "keys.filer2"));
+    }
+
+    /// Every reason `kura config check` gives in English is shown in
+    /// Japanese on a Japanese screen (toml's own words aside).
+    #[test]
+    fn every_mistake_has_a_japanese_reason() {
+        let docs = [
+            "general = 1\nnothing = 1\n[nothing2]\n",
+            "[general]\nwatch = \"x\"\nopener = \" \"\nlang = 1\nwhat = 1\n",
+            "[startup]\nhidden = \"yes\"\n",
+            "[ai]\nallow = [\"src/*\", \" \", 1]\ndeny = \"x\"\n",
+            "[preview]\ncell_size = \"12\"\nremote_max_size = 0\n",
+            "[preview]\nremote_max_size = \"1 parsec\"\n",
+            "[preview]\nremote_max_size = \"99999999999GiB\"\n",
+            "[preview]\nremote_max_size = true\n",
+            "[keys]\nfiler2 = {}\nviewer = 1\n",
+            "[keys.filer]\n\"shift-x\" = \"quit\"\n\"a\" = 1\n\"b\" = \"nope\"\n",
+            "[keys.viewer]\n\"x\" = \"paste\"\n",
+            "commands = 1\n",
+            "commands = [1]\n",
+            "[[commands]]\nfoo = 1\n",
+            "[[commands]]\nname = 1\nrun = 1\n",
+            "[[commands]]\nname = \"\"\nrun = [1]\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x 'y\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x \\\"y\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x \\\\\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x {nope}\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x {file\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x a}b\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x a{files}\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"{files}\"\n",
+            "[[commands]]\nname = \"a\"\nrun = [\"\"]\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x\"\nkey = \"shift-x\"\nmode = \"x\"\nai = 1\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x\"\nai = true\n",
+            "[keys.filer]\n\"z\" = \"quit\"\n[[commands]]\nname = \"a\"\nrun = \"x\"\nkey = \"z\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x\"\nkey = \"z\"\n[[commands]]\nname = \"b\"\nrun = \"x\"\nkey = \"z\"\n",
+        ];
+        let mut count = 0;
+        for doc in docs {
+            let errs = errors(doc);
+            assert!(!errs.is_empty(), "{doc}");
+            for e in errs {
+                count += 1;
+                assert_ne!(e.reason.en, e.reason.ja, "{doc}");
+                assert!(e.reason.en.is_ascii(), "{e}");
+                assert!(!e.reason.ja.is_ascii(), "{doc}: {}", e.reason.ja);
+            }
+        }
+        assert!(count > 40, "{count}");
     }
 
     #[test]
