@@ -45,7 +45,13 @@ pub enum Kind {
     Size,
     /// A list of strings (paths or patterns).
     List,
+    /// A whole number of percent, from [`PERCENT_MIN`] to [`PERCENT_MAX`].
+    Percent,
 }
+
+/// Range of [`Kind::Percent`].
+pub const PERCENT_MIN: i64 = 10;
+pub const PERCENT_MAX: i64 = 90;
 
 /// One setting of the config file: `[section] key = value`.
 #[derive(Debug)]
@@ -122,6 +128,13 @@ pub const SETTINGS: &[Setting] = &[
         Kind::OneOf(crate::i18n::CHOICES),
         Some("KURA_LANG"),
         "Language of the screen: \"en\", \"ja\" or \"auto\" (from LC_ALL / LC_MESSAGES / LANG)",
+    ),
+    setting(
+        "general",
+        "mouse",
+        Kind::Bool,
+        Some("KURA_MOUSE"),
+        "Use the mouse: click, double-click, wheel and drag the border between the panes (default false: a drag selects text in the terminal); the variable takes on / true to turn it on",
     ),
     setting(
         "general",
@@ -220,6 +233,13 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Bool,
         None,
         "Show the size and date columns (default false)",
+    ),
+    setting(
+        "startup",
+        "pane_ratio",
+        Kind::Percent,
+        None,
+        "Width of the left pane in percent of the screen, from 10 to 90 (default 50); `{` `}` `_` and the mouse change it while kura runs",
     ),
     setting(
         "search",
@@ -336,6 +356,14 @@ impl Settings {
             Some("off") => OnDone::Off,
             _ => OnDone::Notify,
         }
+    }
+
+    /// `[startup] pane_ratio`: the left pane's share of the width in
+    /// thousandths (default half).
+    pub fn pane_ratio(&self) -> u16 {
+        self.text("startup", "pane_ratio")
+            .and_then(|t| t.parse::<u16>().ok())
+            .map_or(crate::mouse::EQUAL_RATIO, crate::mouse::ratio_from_percent)
     }
 
     /// `[ai] claude_settings` (default true).
@@ -581,6 +609,12 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::List),
             (Kind::List, v) => Err(must_be(LIST_OF_STRINGS, v)),
+            (Kind::Percent, DeValue::Integer(i)) => i64::from_str_radix(i.as_str(), i.radix())
+                .ok()
+                .filter(|n| (PERCENT_MIN..=PERCENT_MAX).contains(n))
+                .map(|n| Value::Text(n.to_string()))
+                .ok_or_else(|| PERCENT_OUT_OF_RANGE.into()),
+            (Kind::Percent, v) => Err(must_be(PERCENT_RANGE, v)),
             // Kept as text, as it is read again by `parse_size`.
             (Kind::Size, DeValue::Integer(i)) => u64::from_str_radix(i.as_str(), i.radix())
                 .ok()
@@ -606,6 +640,10 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
         }
     }
 }
+
+const PERCENT_RANGE: Tr = Tr::new("a whole number from 10 to 90", "10 から 90 までの整数");
+
+const PERCENT_OUT_OF_RANGE: Tr = Tr::new("must be from 10 to 90", "10 から 90 までにする");
 
 const SIZE_ABOVE_ZERO: Tr = Tr::new(
     "must be more than 0 bytes (there is no unlimited: give a large size such as \"100GiB\")",
@@ -2030,6 +2068,39 @@ run = "tar --files={files}"
         let errs = errors("[agent]\non_done = \"open\"\n");
         assert_eq!(errs[0].item, "agent.on_done");
         assert_eq!(on_done("[agent]\non_done = \"open\"\n").0, OnDone::Notify);
+    }
+
+    #[test]
+    fn mouse_and_pane_ratio_settings() {
+        use crate::mouse::mouse_enabled;
+        let on = |text: &str, var: Option<&str>| {
+            let (config, errs) = parse(text);
+            assert_eq!(errs, [], "{text}");
+            let v = pick(
+                "KURA_MOUSE",
+                var.map(OsString::from),
+                &config.settings,
+                None,
+            );
+            mouse_enabled(v.map(|(v, _)| v.to_string_lossy().into_owned()).as_deref())
+        };
+        // Off by default.
+        assert!(!on("", None));
+        assert!(on("[general]\nmouse = true\n", None));
+        assert!(!on("[general]\nmouse = false\n", None));
+        // The variable wins, either way.
+        assert!(on("", Some("on")));
+        assert!(!on("[general]\nmouse = true\n", Some("off")));
+        assert!(on("[general]\nmouse = false\n", Some("true")));
+        let ratio = |text: &str| parse(text).0.settings.pane_ratio();
+        assert_eq!(ratio(""), 500);
+        assert_eq!(ratio("[startup]\npane_ratio = 30\n"), 300);
+        for bad in ["5", "95", "\"40\""] {
+            let text = format!("[startup]\npane_ratio = {bad}\n");
+            let errs = errors(&text);
+            assert_eq!(errs[0].item, "startup.pane_ratio", "{bad}");
+            assert_eq!(ratio(&text), 500);
+        }
     }
 
     #[test]

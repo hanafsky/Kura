@@ -222,6 +222,28 @@ pub enum Command {
     /// Move the active pane to the directory `path` (`kura msg cd`). The
     /// path must be absolute.
     ChangeDir(PathBuf),
+    /// Make the active pane narrower (`{`), the other one wider.
+    NarrowPane,
+    /// Make the active pane wider (`}`), the other one narrower.
+    WidenPane,
+    /// Give both panes the same width again (`_`).
+    EqualPanes,
+    /// Let the left pane take this many thousandths of the width (dragging
+    /// the border between the panes with the mouse); see [`crate::mouse`].
+    SetPaneRatio(u16),
+    /// A click on a file list: make that pane the active one and put the
+    /// cursor on `row` (none: below the last entry).
+    ClickPane { pane: PaneType, row: Option<usize> },
+    /// A click on a row of the list of the current mode (`A`, `W`, `S`,
+    /// `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice, the plan).
+    SelectRow(usize),
+    /// The mouse wheel over a file list: move that pane's cursor `rows`
+    /// down or up, without making it the active one.
+    ScrollPane {
+        pane: PaneType,
+        rows: usize,
+        down: bool,
+    },
 }
 
 impl Command {
@@ -291,6 +313,44 @@ impl App {
             Command::Diff if filer && !both_local => self.notify_info(LOCAL_ONLY),
             Command::MoveDown(n) => self.move_by(n, true),
             Command::MoveUp(n) => self.move_by(n, false),
+            Command::NarrowPane | Command::WidenPane => {
+                // The left pane's share grows when the right one narrows.
+                let grow_left =
+                    matches!(cmd, Command::WidenPane) == (self.active == PaneType::Left);
+                self.pane_ratio = crate::mouse::clamp_ratio(if grow_left {
+                    self.pane_ratio.saturating_add(crate::mouse::RATIO_STEP)
+                } else {
+                    self.pane_ratio.saturating_sub(crate::mouse::RATIO_STEP)
+                });
+            }
+            Command::EqualPanes => self.pane_ratio = crate::mouse::EQUAL_RATIO,
+            Command::SetPaneRatio(ratio) => self.pane_ratio = crate::mouse::clamp_ratio(ratio),
+            Command::ClickPane { pane, row } if filer => {
+                if self.active != pane {
+                    self.switch_pane();
+                }
+                if let Some(row) = row {
+                    let pane = self.current_pane_mut();
+                    pane.selected = row.min(pane.items.len().saturating_sub(1));
+                }
+            }
+            Command::SelectRow(row) => self.select_row(row),
+            Command::ScrollPane { pane, rows, down } if filer => {
+                if self.active == pane {
+                    self.move_by(rows, down);
+                } else {
+                    let pane = match pane {
+                        PaneType::Left => &mut self.left,
+                        PaneType::Right => &mut self.right,
+                    };
+                    let last = pane.items.len().saturating_sub(1);
+                    pane.selected = if down {
+                        pane.selected.saturating_add(rows).min(last)
+                    } else {
+                        pane.selected.saturating_sub(rows)
+                    };
+                }
+            }
             Command::PageDown(n) if matches!(self.mode, Mode::Preview) => {
                 self.preview_page(n, true)
             }
@@ -1016,6 +1076,23 @@ impl App {
     }
 
     /// `MoveDown` / `MoveUp` in the current mode.
+    /// [`Command::SelectRow`]: put the cursor of the current list on
+    /// `row` (the last row if there are fewer).
+    fn select_row(&mut self, row: usize) {
+        match &mut self.mode {
+            Mode::Changes { selected, .. }
+            | Mode::Worktrees { selected, .. }
+            | Mode::Hosts { selected, .. }
+            | Mode::Dirs { selected, .. }
+            | Mode::Commands { selected }
+            | Mode::Compare { selected }
+            | Mode::Sort { selected }
+            | Mode::SendTarget { selected, .. } => *selected = 0,
+            _ => return,
+        }
+        self.move_by(row, true);
+    }
+
     fn move_by(&mut self, n: usize, down: bool) {
         match &mut self.mode {
             Mode::Filer | Mode::Visual { .. } => {
@@ -1377,6 +1454,116 @@ mod tests {
         (0..pane.items.len())
             .filter(|&i| pane.marked.contains(pane.items[i].path()))
             .collect()
+    }
+
+    #[test]
+    fn pane_width_keys_change_the_ratio_of_the_active_pane() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        assert_eq!(app.pane_ratio, 500);
+        let _ = app.apply(Command::NarrowPane);
+        assert_eq!(app.pane_ratio, 450);
+        let _ = app.apply(Command::WidenPane);
+        let _ = app.apply(Command::WidenPane);
+        assert_eq!(app.pane_ratio, 550);
+        // The right pane narrows by giving the left one more.
+        app.switch_pane();
+        let _ = app.apply(Command::NarrowPane);
+        assert_eq!(app.pane_ratio, 600);
+        let _ = app.apply(Command::WidenPane);
+        assert_eq!(app.pane_ratio, 550);
+        // Never past the limits.
+        for _ in 0..30 {
+            let _ = app.apply(Command::NarrowPane);
+        }
+        assert_eq!(app.pane_ratio, crate::mouse::MAX_RATIO);
+        let _ = app.apply(Command::EqualPanes);
+        assert_eq!(app.pane_ratio, 500);
+        let _ = app.apply(Command::SetPaneRatio(5));
+        assert_eq!(app.pane_ratio, crate::mouse::MIN_RATIO);
+        let _ = app.apply(Command::SetPaneRatio(333));
+        assert_eq!(app.pane_ratio, 333);
+    }
+
+    #[test]
+    fn a_click_switches_the_pane_and_moves_the_cursor() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::ClickPane {
+            pane: PaneType::Right,
+            row: Some(2),
+        });
+        assert_eq!(app.active, PaneType::Right);
+        assert_eq!(selected_name(&app), "c");
+        assert_eq!(app.left.selected, 0);
+        // Past the last entry: the last one.
+        let _ = app.apply(Command::ClickPane {
+            pane: PaneType::Right,
+            row: Some(99),
+        });
+        assert_eq!(selected_name(&app), "d");
+        // Below the entries: only the pane.
+        let _ = app.apply(Command::ClickPane {
+            pane: PaneType::Left,
+            row: None,
+        });
+        assert_eq!(app.active, PaneType::Left);
+        assert_eq!(selected_name(&app), "a");
+        // Not in a Visual selection.
+        let _ = app.apply(Command::VisualStart);
+        let _ = app.apply(Command::ClickPane {
+            pane: PaneType::Right,
+            row: Some(1),
+        });
+        assert_eq!(app.active, PaneType::Left);
+    }
+
+    #[test]
+    fn the_wheel_moves_the_pane_under_it() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        let wheel = |pane, down| Command::ScrollPane {
+            pane,
+            rows: 3,
+            down,
+        };
+        let _ = app.apply(wheel(PaneType::Right, true));
+        assert_eq!(app.active, PaneType::Left);
+        assert_eq!(app.right.selected, 3);
+        assert_eq!(app.left.selected, 0);
+        let _ = app.apply(wheel(PaneType::Right, true));
+        assert_eq!(app.right.selected, 3);
+        let _ = app.apply(wheel(PaneType::Right, false));
+        assert_eq!(app.right.selected, 0);
+        let _ = app.apply(wheel(PaneType::Left, true));
+        assert_eq!(selected_name(&app), "d");
+    }
+
+    #[test]
+    fn a_click_chooses_the_row_of_a_list() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        app.mode = Mode::Compare { selected: 0 };
+        let _ = app.apply(Command::SelectRow(2));
+        assert!(matches!(app.mode, Mode::Compare { selected: 2 }));
+        let _ = app.apply(Command::SelectRow(99));
+        assert!(
+            matches!(app.mode, Mode::Compare { selected } if selected == CompareBy::ALL.len() - 1)
+        );
+        app.mode = Mode::Sort { selected: 3 };
+        let _ = app.apply(Command::SelectRow(1));
+        assert!(matches!(app.mode, Mode::Sort { selected: 1 }));
+        app.mode = Mode::Hosts {
+            items: vec!["h1".into(), "h2".into()],
+            selected: 0,
+        };
+        // Row 0 is the local disk.
+        let _ = app.apply(Command::SelectRow(2));
+        assert!(matches!(app.mode, Mode::Hosts { selected: 2, .. }));
+        // Elsewhere it does nothing.
+        app.mode = Mode::Filer;
+        let _ = app.apply(Command::SelectRow(2));
+        assert_eq!(selected_name(&app), "a");
     }
 
     #[test]

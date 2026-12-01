@@ -55,6 +55,7 @@ fn values(kind: Kind) -> String {
                 .into()
         }
         Kind::List => "a list of strings".into(),
+        Kind::Percent => "a whole number from 10 to 90".into(),
     }
 }
 

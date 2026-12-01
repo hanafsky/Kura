@@ -140,6 +140,7 @@ On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used
 - `v`: Toggle selection of the current entry in file manager mode. Selected entries are marked with a `*` symbol. Marks and the cursor follow the files themselves, so they stay put when the list is refreshed or re-sorted (e.g. after paste, delete, rename or sorting).
 - `+` / `-`: Mark / unmark the files whose name matches a pattern typed at the bottom (folders only with a trailing `/`, as in `2024-*/`; with `;` each pattern decides for itself): `*` any characters, `?` one character, `[abc]` one of them (`[a-z]`, `[!a]`), several separated by `;` (`*.jpg;*.png`). `*` alone matches every file, `*;*/` everything. Case is ignored on macOS and Windows, not on Linux or ssh hosts. `*`: Invert the marks of every entry, folders too.
 - `=`: Compare the folders of the two panes and mark what differs in both: by name (what is only on one side), modified time (also the newer file), size, or contents (read; local folders only, `Esc` stops it). The status line counts it (`Left only 3, right only 2, newer 4`); then `c` / `m` copy or move the marked entries across. Only the listed entries of the folder itself are compared, not subfolders.
+- `{` / `}`: Make the active pane narrower / wider; `_` makes both equally wide again. With the mouse on, its border can be dragged too (see [Mouse](#mouse)). The widths are kept while kura runs, also when the terminal is resized; `[startup] pane_ratio` sets the start.
 - `y`: Copy the current entry or all marked entries to the clipboard.
 - `p`: Paste copied entries into the current directory.
 - `c` / `F5`: Copy the current entry or all marked entries to the directory open in the other pane, without asking. `m` / `F6`: Move them there. Only when a name is already taken does the dialog of `p` ask (overwrite / skip / keep both). Within one filesystem a move is a rename; across filesystems, and between the local disk and an ssh host (or two hosts), the entries are copied and each source is removed only once it was copied completely (a folder only if everything in it was copied). The status line shows the result (`Moved 3 item(s) to ~/proj/docs`, or the first failure with `(moved 2, failed 1)`); both panes are re-read and the marks cleared. When both panes show the same directory, kura only says `Source and destination are the same`, and copying or moving a folder into itself is refused. While the preview (`P`) covers the other pane, `c` / `m` / `F5` / `F6` only say `Close the preview first`, like `D`. Moves to or from an ssh host show `Moving 1/2 …` as their progress.
@@ -178,6 +179,17 @@ On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used
 - `X`: Permanently delete the selected entry or all marked entries from disk, after a "Confirm Permanent Deletion" dialog. This cannot be undone.
 - `?`: List the keys of the current mode, with the changes of the [config file](#configuration-file): keys, action name and what it does (`j` / `k` move, `?` / `q` / `Esc` go back).
 - `q`: Quit the application (in the file list, also while the `P` preview is shown). In the text viewer and the `Enter` preview, `q` returns to the file list instead.
+
+### Mouse
+
+The mouse is off by default, so that a drag selects text in the terminal as before. `[general] mouse = true` or `KURA_MOUSE=on` turns it on (`{` / `}` / `_` change the widths either way):
+
+- Click a file list to make that pane the active one and put the cursor on the row; double-click acts as `Enter`. In the lists (`A`, `W`, `S`, `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice of `Y`, the steps of a plan) a click chooses the row and a double click acts as `Enter`, except on the plan approval screen and the agent choice, where it only chooses.
+- The wheel moves the cursor of the file list under it (3 rows, the active pane stays), the other lists, and scrolls the text viewer and the diff. In the `Enter` preview it shows the next / previous file, or page of a PDF / Office document; over the `P` preview, the next / previous entry.
+- Drag the border between the panes to change their widths (each keeps at least 12 columns).
+- Nothing happens while typing a name or in a dialog that asks a question.
+
+While kura takes the mouse, a drag goes to kura instead of selecting text. Hold `Shift` while dragging to select text anyway (most terminals: kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal); on macOS iTerm2 uses `Option` and Terminal.app `Fn`. `KURA_MOUSE=off` turns it off again for one run.
 
 ## Color Map
 
@@ -238,6 +250,7 @@ columns = true
 | `[general] watch` | `"native"` (default) · `"poll"` · `"off"` | `KURA_WATCH` |
 | `[general] input_source` | macOS input source ID (default `"com.apple.keylayout.ABC"`), or `"off"` to not switch | — |
 | `[general] lang` | language of the screen: `"auto"` (default; Japanese when `LC_ALL` / `LC_MESSAGES` / `LANG` starts with `ja`) · `"en"` · `"ja"` | `KURA_LANG` |
+| `[general] mouse` | `false` (default: a drag selects text in the terminal) · `true`: click, wheel and drag in kura (the variable takes `on` / `off`) | `KURA_MOUSE` |
 | `[general] zoxide_add` | `false` (default) · `true`: hand the directories you move to to `zoxide add` (the variable takes `true` / `false`) | `KURA_ZOXIDE_ADD` |
 | `[search] migemo` | `"auto"` (default; kana, and kanji with cmigemo) · `"kana"` · `"off"`: find Japanese names by romaji in `/` | `KURA_MIGEMO` |
 | `[search] migemo_dict` | cmigemo's dictionary (default: looked for where Homebrew and Linux packages put it) | `KURA_MIGEMO_DICT` |
@@ -253,6 +266,7 @@ columns = true
 | `[ai] claude_settings` | `true` (default) · `false`: also deny Claude Code's `Read(...)` deny rules | — |
 | `[startup] sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"` (unset: name, byte order) | — |
 | `[startup] reverse` / `dirs_first` / `hidden` / `columns` | `true` / `false` (defaults `false` / `true` / `true` / `false`) | — |
+| `[startup] pane_ratio` | width of the left pane in percent, `10` to `90` (default `50`) | — |
 
 An environment variable that is set (and not empty) wins over the file.
 
@@ -260,11 +274,11 @@ An environment variable that is set (and not empty) wins over the file.
 
 | Mode (`[keys.<mode>]`) | Actions |
 | --- | --- |
-| `filer` (file list) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `compare_dirs` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `zoxide` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
+| `filer` (file list) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `compare_dirs` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `zoxide` `make_dir_start` `undo` `command_menu` `reload_config` `narrow_pane` `widen_pane` `equal_panes` `help` |
 | `visual` (`V`) | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` (text viewer) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` (`D`) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
-| `preview` (`Enter` on media) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `back` `help` |
+| `preview` (`Enter` on media) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `narrow_pane` `widen_pane` `equal_panes` `back` `help` |
 | `changes` (`A`) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `open_editor` `copy_at_paths` `refresh` `toggle_agent_changes` `back` `help` |
 | `worktrees` (`W`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `refresh` `toggle_worktrees` `back` `help` |
 | `hosts` (`S`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_hosts` `back` `help` |

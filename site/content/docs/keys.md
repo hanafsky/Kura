@@ -32,6 +32,8 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `+` / `-` | Mark / unmark the files matching a pattern (`*.jpg`; `*` for all files; `2024-*/` for folders; see [Marking](@/docs/basics.md#marking)) |
 | `*` | Invert the marks |
 | `=` | Compare the two folders and mark what differs (see [Compare menu](#compare-menu)) |
+| `{` / `}` | Make this pane narrower / wider (with the mouse on, also by dragging; see [Mouse](#mouse)) |
+| `_` | Make both panes equally wide again |
 | `V` | Start a range selection ([Visual](#visual-selection)) |
 | `y` | Copy the selection to kura's clipboard |
 | `p` | Paste (copy) into this directory |
@@ -69,6 +71,25 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `z` | List the directories zoxide knows, to go to one (see [zoxide list](#zoxide-list)) |
 | `:` | List the external commands of the config file, to run one |
 | `q` | Quit |
+
+## Mouse {#mouse}
+
+The mouse is off by default, so that a drag selects text in the terminal. `[general] mouse = true` or `KURA_MOUSE=on` turns it on (see [Configuration file](@/docs/config.md#general)); `{` / `}` / `_` change the widths either way.
+
+| Mouse | Action |
+| --- | --- |
+| Click a file list | Make that pane the active one and put the cursor on the row |
+| Double-click a row | Same as `Enter`: open the entry; in a list, go there or run it. On the plan approval screen and the agent choice of `Y` it only chooses the row |
+| Click a row of a list | Choose it: `A`, `W`, `S`, `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice of `Y` and the steps of a plan |
+| Wheel over a file list | Move that pane's cursor 3 rows (the active pane stays) |
+| Wheel in the other lists, the text viewer and the diff | Move or scroll 3 rows |
+| Wheel in the preview (`Enter`) | Next / previous image, video or document; the pages of a PDF or Office document |
+| Wheel over the `P` preview | Next / previous entry of the file list |
+| Drag the border between the panes | Change their widths, also with the `P` preview and the `Enter` preview. Each pane keeps at least 12 columns, and the share is kept when the terminal is resized (while kura runs; `[startup] pane_ratio` sets the start). `{` / `}` / `_` do the same from the keyboard |
+
+The mouse does nothing while a name is typed (search, rename, new folder, pattern) or a dialog asks a question.
+
+**Selecting text.** While kura takes the mouse, a drag goes to kura instead of selecting text. Hold `Shift` while dragging to select text anyway: this works in most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal). On macOS, iTerm2 uses `Option` (⌥) and Terminal.app `Fn` (or turn off View > Allow Mouse Reporting there). `KURA_MOUSE=off` turns the mouse off again for one run.
 
 ## Visual selection
 
@@ -111,6 +132,7 @@ After `Enter` on an image, a video or a document.
 | `gg` / `G`, `Home` / `End` | First / last image, video or document in the list |
 | `]` / `[`, `PageDown` / `PageUp` | Next / previous page of a PDF or Office document (with a count: `3]`) |
 | `o` | Open with the default application |
+| `{` / `}` / `_` | Make the file list narrower / wider / as wide as the preview |
 | `Enter` / `Esc` / `q` | Back to the file list |
 
 ## Agent changes list

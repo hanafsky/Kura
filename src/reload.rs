@@ -11,7 +11,8 @@
 //! are used at once.
 //!
 //! Settings that kura reads at startup only (`[startup]`, `[preview]`,
-//! `watch`, `input_source`, `send_confirm`) take effect at the next start.
+//! `watch`, `input_source`, `mouse`, `send_confirm`) take effect at the next
+//! start.
 
 use crate::app::App;
 use crate::config::{self, Config};

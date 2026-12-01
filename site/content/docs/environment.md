@@ -20,6 +20,7 @@ Most `KURA_*` settings can also be written in the [config file](@/docs/config.md
 | `KURA_CLIPBOARD` | `auto` (default) · `osc52` · `native` | How `Y` copies: OSC 52 plus the native tool (`auto`; OSC 52 only over ssh), OSC 52 only, or the native tool only. |
 | `KURA_AT_PATH` | `absolute` (`abs`) | `Y` writes absolute paths instead of paths relative to the directory kura was started in. |
 | `KURA_SEND_CONFIRM` | `always` | In herdr, `Y` asks which agent to send to even when there is only one. |
+| `KURA_MOUSE` | `on` (`true`, `1`, `yes`) · anything else: off | `on` lets kura use the mouse (click, wheel, drag the pane border); off, a drag selects text in the terminal. Unset: `[general] mouse` (default off). See [Mouse](@/docs/keys.md#mouse). |
 | `KURA_ZOXIDE_ADD` | `true` (`1`, `yes`, `on`) · `false` | Hand the local directories you move to to `zoxide add`. See [`zoxide_add`](@/docs/config.md#general). |
 | `KURA_MIGEMO` | `auto` (default) · `kana` · `off` | Find Japanese names by romaji in `/`: kana, and kanji with cmigemo; kana only; or not at all. See [`[search]`](@/docs/config.md#search). |
 | `KURA_MIGEMO_DICT` | a file path | cmigemo's dictionary. See [`migemo_dict`](@/docs/config.md#search). |

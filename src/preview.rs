@@ -614,6 +614,10 @@ pub struct Previewer {
     /// [`Previewer::take_fetch_error`]).
     reported: Option<Target>,
     next_token: u64,
+    /// Cells the image took at the last draw (`None`: no image shown), for
+    /// turning a mouse position into a pixel of the image (#144, see
+    /// [`crate::mouse::cell_to_image_px`]).
+    image_rect: Option<Rect>,
     /// Converted documents; removed with the previewer (at exit), not by
     /// [`Previewer::close`], so opening a document again is quick.
     _cache: SessionCache,
@@ -640,6 +644,7 @@ impl Previewer {
             remote_max: crate::config::settings().remote_preview_max(),
             reported: None,
             next_token: 0,
+            image_rect: None,
             _cache: cache,
         }
     }
@@ -979,9 +984,16 @@ impl Previewer {
         self.draw_body(f, inner);
     }
 
+    /// Where the image was drawn at the last draw, in cells.
+    #[allow(dead_code)] // used by #144 (drawing on the preview)
+    pub fn image_rect(&self) -> Option<Rect> {
+        self.image_rect
+    }
+
     /// Draw the shown preview's image (Tr::new("Loading…", "読み込み中…") until it is ready) and
     /// info lines into `inner`, without a border or title.
     pub fn draw_body(&mut self, f: &mut Frame, inner: Rect) {
+        self.image_rect = None;
         let Some(target) = self.wanted.first().filter(|_| !self.hidden).cloned() else {
             return;
         };
@@ -1027,6 +1039,7 @@ impl Previewer {
                 let x = img_area.x + img_area.width.saturating_sub(fitted.width) / 2;
                 let y = img_area.y + img_area.height.saturating_sub(fitted.height) / 2;
                 let centered = Rect::new(x, y, fitted.width, fitted.height);
+                self.image_rect = Some(centered);
                 f.render_stateful_widget(
                     StatefulImage::default().resize(RESIZE),
                     centered,

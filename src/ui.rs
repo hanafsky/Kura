@@ -16,6 +16,7 @@ use crate::{
     mode::Mode,
     mode::PaneType,
     mode::PatternKind,
+    mouse::{self, ListArea, ScreenMap},
     text_view::{self, PreviewContent},
     watch::{self, Recency},
 };
@@ -25,6 +26,8 @@ use unicode_width::UnicodeWidthStr;
 pub fn ui(f: &mut Frame, app: &mut App) {
     app.sync_text_preview();
     app.report_fetch_error();
+    // What the mouse can point at, filled while drawing.
+    let mut screen = ScreenMap::default();
     let size = f.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -67,7 +70,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
 
     if matches!(app.mode, Mode::Plan) {
         app.list_height = Some(content_area.height.saturating_sub(4));
-        draw_plan(f, content_area, app);
+        screen.list = draw_plan(f, content_area, app);
     } else if let Mode::Viewer {
         doc,
         offset,
@@ -85,13 +88,29 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         *offset = clamped;
         app.viewer_size = Some(size);
     } else {
-        let panes = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(content_area);
+        let (left_area, right_area) = mouse::split_panes(content_area, app.pane_ratio);
+        let panes = [left_area, right_area];
+        screen.split = Some(content_area);
         // Inside the borders; both panes are equally high.
         app.list_height = Some(panes[0].height.saturating_sub(2));
         let left_active = app.active == PaneType::Left;
+        // The file list of a pane drawn in `area` (scrolled `offset` rows).
+        let pane_list = |pane: &Pane, area: Rect, offset: usize| ListArea {
+            area,
+            offset,
+            len: pane.items.len(),
+        };
+        // Where the side of `pane_area` goes in the map.
+        let set_pane = |screen: &mut ScreenMap, pane_area: Rect, list: ListArea| {
+            if pane_area == panes[0] {
+                screen.left = Some(list);
+            } else {
+                screen.right = Some(list);
+            }
+        };
+        // A list of the current mode drawn in `area`.
+        let mode_list =
+            |area: Rect, offset: usize, len: usize| Some(ListArea { area, offset, len });
         match &app.mode {
             // Preview replaces the pane opposite to the active one.
             Mode::Preview => {
@@ -101,8 +120,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let pane = if left_active { &app.left } else { &app.right };
-                draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
+                let offset = draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
                 app.preview.draw(f, preview_area);
+                screen.preview = Some(preview_area);
             }
             // Agent changes (`A`) replace the active pane.
             Mode::Changes { items, selected } => {
@@ -112,8 +133,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let other = if left_active { &app.right } else { &app.left };
-                draw_changes(f, list_area, app, items, *selected);
-                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_changes(f, list_area, app, items, *selected);
+                screen.list = mode_list(list_area, offset, items.len());
+                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // Worktrees (`W`) replace the active pane.
             Mode::Worktrees { items, selected } => {
@@ -123,8 +146,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let other = if left_active { &app.right } else { &app.left };
-                draw_worktrees(f, list_area, app, items, *selected);
-                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_worktrees(f, list_area, app, items, *selected);
+                screen.list = mode_list(list_area, offset, items.len());
+                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // The host list (`S`) replaces the active pane.
             Mode::Hosts { items, selected } => {
@@ -134,8 +159,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let other = if left_active { &app.right } else { &app.left };
-                draw_hosts(f, list_area, app, items, *selected);
-                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_hosts(f, list_area, app, items, *selected);
+                screen.list = mode_list(list_area, offset, items.len() + 1);
+                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // Directory lists (`H`, `B`, `z`) replace the active pane.
             Mode::Dirs {
@@ -149,8 +176,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let other = if left_active { &app.right } else { &app.left };
-                draw_dirs(f, list_area, app, *kind, items, *selected);
-                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_dirs(f, list_area, app, *kind, items, *selected);
+                screen.list = mode_list(list_area, offset, items.len());
+                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // The command menu (`:`) replaces the active pane.
             Mode::Commands { selected } => {
@@ -160,8 +189,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let other = if left_active { &app.right } else { &app.left };
-                draw_commands(f, list_area, &app.externals, &app.keymap, *selected);
-                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_commands(f, list_area, &app.externals, &app.keymap, *selected);
+                screen.list = mode_list(list_area, offset, app.externals.len());
+                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // The compare menu (`=`) replaces the active pane.
             Mode::Compare { selected } => {
@@ -171,8 +202,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let other = if left_active { &app.right } else { &app.left };
-                draw_compare(f, list_area, &app.keymap, *selected);
-                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_compare(f, list_area, &app.keymap, *selected);
+                screen.list = mode_list(list_area, offset, crate::compare::CompareBy::ALL.len());
+                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // The key help (`?`) replaces the active pane.
             Mode::Help {
@@ -185,7 +218,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 };
                 let other = if left_active { &app.right } else { &app.left };
                 draw_help(f, list_area, *of, rows, *selected);
-                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // Text preview (`P`) of the entry under the cursor.
             _ if app.text_preview.is_some() => {
@@ -195,7 +229,9 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let pane = if left_active { &app.left } else { &app.right };
-                draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
+                let offset = draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
+                screen.preview = Some(preview_area);
                 if app.pane_preview_shows_media() {
                     draw_media_preview(f, preview_area, app);
                 } else if let Some(preview) = &app.text_preview {
@@ -203,7 +239,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 }
             }
             _ => {
-                draw_pane(
+                let offset = draw_pane(
                     f,
                     panes[0],
                     &app.left,
@@ -211,7 +247,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     app.session_start,
                     &app.homes,
                 );
-                draw_pane(
+                screen.left = Some(pane_list(&app.left, panes[0], offset));
+                let offset = draw_pane(
                     f,
                     panes[1],
                     &app.right,
@@ -219,6 +256,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     app.session_start,
                     &app.homes,
                 );
+                screen.right = Some(pane_list(&app.right, panes[1], offset));
             }
         }
     }
@@ -287,16 +325,22 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let list = List::new(items).block(block);
         f.render_widget(Clear, popup);
         f.render_widget(list, popup);
+        screen.list = Some(ListArea {
+            area: popup,
+            offset: 0,
+            len: crate::fs_utils::SORT_MENU_ROWS,
+        });
     }
 
     if let Mode::SendTarget {
         targets, selected, ..
     } = &app.mode
     {
-        draw_send_target(f, targets, *selected);
+        screen.list = Some(draw_send_target(f, targets, *selected));
     }
 
     draw_status_line(f, chunks[2], app);
+    app.screen = screen;
 
     if let Some(footer) = footer_area {
         let prompt = match &app.mode {
@@ -344,7 +388,8 @@ fn pattern_prompt(kind: PatternKind, buffer: &str) -> String {
 }
 
 /// Agent choice for `Y` in herdr: one row per agent pane.
-fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usize) {
+/// Returns where the list is, for the mouse.
+fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usize) -> ListArea {
     let area = f.area();
     let mut popup = centered_rect(50, 20, area);
     popup.height = (targets.len() as u16).saturating_add(2).min(area.height);
@@ -373,6 +418,11 @@ fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usiz
     let mut state = ListState::default().with_selected(Some(selected));
     f.render_widget(Clear, popup);
     f.render_stateful_widget(List::new(items).block(block), popup, &mut state);
+    ListArea {
+        area: popup,
+        offset: state.offset(),
+        len: targets.len(),
+    }
 }
 
 /// Warning before `c` / `m` / `p` bring a place denied to AI into a
@@ -499,11 +549,10 @@ fn plan_path(path: Option<&std::path::Path>, app: &App) -> String {
 /// The approval screen of a plan from an AI: the title and sender on
 /// top, the steps on one side, the folder of the step under the cursor as
 /// it will be on the other.
-fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
+/// Returns the list of steps, for the mouse.
+fn draw_plan(f: &mut Frame, area: Rect, app: &App) -> Option<ListArea> {
     use crate::plan::{Change, Outcome2};
-    let Some(review) = app.plan.as_deref() else {
-        return;
-    };
+    let review = app.plan.as_deref()?;
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(2), Constraint::Min(0)])
@@ -638,6 +687,11 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
     f.render_stateful_widget(list, halves[0], &mut state);
+    let steps = Some(ListArea {
+        area: halves[0],
+        offset: state.offset(),
+        len: review.rows.len(),
+    });
 
     // The folder of the step under the cursor, as it will be.
     let Some(dir) = review.shown_dir() else {
@@ -653,7 +707,7 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::Gray),
         );
         f.render_widget(Paragraph::new(text).block(block), halves[1]);
-        return;
+        return steps;
     };
     // What is in it now, without what the AI guard keeps from AI (the
     // screen can be read by an agent in the same terminal).
@@ -720,6 +774,7 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
     state.select(Some(first));
     let list = List::new(lines).block(block);
     f.render_stateful_widget(list, halves[1], &mut state);
+    steps
 }
 
 /// The config file read again changes `[ai]` or the external commands:
@@ -918,7 +973,7 @@ fn draw_pane(
     active: bool,
     session_start: SystemTime,
     homes: &[PathBuf],
-) {
+) -> usize {
     let now = SystemTime::now();
     let mut title = format!(" {} ", pane.location.display(homes));
     if pane.git_filter_active() {
@@ -1030,6 +1085,7 @@ fn draw_pane(
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
     f.render_stateful_widget(list, area, &mut state);
+    state.offset()
 }
 
 /// A key hint line for the bottom border of a list `area` wide, on the
@@ -1076,7 +1132,7 @@ fn changes_footer(ade: &crate::ade::Ade, keymap: &crate::keymap::Keymap) -> Stri
 /// Agent changes list (`A`): the changed files, newest first, relative to
 /// the directory kura was started in. Recently changed files are
 /// highlighted like in the file list; files that are gone are dimmed.
-fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selected: usize) {
+fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selected: usize) -> usize {
     let now = SystemTime::now();
     let roots = app.change_roots();
     let block = Block::default()
@@ -1102,7 +1158,7 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
             Style::default().fg(Color::Gray),
         );
         f.render_widget(Paragraph::new(text).block(block), area);
-        return;
+        return 0;
     }
     let rows: Vec<ListItem> = items
         .iter()
@@ -1139,6 +1195,7 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
     f.render_stateful_widget(list, area, &mut state);
+    state.offset()
 }
 
 /// Worktree list (`W`): `*` marks the worktree the pane is in; each row
@@ -1149,7 +1206,7 @@ fn draw_worktrees(
     app: &App,
     items: &[crate::worktrees::Worktree],
     selected: usize,
-) {
+) -> usize {
     let current = app.current_worktree(items);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1207,11 +1264,12 @@ fn draw_worktrees(
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
     f.render_stateful_widget(list, area, &mut state);
+    state.offset()
 }
 
 /// Host list (`S`): "Local" (back to the local disk), then the hosts of
 /// `~/.ssh/config`; `*` marks where the active pane is.
-fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: usize) {
+fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: usize) -> usize {
     let pane = app.current_pane();
     let here = pane.location.host();
     let block = Block::default()
@@ -1250,6 +1308,7 @@ fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: 
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
     f.render_stateful_widget(list, area, &mut state);
+    state.offset()
 }
 
 /// Directory list (`H`, `B`, `z`): `*` marks where the active pane is; folders that
@@ -1261,7 +1320,7 @@ fn draw_dirs(
     kind: crate::history::DirListKind,
     items: &[crate::history::DirRow],
     selected: usize,
-) {
+) -> usize {
     let current = app.dir_list_current(kind, items.len());
     let mut title = vec![Span::styled(
         kind.title().get(),
@@ -1284,7 +1343,7 @@ fn draw_dirs(
         ))
         .block(block);
         f.render_widget(text, area);
-        return;
+        return 0;
     }
     let rows: Vec<ListItem> = items
         .iter()
@@ -1316,6 +1375,7 @@ fn draw_dirs(
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
     f.render_stateful_widget(list, area, &mut state);
+    state.offset()
 }
 
 /// External command menu (`:`): name, key and what is run.
@@ -1325,7 +1385,7 @@ fn draw_commands(
     items: &[crate::external::External],
     keymap: &crate::keymap::Keymap,
     selected: usize,
-) {
+) -> usize {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
@@ -1374,10 +1434,16 @@ fn draw_commands(
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
     f.render_stateful_widget(list, area, &mut state);
+    state.offset()
 }
 
 /// The compare menu (`=`): how to compare the two folders.
-fn draw_compare(f: &mut Frame, area: Rect, keymap: &crate::keymap::Keymap, selected: usize) {
+fn draw_compare(
+    f: &mut Frame,
+    area: Rect,
+    keymap: &crate::keymap::Keymap,
+    selected: usize,
+) -> usize {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
@@ -1422,6 +1488,7 @@ fn draw_compare(f: &mut Frame, area: Rect, keymap: &crate::keymap::Keymap, selec
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
     f.render_stateful_widget(list, area, &mut state);
+    state.offset()
 }
 
 /// Key help (`?`): the keys of the mode it was opened from, one action per
@@ -1903,8 +1970,10 @@ mod tests {
         let mut pane = Pane::new(tmp.path().to_path_buf()).unwrap();
         let title = |pane: &Pane| {
             let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
-            term.draw(|f| draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]))
-                .unwrap();
+            term.draw(|f| {
+                draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]);
+            })
+            .unwrap();
             let buf = term.backend().buffer();
             (0..200).map(|x| buf[(x, 0)].symbol()).collect::<String>()
         };
@@ -1966,8 +2035,10 @@ mod tests {
     fn pane_cells(pane: &Pane, w: u16) -> Vec<Vec<String>> {
         let h = pane.items.len() as u16 + 2;
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]))
-            .unwrap();
+        term.draw(|f| {
+            draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]);
+        })
+        .unwrap();
         let buf = term.backend().buffer();
         (1..h - 1)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
@@ -2052,8 +2123,10 @@ mod tests {
         pane.reverse = true;
         for w in [size_only - 1, size_only, both] {
             let mut term = Terminal::new(TestBackend::new(w, 6)).unwrap();
-            term.draw(|f| draw_pane(f, f.area(), &pane, true, SystemTime::now(), &[]))
-                .unwrap();
+            term.draw(|f| {
+                draw_pane(f, f.area(), &pane, true, SystemTime::now(), &[]);
+            })
+            .unwrap();
             let buf = term.backend().buffer();
             let row = |y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>();
             let indicator = crate::fs_utils::sort_indicator(pane.sort, true);
@@ -2075,8 +2148,10 @@ mod tests {
         let mut pane = Pane::new(tmp.path().to_path_buf()).unwrap();
         let title = |pane: &Pane| {
             let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
-            term.draw(|f| draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]))
-                .unwrap();
+            term.draw(|f| {
+                draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]);
+            })
+            .unwrap();
             let buf = term.backend().buffer();
             (0..200).map(|x| buf[(x, 0)].symbol()).collect::<String>()
         };
@@ -2090,8 +2165,10 @@ mod tests {
 
         // A path longer than the pane does not hide it.
         let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
-        term.draw(|f| draw_pane(f, f.area(), &pane, true, SystemTime::now(), &[]))
-            .unwrap();
+        term.draw(|f| {
+            draw_pane(f, f.area(), &pane, true, SystemTime::now(), &[]);
+        })
+        .unwrap();
         let buf = term.backend().buffer();
         let narrow = (0..20).map(|x| buf[(x, 0)].symbol()).collect::<String>();
         assert!(narrow.ends_with(" size ↑ ┐"), "{narrow}");
@@ -2108,8 +2185,10 @@ mod tests {
         let homes = crate::home::home_dirs(Some(home.path().as_os_str()));
         let title = |pane: &Pane| {
             let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
-            term.draw(|f| draw_pane(f, f.area(), pane, true, SystemTime::now(), &homes))
-                .unwrap();
+            term.draw(|f| {
+                draw_pane(f, f.area(), pane, true, SystemTime::now(), &homes);
+            })
+            .unwrap();
             let buf = term.backend().buffer();
             (0..200).map(|x| buf[(x, 0)].symbol()).collect::<String>()
         };
