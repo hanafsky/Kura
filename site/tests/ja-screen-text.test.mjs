@@ -128,6 +128,7 @@ const docs = [
 const ENGLISH_ON_PURPOSE = [
   // troubleshooting: the `kura msg` section lists its replies.
   ["site/content/docs/troubleshooting.ja.md", "Cannot reveal: finish the current prompt first"],
+  ["site/content/docs/troubleshooting.ja.md", "AI guard refused do …: not an operation AI may use"],
 ];
 
 /** The quotes of a Markdown text: code spans and 「…」, outside code blocks. */

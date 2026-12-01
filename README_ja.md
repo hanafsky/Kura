@@ -197,7 +197,7 @@ cargo run
 
 ### 設定ファイル
 
-kura は起動時に、`$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）、または `KURA_CONFIG` で指定したファイルを読みます。無ければ既定値で動きます。ファイル一覧で `Ctrl-r`（`reload_config`）を押すと読み直します。誤りのあるファイルは使わず、`[ai]`・`opener` の変更や外部コマンドの追加・変更は先に一覧を出して `y` のときだけ使います。誤りがあっても kura は止まらず、その項目だけ既定値にして、最初の誤りを行番号付きでステータスラインに出します（`config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`）。詳しくはサイトの [設定ファイル](https://hanafsky.com/Kura/ja/docs/config/) のページを参照してください。
+kura は起動時に、`$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）、または `KURA_CONFIG` で指定したファイルを読みます。無ければ既定値で動きます。ファイル一覧で `Ctrl-r`（`reload_config`）を押すと読み直します。誤りのあるファイルは使わず、`[ai]`・`opener` の変更や外部コマンドの追加・変更は先に一覧を出して `y` のときだけ使います。誤りがあっても kura は止まらず、その項目だけ既定値にして、最初の誤りを行番号付きでステータスラインに出します（`config.toml:12: keys.filer.c: 知らない操作 "copy_everything" (ほか 2 件)`。英語の画面では `config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`）。詳しくはサイトの [設定ファイル](https://hanafsky.com/Kura/ja/docs/config/) のページを参照してください。
 
 ```toml
 [general]
