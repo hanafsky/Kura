@@ -15,7 +15,8 @@ use std::{
     time::SystemTime,
 };
 
-use crate::app::{fs_error_message, App};
+use crate::app::{fs_error_message, App, MessageLevel};
+use crate::config::OnDone;
 use crate::i18n::{tt, Tr};
 use crate::mode::Mode;
 use crate::watch;
@@ -198,6 +199,67 @@ impl App {
                 .unwrap_or(*selected)
                 .min(new_items.len().saturating_sub(1));
             *items = new_items;
+        }
+    }
+
+    /// Handle the agents that finished since the last turn of the event
+    /// loop; whether there was one.
+    pub fn poll_agent_done(&mut self) -> bool {
+        let Some(done) = self.agent_watch.as_ref().map(|w| w.drain()) else {
+            return false;
+        };
+        // Read each time, so `Ctrl-r` applies a new `[agent] on_done`.
+        let on_done = crate::config::settings().agent_on_done();
+        for d in &done {
+            self.on_agent_done(d, on_done);
+        }
+        !done.is_empty()
+    }
+
+    /// An agent finished its work: re-read the local panes and the `A`
+    /// list (opening it with `open_changes` when only the file list is
+    /// shown, never over a prompt or dialog), and say so.
+    pub fn on_agent_done(&mut self, done: &crate::agent_events::Done, on_done: OnDone) {
+        if on_done == OnDone::Off {
+            return;
+        }
+        // Panes on an ssh host are not touched by a local agent.
+        let (left, right) = (
+            self.left.local_dir().is_some(),
+            self.right.local_dir().is_some(),
+        );
+        // The notice replaces what the status line said, but not an error
+        // found here.
+        self.message = None;
+        if !self.refresh_panes(left, right) {
+            return;
+        }
+        let name = &done.name;
+        let listed = match self.mode {
+            Mode::Changes { .. } => {
+                self.reload_agent_changes();
+                true
+            }
+            Mode::Filer if on_done == OnDone::OpenChanges => {
+                self.open_agent_changes();
+                matches!(self.mode, Mode::Changes { .. })
+            }
+            _ => false,
+        };
+        if self
+            .message
+            .as_ref()
+            .is_some_and(|m| m.level == MessageLevel::Error)
+        {
+            return;
+        }
+        if listed {
+            self.notify_info(tt!("{name} finished its work", "{name} が作業を終えた"));
+        } else {
+            self.notify_info(tt!(
+                "{name} finished its work (A: see the changes)",
+                "{name} が作業を終えた（A で変更を見る）"
+            ));
         }
     }
 
@@ -743,5 +805,111 @@ mod tests {
         // Closed, the log's directory is no longer watched.
         let _ = app.apply(Command::Back);
         assert!(!app.watch_targets().contains(&state.path().to_path_buf()));
+    }
+
+    // --- an agent finished (`[agent] on_done`) ---
+
+    use crate::agent_events::Done;
+
+    fn done(name: &str) -> Done {
+        Done { name: name.into() }
+    }
+
+    fn add_to_log(state: &tempfile::TempDir, path: &Path) {
+        let log = state.path().join("agent-changes.log");
+        let mut text = fs::read_to_string(&log).unwrap();
+        text.push_str(&format!("{}\n", path.display()));
+        fs::write(&log, text).unwrap();
+    }
+
+    #[test]
+    fn a_finished_agent_refreshes_the_panes_and_says_so() {
+        let (proj, _state, mut app) = setup(&["b.md"]);
+        fs::write(proj.path().join("new.rs"), "n").unwrap();
+        app.on_agent_done(&done("fixer"), OnDone::Notify);
+        assert!(app
+            .current_pane()
+            .items
+            .iter()
+            .any(|e| e.file_name() == "new.rs"));
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(
+            message(&app),
+            Some((
+                MessageLevel::Info,
+                "fixer finished its work (A: see the changes)".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_finished_agent_reloads_an_open_list() {
+        let (proj, state, mut app) = setup(&["b.md"]);
+        let _ = app.apply(Command::ToggleAgentChanges);
+        add_to_log(&state, &proj.path().join("src/a.rs"));
+        app.on_agent_done(&done("fixer"), OnDone::Notify);
+        assert_eq!(listed(&app).len(), 2);
+        assert_eq!(
+            message(&app),
+            Some((MessageLevel::Info, "fixer finished its work".into()))
+        );
+    }
+
+    #[test]
+    fn open_changes_opens_the_list_only_from_the_file_list() {
+        let (_proj, _state, mut app) = setup(&["b.md"]);
+        app.on_agent_done(&done("fixer"), OnDone::OpenChanges);
+        assert_eq!(listed(&app).len(), 1);
+        assert_eq!(
+            message(&app),
+            Some((MessageLevel::Info, "fixer finished its work".into()))
+        );
+        // Not over a prompt: only the notice.
+        let _ = app.apply(Command::Back);
+        let _ = app.apply(Command::RenameStart);
+        assert!(matches!(app.mode, Mode::Rename { .. }));
+        app.on_agent_done(&done("fixer"), OnDone::OpenChanges);
+        assert!(matches!(app.mode, Mode::Rename { .. }));
+        assert_eq!(
+            message(&app),
+            Some((
+                MessageLevel::Info,
+                "fixer finished its work (A: see the changes)".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn off_does_nothing_when_an_agent_finishes() {
+        let (proj, _state, mut app) = setup(&["b.md"]);
+        fs::write(proj.path().join("new.rs"), "n").unwrap();
+        app.on_agent_done(&done("fixer"), OnDone::Off);
+        assert!(!app
+            .current_pane()
+            .items
+            .iter()
+            .any(|e| e.file_name() == "new.rs"));
+        assert!(app.message.is_none());
+    }
+
+    #[test]
+    fn finished_agents_come_from_the_watch() {
+        let (_proj, _state, mut app) = setup(&["b.md"]);
+        assert!(!app.poll_agent_done());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.agent_watch = Some(crate::agent_events::Watch::from_channel(rx));
+        assert!(!app.poll_agent_done());
+        tx.send(done("a")).unwrap();
+        tx.send(done("b")).unwrap();
+        assert!(app.poll_agent_done());
+        // Tests see the default, notify.
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(
+            message(&app),
+            Some((
+                MessageLevel::Info,
+                "b finished its work (A: see the changes)".into()
+            ))
+        );
     }
 }

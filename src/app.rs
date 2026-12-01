@@ -619,6 +619,9 @@ pub struct App {
     pub plan: Option<Box<crate::plan::Review>>,
     /// zoxide and its list (`z`), see [`crate::zoxide`].
     pub zoxide: crate::zoxide::Zoxide,
+    /// Agents that finished their work, in herdr / Herdr.app
+    /// ([`crate::agent_events`]); `None` elsewhere and in tests.
+    pub agent_watch: Option<crate::agent_events::Watch>,
 }
 
 impl App {
@@ -685,6 +688,7 @@ impl App {
             bin: std::sync::Arc::new(crate::undo::OsBin),
             plan: None,
             zoxide: crate::zoxide::Zoxide::default(),
+            agent_watch: None,
         })
     }
 

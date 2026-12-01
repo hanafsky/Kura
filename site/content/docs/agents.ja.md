@@ -109,6 +109,16 @@ touch "$(herdr plugin config-dir kura)/open-on-worktree-created"
 
 一覧では、`j` / `k`、`gg` / `G` で移動し、`Enter` でそのファイルへ移り（一覧は閉じる）、`e` でエディタで開き（Office 文書と PDF は既定のアプリで開く）、`Y` で `@path` としてコピー／送り、`R` でログを読み直し、`A`・`q`・`Esc` で閉じます。
 
+### エージェントが作業を終えたとき {#when-an-agent-finishes}
+
+herdr と Herdr.app の中では、kura はエージェントの状態を追い、作業中から入力待ちに変わった（`working` → `idle` / `done`）ことに気づきます。そのとき両方のペイン（ssh の接続先のペインはそのまま）と、開いていれば `A` の一覧を読み直し、ステータスラインに `<エージェント> が作業を終えた（A で変更を見る）` と出します。何をするかは `[agent] on_done` で選びます。
+
+- `"notify"`（既定）：上のとおり。
+- `"open_changes"`：`A` の一覧も開きます。ただしファイル一覧が出ているときだけで、入力欄・ダイアログ・ほかの一覧が開いているときは知らせるだけです。
+- `"off"`：何もしません。
+
+対象のエージェント：herdr では kura と同じワークスペースのもの（kura 自身のペインを除く）で、herdr の `events.subscribe` を使います。ワークスペースのない Herdr.app では、作業フォルダが kura を起動したフォルダを含むか、その中にある端末で、`hc events` を使います。接続が切れたとき（herdr の再起動など）は、間を置いて自動でつなぎ直します。どちらの外でも何もしません。
+
 ## `W`：worktree
 
 `W` は現在のペインのリポジトリの git worktree を一覧にします（`git worktree list --porcelain`）。各行にはブランチ（または `(detached …)`）とパス、さらに herdr か Herdr.app の中では、作業フォルダがその worktree にあるエージェントを出します（エージェントが多いときは、先頭の名前と残りの数。例: `claude +6`）。ペインが今いる worktree には `*` が付きます。

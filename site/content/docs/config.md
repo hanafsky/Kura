@@ -101,6 +101,7 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` | `Y` writes paths relative to the directory kura was started in, or absolute paths. |
 | `send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` | In herdr, `always` makes `Y` ask which agent to send to even when there is only one. |
 | `log` | a path; `~/` is the home directory | `KURA_AGENT_LOG` | The log of files edited by the agent, read by `A`. The hook that writes it does not read this file: give it the same path (see [Agents](@/docs/agents.md)). |
+| `on_done` | `"notify"` (default) · `"open_changes"` · `"off"` | — | When an agent in herdr or Herdr.app finishes its work: re-read the panes (and the `A` list, if open) and say so in the status line; `open_changes` also opens the `A` list when only the file list is shown; `off` does nothing. Applies at once, also after `Ctrl-r`. See [Agents](@/docs/agents.md#when-an-agent-finishes). |
 
 ### `[ai]`
 

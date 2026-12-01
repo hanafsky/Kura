@@ -772,6 +772,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         if app.collect_external() {
             dirty = true;
         }
+        if app.poll_agent_done() {
+            dirty = true;
+        }
         while let Ok(fs_event) = fs_events.try_recv() {
             app.handle_fs_event(&fs_event);
             dirty = true;
