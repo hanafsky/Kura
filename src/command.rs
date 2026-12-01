@@ -817,7 +817,7 @@ impl App {
                 let p = m.as_str();
                 tt!("Showing only {p} and the folders", "{p} とフォルダだけ表示")
             }
-            None => Tr::new("Mask lifted: showing all files", "絞り込みを解除").into(),
+            None => Tr::new("Mask lifted", "絞り込みを解除").into(),
         };
         self.notify_info(text);
     }
@@ -3274,7 +3274,7 @@ mod tests {
         let _ = app.apply(Command::PatternCommit);
         assert!(app.current_pane().mask.is_none());
         assert_eq!(names(&app), ["x.jpg", "y.txt"]);
-        assert_eq!(info_text(&app), "Mask lifted: showing all files");
+        assert_eq!(info_text(&app), "Mask lifted");
 
         // Several patterns.
         type_pattern(&mut app, Command::Mask, "*.txt;*.md");
