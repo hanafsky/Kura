@@ -12,6 +12,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 use std::{io, io::Write};
 
+use crate::annotate::Dir;
 use crate::app::App;
 use crate::command::Command;
 use crate::compare::CompareBy;
@@ -19,7 +20,7 @@ use crate::delete_confirm::{confirm_key, ConfirmAction, DeleteKind};
 use crate::history::DirListKind;
 use crate::ipc;
 use crate::keymap::{Key, KeyMode, Keymap};
-use crate::mode::Mode;
+use crate::mode::{AnnotateStep, Mode};
 use crate::mouse::MouseState;
 use crate::paste::conflict_choice;
 use crate::watch::{self, DirWatcher, FsEvent};
@@ -277,10 +278,35 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
+    (KeyCode::Char('a'), Command::Annotate),
     (KeyCode::Char('{'), Command::NarrowPane),
     (KeyCode::Char('}'), Command::WidenPane),
     (KeyCode::Char('_'), Command::EqualPanes),
     (KeyCode::Char('?'), Command::Help),
+];
+
+/// The red pen on the preview (`a`), while placing frames. Its keys
+/// cannot be changed.
+const ANNOTATE_KEYS: Bindings = &[
+    (KeyCode::Char('h'), Command::MoveLeft),
+    (KeyCode::Left, Command::MoveLeft),
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Char('l'), Command::MoveRight),
+    (KeyCode::Right, Command::MoveRight),
+    (KeyCode::Char('H'), Command::ResizeFrame(Dir::Left)),
+    (KeyCode::Char('J'), Command::ResizeFrame(Dir::Down)),
+    (KeyCode::Char('K'), Command::ResizeFrame(Dir::Up)),
+    (KeyCode::Char('L'), Command::ResizeFrame(Dir::Right)),
+    (KeyCode::Char('o'), Command::ToggleShape),
+    (KeyCode::Enter, Command::AnnotateConfirm),
+    (KeyCode::Char('s'), Command::AnnotateSave),
+    (KeyCode::Char('u'), Command::Undo),
+    (KeyCode::Char('U'), Command::AnnotateClear),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
 ];
 
 /// Sort menu.
@@ -432,6 +458,21 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             _ => Command::Back,
         }),
         Mode::Plan => lookup(PLAN_KEYS, code),
+        Mode::Annotate { step } => match step {
+            AnnotateStep::Draw => lookup(ANNOTATE_KEYS, code),
+            AnnotateStep::Note { .. } => match code {
+                KeyCode::Char(c) => Some(Command::InsertChar(c)),
+                KeyCode::Backspace => Some(Command::DeleteChar),
+                KeyCode::Enter => Some(Command::AnnotateConfirm),
+                KeyCode::Esc => Some(Command::Back),
+                _ => None,
+            },
+            // Only `y` throws the marks away; any other key keeps them.
+            AnnotateStep::Discard => Some(match code {
+                KeyCode::Char('y' | 'Y') => Command::DiscardAnnotation,
+                _ => Command::Back,
+            }),
+        },
     }
 }
 
@@ -584,7 +625,13 @@ impl KeyState {
         // Text-input modes must receive every character (including 'q', 'g', 'G').
         let text_input = matches!(
             mode,
-            Mode::Search { .. } | Mode::Rename { .. } | Mode::MakeDir { .. } | Mode::Pattern { .. }
+            Mode::Search { .. }
+                | Mode::Rename { .. }
+                | Mode::MakeDir { .. }
+                | Mode::Pattern { .. }
+                | Mode::Annotate {
+                    step: AnnotateStep::Note { .. }
+                }
         );
         // In dialogs 'q' never quits (the delete and send target dialogs
         // treat it as cancel).
@@ -598,6 +645,7 @@ impl KeyState {
                 | Mode::SendTarget { .. }
                 | Mode::Plan
                 | Mode::ConfirmUndo { .. }
+                | Mode::Annotate { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
         // agent changes, worktree, host and directory lists 'q' closes them
@@ -1312,6 +1360,66 @@ mod tests {
     }
 
     #[test]
+    fn red_pen_keys() {
+        use crate::annotate::Dir;
+        assert_eq!(run(&Mode::Preview, &[ch('a')]), [Command::Annotate]);
+        let draw = Mode::Annotate {
+            step: AnnotateStep::Draw,
+        };
+        assert_eq!(run(&draw, &[ch('h')]), [Command::MoveLeft]);
+        assert_eq!(run(&draw, &[KeyCode::Right]), [Command::MoveRight]);
+        assert_eq!(run(&draw, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&draw, &[ch('k')]), [Command::MoveUp(1)]);
+        assert_eq!(
+            run(&draw, &[ch('H'), ch('J'), ch('K'), ch('L')]),
+            [
+                Command::ResizeFrame(Dir::Left),
+                Command::ResizeFrame(Dir::Down),
+                Command::ResizeFrame(Dir::Up),
+                Command::ResizeFrame(Dir::Right),
+            ]
+        );
+        assert_eq!(run(&draw, &[ch('o')]), [Command::ToggleShape]);
+        assert_eq!(run(&draw, &[KeyCode::Enter]), [Command::AnnotateConfirm]);
+        assert_eq!(run(&draw, &[ch('s')]), [Command::AnnotateSave]);
+        assert_eq!(run(&draw, &[ch('u')]), [Command::Undo]);
+        assert_eq!(run(&draw, &[ch('U')]), [Command::AnnotateClear]);
+        // `q` leaves like `Esc`, never quits kura.
+        assert_eq!(run(&draw, &[ch('q')]), [Command::Back]);
+        assert_eq!(run(&draw, &[KeyCode::Esc]), [Command::Back]);
+        // The config file cannot change them, and digits are no count.
+        assert_eq!(KeyMode::of(&draw), None);
+        assert_eq!(run(&draw, &[ch('5'), ch('l')]), [Command::MoveRight]);
+
+        // The note takes every character.
+        let note = Mode::Annotate {
+            step: AnnotateStep::Note {
+                buffer: String::new(),
+            },
+        };
+        assert_eq!(
+            run(&note, &[ch('q'), ch('g'), ch('G'), ch('1')]),
+            [
+                Command::InsertChar('q'),
+                Command::InsertChar('g'),
+                Command::InsertChar('G'),
+                Command::InsertChar('1'),
+            ]
+        );
+        assert_eq!(run(&note, &[KeyCode::Backspace]), [Command::DeleteChar]);
+        assert_eq!(run(&note, &[KeyCode::Enter]), [Command::AnnotateConfirm]);
+        assert_eq!(run(&note, &[KeyCode::Esc]), [Command::Back]);
+
+        // Only `y` throws the marks away.
+        let discard = Mode::Annotate {
+            step: AnnotateStep::Discard,
+        };
+        assert_eq!(run(&discard, &[ch('y')]), [Command::DiscardAnnotation]);
+        assert_eq!(run(&discard, &[ch('n')]), [Command::Back]);
+        assert_eq!(run(&discard, &[ch('q')]), [Command::Back]);
+    }
+
+    #[test]
     fn viewer_preview_and_sort_keys() {
         assert_eq!(run(&viewer(), &[KeyCode::Enter]), [Command::Back]);
         assert_eq!(run(&viewer(), &[KeyCode::Esc]), [Command::Back]);
@@ -1341,6 +1449,7 @@ mod tests {
             targets: vec![],
             selected: 0,
             paths: vec![],
+            request: None,
             back: Box::new(Mode::Filer),
         };
         assert_eq!(run(&t, &[ch('j')]), [Command::MoveDown(1)]);

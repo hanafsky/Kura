@@ -323,10 +323,53 @@ pub const DENIED_WARNING: Tr = Tr::new(
 /// clipboard. With several agents a dialog asks which one.
 pub fn send_at_paths(app: &mut App) {
     let paths = target_paths(app);
-    let denied = paths.iter().any(|p| app.guard.denied(p).is_some());
+    send_or_copy(app, paths, None, false);
+}
+
+/// The red pen saved `image`: ask an agent to fix what is marked on it,
+/// with the numbered `notes`, like `Y` sends a path (the same dialog,
+/// `KURA_SEND_CONFIRM` and AI guard checks); outside herdr the request is
+/// copied. `denied`: the marked-up file is denied to AI, so the image is
+/// treated as such even where it was saved.
+pub fn send_request(app: &mut App, image: PathBuf, notes: Vec<String>, denied: bool) {
+    send_or_copy(app, vec![image], Some(notes), denied);
+}
+
+/// The text typed into an agent whose working directory is `base`:
+/// `@path` references, or the red pen's request for the one path.
+fn payload_text(paths: &[PathBuf], request: Option<&[String]>, base: &Path) -> String {
+    match (request, paths) {
+        (Some(notes), [image]) => {
+            let at = clipboard::format_at_path(image, base, clipboard::path_style());
+            crate::annotate::request_text(&at, notes, crate::i18n::is_ja())
+        }
+        _ => send_text(paths, base),
+    }
+}
+
+/// Copy what would be sent, and say so.
+fn copy_payload(app: &mut App, paths: &[PathBuf], request: Option<&[String]>) -> bool {
+    match request {
+        None => clipboard::copy_paths(app, paths),
+        Some(_) => {
+            let text = payload_text(paths, request, &app.launch_dir);
+            let done = clipboard::copy_text_for(app, text.trim_end());
+            if done {
+                app.notify_info(Tr::new(
+                    "Copied the request with the marked-up image",
+                    "書き込んだ画像と指示をコピー",
+                ));
+            }
+            done
+        }
+    }
+}
+
+fn send_or_copy(app: &mut App, paths: Vec<PathBuf>, request: Option<Vec<String>>, denied: bool) {
+    let denied = denied || paths.iter().any(|p| app.guard.denied(p).is_some());
     let (w_en, w_ja) = (DENIED_WARNING.en, DENIED_WARNING.ja);
     let Ade::Herdr(env) = app.ade.clone() else {
-        if !paths.is_empty() && clipboard::copy_paths(app, &paths) && denied {
+        if !paths.is_empty() && copy_payload(app, &paths, request.as_deref()) && denied {
             let n = paths.len();
             app.notify_error(tt!(
                 "Copied {n} path(s); {w_en}",
@@ -359,10 +402,11 @@ pub fn send_at_paths(app: &mut App) {
             targets,
             selected: 0,
             paths,
+            request,
             back,
         };
     } else if targets.is_empty() {
-        if clipboard::copy_paths(app, &paths) {
+        if copy_payload(app, &paths, request.as_deref()) {
             let n = paths.len();
             if denied {
                 app.notify_error(tt!(
@@ -377,7 +421,7 @@ pub fn send_at_paths(app: &mut App) {
             }
         }
     } else {
-        send_to(app, &env, &targets.remove(0), &paths);
+        send_to(app, &env, &targets.remove(0), &paths, request.as_deref());
     }
 }
 
@@ -387,6 +431,7 @@ pub fn confirm_send_target(app: &mut App) {
         targets,
         selected,
         paths,
+        request,
         back,
     } = std::mem::replace(&mut app.mode, Mode::Filer)
     else {
@@ -396,20 +441,34 @@ pub fn confirm_send_target(app: &mut App) {
     let (Ade::Herdr(env), Some(agent)) = (app.ade.clone(), targets.get(selected)) else {
         return;
     };
-    send_to(app, &env, agent, &paths);
+    send_to(app, &env, agent, &paths, request.as_deref());
 }
 
-fn send_to(app: &mut App, env: &HerdrEnv, agent: &Agent, paths: &[PathBuf]) {
+fn send_to(
+    app: &mut App,
+    env: &HerdrEnv,
+    agent: &Agent,
+    paths: &[PathBuf],
+    request: Option<&[String]>,
+) {
     let base = agent
         .cwd
         .as_deref()
         .unwrap_or(&app.launch_dir)
         .to_path_buf();
-    let text = send_text(paths, &base);
+    let text = payload_text(paths, request, &base);
     match HerdrClient::new(&env.socket).send_text(&agent.pane_id, &text) {
         Ok(()) => {
+            let to = agent.short_name();
+            if request.is_some() {
+                app.notify_info(tt!(
+                    "Sent the marked-up image to {to}",
+                    "書き込んだ画像を {to} へ送った"
+                ));
+                return;
+            }
             crate::actions::clear_sent_marks(app);
-            let (n, to) = (paths.len(), agent.short_name());
+            let n = paths.len();
             app.notify_info(tt!(
                 "Sent {n} path(s) to {to}",
                 "{n} 件の @path を {to} へ送った"

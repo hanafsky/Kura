@@ -931,6 +931,7 @@ mod tests {
             targets: Vec::new(),
             selected: 0,
             paths: Vec::new(),
+            request: None,
             back: Box::new(Mode::Filer),
         };
         app.notify_error("Send to which agent? includes a path denied to AI");

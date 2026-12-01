@@ -52,6 +52,27 @@ The rendered view:
 - Loading happens in the background as in the `P` preview.
 - `o` opens the file with the default application; `Enter`, `Esc` or `q` returns to the file list.
 
+## Red pen {#red-pen}
+
+`a` in the preview (`Enter`) marks up the shown image, or the shown page of a PDF or Office document, and hands it to a coding agent with numbered notes. The original file is never written.
+
+| Key | Action |
+| --- | --- |
+| `h` / `j` / `k` / `l`, arrows | Move the red frame |
+| `H` / `J` / `K` / `L` | Make it narrower / taller / shorter / wider |
+| `o` | Switch between a box and an ellipse |
+| `Enter` | Put the frame down with the next number (①②③…), then type a short note for it (`Enter` ends it; it may be empty, `Esc` leaves it empty) |
+| `h` / `j` / `k` / `l` after a note | Bring the next frame out where the last one was |
+| `u` / `U` | Take back the last mark / every mark |
+| `s`, or `Enter` with no frame out | Save and send |
+| `Esc` / `q` | Leave (asks first when something was drawn: `y` throws it away) |
+
+With the mouse on (`[general] mouse = true` or `KURA_MOUSE=on`), a left drag that starts on the image draws a free line. The position is taken in cells, so lines are as fine as the terminal's cells.
+
+**Saving.** The marked-up image is written as a PNG next to the file: `shot.annotated.png`, or `deck.p3.annotated.png` for page 3 of a document; an existing name gets `-2`, `-3`, …. When that folder cannot be written, or the file is on an ssh host, it goes to `.kura/annotations/` in the folder kura was started in. The image is the one the preview decoded (at most 2048 pixels on its longest side).
+
+**Sending.** Like `Y` ([Agent terminals](@/docs/agents.md#y-send-path-to-an-agent)): inside herdr the request is typed into the agent pane without pressing Enter, with the same target dialog, `KURA_SEND_CONFIRM` and AI guard checks; elsewhere it is copied to the clipboard. The request is in the language of the screen, e.g. `Look at @shot.annotated.png and fix the parts marked in red. ① make it lighter ② delete this line`. Frames without a note keep their number on the image but are not listed.
+
 ## PDF and Office documents
 
 `Enter` on a PDF or an Office document (pptx, ppt, docx, doc, xlsx, xls, odp, odt, ods, …) shows its pages in the other pane, using commands found on `PATH`:

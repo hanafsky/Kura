@@ -17,7 +17,7 @@ use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 
 use crate::command::Command;
-use crate::mode::{Mode, PaneType};
+use crate::mode::{AnnotateStep, Mode, PaneType};
 
 /// `KURA_MOUSE` / `[general] mouse`.
 pub const MOUSE_ENV: &str = "KURA_MOUSE";
@@ -136,8 +136,7 @@ pub fn contains(area: Rect, x: u16, y: u16) -> bool {
 
 /// The pixel of an image under the cell `(col, row)`: the image is
 /// `image_px` pixels, drawn (fitted) into `image` cells. `None` outside it.
-/// The centre of the cell is taken. For the drawing on a preview (#144).
-#[allow(dead_code)] // used by #144 (drawing on the preview)
+/// The centre of the cell is taken. For the red pen ([`crate::annotate`]).
 pub fn cell_to_image_px(
     image: Rect,
     image_px: (u32, u32),
@@ -160,7 +159,8 @@ pub fn cell_to_image_px(
 /// [`cell_to_image_px`] for a position in screen pixels, as terminals
 /// with SGR-Pixels (mode 1016) report it: `cell_px` is the size of a cell
 /// (width, height) in pixels.
-#[allow(dead_code)] // used by #144 (drawing on the preview)
+/// Not used yet: the red pen takes cells (see [`crate::annotate`]).
+#[allow(dead_code)]
 pub fn screen_px_to_image_px(
     image: Rect,
     image_px: (u32, u32),
@@ -218,6 +218,8 @@ pub struct ScreenMap {
     pub list: Option<ListArea>,
     /// The preview: the `P` pane preview or the `Enter` gallery.
     pub preview: Option<Rect>,
+    /// The image under the red pen ([`crate::annotate`]).
+    pub annotate: Option<Rect>,
 }
 
 /// What a mouse event does.
@@ -251,6 +253,8 @@ pub struct MouseState {
     last_click: Option<(Instant, Target)>,
     /// Columns from the mouse to the end of the left pane, while dragging.
     drag: Option<u16>,
+    /// The red pen is drawing a line (the button went down on the image).
+    pen: bool,
 }
 
 impl MouseState {
@@ -268,6 +272,9 @@ impl MouseState {
         now: Instant,
     ) -> Option<MouseAction> {
         let (x, y) = (ev.column, ev.row);
+        if let Mode::Annotate { step } = mode {
+            return self.pen(map, step, ev);
+        }
         // Typing a name or answering a question: the mouse waits.
         let blocked = matches!(
             mode,
@@ -312,6 +319,32 @@ impl MouseState {
             }
             MouseEventKind::ScrollDown => Self::wheel(map, mode, pages, x, y, true),
             MouseEventKind::ScrollUp => Self::wheel(map, mode, pages, x, y, false),
+            _ => None,
+        }
+    }
+
+    /// The red pen: a left drag that starts on the image draws a line.
+    /// Nothing else, and nothing while a note is typed or a question is
+    /// asked.
+    fn pen(&mut self, map: &ScreenMap, step: &AnnotateStep, ev: MouseEvent) -> Option<MouseAction> {
+        if *step != AnnotateStep::Draw {
+            self.pen = false;
+            return None;
+        }
+        let (col, row) = (ev.column, ev.row);
+        match ev.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let on_image = map.annotate.is_some_and(|r| contains(r, col, row));
+                self.pen = on_image;
+                on_image.then(|| MouseAction::of(Command::PenDown { col, row }))?
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.pen => {
+                MouseAction::of(Command::PenDrag { col, row })
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.pen => {
+                self.pen = false;
+                MouseAction::of(Command::PenUp)
+            }
             _ => None,
         }
     }
@@ -418,6 +451,56 @@ mod tests {
 
     fn down(x: u16, y: u16) -> MouseEvent {
         ev(MouseEventKind::Down(MouseButton::Left), x, y)
+    }
+
+    #[test]
+    fn the_red_pen_draws_only_from_the_image() {
+        let t = Instant::now();
+        let map = ScreenMap {
+            annotate: Some(Rect::new(45, 2, 30, 8)),
+            ..two_panes()
+        };
+        let draw = Mode::Annotate {
+            step: AnnotateStep::Draw,
+        };
+        let mut m = MouseState::default();
+        let cmds = |a: Option<MouseAction>| a.map(|a| a.commands).unwrap_or_default();
+        // Outside the image (on the file list): nothing, not even a drag.
+        assert!(m
+            .translate(&map, &draw, 500, false, down(5, 3), t)
+            .is_none());
+        let drag = |x, y| ev(MouseEventKind::Drag(MouseButton::Left), x, y);
+        let up = |x, y| ev(MouseEventKind::Up(MouseButton::Left), x, y);
+        assert!(m
+            .translate(&map, &draw, 500, false, drag(50, 3), t)
+            .is_none());
+        assert_eq!(
+            cmds(m.translate(&map, &draw, 500, false, down(46, 3), t)),
+            [Command::PenDown { col: 46, row: 3 }]
+        );
+        // The line goes on outside the image (drawn at its edge).
+        assert_eq!(
+            cmds(m.translate(&map, &draw, 500, false, drag(79, 3), t)),
+            [Command::PenDrag { col: 79, row: 3 }]
+        );
+        assert_eq!(
+            cmds(m.translate(&map, &draw, 500, false, up(79, 3), t)),
+            [Command::PenUp]
+        );
+        assert!(m
+            .translate(&map, &draw, 500, false, drag(50, 3), t)
+            .is_none());
+        // The wheel does nothing; nor does the mouse while a note is typed.
+        let wheel = ev(MouseEventKind::ScrollDown, 50, 3);
+        assert!(m.translate(&map, &draw, 500, false, wheel, t).is_none());
+        let note = Mode::Annotate {
+            step: AnnotateStep::Note {
+                buffer: String::new(),
+            },
+        };
+        assert!(m
+            .translate(&map, &note, 500, false, down(46, 3), t)
+            .is_none());
     }
 
     /// Two panes of 40 columns side by side, 12 rows high from row 1.

@@ -231,6 +231,29 @@ pub enum Command {
     /// Let the left pane take this many thousandths of the width (dragging
     /// the border between the panes with the mouse); see [`crate::mouse`].
     SetPaneRatio(u16),
+    /// Start marking up the image or page shown in the preview (`a`); see
+    /// [`crate::annotate`].
+    Annotate,
+    /// Make the red pen's frame narrower / wider / shorter / taller (`H`
+    /// / `L` / `K` / `J`).
+    ResizeFrame(crate::annotate::Dir),
+    /// Switch the red pen's frame between a box and an ellipse (`o`).
+    ToggleShape,
+    /// Put the red pen's frame down, or end its note (`Enter`); with no
+    /// frame out, save and send like [`Command::AnnotateSave`].
+    AnnotateConfirm,
+    /// Save the marked-up image and send it to the agent (`s`).
+    AnnotateSave,
+    /// Take back every mark of the red pen (`U`).
+    AnnotateClear,
+    /// Leave the red pen, throwing away what was drawn (`y` when asked).
+    DiscardAnnotation,
+    /// The mouse button went down on a cell of the image (red pen).
+    PenDown { col: u16, row: u16 },
+    /// The mouse moved with the button down (red pen).
+    PenDrag { col: u16, row: u16 },
+    /// The mouse button went up (red pen).
+    PenUp,
     /// A click on a file list: make that pane the active one and put the
     /// cursor on `row` (none: below the last entry).
     ClickPane { pane: PaneType, row: Option<usize> },
@@ -279,6 +302,11 @@ impl App {
             && !matches!(cmd, Command::Reveal(_) | Command::ChangeDir(_))
         {
             self.apply_plan(cmd);
+            return ControlFlow::Continue(());
+        }
+        // So does the red pen.
+        if matches!(self.mode, Mode::Annotate { .. }) {
+            self.apply_annotate(cmd);
             return ControlFlow::Continue(());
         }
         let filer = matches!(self.mode, Mode::Filer);
@@ -425,6 +453,7 @@ impl App {
                     }
                 }
             }
+            Command::Annotate if matches!(self.mode, Mode::Preview) => self.start_annotation(),
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
                     if let Err(e) = (self.open_external)(&p) {
@@ -832,6 +861,7 @@ impl App {
             | Mode::ConfirmQuit { .. }
             | Mode::SendTarget { .. }
             | Mode::Plan
+            | Mode::Annotate { .. }
             | Mode::ConfirmUndo { .. } => {
                 self.notify_error(tt!(
                     "Cannot {what}: finish the current prompt first",

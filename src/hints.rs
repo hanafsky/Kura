@@ -170,10 +170,14 @@ pub fn preview(keymap: &Keymap, pages: bool) -> String {
         actions: &[("open_external", &[ch('o')])],
         text: Text::Shared(Tr::new("open in default app", "既定のアプリで開く")),
     };
+    const PEN: Hint = Hint {
+        actions: &[("annotate", &[ch('a')])],
+        text: Text::Shared(Tr::new("red pen", "赤ペン")),
+    };
     let hints: Vec<&Hint> = if pages {
-        vec![&MOVE, &PAGE, &CLOSE, &OPEN]
+        vec![&MOVE, &PAGE, &CLOSE, &OPEN, &PEN]
     } else {
-        vec![&MOVE, &CLOSE, &OPEN]
+        vec![&MOVE, &CLOSE, &OPEN, &PEN]
     };
     line(KeyMode::Preview, keymap, &hints, "   ")
 }
@@ -282,11 +286,11 @@ mod tests {
         let km = Keymap::default();
         assert_eq!(
             preview(&km, false),
-            "j/k: next/prev   Enter/Esc/q: close preview   o: open in default app"
+            "j/k: next/prev   Enter/Esc/q: close preview   o: open in default app   a: red pen"
         );
         assert_eq!(
             preview(&km, true),
-            "j/k: next/prev   ]/[: page   Enter/Esc/q: close preview   o: open in default app"
+            "j/k: next/prev   ]/[: page   Enter/Esc/q: close preview   o: open in default app   a: red pen"
         );
         assert_eq!(pane_preview(&km), " P: close preview ");
         assert_eq!(
@@ -316,13 +320,13 @@ mod tests {
         let km = keymap(KeyMode::Preview, &[("o", "none")]);
         assert_eq!(
             preview(&km, false),
-            "j/k: next/prev   Enter/Esc/q: close preview"
+            "j/k: next/prev   Enter/Esc/q: close preview   a: red pen"
         );
         // One key of a hint goes, the others stay.
         let km = keymap(KeyMode::Preview, &[("q", "none")]);
         assert_eq!(
             preview(&km, false),
-            "j/k: next/prev   Enter/Esc: close preview   o: open in default app"
+            "j/k: next/prev   Enter/Esc: close preview   o: open in default app   a: red pen"
         );
         // An action with no key at all leaves its part of the hint.
         let km = keymap(KeyMode::Preview, &[("k", "none"), ("up", "none")]);
@@ -374,7 +378,7 @@ mod tests {
         );
         assert_eq!(
             preview(&km, false),
-            "j/k: next/prev   x: close preview   o: open in default app"
+            "j/k: next/prev   x: close preview   o: open in default app   a: red pen"
         );
         // `j` gone: the next key of `move_down` (down) is shown.
         let km = keymap(KeyMode::Preview, &[("j", "none")]);

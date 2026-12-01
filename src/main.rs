@@ -4,6 +4,7 @@ mod agent_changes;
 mod agent_events;
 mod agent_guide;
 mod agent_msg;
+mod annotate;
 mod app;
 mod bookmarks;
 mod cli;

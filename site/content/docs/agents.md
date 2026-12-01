@@ -74,6 +74,8 @@ Delete the file to turn it off again; no restart is needed.
 - `KURA_SEND_CONFIRM=always` shows the dialog for a single agent too, so one key press never types a path into an agent's input — useful when some paths must not reach an outside LLM.
 - Without an agent pane, `Y` falls back to the clipboard.
 
+The red pen of the preview (`a`, see [Red pen](@/docs/preview.md#red-pen)) sends a marked-up image the same way, with a request to fix what is marked and its numbered notes.
+
 **Elsewhere** (and in Herdr.app), `Y` copies to the system clipboard. The text is sent with the OSC 52 escape sequence, which works through tmux, herdr and ssh. Because kura cannot tell whether the terminal accepted it, it also writes it with `pbcopy` (macOS), `wl-copy` / `xclip` (Linux) or `clip.exe` (WSL) — except over ssh, where only OSC 52 is used. Inside tmux, set `set -g set-clipboard on` in `~/.tmux.conf`. `KURA_CLIPBOARD` changes this (`auto`, `osc52`, `native`).
 
 ## Files changed by the agent

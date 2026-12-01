@@ -74,6 +74,8 @@ touch "$(herdr plugin config-dir kura)/open-on-worktree-created"
 - `KURA_SEND_CONFIRM=always` にすると、1 つのときもダイアログを出します。キー 1 つでエージェントの入力欄にパスが入ることがなくなるので、外部の LLM に渡したくないパスがあるときに役立ちます。
 - エージェントのペインがなければ、クリップボードにコピーします。
 
+プレビューの赤ペン（`a`、[赤ペン](@/docs/preview.ja.md#red-pen) を参照）も、書き込んだ画像を同じ仕組みで送ります。文面は、印を付けた所を直す依頼と番号付きの指示です。
+
 **それ以外**（Herdr.app も含む）では、`Y` はシステムのクリップボードにコピーします。書き込みは OSC 52 のエスケープシーケンスで行うので、tmux・herdr・ssh 越しでも届きます。端末が受け付けたかは kura から分からないため、`pbcopy`（macOS）、`wl-copy` / `xclip`（Linux）、`clip.exe`（WSL）にも書き込みます。ただし ssh 越しでは OSC 52 だけを使います。tmux の中では `~/.tmux.conf` に `set -g set-clipboard on` を設定してください。この動きは `KURA_CLIPBOARD`（`auto`・`osc52`・`native`）で変えられます。
 
 ## エージェントが変更したファイル

@@ -365,6 +365,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         Tr::new("Reverse the order", "逆順"),
     ),
     (
+        "annotate",
+        Command::Annotate,
+        Tr::new(
+            "Red pen: mark up the image and send it to the agent",
+            "赤ペン: 画像に書き込んでエージェントに送る",
+        ),
+    ),
+    (
         "narrow_pane",
         Command::NarrowPane,
         Tr::new("Make this pane narrower", "このペインを狭める"),
@@ -567,6 +575,7 @@ impl KeyMode {
             | Mode::ConfirmReload { .. }
             | Mode::SendTarget { .. }
             | Mode::Plan
+            | Mode::Annotate { .. }
             | Mode::ConfirmUndo { .. }
             | Mode::Search { .. }
             | Mode::Rename { .. }
