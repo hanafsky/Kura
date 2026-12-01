@@ -303,6 +303,7 @@ mode = "background"
 | `delete` | ゴミ箱へ（確認あり） | filer |
 | `delete_permanent` | 完全に削除（確認あり） | filer |
 | `rename_start` | 名前を変える | filer |
+| `bulk_rename` | 印を付けた項目（無ければ全部）の名前をエディタで変える（確認あり） | filer |
 | `search_start` | 検索 | filer |
 | `search_next` | 次の一致 | filer |
 | `search_prev` | 前の一致 | filer |

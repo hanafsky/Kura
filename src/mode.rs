@@ -149,6 +149,14 @@ pub enum Mode {
         /// What would be undone, as the question shown.
         question: String,
     },
+    /// `E`: rename these entries of `dir`? `y` renames them, any other
+    /// key cancels; see [`crate::bulk_rename`].
+    ConfirmBulkRename {
+        dir: PathBuf,
+        fs: std::sync::Arc<dyn crate::vfs::Fs>,
+        /// Old name → new name, in the order of the list.
+        renames: Vec<crate::bulk_rename::Rename>,
+    },
     /// The keys of the mode it was opened from (`?`), listed in the
     /// active pane; see [`crate::keymap::help_rows`].
     Help {

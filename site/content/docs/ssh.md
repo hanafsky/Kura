@@ -38,7 +38,7 @@ A server that stops answering for 30 seconds ends the connection; the pane then 
 | Copy with `y` / `p` between the host and a local pane, both ways (files and folders) | yes, with progress |
 | Copy (`c`) and move (`m`) to the other pane: between the host and a local pane, within the host, or to another host | yes, with progress |
 | Copy within the host | yes |
-| Rename (`r`), new folder (`F`), delete (`x` / `X`) | yes |
+| Rename (`r`), bulk rename (`E`), new folder (`F`), delete (`x` / `X`) | yes |
 | Copy from one host to another with `y` / `p` | no (use `c` / `m`) |
 | git status, `M` / `i`, diff (`D`), `e`, `o`, `Y`, `W`, file watching | not yet: `Only available for local directories` |
 

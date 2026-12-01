@@ -60,6 +60,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('x'), Command::Delete(DeleteKind::Normal)),
     (KeyCode::Char('X'), Command::Delete(DeleteKind::Permanent)),
     (KeyCode::Char('r'), Command::RenameStart),
+    (KeyCode::Char('E'), Command::BulkRename),
     (KeyCode::Char('/'), Command::SearchStart),
     (KeyCode::Char('s'), Command::SortMenu),
     (KeyCode::Char('M'), Command::ToggleGitFilter),
@@ -457,6 +458,11 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             KeyCode::Char('y' | 'Y') => Command::ConfirmUndo,
             _ => Command::Back,
         }),
+        // Only `y` renames; any other key cancels.
+        Mode::ConfirmBulkRename { .. } => Some(match code {
+            KeyCode::Char('y' | 'Y') => Command::ConfirmBulkRename,
+            _ => Command::Back,
+        }),
         Mode::Plan => lookup(PLAN_KEYS, code),
         Mode::Annotate { step } => match step {
             AnnotateStep::Draw => lookup(ANNOTATE_KEYS, code),
@@ -645,6 +651,7 @@ impl KeyState {
                 | Mode::SendTarget { .. }
                 | Mode::Plan
                 | Mode::ConfirmUndo { .. }
+                | Mode::ConfirmBulkRename { .. }
                 | Mode::Annotate { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
@@ -915,6 +922,9 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
     if let Some(path) = app.pending_edit.take() {
         // Changes made meanwhile are queued and handled in the loop.
         crate::editor::edit(terminal, app, &path)?;
+    }
+    if let Some(req) = app.pending_bulk_rename.take() {
+        crate::bulk_rename::edit(terminal, app, req)?;
     }
     if let Some(run) = app.pending_run.take() {
         crate::external::run_in_terminal(terminal, app, &run)?;
@@ -1483,6 +1493,32 @@ mod tests {
         assert_eq!(run(&m, &[ch('Y')]), [Command::ConfirmTransfer]);
         // Every other key cancels; `q` does not quit.
         for k in [ch('n'), ch('q'), ch('j'), KeyCode::Enter, KeyCode::Esc] {
+            assert_eq!(run(&m, &[k]), [Command::Back], "{k:?}");
+        }
+    }
+
+    #[test]
+    fn shift_e_renames_in_the_editor_and_only_y_renames() {
+        assert_eq!(run(&Mode::Filer, &[ch('E')]), [Command::BulkRename]);
+        // Not in the other lists.
+        assert_eq!(
+            run(
+                &Mode::Visual {
+                    anchor: PathBuf::new()
+                },
+                &[ch('E')]
+            ),
+            []
+        );
+        let m = Mode::ConfirmBulkRename {
+            dir: PathBuf::from("/d"),
+            fs: std::sync::Arc::new(crate::vfs::LocalFs),
+            renames: vec![("a".into(), "b".into())],
+        };
+        assert_eq!(run(&m, &[ch('y')]), [Command::ConfirmBulkRename]);
+        assert_eq!(run(&m, &[ch('Y')]), [Command::ConfirmBulkRename]);
+        // Every other key cancels; `q` does not quit.
+        for k in [ch('n'), ch('q'), ch('E'), KeyCode::Enter, KeyCode::Esc] {
             assert_eq!(run(&m, &[k]), [Command::Back], "{k:?}");
         }
     }

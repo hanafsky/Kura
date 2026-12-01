@@ -170,8 +170,9 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `S`: `~/.ssh/config` の ssh の接続先を現在のペインに並べ、選んだ接続先を SFTP でそのペインに開きます。先頭の行 `Local` でローカルに戻ります（[ssh の接続先](#ssh-の接続先) を参照）。一覧では `j` / `k` または `↓` / `↑`、`gg` / `G` または `Home` / `End` で移動し、`Enter` で開き、`S`・`q`・`Esc` でファイル一覧に戻ります。
 - `:`: 設定ファイルの[外部コマンド](#外部コマンド)を今のペインに一覧で出します。`j` / `k` で動き、`Enter` で実行、`:`・`q`・`Esc` でファイル一覧に戻ります。
 - `r`: 選択中のファイル名を変更します。下部にリネーム用プロンプトが表示されます。
+- `E`: まとめて名前を変えます。印を付けた項目（無ければ一覧の全部）の名前を 1 行 1 つで `$VISUAL` / `$EDITOR` に開くので、書き換えて保存して閉じてください。変更の一覧を見せ、`y` で名前を変えます。入れ替えや循環もでき、上書きはしません。行数が変わった、空行、`/`、重複、別の項目と同じ名前のときは何も変えません。ssh の接続先でも使えます。
 - `F`: 現在のフォルダに新しいフォルダを作ります。下部に名前を入れて `Enter`（`Esc` でやめる）。
-- `u`: kura が行ったファイル操作（`c`・`m`・`p`・`r`・`F`・`x` と AI の計画）を、直近から順に取り消します。何を取り消すかを 1 行で見せ、`y` で実行します。移動と名前の変更は元に戻し、コピーと作ったフォルダはゴミ箱へ（作ってから変わっていたら断ります）、ゴミ箱へ移したものは Linux と Windows では戻します（macOS では Finder の「戻す」を使ってください）。記録は kura の起動中だけ、直近 100 件です。
+- `u`: kura が行ったファイル操作（`c`・`m`・`p`・`r`・`E`・`F`・`x` と AI の計画）を、直近から順に取り消します。何を取り消すかを 1 行で見せ、`y` で実行します。移動と名前の変更は元に戻し、コピーと作ったフォルダはゴミ箱へ（作ってから変わっていたら断ります）、ゴミ箱へ移したものは Linux と Windows では戻します（macOS では Finder の「戻す」を使ってください）。記録は kura の起動中だけ、直近 100 件です。
 - `s`: ソートモードを開き、ポップアップで最終更新日、作成日、ファイル容量、名前順、拡張子順を選択できます。更新日・作成日は古い順、容量は大きい順です。拡張子順は最後の `.` より後ろ（大文字と小文字は区別しない）で並べ、同じ拡張子の中は名前順です。拡張子の無いファイル（`.gitignore` のように `.` で始まるだけの名前を含む）は先頭にまとめます。`逆順: オン/オフ` の行（またはポップアップの中で `r`）で逆順に切り替え、最後の行の `フォルダを先に: オン/オフ` でフォルダを先に並べるかを切り替えます（既定はオン）。逆順はフォルダとファイルの中でそれぞれ効きます。並べ方と逆順の設定はペインごとに保たれ、別のフォルダに移っても変わりません。ペインのタイトルの右端に、今の並べ方と向きを `mtime ↓`（新しい順）のように出します。`↑` は昇順（A→Z、古い→新しい、小さい→大きい）、`↓` は降順です。
 - `x`: カーソル行またはマークされたすべてのエントリを OS のゴミ箱へ移します。確認ダイアログが表示されます（`y` で実行、`n` / `Esc` / `Enter` / `q` で取り消し）。ゴミ箱が使えない環境（WSL や一部の Linux など）ではステータスラインにエラーを表示し、削除は行いません。
   kura からゴミ箱の一覧表示や復元はできません。macOS では Finder でゴミ箱を開き、項目をドラッグして戻してください（「戻す」が表示される場合はそれも使えます）。
@@ -274,7 +275,7 @@ columns = true
 
 | モード（`[keys.<モード>]`） | 操作 |
 | --- | --- |
-| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `compare_dirs` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `zoxide` `make_dir_start` `undo` `command_menu` `reload_config` `narrow_pane` `widen_pane` `equal_panes` `help` |
+| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `compare_dirs` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `bulk_rename` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `zoxide` `make_dir_start` `undo` `command_menu` `reload_config` `narrow_pane` `widen_pane` `equal_panes` `help` |
 | `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
@@ -391,7 +392,7 @@ end
 
 `S` で `~/.ssh/config` の `Host` の名前を並べます（`Include` を辿り、ワイルドカードのパターンは除きます）。選ぶと手元の `ssh` で `ssh -s <host> sftp` を起動するので、`ProxyJump`・鍵・ssh-agent・`ControlMaster` はいつもどおり効きます。接続している間は kura が画面を離れるので、パスワードの入力やホスト鍵の確認ができます。SFTP の準備ができたら kura に戻ります。失敗したとき（名前解決・認証・SFTP サブシステムが無い）は理由をステータスラインに出します。ペインのタイトルは `<host>:<パス>` で、両方のペインで同じ接続先を開くと接続を共有します。接続先のフォルダもペインの履歴に入り、`Ctrl-o` / `Ctrl-i` や `H` の一覧でそこへ戻れます（接続が閉じていれば接続し直します）。`b` で接続先のフォルダも `host:/path` としてお気に入りに登録でき、`B` の一覧で選ぶと同じように接続します。
 
-接続先では、移動、テキストの表示とプレビュー、名前の変更（`r`）、フォルダ作成（`F`）、削除（`x` / `X`。いつも完全削除）、`y` / `p` によるローカルのペインとの間のコピー（`c` / `m` ではコピーと移動。`c` / `m` は接続先どうしでも使えます）ができます。コピー中はステータスラインに `コピー中 3/10 big.iso 12.3/80.0 MiB  Esc: 止める`（英語の画面では `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`）と出て、`Esc` で止まります（コピー中のファイルは消し、終わったものは残します）。画像・動画・PDF・Office 文書（既定で 64 MiB まで。`[preview] remote_max_size` で変えられます）は裏で一時フォルダに取ってきて、ローカルと同じく `Enter` / `P` でプレビューします。取ってきたファイルは kura の終了時に消します。git の状態、diff、エディタ、ファイル監視は今はローカルだけです。詳しくは [ドキュメント](https://hanafsky.com/Kura/ja/docs/ssh/) を見てください。
+接続先では、移動、テキストの表示とプレビュー、名前の変更（`r`・`E`）、フォルダ作成（`F`）、削除（`x` / `X`。いつも完全削除）、`y` / `p` によるローカルのペインとの間のコピー（`c` / `m` ではコピーと移動。`c` / `m` は接続先どうしでも使えます）ができます。コピー中はステータスラインに `コピー中 3/10 big.iso 12.3/80.0 MiB  Esc: 止める`（英語の画面では `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`）と出て、`Esc` で止まります（コピー中のファイルは消し、終わったものは残します）。画像・動画・PDF・Office 文書（既定で 64 MiB まで。`[preview] remote_max_size` で変えられます）は裏で一時フォルダに取ってきて、ローカルと同じく `Enter` / `P` でプレビューします。取ってきたファイルは kura の終了時に消します。git の状態、diff、エディタ、ファイル監視は今はローカルだけです。詳しくは [ドキュメント](https://hanafsky.com/Kura/ja/docs/ssh/) を見てください。
 
 ### お気に入り
 

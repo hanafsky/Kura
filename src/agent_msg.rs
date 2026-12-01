@@ -79,6 +79,7 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         Mode::Plan => "plan",
         Mode::Annotate { .. } => "annotate",
         Mode::ConfirmUndo { .. } => "confirm_undo",
+        Mode::ConfirmBulkRename { .. } => "confirm_bulk_rename",
         Mode::Dirs {
             kind: crate::history::DirListKind::Zoxide,
             ..
@@ -186,6 +187,7 @@ impl App {
                 | Mode::Plan
                 | Mode::Annotate { .. }
                 | Mode::ConfirmUndo { .. }
+                | Mode::ConfirmBulkRename { .. }
         )
     }
 
