@@ -473,7 +473,11 @@ impl<'a> Copier<'a> {
             name,
             done,
             total,
-            moving: self.moving,
+            job: if self.moving {
+                crate::progress::Job::Move
+            } else {
+                crate::progress::Job::Copy
+            },
         };
         match progress.update(&status) {
             true => Ok(()),

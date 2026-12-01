@@ -50,6 +50,19 @@ Marks and the cursor stay on the same files when the list is reloaded or re-sort
 
 `Y` is different from `y`: it copies the selection as `@path` text for a coding agent, see [Agent terminals](@/docs/agents.md#y-send-path-to-an-agent).
 
+## Comparing the two folders
+
+`=` opens a menu of how to compare the folders open in the two panes, and marks what differs in both panes (the marks there before are dropped). Choose a row with `j` / `k` and `Enter`, or press its key:
+
+- `n` — names: what is only in one pane.
+- `t` — modified time: also the newer of two files of the same name (in whole seconds, as an ssh host keeps them).
+- `s` — size: also both files when their sizes differ.
+- `c` — contents: also both files when their contents differ. Files of the same size are read and compared byte by byte; the status line shows the progress and `Esc` stops it (the marks are then left as they were). Only between local folders: with an ssh host in either pane it says so and does nothing.
+
+Every way marks what is only in one pane, and a file and a folder of the same name. The status line counts the result: `Left only 3, right only 2, newer 4`, or `No differences`. Only the entries the panes list are compared (not what a filter or the mask hides), and only the folder itself: subfolders are not walked into, and a folder in both panes is not compared further. Names are matched ignoring case when both panes are local on macOS or Windows.
+
+The marks are ready for `c` / `m`: compare by time, then `c` in each pane copies the newer files and what the other side is missing across (with the overwrite dialog for the files that exist there).
+
 ## Opening files elsewhere
 
 - `o` opens the entry with the default application (`open` on macOS, `explorer.exe` on WSL), for example a video in QuickTime. Set `KURA_OPENER` to use another program.

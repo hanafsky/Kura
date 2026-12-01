@@ -14,6 +14,7 @@ use std::{io, io::Write};
 
 use crate::app::App;
 use crate::command::Command;
+use crate::compare::CompareBy;
 use crate::delete_confirm::{confirm_key, ConfirmAction, DeleteKind};
 use crate::history::DirListKind;
 use crate::ipc;
@@ -81,6 +82,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('-'), Command::UnmarkPattern),
     (KeyCode::Char('*'), Command::InvertMarks),
     (KeyCode::Char('|'), Command::Mask),
+    (KeyCode::Char('='), Command::CompareDirs),
     // `Ctrl-i` arrives as `Tab` in a terminal.
     (KeyCode::Tab, Command::HistoryForward(1)),
     (KeyCode::Char('?'), Command::Help),
@@ -177,6 +179,25 @@ const COMMANDS_KEYS: Bindings = &[
     (KeyCode::End, Command::GoBottom),
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char(':'), Command::CommandMenu),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
+];
+
+/// The menu of how to compare the two folders (`=`).
+const COMPARE_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::Enter, Command::Open),
+    (KeyCode::Char('n'), Command::Compare(CompareBy::Name)),
+    (KeyCode::Char('t'), Command::Compare(CompareBy::Time)),
+    (KeyCode::Char('s'), Command::Compare(CompareBy::Size)),
+    (KeyCode::Char('c'), Command::Compare(CompareBy::Contents)),
+    (KeyCode::Char('='), Command::CompareDirs),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('?'), Command::Help),
@@ -346,6 +367,7 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         }
         Mode::Sort { .. } => lookup(SORT_KEYS, code),
         Mode::Commands { .. } => lookup(COMMANDS_KEYS, code),
+        Mode::Compare { .. } => lookup(COMPARE_KEYS, code),
         Mode::SendTarget { .. } => lookup(SEND_TARGET_KEYS, code),
         Mode::Help { .. } => lookup(HELP_KEYS, code),
         Mode::Search { .. } => Some(match code {
@@ -454,6 +476,7 @@ pub fn default_bindings(mode: KeyMode) -> Vec<(Key, Command)> {
         KeyMode::Bookmarks => [keys(BOOKMARK_KEYS, false), keys(DIRS_KEYS, false)].concat(),
         KeyMode::Commands => keys(COMMANDS_KEYS, false),
         KeyMode::Sort => keys(SORT_KEYS, false),
+        KeyMode::Compare => keys(COMPARE_KEYS, false),
     };
     if matches!(mode, KeyMode::Filer | KeyMode::Visual | KeyMode::Sort) {
         out.push((Key::plain(KeyCode::Char('q')), Command::Quit));
@@ -486,7 +509,7 @@ pub fn has_gg(mode: KeyMode) -> bool {
 pub fn has_count(mode: KeyMode) -> bool {
     !matches!(
         mode,
-        KeyMode::Visual | KeyMode::Hosts | KeyMode::Commands | KeyMode::Sort
+        KeyMode::Visual | KeyMode::Hosts | KeyMode::Commands | KeyMode::Sort | KeyMode::Compare
     )
 }
 
@@ -581,6 +604,7 @@ impl KeyState {
                 | Mode::Hosts { .. }
                 | Mode::Dirs { .. }
                 | Mode::Commands { .. }
+                | Mode::Compare { .. }
                 | Mode::Help { .. }
         );
         if code == KeyCode::Char('q') && !text_input && !in_dialog && !q_closes {
@@ -1740,6 +1764,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn compare_keys() {
+        assert_eq!(run(&Mode::Filer, &[ch('=')]), [Command::CompareDirs]);
+        // File list keys only.
+        assert_eq!(run(&viewer(), &[ch('=')]), []);
+        assert_eq!(run(&search(), &[ch('=')]), [Command::InsertChar('=')]);
+        let menu = Mode::Compare { selected: 0 };
+        assert_eq!(run(&menu, &[ch('=')]), [Command::CompareDirs]);
+        assert_eq!(run(&menu, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&menu, &[KeyCode::Up]), [Command::MoveUp(1)]);
+        assert_eq!(run(&menu, &[KeyCode::End]), [Command::GoBottom]);
+        assert_eq!(run(&menu, &[ch('g'), ch('g')]), [Command::GoTop]);
+        assert_eq!(run(&menu, &[KeyCode::Enter]), [Command::Open]);
+        let ways = [
+            ('n', CompareBy::Name),
+            ('t', CompareBy::Time),
+            ('s', CompareBy::Size),
+            ('c', CompareBy::Contents),
+        ];
+        for (c, by) in ways {
+            assert_eq!(run(&menu, &[ch(c)]), [Command::Compare(by)]);
+            // Not in the file list, where they are other keys.
+            assert_ne!(run(&Mode::Filer, &[ch(c)]), [Command::Compare(by)]);
+        }
+        // `q` closes the menu instead of quitting kura.
+        for close in [ch('q'), KeyCode::Esc] {
+            assert_eq!(run(&menu, &[close]), [Command::Back]);
+        }
+        assert_eq!(run(&menu, &[ch('?')]), [Command::Help]);
+        // No count.
+        assert_eq!(run(&menu, &[ch('3'), ch('j')]), [Command::MoveDown(1)]);
+    }
+
     /// A mode of each kind whose keys can be changed.
     fn sample(mode: KeyMode) -> Mode {
         let dirs = |kind| Mode::Dirs {
@@ -1771,6 +1828,7 @@ mod tests {
             KeyMode::Bookmarks => dirs(crate::history::DirListKind::Bookmarks),
             KeyMode::Commands => Mode::Commands { selected: 0 },
             KeyMode::Sort => Mode::Sort { selected: 0 },
+            KeyMode::Compare => Mode::Compare { selected: 0 },
         }
     }
 

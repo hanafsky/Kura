@@ -139,6 +139,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `e`: 選択中のファイルまたはフォルダをエディタで開きます（`$VISUAL`、未設定なら `$EDITOR`、どちらもなければ `vi`）。値は `KURA_OPENER` と同様に空白で区切られます（例: `EDITOR="code -w"`）。エディタの実行中は kura の画面を抜け、終了すると画面を戻して一覧を再読み込みします。エディタでは編集できない Office 文書（`pptx`・`ppt`・`pptm`・`docx`・`doc`・`docm`・`xlsx`・`xls`・`xlsm`・`odp`・`odt`・`ods`・`key`・`pages`・`numbers`）と PDF は、エディタではなく `o` と同じく既定のアプリで開きます（ステータスラインに `既定のアプリで開いた` と出ます。英語の画面では `Opened with the default app`）。
 - `v`: ファイルマネージャモードで現在のエントリを選択／解除します。選択されたエントリは `*` でマークされます。
 - `+` / `-`: 下端に入力したパターンに名前が合うファイルに印を付けます／外します（フォルダは `2024-*/` のように末尾に `/` を付けたときだけ。`;` で区切ったときはそれぞれのパターンごと）。`*` は任意の文字、`?` は 1 文字、`[abc]` はそのどれか（`[a-z]`、`[!a]`）、`;` で区切って複数（`*.jpg;*.png`）。`*` だけでファイル全部、`*;*/` で全部に合います。大文字と小文字は macOS と Windows では区別せず、Linux と ssh の接続先では区別します。`*`: フォルダも含めたすべてのエントリの印を反転します。
+- `=`: 左右のペインのフォルダを比べ、違うものに両方のペインで印を付けます。比べ方は名前（片方にしか無いもの）・更新日時（新しい方のファイルにも）・大きさ・中身（読んで比べる。ローカルのフォルダどうしだけ、`Esc` で止める）。件数をステータスラインに出し（`左だけ 3、右だけ 2、新しい方 4`）、あとは `c` / `m` で印の付いたものを反対側へコピー・移動できます。比べるのは一覧に出ているそのフォルダ直下のエントリだけで、サブフォルダの中は比べません。
 - `y`: カーソル行またはマークされたすべてのエントリをクリップボードにコピーします。
 - `p`: コピーしたエントリを現在のフォルダに貼り付けます。
 - `c` / `F5`: カーソル行またはマークされたすべてのエントリを、反対のペインが開いているフォルダへ確認なしでコピーします。`m` / `F6`: 同じく移動します。同じ名前があるときだけ、`p` と同じダイアログ（上書き・スキップ・両方残す）で尋ねます。同じファイルシステムの中の移動は名前の付け替え（rename）で、ファイルシステムをまたぐときやローカルと ssh の接続先の間（接続先どうしも）は、コピーしてから元を消します。元を消すのはコピーが全部成功した項目だけです（フォルダは中身が全部コピーできたときだけ）。結果はステータスラインに出し（`3 件を ~/proj/docs へ移動`、失敗があれば最初の失敗と `(移動 2・失敗 1)`。英語の画面では `Moved 3 item(s) to ~/proj/docs` と `(moved 2, failed 1)`）、両方のペインを読み直して印を外します。両方のペインが同じフォルダのときは `元と先が同じ`（英語の画面では `Source and destination are the same`）と出すだけで何もせず、フォルダを自分自身の中へコピー・移動しようとしたときも断ります。プレビュー（`P`）が反対のペインを覆っているあいだは、`D` と同じく `先にプレビューを閉じる` と出すだけで何もしません。ssh の接続先との間の移動では、進み具合を `移動中 1/2 …`（英語の画面では `Moving 1/2 …`）と出します。
@@ -255,7 +256,7 @@ columns = true
 
 | モード（`[keys.<モード>]`） | 操作 |
 | --- | --- |
-| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `zoxide` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
+| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `compare_dirs` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `zoxide` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
 | `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
@@ -267,6 +268,7 @@ columns = true
 | `bookmarks` （`B`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_bookmarks` `remove_bookmark` `back` `help` |
 | `commands` （`:`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `command_menu` `back` `help` |
 | `sort` （`s`） | `quit` `move_down` `move_up` `sort_confirm` `sort_reverse` `back` `help` |
+| `compare` （`=`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `compare_dirs` `compare_names` `compare_times` `compare_sizes` `compare_contents` `back` `help` |
 
 #### 外部コマンド
 

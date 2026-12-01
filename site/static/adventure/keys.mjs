@@ -173,6 +173,7 @@ export const NOT_IN_GAME = {
     "-": ["unmarks the names matching a pattern", "パターンに合う名前の印を外す"],
     "*": ["inverts the marks", "印を反転する"],
     "|": ["shows only the names matching a pattern", "パターンに合う名前だけを表示する"],
+    "=": ["compares the two folders and marks what differs", "左右のフォルダを比べて違うものに印を付ける"],
     // A browser moves the focus with Tab; taking it would trap the keyboard.
     Tab: ["goes forward (same as Ctrl-i; Tab moves the focus in a browser)", "進む（Ctrl-i と同じ）"],
   },

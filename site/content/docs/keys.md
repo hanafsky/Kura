@@ -31,6 +31,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `v` | Mark / unmark the entry |
 | `+` / `-` | Mark / unmark the files matching a pattern (`*.jpg`; `*` for all files; `2024-*/` for folders; see [Marking](@/docs/basics.md#marking)) |
 | `*` | Invert the marks |
+| `=` | Compare the two folders and mark what differs (see [Compare menu](#compare-menu)) |
 | `V` | Start a range selection ([Visual](#visual-selection)) |
 | `y` | Copy the selection to kura's clipboard |
 | `p` | Paste (copy) into this directory |
@@ -219,6 +220,10 @@ After `F`. Every key types into the name, `Backspace` deletes, `Enter` creates t
 
 While a paste copies to or from an ssh host, the status line shows `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`. `Esc` (or `Ctrl-C`) stops it; other keys are ignored until it is done.
 
+## Comparing contents in progress
+
+While `=` compares contents, the status line shows the progress (`Comparing 3/10 big.iso 12.3/80.0 MiB`). `Esc` or `Ctrl-C` stops it and leaves the marks as they were.
+
 ## Sort menu
 
 After `s`.
@@ -230,6 +235,17 @@ After `s`.
 | `r` | Reverse the order |
 | `Esc` | Close |
 | `q` | Quit kura |
+
+## Compare menu
+
+After `=`. See [Comparing the two folders](@/docs/basics.md#comparing-the-two-folders).
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `↓` / `↑`, `Home` / `End` | Move |
+| `Enter` | Compare the highlighted way and mark |
+| `n` / `t` / `s` / `c` | Compare by name / modified time / size / contents and mark |
+| `=` / `Esc` / `q` | Close |
 
 ## Send target dialog
 

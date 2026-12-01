@@ -92,6 +92,7 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         | Mode::Hosts { .. }
         | Mode::Dirs { .. }
         | Mode::Sort { .. }
+        | Mode::Compare { .. }
         | Mode::Commands { .. } => "filer",
     }
 }

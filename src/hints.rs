@@ -255,6 +255,13 @@ pub fn commands(keymap: &Keymap) -> String {
     framed(KeyMode::Commands, keymap, &[&RUN, &CLOSE])
 }
 
+/// The compare menu (`=`).
+pub fn compare(keymap: &Keymap) -> String {
+    const MARK: Hint = open(Tr::new("compare", "比べる"));
+    const CLOSE: Hint = close(&[("compare_dirs", &[ch('=')]), BACK]);
+    framed(KeyMode::Compare, keymap, &[&MARK, &CLOSE])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +308,7 @@ mod tests {
             " Enter: open  d: remove  B/q/Esc: close "
         );
         assert_eq!(commands(&km), " Enter: run  :/q/Esc: close ");
+        assert_eq!(compare(&km), " Enter: compare  =/q/Esc: close ");
     }
 
     #[test]
