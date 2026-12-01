@@ -449,23 +449,19 @@ pub fn kana_match(query: &str, name: &str) -> bool {
         }
         match c {
             'ん' => {
-                for sp in ["nn", "n'", "xn"] {
+                // A single `n` also before a vowel or `y` (`kanai` finds
+                // かんあい): a search is looser than an IME, which reads
+                // `na`, `nya` as な行 (those are tried too).
+                for sp in ["nn", "n'", "xn", "n"] {
                     if step(1, sp, &mut reach) {
                         return true;
                     }
                 }
-                // A single `n` unless a vowel or `y` follows it in the query
-                // (`na`, `nya` are な行).
-                for p in 0..m {
-                    if states & (1u128 << p) != 0
-                        && q[p] == b'n'
-                        && !q.get(p + 1).is_some_and(|b| b"aiueoy".contains(b))
-                    {
-                        if p + 1 == m {
-                            return true;
-                        }
-                        reach[i + 1] |= 1u128 << (p + 1);
-                    }
+                // Before な行 one `n` may stand for both (`konichiha`).
+                if next.is_some_and(|b| single(b).iter().any(|sp| sp.starts_with('n')))
+                    && step(1, "", &mut reach)
+                {
+                    return true;
                 }
             }
             'っ' => {
@@ -905,11 +901,16 @@ mod tests {
         assert!(hit("hon'ya", "ほんや"));
         assert!(hit("honnya", "ほんや"));
         assert!(hit("konnichiha", "こんにちは"));
-        assert!(!hit("konichiha", "こんにちは"));
+        // Looser than an IME: one `n` before a vowel is ん too.
+        assert!(hit("konichiha", "こんにちは"));
+        assert!(hit("koniti", "コンニチ"));
+        assert!(hit("kanai", "かんあい"));
         assert!(hit("kantan", "カンタン"));
         assert!(hit("minna", "みんな"));
-        // `na` is な, not ん + あ.
-        assert!(!hit("kana", "かんあ"));
+        // As an IME reads it, too.
+        assert!(hit("kana", "かな"));
+        assert!(hit("kanya", "かにゃ"));
+        assert!(!hit("kanu", "かんい"));
         assert!(hit("kanna", "かんな"));
     }
 

@@ -104,7 +104,7 @@ A setting that has an environment variable is overridden by it: when the variabl
 
 ### `[search]` {#search}
 
-migemo: `/` (and the `z` list) also finds Japanese names by romaji. `kaigi` finds `かいぎ.txt` and `カイギ.md`; with [cmigemo](https://github.com/koron/cmigemo) installed (`brew install cmigemo`, `apt install cmigemo`) also `会議資料.pptx`. Hepburn and Kunrei spellings both work (`shi` / `si`, `chi` / `ti`, `tsu` / `tu`, `fu` / `hu`, `ji` / `zi`), as do `n` / `nn` for ん, a doubled consonant for っ (`kekka`), the long vowel ー (`-`, the vowel again, or nothing: `ko-hi-`, `kouhii`, `kohi`) and a half-typed last syllable (`kaig`). Names of ASCII letters only are searched as before.
+migemo: `/` (and the `z` list) also finds Japanese names by romaji. `kaigi` finds `かいぎ.txt` and `カイギ.md`; with [cmigemo](https://github.com/koron/cmigemo) installed (`brew install cmigemo`, `apt install cmigemo`) also `会議資料.pptx`. Hepburn and Kunrei spellings both work (`shi` / `si`, `chi` / `ti`, `tsu` / `tu`, `fu` / `hu`, `ji` / `zi`), as do `n` / `nn` for ん (one `n` also before a vowel: `konichiha` finds こんにちは), a doubled consonant for っ (`kekka`), the long vowel ー (`-`, the vowel again, or nothing: `ko-hi-`, `kouhii`, `kohi`) and a half-typed last syllable (`kaig`). Names of ASCII letters only are searched as before.
 
 | Setting | Values | Env | Effect |
 | --- | --- | --- | --- |

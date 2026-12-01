@@ -104,7 +104,7 @@ columns = true
 
 ### `[search]` {#search}
 
-migemo：`/`（と `z` の一覧）で、ローマ字で日本語の名前も探せます。`kaigi` で `かいぎ.txt` や `カイギ.md` に当たり、[cmigemo](https://github.com/koron/cmigemo) が入っていれば（`brew install cmigemo`、`apt install cmigemo`）`会議資料.pptx` にも当たります。ヘボン式と訓令式のどちらでも打てます（`shi` / `si`、`chi` / `ti`、`tsu` / `tu`、`fu` / `hu`、`ji` / `zi`）。ん は `n` / `nn`、っ は子音を重ねて（`kekka`）、長音の ー は `-`・同じ母音・省略のどれでも（`ko-hi-`、`kouhii`、`kohi`）、最後の音は打ちかけでも（`kaig`）当たります。英数字だけの名前はこれまでどおりの検索です。
+migemo：`/`（と `z` の一覧）で、ローマ字で日本語の名前も探せます。`kaigi` で `かいぎ.txt` や `カイギ.md` に当たり、[cmigemo](https://github.com/koron/cmigemo) が入っていれば（`brew install cmigemo`、`apt install cmigemo`）`会議資料.pptx` にも当たります。ヘボン式と訓令式のどちらでも打てます（`shi` / `si`、`chi` / `ti`、`tsu` / `tu`、`fu` / `hu`、`ji` / `zi`）。ん は `n` / `nn`（母音の前でも `n` 1 つで当たる。`konichiha` で こんにちは）、っ は子音を重ねて（`kekka`）、長音の ー は `-`・同じ母音・省略のどれでも（`ko-hi-`、`kouhii`、`kohi`）、最後の音は打ちかけでも（`kaig`）当たります。英数字だけの名前はこれまでどおりの検索です。
 
 | 設定 | 値 | 環境変数 | 効果 |
 | --- | --- | --- | --- |
