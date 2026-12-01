@@ -218,8 +218,8 @@ CHAPTERS = [
         "steps": [
             k("G", "G", "Go to the bottom", "いちばん下へ"),
             k("P", "P", "Preview beside the list", "隣のペインにプレビュー", 2000),
-            k("m", "m", "Markdown source", "Markdown の元のテキスト", 1600),
-            k("m", "m", "Rendered again", "整形表示に戻す"),
+            k("T", "T", "Markdown source", "Markdown の元のテキスト", 1600),
+            k("T", "T", "Rendered again", "整形表示に戻す"),
             k("gg", "gg", "Back to the top", "いちばん上へ"),
             k("j", "j", "Down", "下へ", 600),
             k("j", "j", "Down", "下へ", 600),
