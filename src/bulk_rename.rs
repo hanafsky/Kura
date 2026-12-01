@@ -188,6 +188,19 @@ pub fn execute(fs: &dyn Fs, dir: &Path, renames: &[Rename]) -> Outcome {
             }
         }
     }
+    // With every entry to rename moved aside, a new name still taken is
+    // another entry (one the check missed: another case or Unicode form
+    // on a filesystem that ignores it, or one made meanwhile): rename
+    // nothing.
+    if failed.is_none() {
+        if let Some((_, r)) = aside
+            .iter()
+            .find(|(_, r)| fs.exists_no_follow(&dir.join(&r.1)))
+        {
+            let e = io::Error::new(io::ErrorKind::AlreadyExists, "already exists");
+            failed = Some(((*r).clone(), fs_error_message(&e, &dir.join(&r.1))));
+        }
+    }
     let mut left = Vec::new();
     let mut entries = aside.into_iter();
     if failed.is_none() {
@@ -662,29 +675,111 @@ mod tests {
     }
 
     #[test]
-    fn execute_never_replaces_and_moves_back_on_a_failure() {
+    fn execute_renames_nothing_onto_a_name_taken_meanwhile() {
         let fs = mem();
-        // `x` appeared after the check: the rename onto it is refused,
-        // the entries not renamed yet go back to their names.
+        // `x` is taken although the check let it through (made meanwhile,
+        // or another case on a filesystem that ignores case).
         let out = execute(
             &*fs,
             Path::new("/r"),
             &r(&[("a", "y"), ("b", "x"), ("c", "z")]),
         );
-        assert_eq!(out.done, r(&[("a", "y")]));
+        assert!(out.done.is_empty());
         let ((from, to), why) = out.failed.clone().unwrap();
         assert_eq!((from.as_str(), to.as_str()), ("b", "x"));
-        assert!(why.ends_with(": x"), "{why}");
         assert!(out.stranded.is_empty());
         assert_eq!(fs.read("/r/x").as_deref(), Some("X"));
+        assert_eq!(fs.read("/r/a").as_deref(), Some("A"));
         assert_eq!(fs.read("/r/b").as_deref(), Some("B"));
         assert_eq!(fs.read("/r/c").as_deref(), Some("C"));
-        assert_eq!(fs.read("/r/y").as_deref(), Some("A"));
+        assert!(!fs.exists("/r/y"));
         let (ok, text) = outcome_message(&out, 3);
         assert!(!ok);
-        assert_eq!(
-            text.en,
-            "Renamed 1 of 3 (a → y); b → x failed: already exists: x"
+        assert_eq!(why, "already exists: x");
+        assert_eq!(text.en, "Renamed nothing; b → x failed: already exists: x");
+    }
+
+    /// A filesystem whose renames onto `name` fail.
+    struct FailOnto {
+        inner: Arc<MemFs>,
+        name: &'static str,
+    }
+
+    impl Fs for FailOnto {
+        fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<crate::vfs::Entry>>> {
+            self.inner.read_dir_all(dir)
+        }
+        fn metadata(&self, p: &Path) -> io::Result<crate::vfs::Metadata> {
+            self.inner.metadata(p)
+        }
+        fn symlink_metadata(&self, p: &Path) -> io::Result<crate::vfs::Metadata> {
+            self.inner.symlink_metadata(p)
+        }
+        fn canonicalize(&self, p: &Path) -> io::Result<PathBuf> {
+            self.inner.canonicalize(p)
+        }
+        fn read_link(&self, p: &Path) -> io::Result<PathBuf> {
+            self.inner.read_link(p)
+        }
+        fn symlink(&self, t: &Path, l: &Path) -> io::Result<()> {
+            self.inner.symlink(t, l)
+        }
+        fn create_dir(&self, p: &Path) -> io::Result<()> {
+            self.inner.create_dir(p)
+        }
+        fn remove_file(&self, p: &Path) -> io::Result<()> {
+            self.inner.remove_file(p)
+        }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.inner.remove_dir_all(p)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if to.file_name().is_some_and(|n| n == self.name) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            self.inner.rename(from, to)
+        }
+        fn open_read(&self, p: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+            self.inner.open_read(p)
+        }
+        fn open_write(&self, p: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+            self.inner.open_write(p)
+        }
+    }
+
+    #[test]
+    fn a_failure_midway_keeps_what_was_done_and_moves_the_rest_back() {
+        let fs = FailOnto {
+            inner: mem(),
+            name: "B2",
+        };
+        let out = execute(
+            &fs,
+            Path::new("/r"),
+            &r(&[("a", "b"), ("b", "B2"), ("c", "a")]),
+        );
+        assert_eq!(out.done, r(&[("a", "b")]));
+        let ((from, to), why) = out.failed.clone().unwrap();
+        assert_eq!((from.as_str(), to.as_str()), ("b", "B2"));
+        assert!(why.ends_with(": b"), "{why}");
+        // `b` could not go back (`a` took the name), `c` did.
+        assert_eq!(out.stranded.len(), 1);
+        let (temp, old) = &out.stranded[0];
+        assert_eq!(old, "b");
+        assert!(temp.starts_with(TEMP_PREFIX));
+        assert_eq!(fs.inner.read("/r/b").as_deref(), Some("A"));
+        assert_eq!(fs.inner.read("/r/c").as_deref(), Some("C"));
+        assert_eq!(fs.inner.read(&format!("/r/{temp}")).as_deref(), Some("B"));
+        let (ok, text) = outcome_message(&out, 3);
+        assert!(!ok);
+        assert!(
+            text.en
+                .starts_with("Renamed 1 of 3 (a → b); b → B2 failed: ")
+                && text
+                    .en
+                    .ends_with(&format!("left under a temporary name: b → {temp}")),
+            "{}",
+            text.en
         );
     }
 

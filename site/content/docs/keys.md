@@ -293,7 +293,7 @@ When `Y` in herdr finds more than one agent (or `KURA_SEND_CONFIRM=always`).
 
 ## Bulk rename {#bulk-rename}
 
-`E` writes the names of the marked entries (without marks, of every entry listed; hidden or masked ones are left out) into a temporary file, one per line, and opens it in `$VISUAL` / `$EDITOR` (else `vi`). Change the lines you want, save and quit. kura then lists the changes (`a → b`) and asks:
+`E` writes the names of the marked entries (without marks, of every entry listed; entries hidden by `.` or by the mask are left out) into a temporary file, one per line, and opens it in `$VISUAL` / `$EDITOR` (else `vi`). Change the lines you want, save and quit. kura then lists the changes (`a → b`) and asks:
 
 | Key | Action |
 | --- | --- |
