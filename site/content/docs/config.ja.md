@@ -267,6 +267,10 @@ mode = "background"
 | `open_external` | 既定のアプリで開く | filer, preview |
 | `open_editor` | エディタで開く | filer, changes |
 | `toggle_mark` | マーク／解除 | filer |
+| `mark_pattern` | パターンでファイルに印を付ける（末尾に / でフォルダ） | filer |
+| `unmark_pattern` | パターンでファイルの印を外す（末尾に / でフォルダ） | filer |
+| `invert_marks` | 印を反転 | filer |
+| `mask` | パターンに合う名前だけ表示 | filer |
 | `visual_start` | 範囲選択を始める | filer |
 | `yank` | kura のクリップボードにコピー | filer |
 | `paste` | ここに貼り付け | filer |

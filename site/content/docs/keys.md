@@ -29,6 +29,8 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `o` | Open with the default application (`KURA_OPENER` overrides it) |
 | `e` | Open in your editor (`$VISUAL`, `$EDITOR`, `vi`); Office documents and PDFs with the default application |
 | `v` | Mark / unmark the entry |
+| `+` / `-` | Mark / unmark the files matching a pattern (`*.jpg`; `*` for all files; `2024-*/` for folders; see [Marking](@/docs/basics.md#marking)) |
+| `*` | Invert the marks |
 | `V` | Start a range selection ([Visual](#visual-selection)) |
 | `y` | Copy the selection to kura's clipboard |
 | `p` | Paste (copy) into this directory |
@@ -50,6 +52,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `.` | Toggle hidden entries |
 | `i` | Toggle entries ignored by git |
 | `M` | Toggle "changed only" (git) |
+| `\|` | Show only the names matching a pattern, and the folders (empty: show all; see [Filters](@/docs/basics.md#filters)) |
 | `L` | Toggle the size and modified-time columns |
 | `D` | Diff the files under the two cursors (or one file against `HEAD`) |
 | `R` | Reload both panes |

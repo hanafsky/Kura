@@ -168,6 +168,10 @@ export const NOT_IN_GAME = {
     u: ["undoes the last file operation", "直前のファイル操作を取り消す"],
     H: ["lists this pane's folder history", "このペインの履歴を一覧にする"],
     ":": ["lists the external commands", "外部コマンドを一覧にする"],
+    "+": ["marks the names matching a pattern", "パターンに合う名前に印を付ける"],
+    "-": ["unmarks the names matching a pattern", "パターンに合う名前の印を外す"],
+    "*": ["inverts the marks", "印を反転する"],
+    "|": ["shows only the names matching a pattern", "パターンに合う名前だけを表示する"],
     // A browser moves the focus with Tab; taking it would trap the keyboard.
     Tab: ["goes forward (same as Ctrl-i; Tab moves the focus in a browser)", "進む（Ctrl-i と同じ）"],
   },

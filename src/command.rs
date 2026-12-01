@@ -22,8 +22,9 @@ use crate::fs_utils::{
 };
 use crate::guard::Origin;
 use crate::media::opens_in_default_app;
-use crate::mode::{Mode, PaneType};
+use crate::mode::{Mode, PaneType, PatternKind};
 use crate::paste::ConflictChoice;
+use crate::pattern::Pattern;
 use crate::preview::{prefetch_around, step_media};
 use crate::text_view::{self, TextDoc};
 
@@ -67,6 +68,18 @@ pub enum Command {
     OpenEditor,
     /// Mark / unmark the entry under the cursor.
     ToggleMark,
+    /// Ask for a name pattern and mark the matching entries (`+`).
+    MarkPattern,
+    /// Ask for a name pattern and unmark the matching entries (`-`).
+    UnmarkPattern,
+    /// Mark the unmarked entries and unmark the marked ones (`*`).
+    InvertMarks,
+    /// Ask for a name pattern and list only the matching entries and the
+    /// folders; an empty pattern lifts it (`|`).
+    Mask,
+    /// Apply the typed pattern ([`Command::MarkPattern`],
+    /// [`Command::UnmarkPattern`], [`Command::Mask`]).
+    PatternCommit,
     /// Start a Visual (range) selection at the cursor.
     VisualStart,
     /// Copy the marked entries (or the one under the cursor) to the clipboard.
@@ -342,6 +355,17 @@ impl App {
             Command::OpenEditor if filer => self.edit_selected(),
             Command::OpenEditor if changes => self.edit_change(),
             Command::ToggleMark if filer => toggle_mark(self.current_pane_mut()),
+            Command::MarkPattern if filer => self.start_pattern(PatternKind::Mark),
+            Command::UnmarkPattern if filer => self.start_pattern(PatternKind::Unmark),
+            Command::Mask if filer => self.start_pattern(PatternKind::Mask),
+            Command::InvertMarks if filer => self.invert_marks(),
+            Command::PatternCommit => {
+                if let Mode::Pattern { kind, buffer } = &mut self.mode {
+                    let (kind, text) = (*kind, std::mem::take(buffer));
+                    self.mode = Mode::Filer;
+                    self.apply_pattern(kind, &text);
+                }
+            }
             Command::VisualStart if filer => {
                 if let Some(anchor) = self.selected_path() {
                     self.mode = Mode::Visual { anchor };
@@ -499,7 +523,9 @@ impl App {
                     query.push(c);
                     self.search_step(SearchFrom::Here);
                 }
-                Mode::Rename { buffer, .. } | Mode::MakeDir { buffer } => buffer.push(c),
+                Mode::Rename { buffer, .. }
+                | Mode::MakeDir { buffer }
+                | Mode::Pattern { buffer, .. } => buffer.push(c),
                 _ => {}
             },
             Command::DeleteChar => match &mut self.mode {
@@ -507,7 +533,9 @@ impl App {
                     query.pop();
                     self.search_step(SearchFrom::Here);
                 }
-                Mode::Rename { buffer, .. } | Mode::MakeDir { buffer } => {
+                Mode::Rename { buffer, .. }
+                | Mode::MakeDir { buffer }
+                | Mode::Pattern { buffer, .. } => {
                     buffer.pop();
                 }
                 _ => {}
@@ -691,6 +719,7 @@ impl App {
             Mode::Search { .. }
             | Mode::Rename { .. }
             | Mode::MakeDir { .. }
+            | Mode::Pattern { .. }
             | Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
@@ -706,6 +735,92 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Open the pattern prompt for `kind`; the mask prompt starts with
+    /// the mask in effect, to edit it.
+    fn start_pattern(&mut self, kind: PatternKind) {
+        let buffer = match kind {
+            PatternKind::Mask => self
+                .current_pane()
+                .mask
+                .as_ref()
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default(),
+            PatternKind::Mark | PatternKind::Unmark => String::new(),
+        };
+        self.mode = Mode::Pattern { kind, buffer };
+    }
+
+    /// Carry out the pattern `text` typed for `kind` on the active pane.
+    /// Marks act on the listed entries only, never on ones a filter hides,
+    /// and on files only unless the pattern ends in `/` ([`Pattern`]).
+    fn apply_pattern(&mut self, kind: PatternKind, text: &str) {
+        let pattern = Pattern::parse(text);
+        if kind == PatternKind::Mask {
+            self.set_mask(pattern);
+            return;
+        }
+        // Nothing typed: nothing to do.
+        let Some(pattern) = pattern else {
+            return;
+        };
+        let pane = self.current_pane_mut();
+        let ignore_case = pane.ignores_case();
+        let matching: Vec<PathBuf> = pane
+            .items
+            .iter()
+            .filter(|e| pattern.matches(&e.file_name().to_string_lossy(), e.is_dir, ignore_case))
+            .map(|e| e.path().to_path_buf())
+            .collect();
+        let n = matching.len();
+        let p = pattern.as_str();
+        if n == 0 {
+            self.notify_info(tt!("No match: {p}", "合うものがない: {p}"));
+            return;
+        }
+        let pane = self.current_pane_mut();
+        if kind == PatternKind::Mark {
+            pane.marked.extend(matching);
+            self.notify_info(tt!("Marked {n} item(s)", "{n} 件に印を付けた"));
+        } else {
+            for path in &matching {
+                pane.marked.remove(path);
+            }
+            self.notify_info(tt!("Unmarked {n} item(s)", "{n} 件の印を外した"));
+        }
+    }
+
+    /// `*`: mark every listed entry that is not marked and unmark the rest.
+    fn invert_marks(&mut self) {
+        let pane = self.current_pane_mut();
+        let listed: Vec<PathBuf> = pane.items.iter().map(|e| e.path().to_path_buf()).collect();
+        for path in listed {
+            if !pane.marked.remove(&path) {
+                pane.marked.insert(path);
+            }
+        }
+        let n = pane.marked_count();
+        self.notify_info(tt!("{n} marked", "印は {n} 件"));
+    }
+
+    /// `|`: list only the entries matching `mask` (and the folders) in
+    /// the active pane, or all again with `None`.
+    fn set_mask(&mut self, mask: Option<Pattern>) {
+        let pane = self.current_pane_mut();
+        if let Err(e) = pane.set_mask(mask) {
+            let dir = pane.current_dir().to_path_buf();
+            self.notify_error(fs_error_message(&e, &dir));
+            return;
+        }
+        let text = match &pane.mask {
+            Some(m) => {
+                let p = m.as_str();
+                tt!("Showing only {p} and the folders", "{p} とフォルダだけ表示")
+            }
+            None => Tr::new("Mask lifted", "絞り込みを解除").into(),
+        };
+        self.notify_info(text);
     }
 
     /// `q`: whether to quit now. With external commands still running in
@@ -3009,6 +3124,193 @@ mod tests {
         assert!(app.current_pane().show_hidden);
     }
 
+    /// Type `text` into the open prompt and press `Enter` on it.
+    fn type_pattern(app: &mut App, start: Command, text: &str) {
+        let _ = app.apply(start);
+        assert!(matches!(app.mode, Mode::Pattern { .. }));
+        for c in text.chars() {
+            let _ = app.apply(Command::InsertChar(c));
+        }
+        let _ = app.apply(Command::PatternCommit);
+        assert!(matches!(app.mode, Mode::Filer));
+    }
+
+    fn info_text(app: &App) -> &str {
+        app.message.as_ref().map_or("", |m| m.text.as_str())
+    }
+
+    /// `a.jpg`, `b.png`, `c.txt`, `2024-01.md` and the folder `pics.jpg`.
+    fn pictures() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a.jpg", "b.png", "c.txt", "2024-01.md"] {
+            fs::write(tmp.path().join(name), "").unwrap();
+        }
+        fs::create_dir(tmp.path().join("pics.jpg")).unwrap();
+        tmp
+    }
+
+    #[test]
+    fn plus_and_minus_mark_and_unmark_by_pattern() {
+        let tmp = pictures();
+        let mut app = app_in(tmp.path());
+        assert_eq!(
+            names(&app),
+            ["pics.jpg", "2024-01.md", "a.jpg", "b.png", "c.txt"]
+        );
+        // Files only: not the folder `pics.jpg`.
+        type_pattern(&mut app, Command::MarkPattern, "*.jpg");
+        assert_eq!(marked(&app), [2]);
+        assert_eq!(info_text(&app), "Marked 1 item(s)");
+        type_pattern(&mut app, Command::MarkPattern, "*.png; 2024-*");
+        assert_eq!(marked(&app), [1, 2, 3]);
+        // `*`: every file.
+        type_pattern(&mut app, Command::MarkPattern, "*");
+        assert_eq!(marked(&app), [1, 2, 3, 4]);
+        // A trailing `/`: folders (each alternative on its own).
+        type_pattern(&mut app, Command::MarkPattern, "pics*/");
+        assert_eq!(marked(&app), [0, 1, 2, 3, 4]);
+        type_pattern(&mut app, Command::UnmarkPattern, "*.md;*/");
+        assert_eq!(marked(&app), [2, 3, 4]);
+        assert_eq!(info_text(&app), "Unmarked 2 item(s)");
+        type_pattern(&mut app, Command::UnmarkPattern, "*");
+        assert!(app.current_pane().marked.is_empty());
+        // `*` (the key) inverts folders too.
+        let _ = app.apply(Command::InvertMarks);
+        assert_eq!(marked(&app), [0, 1, 2, 3, 4]);
+        type_pattern(&mut app, Command::UnmarkPattern, "*;*/");
+        assert!(app.current_pane().marked.is_empty());
+
+        // No match: said, nothing changes.
+        type_pattern(&mut app, Command::MarkPattern, "*.gif");
+        assert!(app.current_pane().marked.is_empty());
+        assert_eq!(info_text(&app), "No match: *.gif");
+        // Empty: nothing.
+        app.message = None;
+        type_pattern(&mut app, Command::MarkPattern, " ");
+        assert!(app.current_pane().marked.is_empty());
+        assert!(app.message.is_none());
+        // Esc leaves the prompt without marking.
+        let _ = app.apply(Command::MarkPattern);
+        let _ = app.apply(Command::InsertChar('*'));
+        let _ = app.apply(Command::Back);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert!(app.current_pane().marked.is_empty());
+        // Typing and Backspace edit the pattern.
+        let _ = app.apply(Command::MarkPattern);
+        for c in "c.tx".chars() {
+            let _ = app.apply(Command::InsertChar(c));
+        }
+        let _ = app.apply(Command::DeleteChar);
+        let _ = app.apply(Command::InsertChar('*'));
+        assert!(matches!(&app.mode, Mode::Pattern { buffer, .. } if buffer == "c.t*"));
+        let _ = app.apply(Command::PatternCommit);
+        assert_eq!(marked(&app), [4]);
+    }
+
+    #[test]
+    fn pattern_case_follows_the_os() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("A.JPG"), "").unwrap();
+        let mut app = app_in(tmp.path());
+        type_pattern(&mut app, Command::MarkPattern, "*.jpg");
+        let expected: &[usize] = if cfg!(any(target_os = "macos", target_os = "windows")) {
+            &[0]
+        } else {
+            &[]
+        };
+        assert_eq!(marked(&app), expected);
+    }
+
+    #[test]
+    fn star_inverts_the_marks_of_the_listed_entries() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::ToggleMark); // a
+        let _ = app.apply(Command::InvertMarks);
+        assert_eq!(marked(&app), [1, 2, 3]);
+        assert_eq!(info_text(&app), "3 marked");
+        let _ = app.apply(Command::InvertMarks);
+        assert_eq!(marked(&app), [0]);
+        // Only in the file list.
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::InvertMarks);
+        let _ = app.apply(Command::Back);
+        assert_eq!(marked(&app), [0]);
+    }
+
+    #[test]
+    fn the_mask_lists_matching_names_and_every_folder() {
+        let tmp = pictures();
+        fs::write(tmp.path().join(".hidden.jpg"), "").unwrap();
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        fs::write(tmp.path().join("sub/x.jpg"), "").unwrap();
+        fs::write(tmp.path().join("sub/y.txt"), "").unwrap();
+        let mut app = app_in(tmp.path());
+        // A mark on an entry the mask hides is dropped.
+        let _ = app.apply(Command::MoveDown(6)); // c.txt
+        assert_eq!(selected_name(&app), "c.txt");
+        let _ = app.apply(Command::ToggleMark);
+        let _ = app.apply(Command::MoveUp(2)); // a.jpg
+        let _ = app.apply(Command::ToggleMark);
+        type_pattern(&mut app, Command::Mask, "*.jpg");
+        assert_eq!(names(&app), ["pics.jpg", "sub", ".hidden.jpg", "a.jpg"]);
+        assert_eq!(selected_name(&app), "a.jpg");
+        assert_eq!(app.current_pane().marked, [tmp.path().join("a.jpg")].into());
+        assert_eq!(info_text(&app), "Showing only *.jpg and the folders");
+        assert_eq!(app.current_pane().mask.as_ref().unwrap().as_str(), "*.jpg");
+
+        // Combined with `.`; marking acts on the listed entries only.
+        let _ = app.apply(Command::ToggleHidden);
+        assert_eq!(names(&app), ["pics.jpg", "sub", "a.jpg"]);
+        type_pattern(&mut app, Command::MarkPattern, "*;*/");
+        assert_eq!(app.current_pane().marked.len(), 3);
+        let _ = app.apply(Command::ToggleHidden);
+        type_pattern(&mut app, Command::UnmarkPattern, "*;*/");
+        assert!(app.current_pane().marked.is_empty());
+
+        // Kept in another folder, per pane.
+        app.current_pane_mut()
+            .change_dir(tmp.path().join("sub"))
+            .unwrap();
+        assert_eq!(names(&app), ["x.jpg"]);
+        assert!(app.right.mask.is_none());
+
+        // `|` starts with the mask in effect; empty lifts it.
+        let _ = app.apply(Command::Mask);
+        assert!(matches!(&app.mode, Mode::Pattern { buffer, .. } if buffer == "*.jpg"));
+        for _ in 0..5 {
+            let _ = app.apply(Command::DeleteChar);
+        }
+        let _ = app.apply(Command::PatternCommit);
+        assert!(app.current_pane().mask.is_none());
+        assert_eq!(names(&app), ["x.jpg", "y.txt"]);
+        assert_eq!(info_text(&app), "Mask lifted");
+
+        // Several patterns.
+        type_pattern(&mut app, Command::Mask, "*.txt;*.md");
+        assert_eq!(names(&app), ["y.txt"]);
+        // Esc keeps the mask.
+        let _ = app.apply(Command::Mask);
+        let _ = app.apply(Command::Back);
+        assert_eq!(names(&app), ["y.txt"]);
+    }
+
+    #[test]
+    fn pattern_prompts_open_from_the_file_list_only() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        for cmd in [Command::MarkPattern, Command::UnmarkPattern, Command::Mask] {
+            let _ = app.apply(Command::SortMenu);
+            let _ = app.apply(cmd.clone());
+            assert!(matches!(app.mode, Mode::Sort { .. }), "{cmd:?}");
+            let _ = app.apply(Command::Back);
+        }
+        // `kura msg` is refused while the prompt is open.
+        let _ = app.apply(Command::Mask);
+        assert!(!app.leave_for_external("cd"));
+        assert!(matches!(app.mode, Mode::Pattern { .. }));
+    }
+
     #[test]
     fn n_and_shift_n_repeat_the_last_search_and_wrap() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3967,6 +4269,26 @@ mod tests {
 
         fn info(app: &App) -> &str {
             app.message.as_ref().map_or("", |m| m.text.as_str())
+        }
+
+        #[test]
+        fn patterns_and_the_mask_work_on_a_host_and_keep_case() {
+            let tmp = abcd();
+            let memfs = MemFs::with(&["/r/sub"], &[("/r/a.txt", ""), ("/r/B.TXT", "")]);
+            let mut app = app_with(tmp.path(), &memfs);
+            assert!(!app.left.ignores_case());
+            type_pattern(&mut app, Command::MarkPattern, "*.txt");
+            assert_eq!(app.left.marked, [PathBuf::from("/r/a.txt")].into());
+            let _ = app.apply(Command::InvertMarks);
+            assert_eq!(
+                app.left.marked,
+                [PathBuf::from("/r/sub"), PathBuf::from("/r/B.TXT")].into()
+            );
+            type_pattern(&mut app, Command::UnmarkPattern, "*/");
+            assert_eq!(app.left.marked, [PathBuf::from("/r/B.TXT")].into());
+            type_pattern(&mut app, Command::Mask, "*.TXT");
+            assert_eq!(names(&app), ["sub", "B.TXT"]);
+            assert_eq!(info(&app), "Showing only *.TXT and the folders");
         }
 
         #[test]
