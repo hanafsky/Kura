@@ -292,7 +292,7 @@ export function press(st, key) {
   if (t.unused) {
     info(st, {
       en: `${t.unused} ${t.why[0]} in kura; not needed here`,
-      ja: `${t.unused} は kura で「${t.why[1]}」。ここでは使わない`,
+      ja: `${t.unused}：kura では「${t.why[1]}」キー。ここでは使いません`,
     });
     return false;
   }
@@ -340,9 +340,9 @@ export function apply(st, cmd, n = 1) {
     case "Back":
       return back(st);
     case "Quit":
-      return info(st, tr("q quits kura. The storehouse is still waiting!", "q は kura を終える。蔵の整理はまだ途中"));
+      return info(st, tr("q quits kura. The storehouse is still waiting!", "q は kura を終了するキーです。蔵の整理はまだ終わっていません"));
     case "Help":
-      return info(st, tr("? lists the keys in kura; here they are beside the screen", "? は kura でキーの一覧を出す。ここでは画面の横にある"));
+      return info(st, tr("? lists the keys in kura; here they are beside the screen", "? は kura でキーの一覧を出します。ここでは画面の横に並べてあります"));
     case "ToggleMark":
       if (!filer) return;
       return toggleMark(st);
@@ -867,4 +867,13 @@ export function rankFor(keys, par) {
   if (keys <= par) return 0;
   if (keys <= Math.ceil(par * 1.5)) return 1;
   return 2;
+}
+
+/**
+ * The keys of a level's Pine solution, in order. levels.json keeps the
+ * solution as steps ({ keys, en, ja }) so that the page can show it with a
+ * note on each step; the tests play exactly these keys.
+ */
+export function solutionKeys(level) {
+  return level.solution.flatMap((s) => s.keys);
 }

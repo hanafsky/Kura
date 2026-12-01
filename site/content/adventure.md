@@ -16,6 +16,8 @@ goal = "Goal"
 keys = "Keys for this level"
 vim_note = "The arrow keys work. When you are ready, try h j k l: the same moves, without leaving the home row."
 hints = "Hints"
+answer = "Show the answer"
+answer_note = "You may look before you clear the level. Your rank stays the same; the cleared box only notes that you saw the answer."
 levels = "Levels"
 reset = "Forget my progress"
 reset_note = "Cleared levels and ranks are kept in this browser only (localStorage)."
@@ -23,6 +25,8 @@ about = "About the game"
 +++
 
 Each level gives you a task and the layout to reach. When the shelves look like the goal, the level is cleared and you get a rank by the number of keys you pressed: **松 Pine** (the best), **竹 Bamboo** or **梅 Plum**. Two panes save keys: that is the point of a two-pane file manager.
+
+Stuck? **Show the answer** beside the screen lists the Pine way, key by key; it also shows up when you clear the level. Looking first does not change your rank, but the cleared box says "answer seen" beside it.
 
 - The keys are kura's own. A test (`site/tests/adventure.test.mjs`) checks the game's keys against kura's key tables in [`src/input.rs`](https://github.com/hanafsky/Kura/blob/main/src/input.rs) and the [key reference](@/docs/keys.md), so they cannot drift apart.
 - Keys of kura that the game does not need (preview, sort, agents, …) say what they do in the status line.

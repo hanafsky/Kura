@@ -5,7 +5,7 @@
       "title": { "en": "Find the scroll", "ja": "巻物を探す" },
       "task": {
         "en": "A scroll is somewhere in the chest. Open the chest folder, find scroll.txt and read it.",
-        "ja": "長持（chest）のどこかに巻物がある。chest のフォルダに入って scroll.txt を探し、中を読もう。"
+        "ja": "長持（chest）のどこかに巻物がしまってあります。chest フォルダに入って scroll.txt を探し、開いて読んでください。"
       },
       "tree": {
         "kura/": {
@@ -29,26 +29,31 @@
       "keys": [
         { "key": "j", "alt": "ArrowDown", "en": "down", "ja": "下へ" },
         { "key": "k", "alt": "ArrowUp", "en": "up", "ja": "上へ" },
-        { "key": "Enter", "en": "open a folder or a file", "ja": "フォルダに入る・ファイルを読む" },
-        { "key": "h", "alt": "ArrowLeft", "en": "up a folder (left pane)", "ja": "上のフォルダへ（左のペイン）" },
-        { "key": "/", "en": "search: type part of a name, Enter opens it", "ja": "検索：名前の一部を打ち、Enter で開く" },
+        { "key": "Enter", "en": "open a folder or a file", "ja": "フォルダに入る／ファイルを開く" },
+        { "key": "h", "alt": "ArrowLeft", "en": "up a folder (left pane)", "ja": "親フォルダへ（左のペインで）" },
+        { "key": "/", "en": "search: type part of a name, Enter opens it", "ja": "検索。名前の一部を打ち、Enter で開く" },
         { "key": "q", "en": "close the file", "ja": "ファイルを閉じる" }
       ],
       "buttons": ["/", "q"],
       "hints": [
-        { "en": "The arrow keys work too. Once they feel slow, try j and k: your fingers stay on the home row.", "ja": "矢印キーでも動く。慣れたら j と k も試そう。指がホームポジションから離れない。" },
-        { "en": "In the chest there are many things. Press / and type sc: the cursor jumps to the first name that has it. Enter ends the search and opens it.", "ja": "chest の中は品物が多い。/ を押して sc と打つと、それを含む最初の名前へカーソルが飛ぶ。Enter で検索を終えてそのまま開く。" },
-        { "en": "A number before a move repeats it: 3j goes down three rows.", "ja": "移動の前に数字を打つとその回数だけ動く。3j で 3 行下へ。" }
+        { "en": "The arrow keys work too. Once they feel slow, try j and k: your fingers stay on the home row.", "ja": "矢印キーでも動けます。慣れてきたら j と k を使ってみてください。指をホームポジションに置いたまま動かせます。" },
+        { "en": "There are many things in the chest. Press / and type sc: the cursor jumps to the first name that has it. Enter ends the search and opens it.", "ja": "chest の中は品物がたくさんあります。/ を押して sc と打つと、sc を含む最初の名前へカーソルが飛びます。そのまま Enter を押せば、検索を終えて開けます。" },
+        { "en": "A number before a move repeats it: 3j goes down three rows.", "ja": "移動キーの前に数字を打つと、その回数だけ動きます。3j なら 3 行下へ。" }
       ],
       "par": 6,
-      "solution": ["j", "Enter", "/", "s", "c", "Enter"]
+      "solution": [
+        { "keys": ["j"], "en": "down to chest", "ja": "chest へ下りる" },
+        { "keys": ["Enter"], "en": "open the chest folder", "ja": "chest フォルダに入る" },
+        { "keys": ["/", "s", "c"], "en": "search for sc: the cursor jumps to scroll.txt", "ja": "sc で検索して scroll.txt へ飛ぶ" },
+        { "keys": ["Enter"], "en": "end the search and read it", "ja": "検索を終えて、そのまま開く" }
+      ]
     },
     {
       "id": "carry",
       "title": { "en": "Carry the jar", "ja": "壺を運ぶ" },
       "task": {
         "en": "The jar belongs on the west shelf, the bowl on the east one. Both shelves need a copy of label.txt.",
-        "ja": "壺（jar）は西の棚、鉢（bowl）は東の棚に置く。label.txt は両方の棚に一枚ずつ要る。"
+        "ja": "壺（jar）は西の棚へ、鉢（bowl）は東の棚へ置いてください。札の label.txt は、両方の棚に一枚ずつ必要です。"
       },
       "tree": {
         "kura/": {
@@ -68,26 +73,32 @@
         }
       },
       "keys": [
-        { "key": "m", "en": "move to the other pane", "ja": "反対のペインへ移動" },
-        { "key": "c", "en": "copy to the other pane", "ja": "反対のペインへコピー" },
-        { "key": "l", "alt": "ArrowRight", "en": "cross to the right pane", "ja": "右のペインへ" },
+        { "key": "m", "en": "move to the other pane", "ja": "反対のペインへ移す" },
+        { "key": "c", "en": "copy to the other pane", "ja": "反対のペインへコピーする" },
+        { "key": "l", "alt": "ArrowRight", "en": "cross to the right pane", "ja": "右のペインへ移る" },
         { "key": "h", "alt": "ArrowLeft", "en": "cross back (in the right pane)", "ja": "左のペインへ戻る（右のペインで）" }
       ],
       "buttons": ["c", "m"],
       "hints": [
-        { "en": "c and m send the thing under the cursor straight to the folder of the other pane. No clipboard, no questions.", "ja": "c と m は、カーソルの下の品を反対のペインのフォルダへそのまま送る。クリップボードも確認もない。" },
-        { "en": "The yellow title is the pane you are in. In the left pane l crosses to the right; in the right pane h crosses back. The shelves mirror each other.", "ja": "黄色い見出しが今いるペイン。左のペインでは l で右へ、右のペインでは h で左へ戻る。棚は鏡合わせ。" },
-        { "en": "F5 and F6 do the same as c and m.", "ja": "F5 と F6 も c と m と同じ。" }
+        { "en": "c and m send the thing under the cursor straight to the folder of the other pane. No clipboard, no questions.", "ja": "c と m は、カーソルの下の品を反対のペインのフォルダへそのまま送ります。クリップボードを通さず、確認もありません。" },
+        { "en": "The yellow title is the pane you are in. In the left pane l crosses to the right; in the right pane h crosses back. The shelves mirror each other.", "ja": "見出しが黄色いほうが、今いるペインです。左のペインでは l で右へ移り、右のペインでは h で左へ戻ります。棚は鏡合わせです。" },
+        { "en": "F5 and F6 do the same as c and m.", "ja": "F5 と F6 でも、c と m と同じことができます。" }
       ],
       "par": 5,
-      "solution": ["m", "j", "c", "l", "m"]
+      "solution": [
+        { "keys": ["m"], "en": "move the jar to the west shelf", "ja": "壺を西の棚へ移す" },
+        { "keys": ["j"], "en": "down to label.txt", "ja": "label.txt へ下りる" },
+        { "keys": ["c"], "en": "copy it to the west shelf", "ja": "西の棚へコピーする" },
+        { "keys": ["l"], "en": "cross to the right pane (west)", "ja": "右のペイン（西）へ移る" },
+        { "keys": ["m"], "en": "move the bowl to the east shelf", "ja": "鉢を東の棚へ移す" }
+      ]
     },
     {
       "id": "gather",
       "title": { "en": "Gather the dishes", "ja": "器をまとめる" },
       "task": {
         "en": "Put every dish from the kitchen into the cupboard: the four cups and the plate. The rest stays.",
-        "ja": "台所（kitchen）の器を全部、戸棚（cupboard）へ。湯のみ 4 つと皿 1 枚。ほかはそのまま。"
+        "ja": "台所（kitchen）にある器を、すべて戸棚（cupboard）へしまってください。湯のみが 4 つと皿が 1 枚です。ほかの品はそのままにしておきます。"
       },
       "tree": {
         "kura/": {
@@ -107,26 +118,33 @@
         }
       },
       "keys": [
-        { "key": "V", "en": "mark a range: move to stretch it, Esc to stop", "ja": "範囲に印：動かして広げ、Esc でやめる" },
-        { "key": "v", "en": "mark or unmark one", "ja": "一つに印を付ける・外す" },
+        { "key": "V", "en": "mark a range: move to stretch it, Esc to stop", "ja": "範囲で印を付ける。動いて範囲を広げ、Esc で終える" },
+        { "key": "v", "en": "mark or unmark one", "ja": "一つずつ印を付ける／外す" },
         { "key": "Escape", "en": "end the range (the marks stay)", "ja": "範囲を終える（印は残る）" },
-        { "key": "m", "en": "move everything marked", "ja": "印の付いたものを全部移動" }
+        { "key": "m", "en": "move everything marked", "ja": "印の付いた品をまとめて移す" }
       ],
       "buttons": ["v", "V", "m"],
       "hints": [
-        { "en": "Marked things get a * and c / m carry all of them at once.", "ja": "印の付いた品には * が付き、c / m で一度に運べる。" },
-        { "en": "While V is on, other keys wait: press Esc (or V) first, then v adds the plate.", "ja": "V の間は他のキーは効かない。先に Esc（または V）を押してから、v で皿を足す。" },
-        { "en": "V starts again from nothing: use it before v, not after. A count (3j) works in the list, not while V is on.", "ja": "V は印を付け直す。v の後ではなく前に使う。数字（3j）は一覧では効くが、V の間は効かない。" }
+        { "en": "Marked things get a * and c / m carry all of them at once.", "ja": "印を付けた品には * が付きます。c や m で、印の付いた品を一度に運べます。" },
+        { "en": "While V is on, other keys wait: press Esc (or V) first, then v adds the plate.", "ja": "V で範囲を選んでいる間は、ほかのキーは効きません。Esc（または V）で範囲を終えてから、v で皿を足してください。" },
+        { "en": "V starts again from nothing: use it before v, not after. A count (3j) works in the list, not while V is on.", "ja": "V は、それまでの印を消して付け直します。v より先に使いましょう。数字（3j など）はふだんの一覧では効きますが、V の間は効きません。" }
       ],
       "par": 10,
-      "solution": ["j", "V", "j", "j", "j", "Escape", "3", "j", "v", "m"]
+      "solution": [
+        { "keys": ["j"], "en": "down to cup-blue", "ja": "cup-blue へ下りる" },
+        { "keys": ["V", "j", "j", "j"], "en": "mark the four cups as a range", "ja": "範囲を広げて、湯のみ 4 つに印を付ける" },
+        { "keys": ["Escape"], "en": "end the range; the marks stay", "ja": "範囲を終える（印は残る）" },
+        { "keys": ["3", "j"], "en": "down three rows to the plate", "ja": "3 行下の plate へ" },
+        { "keys": ["v"], "en": "mark the plate too", "ja": "皿にも印を付ける" },
+        { "keys": ["m"], "en": "move all five to the cupboard", "ja": "5 つまとめて戸棚へ移す" }
+      ]
     },
     {
       "id": "labels",
       "title": { "en": "Fix the labels", "ja": "札を直す" },
       "task": {
         "en": "Three labels were written in a hurry: lanturn, teapott and umbrela. Rename them to lantern, teapot and umbrella.",
-        "ja": "急いで書いた札が 3 枚ある：lanturn、teapott、umbrela。lantern、teapot、umbrella に直そう。"
+        "ja": "急いで書いたせいで、3 枚の札が書き間違えています。lanturn、teapott、umbrela を、lantern、teapot、umbrella に直してください。"
       },
       "tree": {
         "kura/": {
@@ -139,21 +157,24 @@
         "dirs": { "~/kura/shelf": ["brush", "fan", "lantern", "mirror", "teapot", "umbrella"] }
       },
       "keys": [
-        { "key": "r", "en": "rename: the old name is already typed", "ja": "名前を変える：元の名前が入った状態で始まる" },
-        { "key": "Backspace", "en": "delete the last letter", "ja": "最後の一文字を消す" },
-        { "key": "Enter", "en": "rename", "ja": "名前を変える" },
+        { "key": "r", "en": "rename: the old name is already typed", "ja": "名前を変える（元の名前が入った状態で始まる）" },
+        { "key": "Backspace", "en": "delete the last letter", "ja": "末尾の 1 文字を消す" },
+        { "key": "Enter", "en": "rename", "ja": "新しい名前に決める" },
         { "key": "Escape", "en": "cancel", "ja": "やめる" }
       ],
       "buttons": ["r"],
       "hints": [
-        { "en": "r starts with the whole name. Only Backspace edits it, from the end: lanturn, three Backspaces, then type ern.", "ja": "r は名前全体が入った状態で始まる。直せるのは後ろから消す Backspace だけ。lanturn なら Backspace を 3 回して ern と打つ。" },
-        { "en": "Turn the IME off: kura's keys are letters.", "ja": "日本語入力はオフに。kura のキーは英字。" }
+        { "en": "r starts with the whole name. Only Backspace edits it, from the end: lanturn, three Backspaces, then type ern.", "ja": "r を押すと、元の名前がすべて入った状態で始まります。直すには、Backspace で後ろから消すしかありません。lanturn なら、Backspace を 3 回押してから ern と打ちます。" },
+        { "en": "Turn the IME off: kura's keys are letters.", "ja": "日本語入力はオフにしてください。kura のキーは英字です。" }
       ],
       "par": 21,
       "solution": [
-        "j", "j", "r", "Backspace", "Backspace", "Backspace", "e", "r", "n", "Enter",
-        "j", "j", "r", "Backspace", "Enter",
-        "j", "r", "Backspace", "l", "a", "Enter"
+        { "keys": ["j", "j"], "en": "down to lanturn", "ja": "lanturn へ下りる" },
+        { "keys": ["r", "Backspace", "Backspace", "Backspace", "e", "r", "n", "Enter"], "en": "rename lanturn to lantern", "ja": "lanturn を lantern に直す" },
+        { "keys": ["j", "j"], "en": "down to teapott", "ja": "teapott へ下りる" },
+        { "keys": ["r", "Backspace", "Enter"], "en": "rename teapott to teapot", "ja": "teapott を teapot に直す" },
+        { "keys": ["j"], "en": "down to umbrela", "ja": "umbrela へ下りる" },
+        { "keys": ["r", "Backspace", "l", "a", "Enter"], "en": "rename umbrela to umbrella", "ja": "umbrela を umbrella に直す" }
       ]
     },
     {
@@ -161,7 +182,7 @@
       "title": { "en": "Clear out the broken ware", "ja": "割れ物を片付ける" },
       "task": {
         "en": "In the pantry, the cracked bowl and the chipped plate can be mended with gold (kintsugi): put them in the Trash, where they can come back from. The shards are rubbish: delete them for good.",
-        "ja": "納戸（pantry）のひびの入った鉢と欠けた皿は金継ぎで直せる。取り出せるゴミ箱へ。破片（shards）はごみなので完全に消す。"
+        "ja": "納戸（pantry）にある、ひびの入った鉢と欠けた皿は、金継ぎで直せます。あとで取り出せるように、ゴミ箱へ入れてください。破片（shards）はごみなので、完全に消します。"
       },
       "tree": {
         "kura/": {
@@ -176,25 +197,32 @@
         "deleted": ["shards"]
       },
       "keys": [
-        { "key": "x", "en": "to the Trash (asks first)", "ja": "ゴミ箱へ（確認あり）" },
-        { "key": "X", "en": "delete for good (asks first)", "ja": "完全に消す（確認あり）" },
-        { "key": "y", "en": "yes, in the question", "ja": "確認で「はい」" },
+        { "key": "x", "en": "to the Trash (asks first)", "ja": "ゴミ箱へ入れる（先に確認が出る）" },
+        { "key": "X", "en": "delete for good (asks first)", "ja": "完全に消す（先に確認が出る）" },
+        { "key": "y", "en": "yes, in the question", "ja": "確認に「はい」と答える" },
         { "key": "v", "en": "mark", "ja": "印を付ける" }
       ],
       "buttons": ["v", "x", "X", "y", "n"],
       "hints": [
-        { "en": "x moves to the Trash: you can get it back. X deletes for good: it is gone. Both ask first; y says yes, n or Esc says no.", "ja": "x はゴミ箱へ。後で取り出せる。X は完全に消す。元に戻せない。どちらも先に確認し、y で実行、n か Esc でやめる。" },
-        { "en": "Mark both broken pieces with v and press x once.", "ja": "直す二つに v で印を付けて、x を一度で。" }
+        { "en": "x moves to the Trash: you can get it back. X deletes for good: it is gone. Both ask first; y says yes, n or Esc says no.", "ja": "x はゴミ箱へ入れるので、あとで取り出せます。X は完全に消すので、元に戻せません。どちらも先に確認が出て、y で実行、n か Esc で取りやめます。" },
+        { "en": "Mark both broken pieces with v and press x once.", "ja": "直す二つに v で印を付ければ、x 一回でまとめてゴミ箱へ入れられます。" }
       ],
       "par": 9,
-      "solution": ["v", "3", "j", "v", "x", "y", "k", "X", "y"]
+      "solution": [
+        { "keys": ["v"], "en": "mark bowl-cracked", "ja": "bowl-cracked に印を付ける" },
+        { "keys": ["3", "j"], "en": "down three rows to plate-chipped", "ja": "3 行下の plate-chipped へ" },
+        { "keys": ["v"], "en": "mark it too", "ja": "こちらにも印を付ける" },
+        { "keys": ["x", "y"], "en": "both to the Trash, and yes", "ja": "二つともゴミ箱へ入れ、y で「はい」" },
+        { "keys": ["k"], "en": "up to shards", "ja": "shards へ上がる" },
+        { "keys": ["X", "y"], "en": "delete the shards for good, and yes", "ja": "破片を完全に消し、y で「はい」" }
+      ]
     },
     {
       "id": "mirror",
       "title": { "en": "The mirrored scroll", "ja": "鏡合わせの巻物" },
       "task": {
         "en": "East and west each keep a scroll.txt, and they should be the same. An apprentice copied the west one by hand. Compare them, throw the copy away and put a true copy of the original in its place.",
-        "ja": "東と西の棚にはそれぞれ scroll.txt があり、同じであるはず。西のものは弟子が書き写した。二つを見比べ、写しを捨てて、元の巻物の正しい写しを置こう。"
+        "ja": "東と西の棚には scroll.txt が一巻ずつあり、中身は同じはずです。ところが西のものは、弟子が手で書き写したものです。二つを見比べたら写しを捨てて、元の巻物を正しく写したものを置いてください。"
       },
       "tree": {
         "kura/": {
@@ -225,26 +253,33 @@
         }
       },
       "keys": [
-        { "key": "D", "en": "diff the files under the two cursors", "ja": "左右のカーソルの下のファイルの差分" },
+        { "key": "D", "en": "diff the files under the two cursors", "ja": "左右のカーソルの下のファイルを見比べる（差分）" },
         { "key": "q", "en": "close the diff", "ja": "差分を閉じる" },
-        { "key": "x", "en": "to the Trash", "ja": "ゴミ箱へ" },
-        { "key": "c", "en": "copy to the other pane", "ja": "反対のペインへコピー" }
+        { "key": "x", "en": "to the Trash", "ja": "ゴミ箱へ入れる" },
+        { "key": "c", "en": "copy to the other pane", "ja": "反対のペインへコピーする" }
       ],
       "buttons": ["D", "q", "x", "y", "c"],
       "hints": [
-        { "en": "D compares the files under both cursors. Lines with - are only in the left one, lines with + only in the right one.", "ja": "D は左右のカーソルの下のファイルを比べる。- の行は左だけ、+ の行は右だけにある。" },
-        { "en": "The original carries the keeper's seal.", "ja": "元の巻物には蔵の主の封印がある。" },
-        { "en": "c will not copy over a file that is there: make room first. kura itself would ask whether to overwrite.", "ja": "同じ名前があると c はコピーしない。先に場所を空けよう。本物の kura なら上書きするか聞いてくる。" }
+        { "en": "D compares the files under both cursors. Lines with - are only in the left one, lines with + only in the right one.", "ja": "D は、左右のカーソルの下にあるファイルを見比べます。- の行は左のファイルだけに、+ の行は右のファイルだけにあります。" },
+        { "en": "The original carries the keeper's seal.", "ja": "元の巻物には、蔵の主の封印があります。" },
+        { "en": "c will not copy over a file that is there: make room first. kura itself would ask whether to overwrite.", "ja": "同じ名前のファイルがあると、c はコピーしません。先に場所を空けておきましょう。本物の kura では、上書きするかどうかを聞いてきます。" }
       ],
       "par": 7,
-      "solution": ["D", "q", "l", "x", "y", "h", "c"]
+      "solution": [
+        { "keys": ["D"], "en": "compare the two scrolls", "ja": "二つの巻物を見比べる" },
+        { "keys": ["q"], "en": "close the diff", "ja": "差分を閉じる" },
+        { "keys": ["l"], "en": "cross to the right pane (west)", "ja": "右のペイン（西）へ移る" },
+        { "keys": ["x", "y"], "en": "throw the copy away, and yes", "ja": "写しをゴミ箱へ入れ、y で「はい」" },
+        { "keys": ["h"], "en": "back to the left pane (east)", "ja": "左のペイン（東）へ戻る" },
+        { "keys": ["c"], "en": "copy the original to the west shelf", "ja": "元の巻物を西の棚へコピーする" }
+      ]
     },
     {
       "id": "lamp",
       "title": { "en": "A lamp for the drawer", "ja": "引き出しに灯りを" },
       "task": {
         "en": "It is dark in the drawer up in the loft. Bring the lamp from the lockbox in the cellar into the drawer, and end with the left pane back in the drawer.",
-        "ja": "屋根裏（loft）の引き出しは暗い。地下（cellar）の金庫（lockbox）からランプ（lamp）を引き出しへ運び、最後は左のペインを引き出しに戻そう。"
+        "ja": "屋根裏（loft）の引き出しの中は真っ暗です。地下（cellar）の金庫（lockbox）からランプ（lamp）を引き出しへ運んでください。最後に、左のペインを引き出しへ戻せばクリアです。"
       },
       "tree": {
         "kura/": {
@@ -264,23 +299,30 @@
       "keys": [
         { "key": ">", "en": "open this pane's folder in the other pane", "ja": "このペインのフォルダを反対のペインで開く" },
         { "key": "<", "en": "open the other pane's folder here", "ja": "反対のペインのフォルダをここで開く" },
-        { "key": "h", "alt": "ArrowLeft", "en": "up a folder (left pane)", "ja": "上のフォルダへ（左のペイン）" },
-        { "key": "m", "en": "move to the other pane", "ja": "反対のペインへ移動" }
+        { "key": "h", "alt": "ArrowLeft", "en": "up a folder (left pane)", "ja": "親フォルダへ（左のペインで）" },
+        { "key": "m", "en": "move to the other pane", "ja": "反対のペインへ移す" }
       ],
       "buttons": [">", "<", "m"],
       "hints": [
-        { "en": "Before you leave, > opens the drawer in the right pane too. Then go down to the lockbox on the left and m sends the lamp straight into the drawer.", "ja": "出かける前に > で右のペインにも引き出しを開いておく。左で金庫まで下りれば、m でランプが引き出しへ直接届く。" },
-        { "en": "< brings the left pane to the folder of the right pane: back in the drawer in one key. The focus stays where it is.", "ja": "< は右のペインのフォルダを左で開く。一打で引き出しに戻れる。フォーカスはそのまま。" }
+        { "en": "Before you leave, > opens the drawer in the right pane too. Then go down to the lockbox on the left and m sends the lamp straight into the drawer.", "ja": "出かける前に、> で右のペインにも引き出しを開いておきます。そうすれば、左のペインで金庫まで行ったとき、m 一回でランプを引き出しへ直接送れます。" },
+        { "en": "< brings the left pane to the folder of the right pane: back in the drawer in one key. The focus stays where it is.", "ja": "< は、右のペインのフォルダを左のペインで開きます。一打で引き出しへ戻れて、フォーカスも動きません。" }
       ],
       "par": 9,
-      "solution": [">", "h", "h", "h", "k", "Enter", "Enter", "m", "<"]
+      "solution": [
+        { "keys": [">"], "en": "open the drawer in the right pane too", "ja": "右のペインにも引き出しを開く" },
+        { "keys": ["h", "h", "h"], "en": "up three folders, to the top of the kura", "ja": "親フォルダへ 3 回上がり、蔵のいちばん上へ" },
+        { "keys": ["k"], "en": "up to cellar", "ja": "cellar へ上がる" },
+        { "keys": ["Enter", "Enter"], "en": "into the cellar, then the lockbox", "ja": "cellar に入り、続けて lockbox に入る" },
+        { "keys": ["m"], "en": "move the lamp into the drawer", "ja": "ランプを引き出しへ移す" },
+        { "keys": ["<"], "en": "bring the left pane back to the drawer", "ja": "左のペインを引き出しへ戻す" }
+      ]
     },
     {
       "id": "detour",
       "title": { "en": "The keeper's note", "ja": "主の書き置き" },
       "task": {
         "en": "You are deep in the loft, in a box in the drawer; the right pane shows the lockbox. One thing from the box belongs in the lockbox, and note.txt at the top of the kura says which. Read it, come back and move it.",
-        "ja": "屋根裏の引き出しの中の箱（box）にいる。右のペインは金庫を開いている。箱の品の一つを金庫へ移す。どれかは蔵のいちばん上にある note.txt に書いてある。読んで、戻って、移そう。"
+        "ja": "今いるのは、屋根裏の引き出しにある箱（box）の中です。右のペインでは金庫を開いています。箱の品を一つ金庫へ移すのですが、どれを移すかは蔵のいちばん上にある note.txt に書いてあります。読みに行き、箱へ戻ってから移してください。"
       },
       "tree": {
         "kura/": {
@@ -301,19 +343,27 @@
         }
       },
       "keys": [
-        { "key": "Ctrl-o", "en": "back to the folder this pane was in before (a count goes further: 4 Ctrl-o)", "ja": "このペインで前にいたフォルダへ戻る（数字を付けるとその回数：4 Ctrl-o）" },
-        { "key": "Ctrl-i", "en": "forward again", "ja": "また進む" },
-        { "key": "b", "en": "bookmark this folder", "ja": "このフォルダをお気に入りに" },
-        { "key": "B", "en": "list the bookmarks; Enter goes there", "ja": "お気に入りの一覧。Enter でそこへ" }
+        { "key": "Ctrl-o", "en": "back to the folder this pane was in before (a count goes further: 4 Ctrl-o)", "ja": "このペインで前にいたフォルダへ戻る（4 Ctrl-o のように数字を付けると、その回数だけ戻る）" },
+        { "key": "Ctrl-i", "en": "forward again", "ja": "戻ったぶん、また進む" },
+        { "key": "b", "en": "bookmark this folder", "ja": "今のフォルダをお気に入りに登録する" },
+        { "key": "B", "en": "list the bookmarks; Enter goes there", "ja": "お気に入りの一覧を出す。Enter でそこへ移る" }
       ],
       "buttons": ["Ctrl-o", "b", "B", "q", "m"],
       "hints": [
-        { "en": "< would bring the lockbox here, not the box. The way back is in this pane's own history: Ctrl-o goes back one folder at a time, and 4 Ctrl-o goes back four.", "ja": "< ではここに金庫が来てしまう。戻り道はこのペイン自身の履歴にある。Ctrl-o で一つずつ、4 Ctrl-o なら四つ戻る。" },
-        { "en": "Or press b in the box before you leave, and later B and Enter to come back.", "ja": "あるいは出かける前に箱で b を押しておき、後で B と Enter で戻る。" },
-        { "en": "Tab moves the focus in a browser, so the game uses Ctrl-i for forward. In kura, Tab works too.", "ja": "ブラウザでは Tab はフォーカスの移動なので、進むは Ctrl-i。kura では Tab でも進む。" }
+        { "en": "< would bring the lockbox here, not the box. The way back is in this pane's own history: Ctrl-o goes back one folder at a time, and 4 Ctrl-o goes back four.", "ja": "< を使うと、ここに来るのは箱ではなく金庫です。帰り道は、このペイン自身の履歴が覚えています。Ctrl-o なら一つずつ、4 Ctrl-o なら一度に四つ戻れます。" },
+        { "en": "Or press b in the box before you leave, and later B and Enter to come back.", "ja": "出かける前に箱で b を押しておき、あとで B と Enter で戻る方法もあります。" },
+        { "en": "Tab moves the focus in a browser, so the game uses Ctrl-i for forward. In kura, Tab works too.", "ja": "ブラウザでは Tab がフォーカスの移動に使われるので、このゲームでは進むのに Ctrl-i を使います。kura では Tab でも進めます。" }
       ],
       "par": 12,
-      "solution": ["h", "h", "h", "h", "j", "Enter", "q", "4", "Ctrl-o", "j", "j", "m"]
+      "solution": [
+        { "keys": ["h", "h", "h", "h"], "en": "up four folders, to the top of the kura", "ja": "親フォルダへ 4 回上がり、蔵のいちばん上へ" },
+        { "keys": ["j"], "en": "down to note.txt", "ja": "note.txt へ下りる" },
+        { "keys": ["Enter"], "en": "read it: the seal", "ja": "開いて読む（答えは seal）" },
+        { "keys": ["q"], "en": "close it", "ja": "閉じる" },
+        { "keys": ["4", "Ctrl-o"], "en": "back four folders, into the box", "ja": "4 つ前のフォルダ、箱へ戻る" },
+        { "keys": ["j", "j"], "en": "down to seal", "ja": "seal へ下りる" },
+        { "keys": ["m"], "en": "move the seal to the lockbox", "ja": "印章を金庫へ移す" }
+      ]
     }
   ]
 }
