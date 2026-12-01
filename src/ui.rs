@@ -1347,36 +1347,9 @@ fn draw_help(
             Tr::new(" ?/q/Esc: close ", " ?/q/Esc: 閉じる ").get(),
             area,
         ));
-    let width = rows
-        .iter()
-        .map(|r| UnicodeWidthStr::width(r.keys.as_str()))
-        .max()
-        .unwrap_or(0);
-    let action_width = rows
-        .iter()
-        .map(|r| UnicodeWidthStr::width(r.action))
-        .max()
-        .unwrap_or(0);
-    // Keys, then the action name (for the config file), then what it does:
-    // a narrow pane cuts the description off rather than the name.
-    let items: Vec<ListItem> = rows
-        .iter()
-        .map(|row| {
-            let pad = width.saturating_sub(UnicodeWidthStr::width(row.keys.as_str()));
-            let action_pad = action_width.saturating_sub(UnicodeWidthStr::width(row.action));
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!("{}{}  ", row.keys, " ".repeat(pad)),
-                    Style::default().fg(Color::Green),
-                ),
-                Span::styled(
-                    format!("{}{}  ", row.action, " ".repeat(action_pad)),
-                    Style::default().fg(Color::Cyan),
-                ),
-                Span::raw(row.description.as_str()),
-            ]))
-        })
-        .collect();
+    // Inside the borders, after the highlight symbol (`>> `).
+    let avail = area.width.saturating_sub(2 + 3) as usize;
+    let items = help_items(rows, avail);
     let mut state = ListState::default();
     state.select(Some(selected));
     let list = List::new(items)
@@ -1384,6 +1357,169 @@ fn draw_help(
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
     f.render_stateful_widget(list, area, &mut state);
+}
+
+/// How the key help lays its rows out in a given width: the description
+/// goes before the action name, which is only for the config file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HelpLayout {
+    /// Keys, the action name, then the description, each in a column.
+    Full,
+    /// [`HelpLayout::Full`] with the description wrapped inside its column.
+    FullWrapped,
+    /// Keys and the description; no action names.
+    NoAction,
+    /// Keys and the description, wrapped inside its column.
+    Wrapped,
+    /// The keys on a line, the description wrapped on the lines below.
+    Stacked,
+}
+
+/// The narrowest description column the wrapped layouts use: below it
+/// the action names go, then the description goes under the keys.
+const HELP_MIN_DESCRIPTION: usize = 20;
+
+/// The columns of the key help: the widest keys and action name.
+fn help_widths(rows: &[crate::keymap::HelpRow]) -> (usize, usize) {
+    let keys = rows.iter().map(|r| r.keys.width()).max().unwrap_or(0);
+    let action = rows.iter().map(|r| r.action.width()).max().unwrap_or(0);
+    (keys, action)
+}
+
+/// The layout of the key help `avail` cells wide: the first one in which
+/// every description fits.
+fn help_layout(rows: &[crate::keymap::HelpRow], avail: usize) -> HelpLayout {
+    let (keys, action) = help_widths(rows);
+    let description = rows
+        .iter()
+        .map(|r| r.description.width())
+        .max()
+        .unwrap_or(0);
+    let before_description = keys + 2 + action + 2;
+    if before_description + description <= avail {
+        HelpLayout::Full
+    } else if avail.saturating_sub(before_description) >= HELP_MIN_DESCRIPTION {
+        HelpLayout::FullWrapped
+    } else if keys + 2 + description <= avail {
+        HelpLayout::NoAction
+    } else if avail.saturating_sub(keys + 2) >= HELP_MIN_DESCRIPTION {
+        HelpLayout::Wrapped
+    } else {
+        HelpLayout::Stacked
+    }
+}
+
+/// The rows of the key help laid out `avail` cells wide (see
+/// [`HelpLayout`]); one item per row, of one line or more.
+fn help_items(rows: &[crate::keymap::HelpRow], avail: usize) -> Vec<ListItem<'static>> {
+    let layout = help_layout(rows, avail);
+    let (width, action_width) = help_widths(rows);
+    let key_style = Style::default().fg(Color::Green);
+    let keys = |row: &crate::keymap::HelpRow| {
+        let pad = width.saturating_sub(row.keys.width());
+        Span::styled(format!("{}{}  ", row.keys, " ".repeat(pad)), key_style)
+    };
+    let action = |row: &crate::keymap::HelpRow| {
+        let pad = action_width.saturating_sub(row.action.width());
+        Span::styled(
+            format!("{}{}  ", row.action, " ".repeat(pad)),
+            Style::default().fg(Color::Cyan),
+        )
+    };
+    rows.iter()
+        .map(|row| match layout {
+            HelpLayout::Full => ListItem::new(Line::from(vec![
+                keys(row),
+                action(row),
+                Span::raw(row.description.clone()),
+            ])),
+            HelpLayout::NoAction => ListItem::new(Line::from(vec![
+                keys(row),
+                Span::raw(row.description.clone()),
+            ])),
+            HelpLayout::FullWrapped | HelpLayout::Wrapped => {
+                let head = if layout == HelpLayout::FullWrapped {
+                    vec![keys(row), action(row)]
+                } else {
+                    vec![keys(row)]
+                };
+                let indent: usize = head.iter().map(|s| s.width()).sum();
+                let lines = wrap_to_width(&row.description, avail - indent)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, text)| {
+                        let mut spans = if i == 0 {
+                            head.clone()
+                        } else {
+                            vec![Span::raw(" ".repeat(indent))]
+                        };
+                        spans.push(Span::raw(text));
+                        Line::from(spans)
+                    })
+                    .collect::<Vec<_>>();
+                ListItem::new(lines)
+            }
+            HelpLayout::Stacked => {
+                let mut lines = vec![Line::from(Span::styled(row.keys.clone(), key_style))];
+                lines.extend(
+                    wrap_to_width(&row.description, avail.saturating_sub(2).max(1))
+                        .into_iter()
+                        .map(|text| Line::from(format!("  {text}"))),
+                );
+                ListItem::new(lines)
+            }
+        })
+        .collect()
+}
+
+/// `text` cut into lines at most `width` cells wide (by display width):
+/// English breaks at spaces, other text between any two characters; a run
+/// of ASCII letters (`Markdown`, `@path`) is cut only when it is wider than
+/// a line.
+fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+    let width = width.max(1);
+    // Words: runs of non-space ASCII, spaces, and each other character.
+    let mut words: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        let next = i + c.len_utf8();
+        let joins = |p: char| p.is_ascii_graphic() && c.is_ascii_graphic();
+        let prev = text[..i].chars().next_back();
+        if i > start && !prev.is_some_and(joins) {
+            words.push(&text[start..i]);
+            start = i;
+        }
+        if next == text.len() {
+            words.push(&text[start..]);
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in words {
+        let fits = line.width() + word.width() <= width;
+        if word == " " {
+            if !line.is_empty() && fits {
+                line.push(' ');
+            }
+            continue;
+        }
+        if !fits && !line.is_empty() {
+            lines.push(line.trim_end().to_string());
+            line = String::new();
+        }
+        for c in word.chars() {
+            let w = c.width().unwrap_or(0);
+            if line.width() + w > width && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            line.push(c);
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line.trim_end().to_string());
+    }
+    lines
 }
 
 /// Pane preview (`P`) of an image / video, loaded in the background by
@@ -1510,6 +1646,141 @@ mod tests {
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn help_row(keys: &str, action: &'static str, description: &str) -> crate::keymap::HelpRow {
+        crate::keymap::HelpRow {
+            keys: keys.into(),
+            action,
+            description: description.into(),
+        }
+    }
+
+    /// The text of key help items, one string per line.
+    fn help_text(items: Vec<ListItem<'static>>, avail: u16) -> Vec<String> {
+        let height = items.iter().map(|i| i.height()).sum::<usize>() as u16;
+        let mut term = Terminal::new(TestBackend::new(avail, height)).unwrap();
+        term.draw(|f| f.render_widget(List::new(items), f.area()))
+            .unwrap();
+        let buf = term.backend().buffer();
+        (0..height)
+            .map(|y| {
+                let mut out = String::new();
+                let mut x = 0;
+                while x < avail {
+                    let s = buf[(x, y)].symbol();
+                    out.push_str(s);
+                    x += UnicodeWidthStr::width(s).max(1) as u16;
+                }
+                out.trim_end().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wrap_to_width_breaks_at_spaces_and_between_wide_characters() {
+        assert_eq!(
+            wrap_to_width("Open the other pane's folder here", 16),
+            ["Open the other", "pane's folder", "here"]
+        );
+        // By display width; an ASCII word is kept whole.
+        assert_eq!(
+            wrap_to_width("Markdown: 整形表示／元のテキスト", 14),
+            ["Markdown: 整形", "表示／元のテキ", "スト"]
+        );
+        assert_eq!(
+            wrap_to_width("@path をエージェント", 8),
+            ["@path を", "エージェ", "ント"]
+        );
+        // A word wider than a line is cut.
+        assert_eq!(wrap_to_width("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrap_to_width("", 10), [""]);
+        assert_eq!(wrap_to_width("短い", 10), ["短い"]);
+    }
+
+    #[test]
+    fn help_layout_drops_the_action_names_before_the_description() {
+        // Keys 3 wide, action 9, description 30 (in English or Japanese).
+        for description in [
+            "Open it in the other pane now.",
+            "反対のペインでフォルダを開く。",
+        ] {
+            let rows = [
+                help_row("a b", "move_down", description),
+                help_row("1-9", "", "Repeat"),
+            ];
+            // 3 + 2 + 9 + 2 + 30
+            assert_eq!(help_layout(&rows, 46), HelpLayout::Full);
+            assert_eq!(help_layout(&rows, 45), HelpLayout::FullWrapped);
+            assert_eq!(help_layout(&rows, 16 + 20), HelpLayout::FullWrapped);
+            assert_eq!(help_layout(&rows, 35), HelpLayout::NoAction);
+            assert_eq!(help_layout(&rows, 34), HelpLayout::Wrapped);
+            assert_eq!(help_layout(&rows, 5 + 20), HelpLayout::Wrapped);
+            assert_eq!(help_layout(&rows, 24), HelpLayout::Stacked);
+        }
+        assert_eq!(help_layout(&[], 10), HelpLayout::Full);
+        // The commands' rows (`[[commands]]`) count as action names.
+        let rows = [help_row("", crate::external::HELP_ACTION, "deploy")];
+        assert_eq!(help_layout(&rows, 2 + 12 + 2 + 6), HelpLayout::Full);
+        assert_eq!(help_layout(&rows, 2 + 12 + 2 + 5), HelpLayout::NoAction);
+    }
+
+    #[test]
+    fn help_items_lay_the_columns_out() {
+        let rows = [
+            help_row("j Down", "move_down", "Move down"),
+            help_row("<", "open_other_here", "Open the other pane's folder here"),
+            help_row("1-9", "", "次のキーを繰り返す（5j）"),
+        ];
+        assert_eq!(
+            help_text(help_items(&rows, 60), 60),
+            [
+                "j Down  move_down        Move down",
+                "<       open_other_here  Open the other pane's folder here",
+                "1-9                      次のキーを繰り返す（5j）",
+            ]
+        );
+        assert_eq!(
+            help_text(help_items(&rows, 45), 45),
+            [
+                "j Down  move_down        Move down",
+                "<       open_other_here  Open the other",
+                "                         pane's folder here",
+                "1-9                      次のキーを繰り返す（",
+                "                         5j）",
+            ]
+        );
+        assert_eq!(
+            help_text(help_items(&rows, 41), 41),
+            [
+                "j Down  Move down",
+                "<       Open the other pane's folder here",
+                "1-9     次のキーを繰り返す（5j）",
+            ]
+        );
+        assert_eq!(
+            help_text(help_items(&rows, 30), 30),
+            [
+                "j Down  Move down",
+                "<       Open the other pane's",
+                "        folder here",
+                "1-9     次のキーを繰り返す（5j",
+                "        ）",
+            ]
+        );
+        assert_eq!(
+            help_text(help_items(&rows, 20), 20),
+            [
+                "j Down",
+                "  Move down",
+                "<",
+                "  Open the other",
+                "  pane's folder here",
+                "1-9",
+                "  次のキーを繰り返す",
+                "  （5j）",
+            ]
+        );
     }
 
     #[test]
@@ -2333,6 +2604,74 @@ mod tests {
                 "{}",
                 rows.join("\n")
             );
+        }
+
+        /// The key help drawn `w` columns wide over the left or the right
+        /// pane shows every description whole, in English and Japanese;
+        /// the action names only where there is room for them.
+        #[test]
+        fn the_key_help_shows_every_description_whole() {
+            for lang in [Lang::En, Lang::Ja] {
+                let _lang = use_lang(lang);
+                for (w, right) in [
+                    (80, false),
+                    (80, true),
+                    (81, false),
+                    (81, true),
+                    (120, false),
+                ] {
+                    let (_tmp, mut app) = app_with_files();
+                    if right {
+                        app.active = PaneType::Right;
+                    }
+                    let _ = app.apply(Command::Help);
+                    let Mode::Help { rows, .. } = &app.mode else {
+                        panic!("no help");
+                    };
+                    let rows = rows.clone();
+                    let panes = Layout::default()
+                        .direction(Direction::Horizontal)
+                        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+                        .split(Rect::new(0, 0, w, 24));
+                    let pane = panes[usize::from(right)];
+                    let what = format!("{lang:?} {w} right={right}");
+                    let mut actions_seen = false;
+                    for (i, row) in rows.iter().enumerate() {
+                        if let Mode::Help { selected, .. } = &mut app.mode {
+                            *selected = i;
+                        }
+                        let mut term = Terminal::new(TestBackend::new(w, 24)).unwrap();
+                        term.draw(|f| ui(f, &mut app)).unwrap();
+                        let buf = term.backend().buffer();
+                        let mut lines = Vec::new();
+                        for y in 2..22 {
+                            // The borders are in place: nothing ran over them.
+                            assert_eq!(buf[(pane.x, y)].symbol(), "│", "{what}");
+                            assert_eq!(buf[(pane.right() - 1, y)].symbol(), "│", "{what}");
+                            let mut line = String::new();
+                            let mut x = pane.x + 1;
+                            while x < pane.right() - 1 {
+                                let s = buf[(x, y)].symbol();
+                                line.push_str(s);
+                                x += UnicodeWidthStr::width(s).max(1) as u16;
+                            }
+                            lines.push(line);
+                        }
+                        actions_seen |= lines.iter().any(|l| l.contains("move_down"));
+                        let squeeze =
+                            |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+                        let shown = squeeze(&lines.join("").replace(">>", ""));
+                        assert!(
+                            shown.contains(&squeeze(&row.description)),
+                            "{what}: {:?} cut off:\n{}",
+                            row.description,
+                            lines.join("\n")
+                        );
+                    }
+                    // Action names at 120 columns, not at 80.
+                    assert_eq!(actions_seen, w == 120, "{what}");
+                }
+            }
         }
     }
 }
