@@ -8,8 +8,9 @@
 //! [`cell_to_image_px`]) so that it can be tested without a terminal.
 //!
 //! The terminal reports the mouse only while kura asks for it
-//! ([`crate::terminal::set_mouse`]); `[general] mouse = false` or
-//! `KURA_MOUSE=off` leave it to the terminal (text selection).
+//! ([`crate::terminal::set_mouse`]): off by default, so that a drag
+//! selects text in the terminal; `[general] mouse = true` or
+//! `KURA_MOUSE=on` turn it on.
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -21,13 +22,13 @@ use crate::mode::{Mode, PaneType};
 /// `KURA_MOUSE` / `[general] mouse`.
 pub const MOUSE_ENV: &str = "KURA_MOUSE";
 
-/// Whether kura takes the mouse: on unless the variable or the setting
-/// says `off`, `false`, `0` or `no`.
+/// Whether kura takes the mouse: only when the variable or the setting
+/// says `on`, `true`, `1` or `yes` (off by default).
 pub fn mouse_enabled(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| {
+    value.is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
-            "off" | "false" | "0" | "no"
+            "on" | "true" | "1" | "yes"
         )
     })
 }
@@ -440,12 +441,13 @@ mod tests {
     }
 
     #[test]
-    fn mouse_is_on_unless_turned_off() {
-        assert!(mouse_enabled(None));
-        assert!(mouse_enabled(Some("on")));
-        assert!(mouse_enabled(Some("true")));
-        assert!(mouse_enabled(Some("")));
-        for off in ["off", "OFF", "false", "0", "no", " off "] {
+    fn mouse_is_off_unless_turned_on() {
+        assert!(!mouse_enabled(None));
+        assert!(!mouse_enabled(Some("")));
+        for on in ["on", "ON", "true", "1", "yes", " on "] {
+            assert!(mouse_enabled(Some(on)), "{on}");
+        }
+        for off in ["off", "false", "0", "no", "maybe"] {
             assert!(!mouse_enabled(Some(off)), "{off}");
         }
     }

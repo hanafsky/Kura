@@ -32,7 +32,7 @@ weight = 3
 | `+` / `-` | パターンに合うファイルに印を付ける／外す（`*.jpg`。`*` でファイル全部。`2024-*/` でフォルダ。[マーク](@/docs/basics.ja.md)） |
 | `*` | 印を反転 |
 | `=` | 左右のフォルダを比べて違うものに印を付ける（[比較メニュー](#compare-menu)） |
-| `{` / `}` | このペインを狭める／広げる（マウスでも。[マウス](#mouse)を参照） |
+| `{` / `}` | このペインを狭める／広げる（マウスを有効にすればドラッグでも。[マウス](#mouse)を参照） |
 | `_` | 左右のペインを同じ幅に戻す |
 | `V` | 範囲選択を始める（[範囲選択](#fan-wei-xuan-ze)） |
 | `y` | 選択を kura のクリップボードにコピー |
@@ -74,7 +74,7 @@ weight = 3
 
 ## マウス {#mouse}
 
-`[general] mouse = false` か `KURA_MOUSE=off` にしない限り、kura はマウスを使います（[設定ファイル](@/docs/config.ja.md#general)を参照）。
+マウスは既定では使わず、端末のドラッグで文字を選べます。`[general] mouse = true` か `KURA_MOUSE=on` で使えるようになります（[設定ファイル](@/docs/config.ja.md#general)を参照）。`{` / `}` / `_` での幅の変更はどちらでも使えます。
 
 | マウス | 動作 |
 | --- | --- |
@@ -89,7 +89,7 @@ weight = 3
 
 名前の入力中（検索・名前の変更・新しいフォルダ・パターン）と、確認のダイアログが出ているあいだは、マウスでは何もしません。
 
-**文字の選択。** kura がマウスを使っているあいだは、ドラッグは文字の選択ではなく kura に届きます。`Shift` を押しながらドラッグすれば文字を選べます（kitty・WezTerm・Alacritty・Ghostty・GNOME Terminal・Windows Terminal など多くの端末）。macOS では iTerm2 は `Option`（⌥）、Terminal.app は `Fn` を押しながらドラッグします（Terminal.app はメニューの「表示」>「マウスの報告を許可」を外しても可）。マウスを使わないなら `KURA_MOUSE=off` にします。
+**文字の選択。** kura がマウスを使っているあいだは、ドラッグは文字の選択ではなく kura に届きます。`Shift` を押しながらドラッグすれば文字を選べます（kitty・WezTerm・Alacritty・Ghostty・GNOME Terminal・Windows Terminal など多くの端末）。macOS では iTerm2 は `Option`（⌥）、Terminal.app は `Fn` を押しながらドラッグします（Terminal.app はメニューの「表示」>「マウスの報告を許可」を外しても可）。`KURA_MOUSE=off` でその回だけ無効にもできます。
 
 ## 範囲選択
 

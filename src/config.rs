@@ -134,7 +134,7 @@ pub const SETTINGS: &[Setting] = &[
         "mouse",
         Kind::Bool,
         Some("KURA_MOUSE"),
-        "Use the mouse: click, double-click, wheel and drag the border between the panes (default true); the variable takes off / false to leave the mouse to the terminal",
+        "Use the mouse: click, double-click, wheel and drag the border between the panes (default false: a drag selects text in the terminal); the variable takes on / true to turn it on",
     ),
     setting(
         "general",
@@ -2084,10 +2084,14 @@ run = "tar --files={files}"
             );
             mouse_enabled(v.map(|(v, _)| v.to_string_lossy().into_owned()).as_deref())
         };
-        assert!(on("", None));
+        // Off by default.
+        assert!(!on("", None));
+        assert!(on("[general]\nmouse = true\n", None));
         assert!(!on("[general]\nmouse = false\n", None));
-        assert!(!on("", Some("off")));
-        assert!(on("[general]\nmouse = false\n", Some("on")));
+        // The variable wins, either way.
+        assert!(on("", Some("on")));
+        assert!(!on("[general]\nmouse = true\n", Some("off")));
+        assert!(on("[general]\nmouse = false\n", Some("true")));
         let ratio = |text: &str| parse(text).0.settings.pane_ratio();
         assert_eq!(ratio(""), 500);
         assert_eq!(ratio("[startup]\npane_ratio = 30\n"), 300);

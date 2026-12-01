@@ -32,7 +32,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `+` / `-` | Mark / unmark the files matching a pattern (`*.jpg`; `*` for all files; `2024-*/` for folders; see [Marking](@/docs/basics.md#marking)) |
 | `*` | Invert the marks |
 | `=` | Compare the two folders and mark what differs (see [Compare menu](#compare-menu)) |
-| `{` / `}` | Make this pane narrower / wider (also with the mouse, see [Mouse](#mouse)) |
+| `{` / `}` | Make this pane narrower / wider (with the mouse on, also by dragging; see [Mouse](#mouse)) |
 | `_` | Make both panes equally wide again |
 | `V` | Start a range selection ([Visual](#visual-selection)) |
 | `y` | Copy the selection to kura's clipboard |
@@ -74,7 +74,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 ## Mouse {#mouse}
 
-kura takes the mouse unless `[general] mouse = false` or `KURA_MOUSE=off` (see [Configuration file](@/docs/config.md#general)).
+The mouse is off by default, so that a drag selects text in the terminal. `[general] mouse = true` or `KURA_MOUSE=on` turns it on (see [Configuration file](@/docs/config.md#general)); `{` / `}` / `_` change the widths either way.
 
 | Mouse | Action |
 | --- | --- |
@@ -89,7 +89,7 @@ kura takes the mouse unless `[general] mouse = false` or `KURA_MOUSE=off` (see [
 
 The mouse does nothing while a name is typed (search, rename, new folder, pattern) or a dialog asks a question.
 
-**Selecting text.** While kura takes the mouse, a drag goes to kura instead of selecting text. Hold `Shift` while dragging to select text anyway: this works in most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal). On macOS, iTerm2 uses `Option` (⌥) and Terminal.app `Fn` (or turn off View > Allow Mouse Reporting there). Or turn the mouse off with `KURA_MOUSE=off`.
+**Selecting text.** While kura takes the mouse, a drag goes to kura instead of selecting text. Hold `Shift` while dragging to select text anyway: this works in most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal). On macOS, iTerm2 uses `Option` (⌥) and Terminal.app `Fn` (or turn off View > Allow Mouse Reporting there). `KURA_MOUSE=off` turns the mouse off again for one run.
 
 ## Visual selection
 
