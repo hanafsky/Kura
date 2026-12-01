@@ -619,6 +619,8 @@ pub struct App {
     pub plan: Option<Box<crate::plan::Review>>,
     /// zoxide and its list (`z`), see [`crate::zoxide`].
     pub zoxide: crate::zoxide::Zoxide,
+    /// Romaji search of Japanese names, see [`crate::migemo`].
+    pub migemo: crate::migemo::Migemo,
     /// Agents that finished their work, in herdr / Herdr.app
     /// ([`crate::agent_events`]); `None` elsewhere and in tests.
     pub agent_watch: Option<crate::agent_events::Watch>,
@@ -688,6 +690,7 @@ impl App {
             bin: std::sync::Arc::new(crate::undo::OsBin),
             plan: None,
             zoxide: crate::zoxide::Zoxide::default(),
+            migemo: crate::migemo::Migemo::default(),
             agent_watch: None,
         })
     }

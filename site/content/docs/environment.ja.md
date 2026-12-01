@@ -21,6 +21,8 @@ weight = 6
 | `KURA_AT_PATH` | `absolute`（`abs`） | `Y` で、kura を起動したフォルダからの相対パスではなく絶対パスを書きます。 |
 | `KURA_SEND_CONFIRM` | `always` | herdr の中で、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
 | `KURA_ZOXIDE_ADD` | `true`（`1`・`yes`・`on`） · `false` | 移動したローカルのフォルダを `zoxide add` に渡します。[`zoxide_add`](@/docs/config.ja.md#general) を参照。 |
+| `KURA_MIGEMO` | `auto`（既定） · `kana` · `off` | `/` でローマ字で日本語の名前を探す。かなと、cmigemo があれば漢字も・かなだけ・使わない。[`[search]`](@/docs/config.ja.md#search) を参照。 |
+| `KURA_MIGEMO_DICT` | ファイルのパス | cmigemo の辞書。[`migemo_dict`](@/docs/config.ja.md#search) を参照。 |
 | `KURA_AGENT_LOG` | ファイルのパス | `A` が読む（フックが書く）、エージェントが編集したファイルのログ。既定は `$XDG_STATE_HOME/kura/agent-changes.log`、つまり `~/.local/state/kura/agent-changes.log`。 |
 | `KURA_CONFIG` | ファイルのパス | `$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）の代わりに読む [設定ファイル](@/docs/config.ja.md)。 |
 | `KURA_SOCKET` | ソケットのパス | `kura msg` の送り先（`--socket`・`--pane`・`--terminal` がないとき）。kura は自分が起動するプログラム（`e` で開くエディタなど）にこれを設定するので、それらは自分の kura に届きます。 |

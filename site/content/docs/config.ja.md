@@ -103,6 +103,17 @@ columns = true
 | `log` | パス（`~/` はホームフォルダ） | `KURA_AGENT_LOG` | `A` が読む、エージェントが編集したファイルのログ。ログを書くフックはこのファイルを読まないので、フックにも同じパスを渡してください（[エージェント](@/docs/agents.ja.md) を参照）。 |
 | `on_done` | `"notify"`（既定） · `"open_changes"` · `"off"` | — | herdr や Herdr.app のエージェントが作業を終えたとき、ペイン（と開いていれば `A` の一覧）を読み直し、ステータスラインで知らせます。`open_changes` はファイル一覧だけが出ているときに `A` の一覧も開きます。`off` は何もしません。すぐ効き、`Ctrl-r` の後も同じです。[エージェント](@/docs/agents.ja.md#when-an-agent-finishes) を参照。 |
 
+### `[search]` {#search}
+
+migemo：`/`（と `z` の一覧）で、ローマ字で日本語の名前も探せます。`kaigi` で `かいぎ.txt` や `カイギ.md` に当たり、[cmigemo](https://github.com/koron/cmigemo) が入っていれば（`brew install cmigemo`、`apt install cmigemo`）`会議資料.pptx` にも当たります。ヘボン式と訓令式のどちらでも打てます（`shi` / `si`、`chi` / `ti`、`tsu` / `tu`、`fu` / `hu`、`ji` / `zi`）。ん は `n` / `nn`（母音の前でも `n` 1 つで当たる。`konichiha` で こんにちは）、っ は子音を重ねて（`kekka`）、長音の ー は `-`・同じ母音・省略のどれでも（`ko-hi-`、`kouhii`、`kohi`）、最後の音は打ちかけでも（`kaig`）当たります。英数字だけの名前はこれまでどおりの検索です。
+
+| 設定 | 値 | 環境変数 | 効果 |
+| --- | --- | --- | --- |
+| `migemo` | `"auto"`（既定） · `"kana"` · `"off"` | `KURA_MIGEMO` | `auto`：かなに加え、cmigemo と辞書が見つかれば漢字も（見つからなければ何も言わずにかなだけ）。`kana`：かなだけで、cmigemo は起動しない。`off`：これまでの検索だけ。 |
+| `migemo_dict` | パス（`~/` はホームフォルダ） | `KURA_MIGEMO_DICT` | cmigemo の辞書（UTF-8 版）。未設定なら `/opt/homebrew` か `/usr/local` の下の `share/migemo/utf-8/migemo-dict`、または `/usr/share/cmigemo/utf-8/migemo-dict` を探します。指定したパスに無ければステータスラインに出します。 |
+
+cmigemo は、日本語の名前があるフォルダで初めて検索したときに 1 つだけ起動して使い回します。変更はすぐ効き、`Ctrl-r` の後も同じです。
+
 ### `[ai]`
 
 AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と安全](@/docs/ai-safety.ja.md)を参照してください。

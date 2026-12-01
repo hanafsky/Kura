@@ -119,7 +119,7 @@ pub fn apply_sort(pane: &mut crate::app::Pane, by: SortBy) {
     pane.resort();
 }
 
-/// Where [`find_match`] looks for the next match, relative to the cursor.
+/// Where [`find_match_by`] looks for the next match, relative to the cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchFrom {
     /// The cursor row first, then the rows after it (typing a query).
@@ -130,22 +130,22 @@ pub enum SearchFrom {
     Prev,
 }
 
-/// Find the entry whose name contains `query` (case-insensitive), starting
-/// from `cursor` in the given direction. The whole list is searched: the
-/// search wraps around past the last (or first) entry.
-pub fn find_match<S: AsRef<str>>(
+/// Find the entry whose name `is_match` (the search query, see
+/// [`crate::migemo::Search`]), starting from `cursor` in the given
+/// direction. The whole list is searched: the search wraps around past the
+/// last (or first) entry.
+pub fn find_match_by<S: AsRef<str>>(
     names: &[S],
-    query: &str,
     cursor: usize,
     from: SearchFrom,
+    is_match: impl Fn(&str) -> bool,
 ) -> Option<usize> {
-    if query.is_empty() || names.is_empty() {
+    if names.is_empty() {
         return None;
     }
-    let q = query.to_lowercase();
     let total = names.len();
     let cursor = cursor.min(total - 1);
-    let matches = |idx: usize| names[idx].as_ref().to_lowercase().contains(&q);
+    let matches = |idx: usize| is_match(names[idx].as_ref());
     match from {
         SearchFrom::Here => (0..total)
             .map(|i| (cursor + i) % total)
@@ -494,6 +494,15 @@ mod tests {
 
     #[test]
     fn find_match_searches_the_whole_list_and_wraps() {
+        fn find_match(
+            names: &[&str],
+            query: &str,
+            cursor: usize,
+            from: SearchFrom,
+        ) -> Option<usize> {
+            let search = crate::migemo::Search::plain(query);
+            find_match_by(names, cursor, from, |name| search.is_match(name))
+        }
         let names = ["apple", "Banana", "cherry", "grape", "bread"];
         // Typing a query keeps the cursor when it still matches.
         assert_eq!(find_match(&names, "an", 1, SearchFrom::Here), Some(1));
@@ -506,7 +515,7 @@ mod tests {
         assert_eq!(find_match(&names, "r", 2, SearchFrom::Prev), Some(4)); // past the top
         assert_eq!(find_match(&names, "zzz", 0, SearchFrom::Next), None);
         assert_eq!(find_match(&names, "", 0, SearchFrom::Here), None);
-        assert_eq!(find_match::<&str>(&[], "a", 0, SearchFrom::Here), None);
+        assert_eq!(find_match(&[], "a", 0, SearchFrom::Here), None);
     }
     use std::collections::HashSet;
     use std::os::unix::fs::symlink;

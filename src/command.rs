@@ -19,7 +19,8 @@ use crate::compare::CompareBy;
 use crate::delete_confirm::DeleteKind;
 use crate::diff;
 use crate::fs_utils::{
-    apply_sort, find_match, SearchFrom, DIRS_FIRST_ROW, REVERSE_ROW, SORT_MENU_ROWS, SORT_OPTIONS,
+    apply_sort, find_match_by, SearchFrom, DIRS_FIRST_ROW, REVERSE_ROW, SORT_MENU_ROWS,
+    SORT_OPTIONS,
 };
 use crate::guard::Origin;
 use crate::media::opens_in_default_app;
@@ -448,6 +449,12 @@ impl App {
                 self.mode = Mode::Search {
                     query: String::new(),
                 };
+                // Load cmigemo's dictionary while the query is typed.
+                if has_japanese(&entry_names(self.current_pane())) {
+                    if let Some(note) = self.migemo.warm_up() {
+                        self.notify_error(note);
+                    }
+                }
             }
             Command::SearchNext if filer => self.repeat_search(SearchFrom::Next),
             Command::SearchPrev if filer => self.repeat_search(SearchFrom::Prev),
@@ -1263,10 +1270,22 @@ impl App {
             return;
         };
         let q = query.clone();
+        let names = entry_names(self.current_pane());
+        let search = self.migemo_search(&q, &names);
         let pane = self.current_pane_mut();
-        if let Some(idx) = find_match(&entry_names(pane), &q, pane.selected, from) {
+        if let Some(idx) = find_match_by(&names, pane.selected, from, |n| search.is_match(n)) {
             pane.selected = idx;
         }
+    }
+
+    /// The search for `query` among `names` (with migemo, see
+    /// [`crate::migemo`]); says so when cmigemo's dictionary is missing.
+    fn migemo_search(&mut self, query: &str, names: &[String]) -> crate::migemo::Search {
+        let (search, note) = self.migemo.search(query, has_japanese(names));
+        if let Some(note) = note {
+            self.notify_error(note);
+        }
+        search
     }
 
     /// Leave the search, remembering a non-empty query for `n` / `N`.
@@ -1284,12 +1303,19 @@ impl App {
             self.notify_info(Tr::new("No previous search", "前の検索がない"));
             return;
         };
+        let names = entry_names(self.current_pane());
+        let search = self.migemo_search(&q, &names);
         let pane = self.current_pane_mut();
-        match find_match(&entry_names(pane), &q, pane.selected, from) {
+        match find_match_by(&names, pane.selected, from, |n| search.is_match(n)) {
             Some(idx) => pane.selected = idx,
             None => self.notify_info(tt!("Pattern not found: {q}", "見つからない: {q}")),
         }
     }
+}
+
+/// Whether any of `names` is not ASCII only (may be Japanese).
+fn has_japanese(names: &[String]) -> bool {
+    names.iter().any(|n| !n.is_ascii())
 }
 
 /// Names of the listed entries, in list order.
@@ -3664,6 +3690,78 @@ mod tests {
         let _ = app.apply(Command::SearchNext);
         assert_eq!(selected_name(&app), "cherry");
         assert_eq!(app.message.as_ref().unwrap().text, "Pattern not found: zzz");
+    }
+
+    #[test]
+    fn romaji_finds_japanese_names_and_n_goes_through_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in [
+            "README.md",
+            "かいぎ.txt",
+            "会議資料.pptx",
+            "カイギ.md",
+            "メモ",
+        ] {
+            fs::write(tmp.path().join(name), "").unwrap();
+        }
+        let fake = tempfile::tempdir().unwrap();
+        let mut app = app_in(tmp.path());
+        app.migemo = crate::migemo::testing::engine(fake.path());
+        // Sorted by name: README.md, かいぎ.txt, カイギ.md, メモ, 会議資料.pptx.
+        let _ = app.apply(Command::SearchStart);
+        for c in "kaigi".chars() {
+            let _ = app.apply(Command::InsertChar(c));
+        }
+        assert_eq!(selected_name(&app), "かいぎ.txt");
+        let _ = app.apply(Command::SearchConfirm);
+        let _ = app.apply(Command::Back);
+        assert_eq!(app.last_search.as_deref(), Some("kaigi"));
+        let _ = app.apply(Command::SearchNext);
+        assert_eq!(selected_name(&app), "カイギ.md");
+        let _ = app.apply(Command::SearchNext);
+        assert_eq!(selected_name(&app), "会議資料.pptx"); // from cmigemo
+        let _ = app.apply(Command::SearchNext);
+        assert_eq!(selected_name(&app), "かいぎ.txt"); // wrapped
+        let _ = app.apply(Command::SearchPrev);
+        assert_eq!(selected_name(&app), "会議資料.pptx");
+
+        // Kana only: no kanji.
+        app.migemo.mode = Some(crate::migemo::Mode::Kana);
+        let _ = app.apply(Command::SearchPrev);
+        assert_eq!(selected_name(&app), "カイギ.md");
+        let _ = app.apply(Command::SearchNext);
+        assert_eq!(selected_name(&app), "かいぎ.txt");
+        // Off: the plain search.
+        app.migemo.mode = Some(crate::migemo::Mode::Off);
+        let _ = app.apply(Command::SearchNext);
+        assert_eq!(selected_name(&app), "かいぎ.txt");
+        assert_eq!(
+            app.message.as_ref().unwrap().text,
+            "Pattern not found: kaigi"
+        );
+    }
+
+    #[test]
+    fn a_missing_migemo_dictionary_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("かいぎ.txt"), "").unwrap();
+        fs::write(tmp.path().join("a"), "").unwrap();
+        let fake = tempfile::tempdir().unwrap();
+        let mut app = app_in(tmp.path());
+        app.migemo = crate::migemo::testing::engine(fake.path());
+        app.migemo.dict = Some(Some(fake.path().join("nope")));
+        let _ = app.apply(Command::SearchStart);
+        let message = app.message.as_ref().unwrap();
+        assert_eq!(message.level, MessageLevel::Error);
+        assert!(
+            message.text.contains("migemo dictionary not found"),
+            "{}",
+            message.text
+        );
+        // The kana are still found.
+        let _ = app.apply(Command::InsertChar('k'));
+        let _ = app.apply(Command::InsertChar('a'));
+        assert_eq!(selected_name(&app), "かいぎ.txt");
     }
 
     #[test]
