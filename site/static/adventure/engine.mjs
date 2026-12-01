@@ -160,6 +160,13 @@ function clampPane(st, p) {
   if (p.offset > Math.max(0, n - h)) p.offset = Math.max(0, n - h);
 }
 function clampAll(st) {
+  // A pane whose folder is gone (deleted, moved or renamed from the other
+  // pane) goes up to the nearest folder that is still there.
+  for (const p of [st.left, st.right]) {
+    let path = p.path;
+    while (!(nodeAt(st.root, path) || {}).dir && parentOf(path)) path = parentOf(path);
+    if (path !== p.path) changeDir(st, p, path);
+  }
   clampPane(st, st.left);
   clampPane(st, st.right);
 }
@@ -529,6 +536,8 @@ function transfer(st, moving) {
     }
   }
   const dstNode = nodeAt(st.root, dst.path);
+  const srcNode = nodeAt(st.root, src.path);
+  if (!dstNode || !dstNode.dir || !srcNode || !srcNode.dir) return;
   const taken = names.filter((n) => dstNode.children.some((c) => c.name === n));
   if (taken.length) {
     // kura asks what to do about it (overwrite, skip, rename); the game
@@ -538,7 +547,6 @@ function transfer(st, moving) {
       to: shown(dst.path),
     }));
   }
-  const srcNode = nodeAt(st.root, src.path);
   const keepName = selectedName(st, dst);
   for (const name of names) {
     const node = srcNode.children.find((c) => c.name === name);

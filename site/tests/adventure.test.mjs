@@ -357,6 +357,19 @@ test("< and > open one pane's folder in the other, the focus stays", () => {
   assert.equal(st.left.path, "~/kura");
 });
 
+test("a pane whose folder is deleted or renamed from the other pane goes up", () => {
+  const level = levels.find((l) => l.id === "find");
+  const st = newGame(level, "en");
+  keys(st, ["l", "Enter", "h", "x", "y"]); // the right pane is in cellar; delete it on the left
+  assert.equal(st.right.path, "~/kura");
+  keys(st, ["c"]); // used to throw
+  assert.match(st.message.text.en, /Source and destination are the same/);
+  const st2 = newGame(level, "en");
+  keys(st2, ["l", "Enter", "h", "r", "Backspace", "Enter"]); // rename cellar to cella
+  assert.equal(st2.right.path, "~/kura");
+  keys(st2, ["c", "m"]);
+});
+
 test("keys kura has but the game leaves out say so and are not counted", () => {
   const st = newGame(tiny());
   assert.equal(press(st, "P"), false);
