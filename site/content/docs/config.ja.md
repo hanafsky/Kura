@@ -27,10 +27,10 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 
 ## 誤りの扱い
 
-誤りがあっても kura は止まりません。そのまま起動し、誤りのある項目だけ既定値になります。最初の誤りを行番号付きでステータスラインに出します。例：
+誤りがあっても kura は止まりません。そのまま起動し、誤りのある項目だけ既定値になります。最初の誤りを行番号付きでステータスラインに出します。例（英語の画面では `config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)`）：
 
 ```
-config.toml:12: keys.filer.c: unknown action "copy_everything" (+2 more)
+config.toml:12: keys.filer.c: 知らない操作 "copy_everything" (ほか 2 件)
 ```
 
 `kura config check` は、kura を起動せずにファイルを検証し、すべての誤りを `ファイル:行: 項目: 理由` の形で 1 行ずつ出します。誤りがあれば終了コードは 1 です（スクリプト向けに `--json`、別のファイルは `kura config check other.toml`）。`kura config schema` はファイルの JSON Schema を出します。[AI に設定を書いてもらう](@/docs/ai-config.ja.md)も参照してください。
@@ -193,7 +193,7 @@ mode = "background"
 
 `:` で、設定ファイルのコマンドを今のペインに一覧で出します。`j` / `k` で動き、`Enter` で実行、`:`・`q`・`Esc` で閉じます。このキーはモード `commands` で変えられます。
 
-裏で動いているコマンドがあるときに終了（`q`）しようとすると、`N command(s) still running. Quit anyway? (y/n)` と確かめます。`y` で終了します（コマンドは止めずに残します）。それ以外のキーで中止します。
+裏で動いているコマンドがあるときに終了（`q`）しようとすると、`N 個のコマンドが実行中。それでも終了? (y/n)`（英語の画面では `N command(s) still running. Quit anyway? (y/n)`）と確かめます。`y` で終了します（コマンドは止めずに残します）。それ以外のキーで中止します。
 
 コマンドを実行するのは、あなたのキーとメニューだけです。AI からの依頼（`kura msg`）では実行できません。
 
