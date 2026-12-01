@@ -246,6 +246,7 @@ columns = true
 | `[agent] at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` |
 | `[agent] send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` |
 | `[agent] log` | a path (`~/` is the home); the hook must write the same file | `KURA_AGENT_LOG` |
+| `[agent] on_done` | when an agent in herdr / Herdr.app finishes: `"notify"` (default) · `"open_changes"` (also open the `A` list) · `"off"` | — |
 | `[ai] allow` / `deny` | lists of folders / patterns (`"host:/path"` for ssh); see [AI and safety](#ai-and-safety) | — |
 | `[ai] claude_settings` | `true` (default) · `false`: also deny Claude Code's `Read(...)` deny rules | — |
 | `[startup] sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"` (unset: name, byte order) | — |
@@ -368,6 +369,7 @@ The directories shown in the two panes are watched, and the listing updates by i
 - While the list is open, the log is watched (unless `KURA_WATCH=off`; press `R` then), so new edits show up by themselves. Files changed in the last 10 seconds and since kura started are highlighted like in the file list.
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
 - Only edits made with the file tools are logged. Files changed by shell commands the agent runs (`mv`, `rm`, `sed -i`, formatters, …) are not.
+- Inside herdr and Herdr.app, when an agent of kura's workspace (in Herdr.app: working in the start directory or below it) goes from `working` to `idle` / `done`, kura re-reads the panes and the list and says `<agent> finished its work (A: see the changes)`. `[agent] on_done = "open_changes"` also opens the list (only from the file list), `"off"` turns this off. See the [docs](https://hanafsky.com/Kura/docs/agents/#when-an-agent-finishes).
 
 ### ssh hosts
 
