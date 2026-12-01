@@ -365,12 +365,7 @@ fn copy_payload(app: &mut App, paths: &[PathBuf], request: Option<&[String]>) ->
     }
 }
 
-fn send_or_copy(
-    app: &mut App,
-    paths: Vec<PathBuf>,
-    request: Option<Vec<String>>,
-    denied: bool,
-) {
+fn send_or_copy(app: &mut App, paths: Vec<PathBuf>, request: Option<Vec<String>>, denied: bool) {
     let denied = denied || paths.iter().any(|p| app.guard.denied(p).is_some());
     let (w_en, w_ja) = (DENIED_WARNING.en, DENIED_WARNING.ja);
     let Ade::Herdr(env) = app.ade.clone() else {
