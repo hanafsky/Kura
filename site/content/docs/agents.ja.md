@@ -164,6 +164,7 @@ kura はそれぞれ `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR`
 | `sync_from_other` `sync_to_other` | 反対のペインのフォルダをこちらで開く／このフォルダを反対で開く（`<` / `>`） |
 | `history_back` `history_forward` | フォルダの履歴を戻る／進む |
 | `toggle_mark` `invert_marks` | 印を付ける／外す、印を反転（`*`） |
+| `compare_names` `compare_times` `compare_sizes` | 左右のフォルダを名前・更新日時・大きさで比べ、違うものに印を付ける（`=`。両方のフォルダが許可されていること。件数には AI に見せないものを数えない。中身の比較はできない） |
 | `toggle_text_preview` `toggle_markdown` | 反対のペインのプレビュー／Markdown の表示と原文の切り替え |
 | `sort_menu` `sort_confirm` `sort_reverse` | 並べ替えメニュー |
 | `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `refresh` | 表示の切り替え |

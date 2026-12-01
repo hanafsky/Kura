@@ -9,6 +9,7 @@ use crossterm::event::KeyCode;
 use std::collections::HashMap;
 
 use crate::command::Command;
+use crate::compare::CompareBy;
 use crate::delete_confirm::DeleteKind;
 use crate::history::DirListKind;
 use crate::i18n::Tr;
@@ -103,6 +104,46 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         "invert_marks",
         Command::InvertMarks,
         Tr::new("Invert the marks", "印を反転"),
+    ),
+    (
+        "compare_dirs",
+        Command::CompareDirs,
+        Tr::new(
+            "Compare the two folders and mark the differences",
+            "左右のフォルダを比べて違うものに印を付ける",
+        ),
+    ),
+    (
+        "compare_names",
+        Command::Compare(CompareBy::Name),
+        Tr::new(
+            "Compare the two folders by name",
+            "左右のフォルダを名前で比べる",
+        ),
+    ),
+    (
+        "compare_times",
+        Command::Compare(CompareBy::Time),
+        Tr::new(
+            "Compare the two folders by modified time",
+            "左右のフォルダを更新日時で比べる",
+        ),
+    ),
+    (
+        "compare_sizes",
+        Command::Compare(CompareBy::Size),
+        Tr::new(
+            "Compare the two folders by size",
+            "左右のフォルダを大きさで比べる",
+        ),
+    ),
+    (
+        "compare_contents",
+        Command::Compare(CompareBy::Contents),
+        Tr::new(
+            "Compare the two folders by contents",
+            "左右のフォルダを中身で比べる",
+        ),
     ),
     (
         "mask",
@@ -356,6 +397,9 @@ pub const AI_ACTIONS: &[&str] = &[
     "history_forward",
     "toggle_mark",
     "invert_marks",
+    "compare_names",
+    "compare_times",
+    "compare_sizes",
     "toggle_text_preview",
     "toggle_markdown",
     "sort_menu",
@@ -411,10 +455,11 @@ pub enum KeyMode {
     Bookmarks,
     Commands,
     Sort,
+    Compare,
 }
 
 impl KeyMode {
-    pub const ALL: [KeyMode; 12] = [
+    pub const ALL: [KeyMode; 13] = [
         KeyMode::Filer,
         KeyMode::Visual,
         KeyMode::Viewer,
@@ -427,6 +472,7 @@ impl KeyMode {
         KeyMode::Bookmarks,
         KeyMode::Commands,
         KeyMode::Sort,
+        KeyMode::Compare,
     ];
 
     /// Name in the config file (`[keys.<name>]`).
@@ -444,6 +490,7 @@ impl KeyMode {
             KeyMode::Bookmarks => "bookmarks",
             KeyMode::Commands => "commands",
             KeyMode::Sort => "sort",
+            KeyMode::Compare => "compare",
         }
     }
 
@@ -472,6 +519,7 @@ impl KeyMode {
             KeyMode::Bookmarks => Tr::new("bookmarks", "お気に入り"),
             KeyMode::Commands => Tr::new("external commands", "外部コマンド"),
             KeyMode::Sort => Tr::new("sort menu", "ソートメニュー"),
+            KeyMode::Compare => Tr::new("compare menu", "比較メニュー"),
         }
     }
 
@@ -495,6 +543,7 @@ impl KeyMode {
                 ..
             } => KeyMode::Bookmarks,
             Mode::Sort { .. } => KeyMode::Sort,
+            Mode::Compare { .. } => KeyMode::Compare,
             Mode::Commands { .. } => KeyMode::Commands,
             Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
@@ -784,6 +833,13 @@ mod tests {
         for (name, cmd, _) in ACTIONS {
             let expected = match cmd {
                 Command::Delete(DeleteKind::Permanent) => "delete_permanent".to_string(),
+                Command::Compare(by) => match by {
+                    CompareBy::Name => "compare_names",
+                    CompareBy::Time => "compare_times",
+                    CompareBy::Size => "compare_sizes",
+                    CompareBy::Contents => "compare_contents",
+                }
+                .to_string(),
                 _ => snake(cmd),
             };
             assert_eq!(*name, expected);
@@ -899,6 +955,7 @@ mod tests {
         assert_eq!(Key::parse("+"), Ok(Key::plain(ch('+'))));
         assert_eq!(Key::parse("*"), Ok(Key::plain(ch('*'))));
         assert_eq!(Key::parse("|"), Ok(Key::plain(ch('|'))));
+        assert_eq!(Key::parse("="), Ok(Key::plain(ch('='))));
         assert_eq!(Key::parse("F5"), Ok(Key::plain(KeyCode::F(5))));
         assert_eq!(Key::parse("f12"), Ok(Key::plain(KeyCode::F(12))));
         assert_eq!(Key::parse("enter"), Ok(Key::plain(KeyCode::Enter)));

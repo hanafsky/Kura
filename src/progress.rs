@@ -26,8 +26,20 @@ pub struct Status<'a> {
     /// Bytes of that file copied so far, and its size.
     pub done: u64,
     pub total: u64,
-    /// The entries are moved (`m`), not copied.
-    pub moving: bool,
+    /// What is being done to the files.
+    pub job: Job,
+}
+
+/// What a long job with a [`Status`] does to the files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    /// Copied (`c`, `p`).
+    Copy,
+    /// Moved (`m`).
+    Move,
+    /// Read and compared with the file of the same name in the other
+    /// pane (`=`, by contents; see [`crate::compare`]).
+    Compare,
 }
 
 /// Told how a copy goes; decides whether it goes on.
@@ -80,20 +92,24 @@ pub fn sizes(done: u64, total: u64) -> String {
 }
 
 /// The status line text: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`
-/// (`Moving …` for a move), in the language of the screen.
+/// (`Moving …` for a move, `Comparing …` for a comparison), in the
+/// language of the screen.
 pub fn text(s: &Status) -> String {
     let (item, items, name) = (s.item, s.items, s.name);
     let size = sizes(s.done, s.total);
-    if s.moving {
-        tf!(
+    match s.job {
+        Job::Move => tf!(
             "Moving {item}/{items} {name} {size}  Esc: cancel",
             "移動中 {item}/{items} {name} {size}  Esc: 止める"
-        )
-    } else {
-        tf!(
+        ),
+        Job::Copy => tf!(
             "Copying {item}/{items} {name} {size}  Esc: cancel",
             "コピー中 {item}/{items} {name} {size}  Esc: 止める"
-        )
+        ),
+        Job::Compare => tf!(
+            "Comparing {item}/{items} {name} {size}  Esc: cancel",
+            "比較中 {item}/{items} {name} {size}  Esc: 止める"
+        ),
     }
 }
 
@@ -178,11 +194,22 @@ mod tests {
             name: "big.iso",
             done: 12_900_000,
             total: 83_886_080,
-            moving: false,
+            job: Job::Copy,
         };
         assert_eq!(text(&s), "Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
-        let s = Status { moving: true, ..s };
+        let s = Status {
+            job: Job::Move,
+            ..s
+        };
         assert_eq!(text(&s), "Moving 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
+        let s = Status {
+            job: Job::Compare,
+            ..s
+        };
+        assert_eq!(
+            text(&s),
+            "Comparing 3/10 big.iso 12.3/80.0 MiB  Esc: cancel"
+        );
     }
 
     #[test]
@@ -205,10 +232,18 @@ mod tests {
             name: "big.iso",
             done: 12_900_000,
             total: 83_886_080,
-            moving: false,
+            job: Job::Copy,
         };
         assert_eq!(text(&s), "コピー中 3/10 big.iso 12.3/80.0 MiB  Esc: 止める");
-        let s = Status { moving: true, ..s };
+        let s = Status {
+            job: Job::Move,
+            ..s
+        };
         assert_eq!(text(&s), "移動中 3/10 big.iso 12.3/80.0 MiB  Esc: 止める");
+        let s = Status {
+            job: Job::Compare,
+            ..s
+        };
+        assert_eq!(text(&s), "比較中 3/10 big.iso 12.3/80.0 MiB  Esc: 止める");
     }
 }

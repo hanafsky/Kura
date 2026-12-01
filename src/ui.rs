@@ -163,6 +163,17 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 draw_commands(f, list_area, &app.externals, &app.keymap, *selected);
                 draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
+            // The compare menu (`=`) replaces the active pane.
+            Mode::Compare { selected } => {
+                let (list_area, pane_area) = if left_active {
+                    (panes[0], panes[1])
+                } else {
+                    (panes[1], panes[0])
+                };
+                let other = if left_active { &app.right } else { &app.left };
+                draw_compare(f, list_area, &app.keymap, *selected);
+                draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+            }
             // The key help (`?`) replaces the active pane.
             Mode::Help {
                 of, rows, selected, ..
@@ -833,6 +844,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         } => (*selected, items.len()),
         Mode::Help { rows, selected, .. } => (*selected, rows.len()),
         Mode::Commands { selected } => (*selected, app.externals.len()),
+        Mode::Compare { selected } => (*selected, crate::compare::CompareBy::ALL.len()),
         Mode::Plan => app
             .plan
             .as_ref()
@@ -1353,6 +1365,54 @@ fn draw_commands(
                 ));
             }
             ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(selected));
+    let list = List::new(rows)
+        .block(block)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(">> ");
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+/// The compare menu (`=`): how to compare the two folders.
+fn draw_compare(f: &mut Frame, area: Rect, keymap: &crate::keymap::Keymap, selected: usize) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(
+            Tr::new(" Compare the folders ", " フォルダを比べる ").get(),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(hint_footer(&crate::hints::compare(keymap), area));
+    // Each way with its key (as the config file leaves it).
+    let keys: Vec<String> = crate::compare::CompareBy::ALL
+        .iter()
+        .map(|by| {
+            let cmd = crate::command::Command::Compare(*by);
+            let name = crate::keymap::action_name(&cmd).unwrap_or_default();
+            crate::keymap::keys_for(crate::keymap::KeyMode::Compare, keymap, name)
+                .first()
+                .map(|k| k.label())
+                .unwrap_or_default()
+        })
+        .collect();
+    let key_width = keys
+        .iter()
+        .map(|k| UnicodeWidthStr::width(k.as_str()))
+        .max()
+        .unwrap_or(0);
+    let rows: Vec<ListItem> = crate::compare::CompareBy::ALL
+        .iter()
+        .zip(&keys)
+        .map(|(by, key)| {
+            let pad = " ".repeat(key_width - UnicodeWidthStr::width(key.as_str()));
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{key}{pad}  "), Style::default().fg(Color::Green)),
+                Span::raw(by.label().get()),
+            ]))
         })
         .collect();
     let mut state = ListState::default();
@@ -2554,6 +2614,16 @@ mod tests {
             );
             let _ = app.apply(Command::InvertMarks);
             assert!(check(&mut app, "inverted")[23].contains("印は"));
+            let _ = app.apply(Command::CompareDirs);
+            let rows = check(&mut app, "compare menu");
+            let text = rows.join("\n");
+            assert!(text.contains("フォルダを比べる"), "{text}");
+            assert!(text.contains("n  名前：片方だけのもの"), "{text}");
+            assert!(text.contains("c  中身：違うものにも（ローカル）"), "{text}");
+            assert!(text.contains("Enter: 比べる  =/q/Esc: 閉じる"), "{text}");
+            let _ = app.apply(Command::Open);
+            let rows = check(&mut app, "compared");
+            assert!(rows[23].contains("左だけ "), "{}", rows[23]);
         }
 
         #[test]

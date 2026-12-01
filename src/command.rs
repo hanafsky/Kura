@@ -15,6 +15,7 @@ use crate::actions::{
 use crate::app::{
     fs_error_message, listed, media_flags, media_origin, prefetch_paths, App, Pane, LOCAL_ONLY,
 };
+use crate::compare::CompareBy;
 use crate::delete_confirm::DeleteKind;
 use crate::diff;
 use crate::fs_utils::{
@@ -77,6 +78,12 @@ pub enum Command {
     /// Ask for a name pattern and list only the matching entries and the
     /// folders; an empty pattern lifts it (`|`).
     Mask,
+    /// Open the menu of how to compare the two panes' folders (`=`), or
+    /// close it.
+    CompareDirs,
+    /// Compare the two panes' folders and mark what differs in both; see
+    /// [`crate::compare`].
+    Compare(CompareBy),
     /// Apply the typed pattern ([`Command::MarkPattern`],
     /// [`Command::UnmarkPattern`], [`Command::Mask`]).
     PatternCommit,
@@ -257,6 +264,7 @@ impl App {
         let hosts = matches!(self.mode, Mode::Hosts { .. });
         let dirs = matches!(self.mode, Mode::Dirs { .. });
         let commands = matches!(self.mode, Mode::Commands { .. });
+        let compare = matches!(self.mode, Mode::Compare { .. });
         let local = self.current_pane().local_dir().is_some();
         let both_local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
         match cmd {
@@ -297,6 +305,7 @@ impl App {
                 Mode::Hosts { selected, .. } => *selected = 0,
                 Mode::Dirs { selected, .. } => *selected = 0,
                 Mode::Commands { selected } => *selected = 0,
+                Mode::Compare { selected } => *selected = 0,
                 Mode::Help { selected, .. } => *selected = 0,
                 Mode::Viewer { offset, at_end, .. } => {
                     *offset = 0;
@@ -316,6 +325,7 @@ impl App {
                 Mode::Dirs { .. } => self.move_dir_cursor(usize::MAX, true),
                 Mode::Commands { .. } => self.move_external_cursor(usize::MAX, true),
                 Mode::Help { selected, rows, .. } => *selected = rows.len().saturating_sub(1),
+                Mode::Compare { selected } => *selected = CompareBy::ALL.len() - 1,
                 Mode::Preview => self.preview_to_end(true),
                 Mode::Viewer {
                     offset,
@@ -347,6 +357,13 @@ impl App {
             Command::Open if hosts => self.open_selected_host(),
             Command::Open if dirs => self.open_selected_dir(),
             Command::Open if commands => self.run_selected_external(),
+            Command::Open if compare => {
+                if let Mode::Compare { selected } = std::mem::replace(&mut self.mode, Mode::Filer) {
+                    if let Some(&by) = CompareBy::ALL.get(selected) {
+                        self.compare_dirs(by, Origin::User);
+                    }
+                }
+            }
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
                     if let Err(e) = (self.open_external)(&p) {
@@ -361,6 +378,16 @@ impl App {
             Command::UnmarkPattern if filer => self.start_pattern(PatternKind::Unmark),
             Command::Mask if filer => self.start_pattern(PatternKind::Mask),
             Command::InvertMarks if filer => self.invert_marks(),
+            // The preview hides the other pane, whose marks would change.
+            Command::CompareDirs | Command::Compare(_) if filer && self.text_preview.is_some() => {
+                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"))
+            }
+            Command::CompareDirs if filer => self.mode = Mode::Compare { selected: 0 },
+            Command::CompareDirs if compare => self.mode = Mode::Filer,
+            Command::Compare(by) if filer || compare => {
+                self.mode = Mode::Filer;
+                self.compare_dirs(by, Origin::User);
+            }
             Command::PatternCommit => {
                 if let Mode::Pattern { kind, buffer } = &mut self.mode {
                     let (kind, text) = (*kind, std::mem::take(buffer));
@@ -713,6 +740,7 @@ impl App {
             }
             Mode::Viewer { .. }
             | Mode::Sort { .. }
+            | Mode::Compare { .. }
             | Mode::Visual { .. }
             | Mode::Changes { .. }
             | Mode::Worktrees { .. }
@@ -812,6 +840,67 @@ impl App {
         }
         let n = pane.marked_count();
         self.notify_info(tt!("{n} marked", "印は {n} 件"));
+    }
+
+    /// `=`: compare the folders of the two panes by `by` and mark what
+    /// differs in both (the marks there before are dropped); see
+    /// [`crate::compare`]. Contents are compared in local folders only,
+    /// with the progress in the status line and `Esc` to stop.
+    ///
+    /// Asked by an AI (`origin`), the counts leave out the entries the AI
+    /// guard keeps from it, so that they do not tell of names it may not
+    /// see; the marks, for the user's screen, are the same.
+    pub(crate) fn compare_dirs(&mut self, by: CompareBy, origin: Origin) {
+        let local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
+        if by == CompareBy::Contents && !local {
+            self.notify_info(Tr::new(
+                "Contents are compared in local folders only",
+                "中身はローカルのフォルダどうしでだけ比べられる",
+            ));
+            return;
+        }
+        let ignore_case = self.left.ignores_case() && self.right.ignores_case();
+        let mut out = crate::compare::compare(&self.left.items, &self.right.items, by, ignore_case);
+        if !out.to_read.is_empty() {
+            let mut progress =
+                std::mem::replace(&mut self.progress, Box::new(crate::progress::Silent));
+            let res = crate::compare::compare_contents(
+                &mut out,
+                &*self.left.fs,
+                &*self.right.fs,
+                &mut *progress,
+            );
+            self.progress = progress;
+            match res {
+                Ok(()) => {}
+                Err(crate::compare::ContentsError::Cancelled) => {
+                    self.notify_info(Tr::new("Comparison cancelled", "比較をやめた"));
+                    return;
+                }
+                Err(crate::compare::ContentsError::Failed(e, path)) => {
+                    self.notify_error(fs_error_message(&e, &path));
+                    return;
+                }
+            }
+        }
+        self.left.marked = out.left.iter().cloned().collect();
+        self.right.marked = out.right.iter().cloned().collect();
+        // Contents are never compared for an AI (not in `AI_ACTIONS`).
+        if origin == Origin::Agent && by != CompareBy::Contents {
+            let visible = |pane: &Pane| -> Vec<crate::vfs::Entry> {
+                pane.items
+                    .iter()
+                    .filter(|e| {
+                        let place = pane.location.with_path(e.path().to_path_buf());
+                        self.guard.check(&place).is_ok()
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let (l, r) = (visible(&self.left), visible(&self.right));
+            out = crate::compare::compare(&l, &r, by, ignore_case);
+        }
+        self.notify_info(out.summary(by));
     }
 
     /// `|`: list only the entries matching `mask` (and the folders) in
@@ -973,6 +1062,14 @@ impl App {
             }
             Mode::Help { selected, rows, .. } => {
                 let last = rows.len().saturating_sub(1);
+                *selected = if down {
+                    selected.saturating_add(n).min(last)
+                } else {
+                    selected.saturating_sub(n)
+                };
+            }
+            Mode::Compare { selected } => {
+                let last = CompareBy::ALL.len() - 1;
                 *selected = if down {
                     selected.saturating_add(n).min(last)
                 } else {
@@ -3305,6 +3402,201 @@ mod tests {
         assert_eq!(names(&app), ["y.txt"]);
     }
 
+    /// Two folders `l` and `r` in a temp dir, shown in the left and the
+    /// right pane: `a` (newer on the left), `b` (sizes differ, newer on the
+    /// right), `same`, `only_l` / `only_r`, the folder `dir` on both sides.
+    fn two_folders() -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (l, r) = (tmp.path().join("l"), tmp.path().join("r"));
+        let t = |secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        for (dir, files) in [
+            (
+                &l,
+                [
+                    ("a", "aaa", 200),
+                    ("b", "b", 100),
+                    ("same", "s", 100),
+                    ("only_l", "", 100),
+                ],
+            ),
+            (
+                &r,
+                [
+                    ("a", "aaa", 100),
+                    ("b", "bb", 200),
+                    ("same", "s", 100),
+                    ("only_r", "", 100),
+                ],
+            ),
+        ] {
+            fs::create_dir_all(dir.join("dir")).unwrap();
+            for (name, text, secs) in files {
+                fs::write(dir.join(name), text).unwrap();
+                let f = fs::File::options()
+                    .write(true)
+                    .open(dir.join(name))
+                    .unwrap();
+                f.set_modified(t(secs)).unwrap();
+            }
+        }
+        let mut app = app_in(&l);
+        app.right.change_dir(r).unwrap();
+        (tmp, app)
+    }
+
+    fn marked_names(pane: &crate::app::Pane) -> Vec<String> {
+        let mut v: Vec<String> = pane
+            .marked
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn equals_compares_the_two_folders_and_marks_both_panes() {
+        let (_tmp, mut app) = two_folders();
+        // Marks made before are replaced.
+        let _ = app.apply(Command::ToggleMark);
+        let _ = app.apply(Command::Compare(CompareBy::Name));
+        assert_eq!(marked_names(&app.left), ["only_l"]);
+        assert_eq!(marked_names(&app.right), ["only_r"]);
+        assert_eq!(info_text(&app), "Left only 1, right only 1");
+
+        let _ = app.apply(Command::Compare(CompareBy::Time));
+        assert_eq!(marked_names(&app.left), ["a", "only_l"]);
+        assert_eq!(marked_names(&app.right), ["b", "only_r"]);
+        assert_eq!(info_text(&app), "Left only 1, right only 1, newer 2");
+
+        let _ = app.apply(Command::Compare(CompareBy::Size));
+        assert_eq!(marked_names(&app.left), ["b", "only_l"]);
+        assert_eq!(marked_names(&app.right), ["b", "only_r"]);
+        assert_eq!(info_text(&app), "Left only 1, right only 1, different 1");
+
+        // `a`: the same size, other contents.
+        fs::write(app.right.current_dir().join("a"), "aab").unwrap();
+        app.refresh_all();
+        let _ = app.apply(Command::Compare(CompareBy::Contents));
+        assert_eq!(marked_names(&app.left), ["a", "b", "only_l"]);
+        assert_eq!(marked_names(&app.right), ["a", "b", "only_r"]);
+        assert_eq!(info_text(&app), "Left only 1, right only 1, different 2");
+
+        // The same folder on both sides.
+        let left_dir = app.left.current_dir().to_path_buf();
+        app.right.change_dir(left_dir).unwrap();
+        let _ = app.apply(Command::Compare(CompareBy::Contents));
+        assert!(app.left.marked.is_empty() && app.right.marked.is_empty());
+        assert_eq!(info_text(&app), "No differences");
+    }
+
+    #[test]
+    fn the_compare_menu_chooses_how_and_closes() {
+        let (_tmp, mut app) = two_folders();
+        let _ = app.apply(Command::CompareDirs);
+        assert!(matches!(app.mode, Mode::Compare { selected: 0 }));
+        // `=` again closes it without comparing.
+        let _ = app.apply(Command::CompareDirs);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert!(app.message.is_none());
+        // Move and choose: the second row compares by time.
+        let _ = app.apply(Command::CompareDirs);
+        let _ = app.apply(Command::MoveDown(1));
+        assert!(matches!(app.mode, Mode::Compare { selected: 1 }));
+        let _ = app.apply(Command::Open);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(info_text(&app), "Left only 1, right only 1, newer 2");
+        // Stops at the ends.
+        let _ = app.apply(Command::CompareDirs);
+        let _ = app.apply(Command::MoveUp(5));
+        assert!(matches!(app.mode, Mode::Compare { selected: 0 }));
+        let _ = app.apply(Command::GoBottom);
+        assert!(matches!(app.mode, Mode::Compare { selected: 3 }));
+        let _ = app.apply(Command::MoveDown(5));
+        assert!(matches!(app.mode, Mode::Compare { selected: 3 }));
+        let _ = app.apply(Command::GoTop);
+        assert!(matches!(app.mode, Mode::Compare { selected: 0 }));
+        // A key of a way compares at once.
+        let _ = app.apply(Command::Compare(CompareBy::Size));
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(marked_names(&app.right), ["b", "only_r"]);
+        // `Esc` closes it; `kura msg` closes it too.
+        let _ = app.apply(Command::CompareDirs);
+        let _ = app.apply(Command::Back);
+        assert!(matches!(app.mode, Mode::Filer));
+        let _ = app.apply(Command::CompareDirs);
+        assert!(app.leave_for_external("cd"));
+        assert!(matches!(app.mode, Mode::Filer));
+        // Only from the file list.
+        let _ = app.apply(Command::SortMenu);
+        let _ = app.apply(Command::CompareDirs);
+        let _ = app.apply(Command::Compare(CompareBy::Name));
+        assert!(matches!(app.mode, Mode::Sort { .. }));
+    }
+
+    #[test]
+    fn comparing_contents_can_be_cancelled_and_keeps_the_marks() {
+        let (_tmp, mut app) = two_folders();
+        struct Stop;
+        impl crate::progress::Progress for Stop {
+            fn update(&mut self, _: &crate::progress::Status) -> bool {
+                false
+            }
+        }
+        let _ = app.apply(Command::ToggleMark);
+        let before = app.left.marked.clone();
+        app.progress = Box::new(Stop);
+        let _ = app.apply(Command::Compare(CompareBy::Contents));
+        assert_eq!(app.left.marked, before);
+        assert_eq!(info_text(&app), "Comparison cancelled");
+        // The progress is given back to the app.
+        let _ = app.apply(Command::Compare(CompareBy::Contents));
+        assert_eq!(info_text(&app), "Comparison cancelled");
+    }
+
+    #[test]
+    fn copying_the_marks_leaves_those_of_the_other_pane() {
+        let (_tmp, mut app) = two_folders();
+        let _ = app.apply(Command::Compare(CompareBy::Time));
+        // `a` and `only_l` to the right; `a` is there: overwrite it.
+        let _ = app.apply(Command::CopyToOther);
+        assert!(matches!(app.mode, Mode::PasteConflict { .. }));
+        let _ = app.apply(Command::ResolvePaste(ConflictChoice::Resolve(
+            crate::paste::Resolution::Overwrite,
+            false,
+        )));
+        assert!(matches!(app.mode, Mode::Filer));
+        assert!(app.left.marked.is_empty());
+        assert!(app.right.current_dir().join("only_l").exists());
+        // The right pane's marks are still there for its own `c`.
+        assert_eq!(marked_names(&app.right), ["b", "only_r"]);
+    }
+
+    #[test]
+    fn comparing_waits_for_the_preview_to_close() {
+        let (_tmp, mut app) = two_folders();
+        let _ = app.apply(Command::MoveDown(1));
+        let _ = app.apply(Command::ToggleTextPreview);
+        assert!(app.text_preview.is_some());
+        for cmd in [Command::CompareDirs, Command::Compare(CompareBy::Name)] {
+            app.message = None;
+            let _ = app.apply(cmd);
+            assert!(matches!(app.mode, Mode::Filer));
+            assert_eq!(info_text(&app), "Close the preview first");
+            assert!(app.right.marked.is_empty());
+        }
+    }
+
+    #[test]
+    fn ai_may_compare_by_name_time_and_size_but_not_contents() {
+        for name in ["compare_names", "compare_times", "compare_sizes"] {
+            assert!(crate::keymap::ai_action(name).is_some(), "{name}");
+        }
+        for name in ["compare_contents", "compare_dirs"] {
+            assert!(crate::keymap::ai_action(name).is_none(), "{name}");
+        }
+    }
+
     #[test]
     fn pattern_prompts_open_from_the_file_list_only() {
         let tmp = abcd();
@@ -4299,6 +4591,28 @@ mod tests {
             type_pattern(&mut app, Command::Mask, "*.TXT");
             assert_eq!(names(&app), ["sub", "B.TXT"]);
             assert_eq!(info(&app), "Showing only *.TXT and the folders");
+        }
+
+        #[test]
+        fn a_host_is_compared_by_name_time_and_size_but_not_contents() {
+            let tmp = tempfile::tempdir().unwrap();
+            fs::write(tmp.path().join("a.txt"), "hello").unwrap();
+            fs::write(tmp.path().join("c"), "").unwrap();
+            let mut app = app_with(tmp.path(), &fake());
+            let _ = app.apply(Command::Compare(CompareBy::Size));
+            assert_eq!(
+                app.left.marked,
+                [PathBuf::from("/r/sub")].into_iter().collect()
+            );
+            assert_eq!(
+                app.right.marked,
+                [tmp.path().join("c")].into_iter().collect()
+            );
+            assert_eq!(info(&app), "Left only 1, right only 1, different 0");
+            let _ = app.apply(Command::Compare(CompareBy::Contents));
+            assert_eq!(info(&app), "Contents are compared in local folders only");
+            // Nothing changed.
+            assert_eq!(app.right.marked.len(), 1);
         }
 
         #[test]

@@ -9,6 +9,7 @@ mod cli;
 mod clipboard;
 mod columns;
 mod command;
+mod compare;
 mod config;
 mod config_cli;
 mod delete_confirm;

@@ -51,6 +51,11 @@ pub enum Mode {
         kind: PatternKind,
         buffer: String,
     },
+    /// How to compare the folders of the two panes (`=`), listed in the
+    /// active pane; see [`crate::compare`].
+    Compare {
+        selected: usize,
+    },
     /// Sort mode: choose a sort order for the file list
     Sort {
         selected: usize,

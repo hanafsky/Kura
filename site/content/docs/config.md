@@ -226,6 +226,7 @@ Press `?` to list the keys of the current mode, with the changes of the config f
 | `bookmarks` | Bookmark list (`B`) |
 | `commands` | External command menu (`:`) |
 | `sort` | Sort menu (`s`) |
+| `compare` | Compare menu (`=`) |
 
 The keys of dialogs (delete confirmation, paste conflict, send target), of typing (search, rename, new folder, the zoxide list `z`) and of the key help itself cannot be changed.
 
@@ -264,7 +265,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `go_bottom` | Go to the bottom | all but visual, sort |
 | `move_left` | Left pane / parent directory | filer |
 | `move_right` | Right pane / parent directory | filer |
-| `open` | Open (in the command menu: run) | filer, changes, worktrees, hosts, history, bookmarks, commands |
+| `open` | Open (in the command menu: run; in the compare menu: compare) | filer, changes, worktrees, hosts, history, bookmarks, commands, compare |
 | `open_external` | Open with the default app | filer, preview |
 | `open_editor` | Open in the editor | filer, changes |
 | `toggle_mark` | Mark / unmark | filer |
@@ -272,6 +273,11 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `unmark_pattern` | Unmark files by pattern (folders: end it with /) | filer |
 | `invert_marks` | Invert the marks | filer |
 | `mask` | Show only names matching a pattern | filer |
+| `compare_dirs` | Compare the two folders and mark the differences (`=`) | filer, compare |
+| `compare_names` | Compare the two folders by name | compare |
+| `compare_times` | Compare the two folders by modified time | compare |
+| `compare_sizes` | Compare the two folders by size | compare |
+| `compare_contents` | Compare the two folders by contents | compare |
 | `visual_start` | Select a range | filer |
 | `yank` | Copy to kura's clipboard | filer |
 | `paste` | Paste the clipboard here | filer |

@@ -226,6 +226,7 @@ mode = "background"
 | `bookmarks` | お気に入りの一覧（`B`） |
 | `commands` | 外部コマンドのメニュー（`:`） |
 | `sort` | 並べ替えのメニュー（`s`） |
+| `compare` | 比較のメニュー（`=`） |
 
 ダイアログ（削除の確認・同名の衝突・送り先の選択）、文字の入力中（検索・リネーム・フォルダ作成・zoxide の一覧 `z`）、キーのヘルプ自身のキーは変えられません。
 
@@ -264,7 +265,7 @@ mode = "background"
 | `go_bottom` | 末尾へ | visual, sort 以外 |
 | `move_left` | 左ペイン／親フォルダ | filer |
 | `move_right` | 右ペイン／親フォルダ | filer |
-| `open` | 開く（コマンドのメニューでは実行） | filer, changes, worktrees, hosts, history, bookmarks, commands |
+| `open` | 開く（コマンドのメニューでは実行、比較のメニューでは比べる） | filer, changes, worktrees, hosts, history, bookmarks, commands, compare |
 | `open_external` | 既定のアプリで開く | filer, preview |
 | `open_editor` | エディタで開く | filer, changes |
 | `toggle_mark` | マーク／解除 | filer |
@@ -272,6 +273,11 @@ mode = "background"
 | `unmark_pattern` | パターンでファイルの印を外す（末尾に / でフォルダ） | filer |
 | `invert_marks` | 印を反転 | filer |
 | `mask` | パターンに合う名前だけ表示 | filer |
+| `compare_dirs` | 左右のフォルダを比べて違うものに印を付ける（`=`） | filer, compare |
+| `compare_names` | 左右のフォルダを名前で比べる | compare |
+| `compare_times` | 左右のフォルダを更新日時で比べる | compare |
+| `compare_sizes` | 左右のフォルダを大きさで比べる | compare |
+| `compare_contents` | 左右のフォルダを中身で比べる | compare |
 | `visual_start` | 範囲選択を始める | filer |
 | `yank` | kura のクリップボードにコピー | filer |
 | `paste` | ここに貼り付け | filer |

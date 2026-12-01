@@ -92,6 +92,7 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         | Mode::Hosts { .. }
         | Mode::Dirs { .. }
         | Mode::Sort { .. }
+        | Mode::Compare { .. }
         | Mode::Commands { .. } => "filer",
     }
 }
@@ -237,7 +238,17 @@ impl App {
             let logged = self.log_agent(&op, Path::new(""), &Ok(()));
             self.logged_or_refuse(&op, logged)?;
         }
-        let _ = self.apply(cmd);
+        match cmd {
+            // The counts leave out what the AI may not see.
+            Command::Compare(by)
+                if matches!(self.mode, Mode::Filer) && self.text_preview.is_none() =>
+            {
+                self.compare_dirs(by, crate::guard::Origin::Agent)
+            }
+            cmd => {
+                let _ = self.apply(cmd);
+            }
+        }
         self.check_shown(&op)
     }
 
@@ -316,6 +327,12 @@ impl App {
                 .map(|p| Touch::Shown(current.location.with_path(p)))
                 .into_iter()
                 .collect(),
+            // Both folders are read; their names show in the marks and
+            // the counts. Refused (like `c`) while the preview is open.
+            Command::Compare(_) if !preview => vec![
+                Touch::Folder(current.location.clone()),
+                Touch::Folder(other.location.clone()),
+            ],
             Command::CopyToOther if !preview => {
                 let sources = target_paths(self);
                 if sources.is_empty() {
@@ -674,6 +691,56 @@ mod tests {
         select(&mut s.app, "b.txt");
         assert_eq!(reason(act(&mut s.app, "copy_to_other")), "outside");
         assert!(!s.out.join("b.txt").exists());
+    }
+
+    #[test]
+    fn comparing_needs_both_folders_allowed() {
+        let mut s = setup();
+        let data = act(&mut s.app, "compare_names").unwrap();
+        let message = data["message"].as_str().unwrap();
+        assert!(message.starts_with("Left only "), "{message}");
+        // The other pane in a denied folder, or outside.
+        s.app.left.marked.clear();
+        s.app
+            .right
+            .change_dir_local(s.proj.join("secrets"))
+            .unwrap();
+        assert_eq!(reason(act(&mut s.app, "compare_sizes")), "denied");
+        assert!(s.app.left.marked.is_empty() && s.app.right.marked.is_empty());
+        s.app.right.change_dir_local(s.out.clone()).unwrap();
+        assert_eq!(reason(act(&mut s.app, "compare_times")), "outside");
+        assert!(s.app.left.marked.is_empty() && s.app.right.marked.is_empty());
+        // Contents and the menu are not for an AI.
+        assert!(act(&mut s.app, "compare_contents").is_err());
+        assert!(act(&mut s.app, "compare_dirs").is_err());
+    }
+
+    #[test]
+    fn counts_for_an_ai_leave_out_what_it_may_not_see() {
+        let mut s = setup();
+        // `proj` against an empty folder in it: `.env` and `secrets` are
+        // denied; `a.txt`, `b.txt`, `box`, `sub` and the new folder are not.
+        fs::create_dir(s.proj.join("empty")).unwrap();
+        s.app.refresh_all();
+        s.app.right.change_dir_local(s.proj.join("empty")).unwrap();
+        let data = act(&mut s.app, "compare_names").unwrap();
+        assert_eq!(data["message"], "Left only 5, right only 0");
+        assert_eq!(
+            s.app.message.as_ref().unwrap().en,
+            "Left only 5, right only 0"
+        );
+        // The marks on the user's screen include the denied entries.
+        assert!(s.app.left.marked.contains(&s.proj.join(".env")));
+        assert!(s.app.left.marked.contains(&s.proj.join("secrets")));
+        assert_eq!(s.app.left.marked.len(), 7);
+        // The user's own `=` counts everything.
+        let _ = s
+            .app
+            .apply(Command::Compare(crate::compare::CompareBy::Name));
+        assert_eq!(
+            s.app.message.as_ref().unwrap().en,
+            "Left only 7, right only 0"
+        );
     }
 
     #[test]
