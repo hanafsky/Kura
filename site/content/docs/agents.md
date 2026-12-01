@@ -163,7 +163,7 @@ The actions `kura msg do` accepts:
 | `move_left` `move_right` | Switch panes / go to the parent folder (`h` / `l`) |
 | `sync_from_other` `sync_to_other` | Open the other pane's folder here / this folder there (`<` / `>`) |
 | `history_back` `history_forward` | Back / forward in the folder history |
-| `toggle_mark` | Mark / unmark |
+| `toggle_mark` `invert_marks` | Mark / unmark, invert the marks (`*`) |
 | `toggle_text_preview` `toggle_markdown` | Preview in the other pane / Markdown rendered or source |
 | `sort_menu` `sort_confirm` `sort_reverse` | The sort menu |
 | `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `refresh` | What is shown |

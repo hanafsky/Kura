@@ -84,6 +84,35 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         Tr::new("Mark / unmark", "マーク／解除"),
     ),
     (
+        "mark_pattern",
+        Command::MarkPattern,
+        Tr::new(
+            "Mark files by pattern (folders: end it with /)",
+            "パターンでファイルに印を付ける（末尾に / でフォルダ）",
+        ),
+    ),
+    (
+        "unmark_pattern",
+        Command::UnmarkPattern,
+        Tr::new(
+            "Unmark files by pattern (folders: end it with /)",
+            "パターンでファイルの印を外す（末尾に / でフォルダ）",
+        ),
+    ),
+    (
+        "invert_marks",
+        Command::InvertMarks,
+        Tr::new("Invert the marks", "印を反転"),
+    ),
+    (
+        "mask",
+        Command::Mask,
+        Tr::new(
+            "Show only names matching a pattern",
+            "パターンに合う名前だけ表示",
+        ),
+    ),
+    (
         "visual_start",
         Command::VisualStart,
         Tr::new("Select a range", "範囲選択"),
@@ -326,6 +355,7 @@ pub const AI_ACTIONS: &[&str] = &[
     "history_back",
     "history_forward",
     "toggle_mark",
+    "invert_marks",
     "toggle_text_preview",
     "toggle_markdown",
     "sort_menu",
@@ -477,6 +507,7 @@ impl KeyMode {
             | Mode::Search { .. }
             | Mode::Rename { .. }
             | Mode::MakeDir { .. }
+            | Mode::Pattern { .. }
             // Typing narrows the zoxide list down: its keys are fixed.
             | Mode::Dirs {
                 kind: DirListKind::Zoxide,
@@ -865,6 +896,9 @@ mod tests {
         assert_eq!(Key::parse("ctrl+d"), Ok(Key::ctrl(ch('d'))));
         assert_eq!(Key::parse("ctrl--"), Ok(Key::ctrl(ch('-'))));
         assert_eq!(Key::parse("-"), Ok(Key::plain(ch('-'))));
+        assert_eq!(Key::parse("+"), Ok(Key::plain(ch('+'))));
+        assert_eq!(Key::parse("*"), Ok(Key::plain(ch('*'))));
+        assert_eq!(Key::parse("|"), Ok(Key::plain(ch('|'))));
         assert_eq!(Key::parse("F5"), Ok(Key::plain(KeyCode::F(5))));
         assert_eq!(Key::parse("f12"), Ok(Key::plain(KeyCode::F(12))));
         assert_eq!(Key::parse("enter"), Ok(Key::plain(KeyCode::Enter)));

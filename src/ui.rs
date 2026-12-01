@@ -15,6 +15,7 @@ use crate::{
     i18n::{tf, Tr},
     mode::Mode,
     mode::PaneType,
+    mode::PatternKind,
     text_view::{self, PreviewContent},
     watch::{self, Recency},
 };
@@ -49,7 +50,11 @@ pub fn ui(f: &mut Frame, app: &mut App) {
 
     let (content_area, footer_area) = if matches!(
         app.mode,
-        Mode::Search { .. } | Mode::Rename { .. } | Mode::MakeDir { .. } | Mode::Preview
+        Mode::Search { .. }
+            | Mode::Rename { .. }
+            | Mode::MakeDir { .. }
+            | Mode::Pattern { .. }
+            | Mode::Preview
     ) {
         let v = Layout::default()
             .direction(Direction::Vertical)
@@ -292,6 +297,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 )
             }
             Mode::MakeDir { buffer } => tf!("new folder: {buffer}", "新しいフォルダ: {buffer}"),
+            Mode::Pattern { kind, buffer } => pattern_prompt(*kind, buffer),
             Mode::Preview => {
                 // Page keys only for a document with more than one page.
                 let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
@@ -311,6 +317,18 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         };
         let paragraph = Paragraph::new(prompt);
         f.render_widget(paragraph, footer);
+    }
+}
+
+/// The prompt line while a name pattern is typed (`+`, `-`, `|`).
+fn pattern_prompt(kind: PatternKind, buffer: &str) -> String {
+    match kind {
+        PatternKind::Mark => tf!("mark: {buffer}", "印を付ける: {buffer}"),
+        PatternKind::Unmark => tf!("unmark: {buffer}", "印を外す: {buffer}"),
+        PatternKind::Mask => tf!(
+            "mask (empty: show all): {buffer}",
+            "絞り込み (空で解除): {buffer}"
+        ),
     }
 }
 
@@ -899,6 +917,10 @@ fn draw_pane(
     }
     if pane.ignore_filter_active() {
         title.push_str(Tr::new("[no ignored] ", "[無視なし] ").get());
+    }
+    if let Some(mask) = &pane.mask {
+        let m = mask.as_str();
+        title.push_str(&tf!("[mask: {m}] ", "[絞り込み: {m}] "));
     }
     let title_style = Style::default()
         .fg(if active { Color::Yellow } else { Color::White })
@@ -1835,6 +1857,14 @@ mod tests {
             title(&pane).contains("[no ignored]"),
             pane.ignore_filter_active()
         );
+        assert!(!title(&pane).contains("[mask"));
+        pane.set_mask(crate::pattern::Pattern::parse("*.rs;*.md"))
+            .unwrap();
+        assert!(
+            title(&pane).contains("[mask: *.rs;*.md]"),
+            "{}",
+            title(&pane)
+        );
     }
 
     /// A pane listing a directory, a file and a file with a wide name, with
@@ -2503,6 +2533,27 @@ mod tests {
             let _ = app.apply(Command::MakeDirStart);
             assert!(check(&mut app, "mkdir")[22].contains("新しいフォルダ:"));
             let _ = app.apply(Command::Back);
+            let _ = app.apply(Command::MarkPattern);
+            assert!(check(&mut app, "mark")[22].contains("印を付ける:"));
+            let _ = app.apply(Command::Back);
+            let _ = app.apply(Command::UnmarkPattern);
+            assert!(check(&mut app, "unmark")[22].contains("印を外す:"));
+            let _ = app.apply(Command::Back);
+            let _ = app.apply(Command::Mask);
+            assert!(check(&mut app, "mask")[22].contains("絞り込み (空で解除):"));
+            for c in "*.txt".chars() {
+                let _ = app.apply(Command::InsertChar(c));
+            }
+            let _ = app.apply(Command::PatternCommit);
+            let rows = check(&mut app, "masked");
+            assert!(rows[1].contains("[絞り込み: *.txt]"), "{}", rows[1]);
+            assert!(
+                rows[23].contains("*.txt とフォルダだけ表示"),
+                "{}",
+                rows[23]
+            );
+            let _ = app.apply(Command::InvertMarks);
+            assert!(check(&mut app, "inverted")[23].contains("印は"));
         }
 
         #[test]

@@ -77,6 +77,10 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('B'), Command::ToggleBookmarks),
     (KeyCode::Char('z'), Command::Zoxide),
     (KeyCode::Char(':'), Command::CommandMenu),
+    (KeyCode::Char('+'), Command::MarkPattern),
+    (KeyCode::Char('-'), Command::UnmarkPattern),
+    (KeyCode::Char('*'), Command::InvertMarks),
+    (KeyCode::Char('|'), Command::Mask),
     // `Ctrl-i` arrives as `Tab` in a terminal.
     (KeyCode::Tab, Command::HistoryForward(1)),
     (KeyCode::Char('?'), Command::Help),
@@ -366,6 +370,13 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             KeyCode::Esc => Some(Command::Back),
             _ => None,
         },
+        Mode::Pattern { .. } => match code {
+            KeyCode::Char(c) => Some(Command::InsertChar(c)),
+            KeyCode::Backspace => Some(Command::DeleteChar),
+            KeyCode::Enter => Some(Command::PatternCommit),
+            KeyCode::Esc => Some(Command::Back),
+            _ => None,
+        },
         Mode::ConfirmDelete { .. } => match confirm_key(code) {
             ConfirmAction::Delete => Some(Command::ConfirmDelete),
             ConfirmAction::Cancel => Some(Command::Back),
@@ -543,7 +554,7 @@ impl KeyState {
         // Text-input modes must receive every character (including 'q', 'g', 'G').
         let text_input = matches!(
             mode,
-            Mode::Search { .. } | Mode::Rename { .. } | Mode::MakeDir { .. }
+            Mode::Search { .. } | Mode::Rename { .. } | Mode::MakeDir { .. } | Mode::Pattern { .. }
         );
         // In dialogs 'q' never quits (the delete and send target dialogs
         // treat it as cancel).
@@ -874,6 +885,7 @@ fn csi_key(params: &[u8], fin: u8) -> Option<KeyCode> {
 mod tests {
     use super::*;
     use crate::delete_confirm::DeleteKind;
+    use crate::mode::PatternKind;
     use crate::paste::{ConflictChoice, Resolution};
     use crate::text_view::TextDoc;
     use std::path::PathBuf;
@@ -1699,6 +1711,33 @@ mod tests {
         assert_eq!(run(&prompt, &[KeyCode::Backspace]), [Command::DeleteChar]);
         assert_eq!(run(&prompt, &[KeyCode::Enter]), [Command::MakeDirCommit]);
         assert_eq!(run(&prompt, &[KeyCode::Esc]), [Command::Back]);
+    }
+
+    #[test]
+    fn pattern_keys() {
+        let f = Mode::Filer;
+        assert_eq!(run(&f, &[ch('+')]), [Command::MarkPattern]);
+        assert_eq!(run(&f, &[ch('-')]), [Command::UnmarkPattern]);
+        assert_eq!(run(&f, &[ch('*')]), [Command::InvertMarks]);
+        assert_eq!(run(&f, &[ch('|')]), [Command::Mask]);
+        // File list keys only.
+        assert_eq!(run(&viewer(), &[ch('*'), ch('|')]), []);
+        for kind in [PatternKind::Mark, PatternKind::Unmark, PatternKind::Mask] {
+            let prompt = Mode::Pattern {
+                kind,
+                buffer: String::new(),
+            };
+            // Every character is typed: q, gg, G, digits and the keys
+            // that opened it.
+            let typed = ['q', 'g', 'g', 'G', '1', '*', '+', '-', '|', ';', '[', '?'];
+            let keys: Vec<KeyCode> = typed.iter().map(|&c| ch(c)).collect();
+            let expected: Vec<Command> = typed.iter().map(|&c| Command::InsertChar(c)).collect();
+            assert_eq!(run(&prompt, &keys), expected);
+            assert_eq!(run(&prompt, &[KeyCode::Backspace]), [Command::DeleteChar]);
+            assert_eq!(run(&prompt, &[KeyCode::Enter]), [Command::PatternCommit]);
+            assert_eq!(run(&prompt, &[KeyCode::Esc]), [Command::Back]);
+            assert_eq!(run(&prompt, &[KeyCode::Down]), []);
+        }
     }
 
     /// A mode of each kind whose keys can be changed.
