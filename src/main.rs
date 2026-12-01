@@ -7,6 +7,7 @@ mod agent_msg;
 mod annotate;
 mod app;
 mod bookmarks;
+mod bulk_rename;
 mod cli;
 mod clipboard;
 mod columns;

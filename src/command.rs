@@ -138,6 +138,12 @@ pub enum Command {
     RenameStart,
     /// Rename to the edited name.
     RenameCommit,
+    /// Rename the marked entries (or every listed one) by editing their
+    /// names in `$VISUAL` / `$EDITOR` (`E`); see [`crate::bulk_rename`].
+    BulkRename,
+    /// Carry out the renames listed (`y` in its question; other keys
+    /// cancel).
+    ConfirmBulkRename,
     /// Start an incremental search.
     SearchStart,
     /// Jump to the next match of the current query (while searching) or of
@@ -534,6 +540,8 @@ impl App {
                     rename_selected(self, &new_name);
                 }
             }
+            Command::BulkRename if filer => self.start_bulk_rename(),
+            Command::ConfirmBulkRename => self.confirm_bulk_rename(),
             Command::SearchStart if filer => {
                 self.mode = Mode::Search {
                     query: String::new(),
@@ -684,6 +692,10 @@ impl App {
                 Mode::ConfirmUndo { .. } => {
                     self.mode = Mode::Filer;
                     self.notify_info(Tr::new("Not undone", "取り消さなかった"));
+                }
+                Mode::ConfirmBulkRename { .. } => {
+                    self.mode = Mode::Filer;
+                    self.notify_info(Tr::new("Rename cancelled", "名前の変更をやめた"));
                 }
                 Mode::Search { .. } => self.end_search(),
                 Mode::SendTarget { .. } => {
@@ -862,7 +874,8 @@ impl App {
             | Mode::SendTarget { .. }
             | Mode::Plan
             | Mode::Annotate { .. }
-            | Mode::ConfirmUndo { .. } => {
+            | Mode::ConfirmUndo { .. }
+            | Mode::ConfirmBulkRename { .. } => {
                 self.notify_error(tt!(
                     "Cannot {what}: finish the current prompt first",
                     "{what} できない: 先に入力を終える"

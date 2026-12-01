@@ -45,6 +45,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` |
 | `X` | Delete the selection permanently (asks first) |
 | `r` | Rename |
+| `E` | Rename the marked entries (or every listed one) in `$VISUAL` / `$EDITOR` (asks first; see [Bulk rename](#bulk-rename)) |
 | `F` | New folder (type its name, `Enter`) |
 | `u` | Undo the last file operation (asks first; see [Undo](#undo)) |
 | `/` | Search |
@@ -216,7 +217,7 @@ After `:`. The [external commands](@/docs/config.md#external-commands) of the co
 
 ## Undo
 
-After `u` the status of what would be undone is shown (`Undo: Moved 3 item(s) to ~/docs? (y/n)`). `y` undoes it, any other key keeps it. kura remembers its own file operations while it runs (the last 100): `c`, `m`, `p`, `r`, `F`, `x` and plans from an AI, each as one step.
+After `u` the status of what would be undone is shown (`Undo: Moved 3 item(s) to ~/docs? (y/n)`). `y` undoes it, any other key keeps it. kura remembers its own file operations while it runs (the last 100): `c`, `m`, `p`, `r`, `E`, `F`, `x` and plans from an AI, each as one step.
 
 - Moves and renames are moved back, unless something took the old place meanwhile.
 - Copies and new folders go to the Trash, unless they changed since (their entries, size or the times of the files in them). On an ssh host, which has no Trash, they are kept.
@@ -289,6 +290,21 @@ When `Y` in herdr finds more than one agent (or `KURA_SEND_CONFIRM=always`).
 | `Enter` | End the search | Rename |
 | `Esc` | End the search | Cancel |
 | Other keys (arrows, …) | Search again from the cursor | Ignored |
+
+## Bulk rename {#bulk-rename}
+
+`E` writes the names of the marked entries (without marks, of every entry listed; entries hidden by `.` or by the mask are left out) into a temporary file, one per line, and opens it in `$VISUAL` / `$EDITOR` (else `vi`). Change the lines you want, save and quit. kura then lists the changes (`a → b`) and asks:
+
+| Key | Action |
+| --- | --- |
+| `y` / `Y` | Rename |
+| Any other key | Cancel |
+
+- Nothing is renamed, with the reason in the status line, when the number of lines changed, a line is empty, a name has `/` (or is `.` / `..`), two lines give the same name, or a new name is taken by another entry of the folder (hidden ones too). Quitting the editor with an error renames nothing either.
+- Swaps (`a → b`, `b → a`) and cycles work: every entry is first moved to a temporary name (`.kura-rename-…`) in the same folder, then to its new name. Nothing is ever replaced.
+- If a rename fails midway, the entries not renamed yet go back to their names and the status line says what was renamed and what failed.
+- It works on an ssh host too. `u` undoes the whole rename as one step.
+- An AI cannot ask for it (`kura msg`, external commands).
 
 ## Delete confirmation
 

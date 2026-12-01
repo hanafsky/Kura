@@ -543,6 +543,9 @@ pub struct App {
     /// File to open in `$EDITOR` once the event loop gets control back
     /// (set by `e`; the loop owns the terminal, so it runs the editor).
     pub pending_edit: Option<PathBuf>,
+    /// Names to edit in `$EDITOR` once the event loop gets control back
+    /// (set by `E`, see [`crate::bulk_rename`]).
+    pub pending_bulk_rename: Option<crate::bulk_rename::Request>,
     /// Opens a file with the default application (`o`, and `e` on Office
     /// documents / PDF). [`crate::media::open_external`]; tests swap it so
     /// that no application is launched.
@@ -663,6 +666,7 @@ impl App {
             launch_dir: launch_dir.clone(),
             last_search: None,
             pending_edit: None,
+            pending_bulk_rename: None,
             open_external: crate::media::open_external,
             session_start: SystemTime::now(),
             text_preview: None,

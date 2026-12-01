@@ -288,6 +288,7 @@ impl MouseState {
                 | Mode::ConfirmQuit { .. }
                 | Mode::ConfirmReload { .. }
                 | Mode::ConfirmUndo { .. }
+                | Mode::ConfirmBulkRename { .. }
         );
         if blocked {
             self.drag = None;

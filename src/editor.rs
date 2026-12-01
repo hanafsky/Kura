@@ -33,6 +33,20 @@ pub fn edit<B: Backend<Error = io::Error>>(
     app: &mut App,
     path: &Path,
 ) -> io::Result<()> {
+    run(terminal, app, path)?;
+    let _ = app.left.refresh();
+    let _ = app.right.refresh();
+    Ok(())
+}
+
+/// Run the editor on `path` in the terminal, then restore the TUI and
+/// redraw from scratch. `Ok(false)` when it could not be started or did
+/// not exit successfully (said in the status line).
+pub fn run<B: Backend<Error = io::Error>>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    path: &Path,
+) -> io::Result<bool> {
     let visual = std::env::var("VISUAL").ok();
     let editor = std::env::var("EDITOR").ok();
     let (program, args) = editor_command(visual.as_deref(), editor.as_deref());
@@ -47,16 +61,18 @@ pub fn edit<B: Backend<Error = io::Error>>(
     terminal.clear()?;
 
     match result {
-        Ok(status) => {
-            if let Some(msg) = exit_message(&program, status) {
+        Ok(status) => match exit_message(&program, status) {
+            Some(msg) => {
                 app.notify_error(msg);
+                Ok(false)
             }
+            None => Ok(true),
+        },
+        Err(e) => {
+            app.notify_error(fs_error_message(&e, Path::new(&program)));
+            Ok(false)
         }
-        Err(e) => app.notify_error(fs_error_message(&e, Path::new(&program))),
     }
-    let _ = app.left.refresh();
-    let _ = app.right.refresh();
-    Ok(())
 }
 
 /// Status-line message for an editor that did not exit successfully.

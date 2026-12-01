@@ -218,6 +218,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         Tr::new("Rename", "名前を変更"),
     ),
     (
+        "bulk_rename",
+        Command::BulkRename,
+        Tr::new(
+            "Rename the marked entries (or all) in the editor",
+            "印を付けた項目 (無ければ全部) の名前をエディタで変える",
+        ),
+    ),
+    (
         "search_start",
         Command::SearchStart,
         Tr::new("Search", "検索"),
@@ -577,6 +585,7 @@ impl KeyMode {
             | Mode::Plan
             | Mode::Annotate { .. }
             | Mode::ConfirmUndo { .. }
+            | Mode::ConfirmBulkRename { .. }
             | Mode::Search { .. }
             | Mode::Rename { .. }
             | Mode::MakeDir { .. }

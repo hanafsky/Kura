@@ -298,6 +298,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         draw_confirm_undo(f, question);
     }
 
+    if let Mode::ConfirmBulkRename { renames, .. } = &app.mode {
+        draw_confirm_bulk_rename(f, renames, app.current_pane().location.host());
+    }
+
     if let Mode::Sort { selected } = &app.mode {
         // Tall enough for every row (borders included), within the screen.
         let area = f.area();
@@ -1815,6 +1819,40 @@ fn draw_delete_dialog(
         .title(dialog_title(kind))
         .borders(Borders::ALL)
         .border_style(border_style);
+    let text: Vec<Line> = lines
+        .into_iter()
+        .map(|l| Line::from(format!(" {l}")))
+        .collect();
+    f.render_widget(Clear, popup);
+    f.render_widget(Paragraph::new(text).block(block), popup);
+}
+
+/// `E`: the renames, asked about before they are carried out.
+fn draw_confirm_bulk_rename(
+    f: &mut Frame,
+    renames: &[crate::bulk_rename::Rename],
+    host: Option<&str>,
+) {
+    let area = f.area();
+    let max_lines = area.height.saturating_sub(2) as usize;
+    let lines = crate::bulk_rename::dialog_lines(renames, host, max_lines);
+    let content_w = lines
+        .iter()
+        .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
+        .max()
+        .unwrap_or(0) as u16;
+    let width = (content_w + 4).max(40).min(area.width);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let popup = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    let block = Block::default()
+        .title(Tr::new(" Rename? ", " 名前を変える? ").get())
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
     let text: Vec<Line> = lines
         .into_iter()
         .map(|l| Line::from(format!(" {l}")))

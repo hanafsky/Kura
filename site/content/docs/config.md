@@ -157,7 +157,7 @@ mode = "background"
 [[commands]]
 name = "Edit in Neovim"
 run = "nvim {file}"
-key = "E"
+key = "O"
 
 [[commands]]
 name = "Diff with the other pane"
@@ -303,6 +303,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `delete` | Move to the Trash (asks first) | filer |
 | `delete_permanent` | Delete permanently (asks first) | filer |
 | `rename_start` | Rename | filer |
+| `bulk_rename` | Rename the marked entries (or all) in the editor (asks first) | filer |
 | `search_start` | Search | filer |
 | `search_next` | Next match | filer |
 | `search_prev` | Previous match | filer |

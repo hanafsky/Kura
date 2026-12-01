@@ -150,6 +150,7 @@ export const NOT_IN_GAME = {
   FILER: {
     o: ["opens the file with the default app", "既定のアプリで開く"],
     e: ["opens the file in your editor", "エディタで開く"],
+    E: ["renames the marked files in your editor", "印を付けたものの名前をエディタでまとめて変える"],
     y: ["copies to kura's clipboard (p pastes)", "kura のクリップボードへコピーする"],
     p: ["pastes kura's clipboard", "クリップボードから貼り付ける"],
     P: ["previews the file beside the list", "一覧の隣でプレビューする"],
