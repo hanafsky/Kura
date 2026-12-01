@@ -228,8 +228,13 @@ impl App {
             self.left.local_dir().is_some(),
             self.right.local_dir().is_some(),
         );
-        // The notice replaces what the status line said, but not an error
-        // found here.
+        // Over a prompt or dialog, what the status line says belongs to it
+        // (a warning, a question) and stays; elsewhere the notice replaces
+        // it, but not an error found here.
+        let dialog_says = match self.mode {
+            Mode::Filer | Mode::Changes { .. } => None,
+            _ => self.message.take(),
+        };
         self.message = None;
         if !self.refresh_panes(left, right) {
             return;
@@ -251,6 +256,10 @@ impl App {
             .as_ref()
             .is_some_and(|m| m.level == MessageLevel::Error)
         {
+            return;
+        }
+        if let Some(said) = dialog_says {
+            self.message = Some(said);
             return;
         }
         if listed {
@@ -868,6 +877,8 @@ mod tests {
         let _ = app.apply(Command::Back);
         let _ = app.apply(Command::RenameStart);
         assert!(matches!(app.mode, Mode::Rename { .. }));
+        // A key press cleared the status line.
+        app.message = None;
         app.on_agent_done(&done("fixer"), OnDone::OpenChanges);
         assert!(matches!(app.mode, Mode::Rename { .. }));
         assert_eq!(
@@ -909,6 +920,33 @@ mod tests {
             Some((
                 MessageLevel::Info,
                 "b finished its work (A: see the changes)".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_finished_agent_keeps_what_a_dialog_says() {
+        let (proj, _state, mut app) = setup(&["b.md"]);
+        app.mode = Mode::SendTarget {
+            targets: Vec::new(),
+            selected: 0,
+            paths: Vec::new(),
+            back: Box::new(Mode::Filer),
+        };
+        app.notify_error("Send to which agent? includes a path denied to AI");
+        fs::write(proj.path().join("new.rs"), "n").unwrap();
+        app.on_agent_done(&done("fixer"), OnDone::OpenChanges);
+        assert!(matches!(app.mode, Mode::SendTarget { .. }));
+        assert!(app
+            .current_pane()
+            .items
+            .iter()
+            .any(|e| e.file_name() == "new.rs"));
+        assert_eq!(
+            message(&app),
+            Some((
+                MessageLevel::Error,
+                "Send to which agent? includes a path denied to AI".into()
             ))
         );
     }
