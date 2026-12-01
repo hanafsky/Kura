@@ -238,7 +238,17 @@ impl App {
             let logged = self.log_agent(&op, Path::new(""), &Ok(()));
             self.logged_or_refuse(&op, logged)?;
         }
-        let _ = self.apply(cmd);
+        match cmd {
+            // The counts leave out what the AI may not see.
+            Command::Compare(by)
+                if matches!(self.mode, Mode::Filer) && self.text_preview.is_none() =>
+            {
+                self.compare_dirs(by, crate::guard::Origin::Agent)
+            }
+            cmd => {
+                let _ = self.apply(cmd);
+            }
+        }
         self.check_shown(&op)
     }
 
@@ -703,6 +713,34 @@ mod tests {
         // Contents and the menu are not for an AI.
         assert!(act(&mut s.app, "compare_contents").is_err());
         assert!(act(&mut s.app, "compare_dirs").is_err());
+    }
+
+    #[test]
+    fn counts_for_an_ai_leave_out_what_it_may_not_see() {
+        let mut s = setup();
+        // `proj` against an empty folder in it: `.env` and `secrets` are
+        // denied; `a.txt`, `b.txt`, `box`, `sub` and the new folder are not.
+        fs::create_dir(s.proj.join("empty")).unwrap();
+        s.app.refresh_all();
+        s.app.right.change_dir_local(s.proj.join("empty")).unwrap();
+        let data = act(&mut s.app, "compare_names").unwrap();
+        assert_eq!(data["message"], "Left only 5, right only 0");
+        assert_eq!(
+            s.app.message.as_ref().unwrap().en,
+            "Left only 5, right only 0"
+        );
+        // The marks on the user's screen include the denied entries.
+        assert!(s.app.left.marked.contains(&s.proj.join(".env")));
+        assert!(s.app.left.marked.contains(&s.proj.join("secrets")));
+        assert_eq!(s.app.left.marked.len(), 7);
+        // The user's own `=` counts everything.
+        let _ = s
+            .app
+            .apply(Command::Compare(crate::compare::CompareBy::Name));
+        assert_eq!(
+            s.app.message.as_ref().unwrap().en,
+            "Left only 7, right only 0"
+        );
     }
 
     #[test]

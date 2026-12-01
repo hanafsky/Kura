@@ -360,7 +360,7 @@ impl App {
             Command::Open if compare => {
                 if let Mode::Compare { selected } = std::mem::replace(&mut self.mode, Mode::Filer) {
                     if let Some(&by) = CompareBy::ALL.get(selected) {
-                        self.compare_dirs(by);
+                        self.compare_dirs(by, Origin::User);
                     }
                 }
             }
@@ -386,7 +386,7 @@ impl App {
             Command::CompareDirs if compare => self.mode = Mode::Filer,
             Command::Compare(by) if filer || compare => {
                 self.mode = Mode::Filer;
-                self.compare_dirs(by);
+                self.compare_dirs(by, Origin::User);
             }
             Command::PatternCommit => {
                 if let Mode::Pattern { kind, buffer } = &mut self.mode {
@@ -846,7 +846,11 @@ impl App {
     /// differs in both (the marks there before are dropped); see
     /// [`crate::compare`]. Contents are compared in local folders only,
     /// with the progress in the status line and `Esc` to stop.
-    fn compare_dirs(&mut self, by: CompareBy) {
+    ///
+    /// Asked by an AI (`origin`), the counts leave out the entries the AI
+    /// guard keeps from it, so that they do not tell of names it may not
+    /// see; the marks, for the user's screen, are the same.
+    pub(crate) fn compare_dirs(&mut self, by: CompareBy, origin: Origin) {
         let local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
         if by == CompareBy::Contents && !local {
             self.notify_info(Tr::new(
@@ -881,6 +885,21 @@ impl App {
         }
         self.left.marked = out.left.iter().cloned().collect();
         self.right.marked = out.right.iter().cloned().collect();
+        // Contents are never compared for an AI (not in `AI_ACTIONS`).
+        if origin == Origin::Agent && by != CompareBy::Contents {
+            let visible = |pane: &Pane| -> Vec<crate::vfs::Entry> {
+                pane.items
+                    .iter()
+                    .filter(|e| {
+                        let place = pane.location.with_path(e.path().to_path_buf());
+                        self.guard.check(&place).is_ok()
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let (l, r) = (visible(&self.left), visible(&self.right));
+            out = crate::compare::compare(&l, &r, by, ignore_case);
+        }
         self.notify_info(out.summary(by));
     }
 
