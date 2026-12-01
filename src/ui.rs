@@ -557,9 +557,11 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) {
             ];
             let note = match (&row.outcome, &row.refusal, row.problem) {
                 (Some(Outcome2::Failed(e)), _, _) => Some((format!("  ✗ {e}"), Color::Red)),
-                (Some(Outcome2::Refused(_, e)), _, _) => Some((format!("  ✗ {e}"), Color::Red)),
+                (Some(Outcome2::Refused(_, e)), _, _) => {
+                    Some((format!("  ✗ {}", e.get()), Color::Red))
+                }
                 (_, Some(r), _) => Some((
-                    tf!("  ✗ AI guard: {}", "  ✗ AI ガード: {}", r.reason()),
+                    tf!("  ✗ AI guard: {}", "  ✗ AI ガード: {}", r.label().get()),
                     Color::Red,
                 )),
                 (_, None, Some(p)) => Some((format!("  ! {}", p.text().get()), Color::Yellow)),

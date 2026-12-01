@@ -60,7 +60,7 @@ fn no_location() -> (String, i32) {
 fn report_json(path: &Path, exists: bool, errors: &[ConfigError]) -> String {
     let errors: Vec<Value> = errors
         .iter()
-        .map(|e| json!({"line": e.line, "item": e.item, "reason": e.reason}))
+        .map(|e| json!({"line": e.line, "item": e.item, "reason": e.reason.en}))
         .collect();
     let report = json!({
         "file": path.display().to_string(),

@@ -30,6 +30,7 @@ use crate::app::{App, MessageLevel, Pane};
 use crate::command::Command;
 use crate::external::RunMode;
 use crate::guard::{Origin, Refusal};
+use crate::i18n::{tt, Text};
 use crate::ipc::{Failure, Outcome, Request, Responder};
 use crate::keymap::KeyMode;
 use crate::mode::{Mode, PaneType};
@@ -155,9 +156,11 @@ impl App {
     }
 
     /// Show `text` in the status line and give it back as a failure.
-    fn agent_failure(&mut self, text: String, reason: &'static str) -> Failure {
-        self.notify_error(text.clone());
-        Failure::new(text, reason)
+    /// The sender gets the English.
+    fn agent_failure(&mut self, text: Text, reason: &'static str) -> Failure {
+        let en = text.en.clone();
+        self.notify_error(text);
+        Failure::new(en, reason)
     }
 
     /// Whether a prompt or dialog holds the user's input.
@@ -181,7 +184,10 @@ impl App {
     /// Refuse `op` while a prompt or dialog is open.
     fn no_prompt(&mut self, op: &str) -> Result<(), Failure> {
         if self.prompt_open() {
-            let text = format!("Cannot {op}: finish the current prompt first");
+            let text = tt!(
+                "Cannot {op}: finish the current prompt first",
+                "{op} はできない: 先に入力中のプロンプトを終える"
+            );
             return Err(self.agent_failure(text, "prompt"));
         }
         Ok(())
@@ -204,7 +210,10 @@ impl App {
         // The text viewer and the gallery show a file the user opened;
         // an AI may only close them.
         if matches!(self.mode, Mode::Viewer { .. } | Mode::Preview) && action != "back" {
-            let text = format!("Cannot {op} in the viewer or the preview: only back closes it");
+            let text = tt!(
+                "Cannot {op} in the viewer or the preview: only back closes it",
+                "ビューアやプレビューでは {op} はできない: back で閉じるだけ"
+            );
             return Err(self.agent_failure(text, "viewer"));
         }
         let cmd = cmd.clone().with_count(count);
@@ -244,14 +253,18 @@ impl App {
         };
         self.toggle_text_preview();
         let _ = self.log_agent(op, &path, &Err(refusal.clone()));
-        let text = format!("{}; the preview was closed", refusal.message(op));
+        let Text { en, ja } = refusal.message(op);
+        let text = tt!("{en}; the preview was closed", "{ja}。プレビューを閉じた");
         Err(self.agent_failure(text, refusal.reason()))
     }
 
     /// Nothing from an AI runs unrecorded.
     fn logged_or_refuse(&mut self, op: &str, logged: Result<(), String>) -> Result<(), Failure> {
         logged.map_err(|e| {
-            let text = format!("AI guard refused {op}: cannot write the AI log ({e})");
+            let text = tt!(
+                "AI guard refused {op}: cannot write the AI log ({e})",
+                "AI ガードが {op} を拒否: AI のログを書けない ({e})"
+            );
             self.agent_failure(text, "log")
         })
     }
@@ -348,7 +361,10 @@ impl App {
             .collect();
         match found[..] {
             [] => {
-                let text = format!("No command named \"{name}\" in [[commands]]");
+                let text = tt!(
+                    "No command named \"{name}\" in [[commands]]",
+                    "[[commands]] に \"{name}\" という名前のコマンドはない"
+                );
                 Err(self.agent_failure(text, "unknown"))
             }
             // `kura config check` refuses `ai = true` without background.
@@ -358,7 +374,10 @@ impl App {
             }
             [_] => Err(self.refuse_agent(&op, Refusal::NotExposed)),
             _ => {
-                let text = format!("Several commands are named \"{name}\"; rename them");
+                let text = tt!(
+                    "Several commands are named \"{name}\"; rename them",
+                    "\"{name}\" という名前のコマンドが複数ある。名前を変える"
+                );
                 Err(self.agent_failure(text, "ambiguous"))
             }
         }
@@ -855,5 +874,70 @@ mod tests {
         assert_eq!(shown, Some("読み直した"));
         let japanese: Vec<&String> = answers.iter().filter(|a| !a.is_ascii()).collect();
         assert_eq!(japanese, Vec::<&String>::new());
+    }
+
+    /// The refusals and errors of `kura msg` are shown in the language of
+    /// the screen; the answer and the AI log stay English.
+    #[test]
+    fn refusals_are_shown_in_the_language_of_the_screen() {
+        for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Ja] {
+            let _lang = crate::i18n::use_lang(lang);
+            let ja = lang == crate::i18n::Lang::Ja;
+            let mut s = setup();
+            let secrets = s.proj.join("secrets");
+            let requests = [
+                (
+                    Request::Cd {
+                        path: s.out.clone(),
+                    },
+                    "AI guard refused cd: the path is outside the folders AI may use",
+                    "AI ガードが cd を拒否: AI が使えるフォルダ",
+                ),
+                (
+                    Request::Cd { path: secrets },
+                    "AI guard refused cd: the path is denied by [ai] deny",
+                    "AI ガードが cd を拒否: [ai] deny で禁じられた場所",
+                ),
+                (
+                    Request::Do {
+                        action: "quit".into(),
+                        count: 1,
+                    },
+                    "AI guard refused do quit: not an operation AI may use",
+                    "AI ガードが do quit を拒否: AI が使える操作ではない",
+                ),
+                (
+                    Request::Run { name: "x".into() },
+                    "No command named \"x\" in [[commands]]",
+                    "[[commands]] に \"x\" という名前のコマンドはない",
+                ),
+            ];
+            for (request, en, shown) in requests {
+                let failure = s.app.handle_request(request).unwrap_err();
+                assert!(failure.error.starts_with(en), "{}", failure.error);
+                let m = s.app.message.as_ref().unwrap();
+                assert_eq!(m.en, failure.error);
+                let expected = if ja { shown } else { en };
+                assert!(m.text.starts_with(expected), "{}", m.text);
+            }
+            // A prompt is open.
+            s.app.mode = Mode::Search {
+                query: String::new(),
+            };
+            let failure = act(&mut s.app, "refresh").unwrap_err();
+            assert_eq!(
+                failure.error,
+                "Cannot do refresh: finish the current prompt first"
+            );
+            let shown = &s.app.message.as_ref().unwrap().text;
+            assert_eq!(shown.is_ascii(), !ja, "{shown}");
+            // The log says why in English.
+            let log = log_lines(&s.log);
+            assert!(log.len() >= 3, "{log:?}");
+            for line in log {
+                let why = line["reason"].as_str().unwrap();
+                assert!(why.is_ascii(), "{why}");
+            }
+        }
     }
 }

@@ -67,7 +67,7 @@ When kura is not sure, it errs on the side of refusing:
 
 ## When a request is refused
 
-Nothing is done. `kura msg` exits with a non-zero status and prints the reason; the status line shows the same. The reason says which kind of rule refused it but **never names the place**:
+Nothing is done. `kura msg` exits with a non-zero status and prints the reason; the status line shows the same (in Japanese when the screen is; what `kura msg` prints and the log stay English). The reason says which kind of rule refused it but **never names the place**:
 
 ```
 kura: AI guard refused reveal: the path is denied by a Claude Code Read rule (.claude/settings.json)

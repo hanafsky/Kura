@@ -61,6 +61,18 @@ impl Text {
 }
 
 /// Text that is the same in both languages (an OS error, a name).
+impl Text {
+    /// `texts` one after another with `sep` between, in each language.
+    pub fn join(texts: &[Text], sep: &str) -> Text {
+        let en: Vec<&str> = texts.iter().map(|t| t.en.as_str()).collect();
+        let ja: Vec<&str> = texts.iter().map(|t| t.ja.as_str()).collect();
+        Text {
+            en: en.join(sep),
+            ja: ja.join(sep),
+        }
+    }
+}
+
 impl From<String> for Text {
     fn from(s: String) -> Text {
         Text {
