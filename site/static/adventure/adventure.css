@@ -134,6 +134,20 @@
 .adv-hints summary { cursor: pointer; font: 700 1rem/1.6 var(--mono); }
 .adv-hints ul { padding-left: 1.2em; margin: 6px 0 0; }
 .adv-hints li + li { margin-top: 6px; }
+.adv-answer { margin-top: 10px; }
+.adv-answer-note { font-size: 0.85rem; color: var(--ink-2); margin: 8px 0 0; }
+
+/* The Pine solution: keycaps and a short note for each step. */
+.adv-sol-head { font: 700 0.95rem/1.4 var(--mono); margin: 6px 0 4px !important; }
+.adv-sol { margin: 0 !important; padding-left: 1.6em; font-size: 0.92rem; }
+.adv-sol li { padding: 3px 0; }
+.adv-sol li + li { margin-top: 0 !important; }
+.adv-sol-keys { display: inline-flex; flex-wrap: wrap; gap: 3px; margin-right: 6px; vertical-align: baseline; }
+.adv-sol kbd {
+  display: inline-block; min-width: 1.6em; padding: 0 5px; text-align: center; line-height: 1.5;
+  border: 1px solid var(--line); border-bottom-width: 2px; background: var(--code-bg); color: var(--ink);
+}
+.adv-sol-what { color: var(--ink-2); }
 
 /* The level is cleared: a box over the screen. */
 .adv-clear {
@@ -144,10 +158,14 @@
   font-family: var(--text);
 }
 .adv-clear[hidden] { display: none; }
+/* The steps of the solution can be long (Fix the labels): the box scrolls. */
+.adv-clear { max-height: calc(100% - 16px); overflow-y: auto; }
+.adv-peeked { font: 0.8rem/1.4 var(--mono); color: var(--ink-2); border: 1px solid var(--line); padding: 0 5px; margin-left: 4px; white-space: nowrap; }
 .adv-clear p { margin: 0 0 10px; }
 .adv-clear-title { font: 700 1.4rem/1.3 var(--mono); }
 .adv-clear-mark { color: var(--accent); font-size: 1.6em; vertical-align: middle; margin-right: 6px; }
 .adv-clear-act { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 0 !important; }
+.adv-clear-sol { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line); }
 @media (prefers-reduced-motion: no-preference) {
   .adv-clear:not([hidden]) { animation: adv-in 260ms ease-out; }
   @keyframes adv-in { from { opacity: 0; transform: translate(-50%, -40%); } }

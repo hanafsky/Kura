@@ -21,6 +21,8 @@
   <a class="brand" href="{{ get_url(path='@/_index.md', lang=lang) }}"><span class="brand-kanji" aria-hidden="true">蔵</span> kura</a>
   <nav class="bar-nav" aria-label="Site">
     <a href="{{ get_url(path='@/docs/_index.md', lang=lang) }}">{{ trans(key="docs", lang=lang) }}</a>
+    {#- kura adventure (content/adventure.md, adventure.ja.md): marked on its own page. #}
+    <a href="{{ get_url(path='@/adventure.md', lang=lang) }}"{% if current.relative_path in ["adventure.md", "adventure.ja.md"] %} aria-current="page"{% endif %}>{{ trans(key="tutorial", lang=lang) }}</a>
     <a href="{{ config.extra.repo }}">{{ trans(key="github", lang=lang) }}</a>
     {%- for t in current.translations %}{% if t.lang != lang %}
     <a class="lang" href="{{ t.permalink }}" hreflang="{{ t.lang }}" lang="{{ t.lang }}" aria-label="{{ trans(key='other_lang_label', lang=lang) }}">{{ trans(key="other_lang", lang=lang) }}</a>

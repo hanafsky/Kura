@@ -6,7 +6,7 @@
 // Without JavaScript the page still lists every level with its task and
 // keys (written out by the template from levels.json).
 
-import { newGame, press, setPrompt, cleared, goalParts, rankFor, listing, RANKS, SCREEN } from "./engine.mjs";
+import { newGame, press, setPrompt, cleared, goalParts, rankFor, listing, solutionKeys, RANKS, SCREEN } from "./engine.mjs";
 import { render } from "./screen.mjs";
 import { LABELS } from "./keys.mjs";
 
@@ -16,30 +16,32 @@ if (root) start(root);
 // Texts of the page around the screen.
 const UI = {
   level: { en: "Level", ja: "面" },
-  keysUsed: { en: "Keys", ja: "キー数" },
+  keysUsed: { en: "Keys", ja: "手数" },
   par: { en: "best", ja: "目標" },
-  done: { en: "done", ja: "できた" },
-  todo: { en: "not yet", ja: "まだ" },
+  done: { en: "done", ja: "達成" },
+  todo: { en: "not yet", ja: "未達成" },
   open: { en: "Read {path}", ja: "{path} を読む" },
-  dir: { en: "{path} holds:", ja: "{path} の中身:" },
-  same: { en: "{a} and {b} are the same", ja: "{a} と {b} が同じ" },
-  trash: { en: "In the Trash:", ja: "ゴミ箱に:" },
-  deleted: { en: "Deleted for good:", ja: "完全に消した:" },
-  at: { en: "The {side} pane is in {path}", ja: "{side}のペインが {path} にある" },
+  dir: { en: "{path} holds:", ja: "{path} の中身：" },
+  same: { en: "{a} and {b} are the same", ja: "{a} と {b} の中身が同じ" },
+  trash: { en: "In the Trash:", ja: "ゴミ箱の中：" },
+  deleted: { en: "Deleted for good:", ja: "完全に消したもの：" },
+  at: { en: "The {side} pane is in {path}", ja: "{side}のペインで {path} を開いている" },
   left: { en: "left", ja: "左" },
   right: { en: "right", ja: "右" },
-  clear: { en: "Cleared!", ja: "クリア!" },
-  clearKeys: { en: "{n} keys (best {par}): {rank}", ja: "{n} 打（目標 {par}）：{rank}" },
+  clear: { en: "Cleared!", ja: "クリア！" },
+  clearKeys: { en: "{n} keys (best {par}): {rank}", ja: "{n} 手（目標 {par} 手）：{rank}" },
   rankWord: { en: "rank", ja: "段位" },
   next: { en: "Next level", ja: "次の面へ" },
   retry: { en: "Try again", ja: "もう一度" },
-  last: { en: "That was the last level. The kura is in order: now try the real one.", ja: "これで最後の面。蔵は片付いた。次は本物の kura で。" },
-  ime: { en: "Turn the IME (Japanese input) off: kura's keys are letters.", ja: "日本語入力をオフに。kura のキーは英字。" },
-  focus: { en: "Click here or press Tab to play", ja: "ここをクリックするか Tab で遊べる" },
+  last: { en: "That was the last level. The kura is in order: now try the real one.", ja: "これが最後の面でした。蔵はすっかり片付きました。次は本物の kura で試してみてください。" },
+  ime: { en: "Turn the IME (Japanese input) off: kura's keys are letters.", ja: "日本語入力をオフにしてください。kura のキーは英字です。" },
+  focus: { en: "Click here or press Tab to play", ja: "ここをクリックするか、Tab で移ると遊べます" },
   cursorOn: { en: "{pane} pane, {path}: {name}", ja: "{pane}のペイン {path}: {name}" },
   empty: { en: "(empty)", ja: "（空）" },
-  best: { en: "best: {rank}", ja: "最高: {rank}" },
+  best: { en: "best: {rank}", ja: "最高の段位：{rank}" },
   typed: { en: "Type here", ja: "ここに入力" },
+  solution: { en: "The Pine way: {n} keys", ja: "松の手順（{n} 手）" },
+  peeked: { en: "answer seen", ja: "答えを見た" },
 };
 
 function T(lang, t, vars = {}) {
@@ -116,6 +118,8 @@ async function start(root) {
   const liveEl = $("[data-live]");
   const noteEl = $("[data-note]");
   const clearEl = $("[data-clear]");
+  const answerEl = $("[data-answer]");
+  const answerBody = $("[data-answer-body]");
   const levelLinks = Array.from(root.querySelectorAll("[data-level]"));
   const coarse = window.matchMedia("(pointer: coarse)");
 
@@ -124,6 +128,9 @@ async function start(root) {
   let level;
   let st;
   let done = false;
+  // The answer was opened before the level was cleared (this try only). The
+  // rank stays as it is; the cleared box says so beside it.
+  let peeked = false;
   const rowsEl = [];
   for (let y = 0; y < SCREEN.rows; y++) {
     const d = document.createElement("div");
@@ -221,6 +228,17 @@ async function start(root) {
     promptInput();
   }
 
+  // The Pine solution: the steps of levels.json, the keys the tests play.
+  function solutionHtml() {
+    const steps = level.solution
+      .map((s) => {
+        const keys = s.keys.map((k) => `<kbd>${esc(keyLabel(k))}</kbd>`).join("");
+        return `<li><span class="adv-sol-keys">${keys}</span> <span class="adv-sol-what">${esc(T(lang, s))}</span></li>`;
+      })
+      .join("");
+    return `<p class="adv-sol-head">${esc(T(lang, UI.solution, { n: solutionKeys(level).length }))}</p><ol class="adv-sol">${steps}</ol>`;
+  }
+
   // ── levels ──
 
   function load(i, focus) {
@@ -228,7 +246,12 @@ async function start(root) {
     level = levels[index];
     st = newGame(level, lang);
     done = false;
+    peeked = false;
     clearEl.hidden = true;
+    if (answerEl) {
+      answerEl.open = false;
+      answerBody.innerHTML = solutionHtml();
+    }
     noteEl.textContent = "";
     titleEl.textContent = `${T(lang, UI.level)} ${index + 1}. ${T(lang, level.title)}`;
     taskEl.textContent = T(lang, level.task);
@@ -283,13 +306,20 @@ async function start(root) {
     const last = index === levels.length - 1;
     clearEl.innerHTML =
       `<p class="adv-clear-title"><span class="adv-clear-mark" aria-hidden="true">${RANKS[r].mark}</span> ${esc(T(lang, UI.clear))}</p>` +
-      `<p>${esc(T(lang, UI.clearKeys, { n: st.keys, par: level.par, rank: `${T(lang, UI.rankWord)} ${T(lang, RANKS[r].name)}` }))}</p>` +
+      `<p>${esc(T(lang, UI.clearKeys, { n: st.keys, par: level.par, rank: `${T(lang, UI.rankWord)} ${T(lang, RANKS[r].name)}` }))}` +
+      (peeked ? ` <small class="adv-peeked">${esc(T(lang, UI.peeked))}</small>` : "") +
+      `</p>` +
       (last ? `<p>${esc(T(lang, UI.last))}</p>` : "") +
       `<p class="adv-clear-act">` +
       (last ? "" : `<button type="button" class="btn" data-act="next">${esc(T(lang, UI.next))} →</button> `) +
-      `<button type="button" class="btn btn-ghost" data-act="retry">${esc(T(lang, UI.retry))}</button></p>`;
+      `<button type="button" class="btn btn-ghost" data-act="retry">${esc(T(lang, UI.retry))}</button></p>` +
+      // The steps last: they can be long, and the buttons (which take the
+      // focus) stay next to the rank on a small screen.
+      `<div class="adv-clear-sol">${solutionHtml()}</div>`;
     clearEl.hidden = false;
-    liveEl.textContent = `${T(lang, UI.clear)} ${T(lang, UI.clearKeys, { n: st.keys, par: level.par, rank: T(lang, RANKS[r].name) })}`;
+    liveEl.textContent =
+      `${T(lang, UI.clear)} ${T(lang, UI.clearKeys, { n: st.keys, par: level.par, rank: T(lang, RANKS[r].name) })}` +
+      (peeked ? ` (${T(lang, UI.peeked)})` : "");
     const first = clearEl.querySelector("button");
     if (first) first.focus();
   }
@@ -363,6 +393,11 @@ async function start(root) {
       if (inputEl.hidden) screenBox.focus();
     }
   });
+
+  if (answerEl)
+    answerEl.addEventListener("toggle", () => {
+      if (answerEl.open && !done) peeked = true;
+    });
 
   clearEl.addEventListener("click", (e) => {
     const b = e.target.closest("[data-act]");

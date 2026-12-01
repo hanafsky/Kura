@@ -5,8 +5,9 @@
 //    against the tables of src/input.rs (and the delete confirmation of
 //    src/delete_confirm.rs), both ways, and against the key reference
 //    (site/content/docs/keys.md, keys.ja.md).
-// 2. Every level can be cleared: its solution is played on a fresh game
-//    in both languages and must clear it within the keys of the top rank.
+// 2. Every level can be cleared: its solution (the same steps the page shows
+//    as the Pine solution) is played on a fresh game in both languages and
+//    must clear it within the keys of the top rank.
 // 3. The engine behaves like kura where the levels rely on it.
 //
 // No dependencies: node:test and node:assert only.
@@ -18,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 import * as K from "../static/adventure/keys.mjs";
-import { newGame, press, cleared, goalParts, rankFor, findMatch, listing } from "../static/adventure/engine.mjs";
+import { newGame, press, cleared, goalParts, rankFor, findMatch, listing, solutionKeys } from "../static/adventure/engine.mjs";
 import { render, textWidth } from "../static/adventure/screen.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -185,17 +186,26 @@ test("levels have unique ids and texts in both languages", () => {
     }
     for (const b of l.buttons) assert.ok(knownKey(b), `${l.id}: button ${b} is not a key of the game`);
     assert.ok(Number.isInteger(l.par) && l.par > 0, `${l.id}: par`);
+    assert.ok(Array.isArray(l.solution) && l.solution.length > 0, `${l.id}: no solution`);
+    l.solution.forEach((s, i) => {
+      assert.ok(Array.isArray(s.keys) && s.keys.length > 0, `${l.id} step ${i + 1}: no keys`);
+      for (const k of s.keys) assert.ok(knownKey(k) || /^[0-9a-z]$/.test(k), `${l.id} step ${i + 1}: ${k} is not a key of the game`);
+      both(s, `${l.id} step ${i + 1}`);
+    });
   }
 });
 
 for (const level of levels) {
   for (const lang of ["en", "ja"]) {
-    test(`level ${level.id} (${lang}): the solution clears it within par`, () => {
+    // The keys the page shows as the Pine solution (game.mjs draws the same
+    // steps of levels.json), played on a fresh game.
+    test(`level ${level.id} (${lang}): the solution shown clears it within par`, () => {
       const st = newGame(level, lang);
+      const solution = solutionKeys(level);
       assert.ok(!cleared(st, level.goal), "cleared before any key");
-      level.solution.forEach((key, i) => {
+      solution.forEach((key, i) => {
         assert.ok(press(st, key), `key ${i + 1} (${key}) did nothing`);
-        if (i < level.solution.length - 1) assert.ok(!cleared(st, level.goal), `cleared early, after key ${i + 1} (${key})`);
+        if (i < solution.length - 1) assert.ok(!cleared(st, level.goal), `cleared early, after key ${i + 1} (${key})`);
         for (const row of render(st, lang)) {
           const w = textWidth(row.map((r) => r[1]).join(""));
           assert.equal(w, 80, `a row ${w} cells wide after key ${i + 1} (${key})`);
