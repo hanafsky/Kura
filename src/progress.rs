@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::style::{Attribute, Print, SetAttribute};
 use crossterm::{cursor, queue, terminal};
+use unicode_width::UnicodeWidthChar;
 
 use crate::i18n::tf;
 
@@ -96,6 +97,18 @@ pub fn text(s: &Status) -> String {
     }
 }
 
+/// `line` cut to `width` terminal columns (a wide character, such as a
+/// Japanese one, takes two), so that it does not wrap.
+fn fit(line: &str, width: usize) -> String {
+    let mut used = 0;
+    line.chars()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= width
+        })
+        .collect()
+}
+
 /// How often the status line is redrawn.
 const REDRAW: Duration = Duration::from_millis(100);
 
@@ -125,7 +138,7 @@ impl Progress for TerminalProgress {
         self.last_draw = Some(Instant::now());
         self.drawn = true;
         let (w, h) = terminal::size().unwrap_or((80, 24));
-        let line: String = text(status).chars().take(w as usize).collect();
+        let line = fit(&text(status), w as usize);
         let mut out = io::stdout();
         let _ = queue!(
             out,
@@ -170,6 +183,17 @@ mod tests {
         assert_eq!(text(&s), "Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
         let s = Status { moving: true, ..s };
         assert_eq!(text(&s), "Moving 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
+    }
+
+    #[test]
+    fn the_line_is_cut_to_the_columns() {
+        assert_eq!(fit("Copying 1/1 a", 9), "Copying 1");
+        assert_eq!(fit("Copying 1/1 a", 80), "Copying 1/1 a");
+        // Japanese takes two columns a character; one that does not fit
+        // whole is left out.
+        assert_eq!(fit("コピー中 1/1", 8), "コピー中");
+        assert_eq!(fit("コピー中 1/1", 7), "コピー");
+        assert_eq!(fit("移動中 写真.jpg", 11), "移動中 写真");
     }
 
     #[test]

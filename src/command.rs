@@ -4836,6 +4836,31 @@ mod tests {
         }
 
         #[test]
+        fn the_progress_is_in_japanese_on_a_japanese_screen() {
+            let _ja = crate::i18n::use_lang(crate::i18n::Lang::Ja);
+            let tmp = abcd();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            app.progress = Box::new(Recorder {
+                seen: seen.clone(),
+                stop_at: usize::MAX,
+            });
+            select(&mut app, "a.txt");
+            let _ = app.apply(Command::MoveToOther);
+            assert_eq!(
+                seen.lock().unwrap().first().map(String::as_str),
+                Some("移動中 1/1 a.txt 0/5 B  Esc: 止める")
+            );
+            seen.lock().unwrap().clear();
+            let _ = app.apply(Command::CopyToOther); // sub
+            assert_eq!(
+                seen.lock().unwrap().first().map(String::as_str),
+                Some("コピー中 1/1 b 0/1 B  Esc: 止める")
+            );
+        }
+
+        #[test]
         fn copies_between_local_panes_report_nothing() {
             let tmp = abcd();
             let out = tempfile::tempdir().unwrap();
