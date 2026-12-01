@@ -83,6 +83,7 @@
       if (s[4]) css += ";text-decoration:underline";
       return css;
     });
+    this.term.textContent = "";
     for (var y = 0; y < d.rows; y++) {
       var div = document.createElement("div");
       this.term.appendChild(div);
@@ -93,6 +94,7 @@
     this.box.classList.add("has-player");
     this.show(0);
     this.fit(); // after the first screen: an empty one has no width
+    this.setPlaying(false);
   };
 
   Player.prototype.runHtml = function (run) {

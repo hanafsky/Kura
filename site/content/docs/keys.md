@@ -10,7 +10,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 | Key | Action |
 | --- | --- |
-| `q` | Quit kura. Not while typing (search, rename, new folder, a pattern for `+` / `-` / `|`, a red pen note) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document) the `A` / `W` / `S` / `H` / `B` lists, the `:` command menu, the `=` compare menu and the `?` key help it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
+| `q` | Quit kura. Not while typing (search, rename, new folder, a pattern for `+` / `-` / `|`, a red pen note) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document), the `A` / `W` / `S` / `H` / `B` lists, the `:` command menu, the `=` compare menu and the `?` key help it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
 | `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` / `H` / `B` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
 | `?` | List the keys of the current mode, with the changes of the [config file](@/docs/config.md): keys, action name and what it does. `j` / `k`, `gg` / `G`, `Home` / `End`, `PageDown` / `PageUp` move; `?`, `q`, `Esc` or `Enter` go back. Not while typing or in a dialog. |
