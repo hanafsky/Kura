@@ -12,6 +12,8 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::style::{Attribute, Print, SetAttribute};
 use crossterm::{cursor, queue, terminal};
 
+use crate::i18n::tf;
+
 /// Where a copy is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status<'a> {
@@ -77,16 +79,21 @@ pub fn sizes(done: u64, total: u64) -> String {
 }
 
 /// The status line text: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`
-/// (`Moving …` for a move).
+/// (`Moving …` for a move), in the language of the screen.
 pub fn text(s: &Status) -> String {
-    format!(
-        "{} {}/{} {} {}  Esc: cancel",
-        if s.moving { "Moving" } else { "Copying" },
-        s.item,
-        s.items,
-        s.name,
-        sizes(s.done, s.total)
-    )
+    let (item, items, name) = (s.item, s.items, s.name);
+    let size = sizes(s.done, s.total);
+    if s.moving {
+        tf!(
+            "Moving {item}/{items} {name} {size}  Esc: cancel",
+            "移動中 {item}/{items} {name} {size}  Esc: 止める"
+        )
+    } else {
+        tf!(
+            "Copying {item}/{items} {name} {size}  Esc: cancel",
+            "コピー中 {item}/{items} {name} {size}  Esc: 止める"
+        )
+    }
 }
 
 /// How often the status line is redrawn.
@@ -163,5 +170,21 @@ mod tests {
         assert_eq!(text(&s), "Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
         let s = Status { moving: true, ..s };
         assert_eq!(text(&s), "Moving 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
+    }
+
+    #[test]
+    fn status_line_text_in_japanese() {
+        let _ja = crate::i18n::use_lang(crate::i18n::Lang::Ja);
+        let s = Status {
+            item: 3,
+            items: 10,
+            name: "big.iso",
+            done: 12_900_000,
+            total: 83_886_080,
+            moving: false,
+        };
+        assert_eq!(text(&s), "コピー中 3/10 big.iso 12.3/80.0 MiB  Esc: 止める");
+        let s = Status { moving: true, ..s };
+        assert_eq!(text(&s), "移動中 3/10 big.iso 12.3/80.0 MiB  Esc: 止める");
     }
 }

@@ -10,7 +10,7 @@ kura は問題を画面下のステータスラインで知らせます。よく
 
 **macOS が `kura` の実行を拒む。** ブラウザで落としたアーカイブに quarantine 属性が付いています。`xattr -d com.apple.quarantine ~/.local/bin/kura` を実行してください（[インストール](@/docs/install.ja.md#macos-burauzadeluo-tositaakaibu)）。
 
-**`kura: command not found`。** バイナリを置いたディレクトリ（`~/.local/bin`、`cargo install` なら `~/.cargo/bin`）が `PATH` に入っていません。
+**`kura: command not found`。** バイナリを置いたフォルダ（`~/.local/bin`、`cargo install` なら `~/.cargo/bin`）が `PATH` に入っていません。
 
 **チェックサムが合わない。** 同じ Release から両方のファイルを落とし直してください。そのバイナリは使わないでください。
 
@@ -26,7 +26,7 @@ kura は問題を画面下のステータスラインで知らせます。よく
 
 **`D` で `先にプレビューを閉じる`（英語の画面では `Close the preview first`）と出る。** `P` のプレビューが反対側のペインのカーソルを隠しています。`P` で閉じてください。
 
-## ファイルとディレクトリ
+## ファイルとフォルダ
 
 **一覧が更新されない。** WSL の `/mnt/c` やネットワークドライブでは `KURA_WATCH=poll` を設定してください。ステータスラインの `ファイルの監視を止めた: …` や `監視できない: …`（英語の画面では `File watching disabled: …` や `Cannot watch: …`）は、監視を始められなかったという意味です。`R` で読み直せます。
 
@@ -42,9 +42,9 @@ kura は問題を画面下のステータスラインで知らせます。よく
 
 **`A` で `エージェントの変更の記録がまだない`（英語の画面では `No agent changes logged yet`）と出る。** Claude Code のフックが入っていないか、別の場所に書いています。フック（[エージェント用ターミナルとの連携](@/docs/agents.ja.md#ezientogabian-geng-sitahuairu)）と、フックと kura が同じ `KURA_AGENT_LOG` を見ていることを確かめてください。`エージェントのログが見つからない: KURA_AGENT_LOG を設定する`（英語の画面では `Cannot find the agent log: set KURA_AGENT_LOG`）は、既定の場所を決められなかった（`HOME` も `USERPROFILE` もない）という意味です。
 
-**エージェントが変えたファイルが `A` に出ない。** 記録されるのはエージェントのファイルのツールでの編集だけで、シェルのコマンド（`mv`、`sed -i`、フォーマッタなど）による変更は記録されません。kura を起動したディレクトリの外のファイルも出ません。
+**エージェントが変えたファイルが `A` に出ない。** 記録されるのはエージェントのファイルのツールでの編集だけで、シェルのコマンド（`mv`、`sed -i`、フォーマッタなど）による変更は記録されません。kura を起動したフォルダの外のファイルも出ません。
 
-**`W` にエージェントが出ない、または別の worktree に出る。** エージェントが出るのは herdr か Herdr.app の中だけです。Herdr.app では、`hc ls` はエージェントを起動したディレクトリを返します。`エージェントの一覧を取れない: …`（英語の画面では `Cannot list agents: …`）に一覧を取れなかった理由が出ます。
+**`W` にエージェントが出ない、または別の worktree に出る。** エージェントが出るのは herdr か Herdr.app の中だけです。Herdr.app では、`hc ls` はエージェントを起動したフォルダを返します。`エージェントの一覧を取れない: …`（英語の画面では `Cannot list agents: …`）に一覧を取れなかった理由が出ます。
 
 ## herdr プラグイン
 
@@ -54,7 +54,7 @@ kura は問題を画面下のステータスラインで知らせます。よく
 
 ## `kura msg`
 
-- `no running kura found (set KURA_SOCKET or use --socket)` — 自分のユーザーで動いている kura がないか、ソケットのディレクトリ（`XDG_RUNTIME_DIR`）が違います。
+- `no running kura found (set KURA_SOCKET or use --socket)` — 自分のユーザーで動いている kura がないか、ソケットのフォルダ（`XDG_RUNTIME_DIR`）が違います。
 - `kura is busy (timed out); nothing was done` — kura が 3 秒以内にコマンドを受け取れませんでした（`e` で開いたエディタの実行中など）。
 - `Cannot reveal: finish the current prompt first`（または `cd`、`do …`、`run …`） — kura でプロンプトかダイアログが開いています。
 - `several kura run in this herdr workspace; …`（終了ステータス 2） — 送り先の候補の kura が複数あります。`candidates`（または `kura msg list`）から選び、`--pane <PANE_ID>`、`--terminal <TERMINAL_ID>`、`--socket <PATH>` で指定してください。

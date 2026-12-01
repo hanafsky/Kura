@@ -39,7 +39,7 @@ pub const SAME_FILE: Tr = Tr::new(
     "Both panes point to the same file",
     "左右のペインが同じファイルを指している",
 );
-pub const DIRECTORY: Tr = Tr::new("Cannot diff a directory", "ディレクトリの差分は取れない");
+pub const DIRECTORY: Tr = Tr::new("Cannot diff a directory", "フォルダの差分は取れない");
 pub const NO_FILE: Tr = Tr::new("No file under the cursor", "カーソルの下にファイルがない");
 
 /// Decide what to diff. `active` / `other` are the cursor targets of the

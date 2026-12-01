@@ -18,7 +18,7 @@ weight = 6
 | `KURA_CELL_SIZE` | ピクセル単位の `幅x高さ`（例 `12x32`） | 画像のプレビューに使う文字のセルの大きさ。端末が教えてくれないとき（最初のリサイズ前の herdr のプラグインのペインなど）に指定します。 |
 | `KURA_OPENER` | コマンド（例: `code -r`） | `o` で使うプログラム。空白で区切り、`<program> <args...> <path>` の形で実行します。 |
 | `KURA_CLIPBOARD` | `auto`（既定） · `osc52` · `native` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（`auto`。ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。 |
-| `KURA_AT_PATH` | `absolute`（`abs`） | `Y` で、kura を起動したディレクトリからの相対パスではなく絶対パスを書きます。 |
+| `KURA_AT_PATH` | `absolute`（`abs`） | `Y` で、kura を起動したフォルダからの相対パスではなく絶対パスを書きます。 |
 | `KURA_SEND_CONFIRM` | `always` | herdr の中で、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
 | `KURA_AGENT_LOG` | ファイルのパス | `A` が読む（フックが書く）、エージェントが編集したファイルのログ。既定は `$XDG_STATE_HOME/kura/agent-changes.log`、つまり `~/.local/state/kura/agent-changes.log`。 |
 | `KURA_CONFIG` | ファイルのパス | `$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）の代わりに読む [設定ファイル](@/docs/config.ja.md)。 |
@@ -30,14 +30,14 @@ weight = 6
 | --- | --- |
 | `VISUAL`、次に `EDITOR` | `e` で使うエディタ（既定は `vi`）。`KURA_OPENER` と同じく空白で区切ります（例: `EDITOR="code -w"`）。 |
 
-## ディレクトリ
+## フォルダ
 
 | 変数 | 効果 |
 | --- | --- |
-| `XDG_CONFIG_HOME` | [設定ファイル](@/docs/config.ja.md) を置くディレクトリの基点（`$XDG_CONFIG_HOME/kura/config.toml`）。未設定なら `~/.config`。 |
+| `XDG_CONFIG_HOME` | [設定ファイル](@/docs/config.ja.md) を置くフォルダの基点（`$XDG_CONFIG_HOME/kura/config.toml`）。未設定なら `~/.config`。 |
 | `XDG_STATE_HOME` | 既定のエージェントのログ（`$XDG_STATE_HOME/kura/agent-changes.log`）とお気に入り（`$XDG_STATE_HOME/kura/bookmarks`）の置き場所。未設定なら `~/.local/state`。 |
 | `HOME`（なければ `USERPROFILE`） | 既定のエージェントのログの場所に使います。`HOME` は `W` の一覧でパスを `~` に縮めるのにも使います。 |
-| `XDG_RUNTIME_DIR` | `kura msg` のソケットの置き場所：`$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`。未設定なら `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`（一時ディレクトリは `$TMPDIR`、なければ `/tmp`）。 |
+| `XDG_RUNTIME_DIR` | `kura msg` のソケットの置き場所：`$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`。未設定なら `<一時フォルダ>/kura-<uid>/kura-<pid>.sock`（一時フォルダは `$TMPDIR`、なければ `/tmp`）。 |
 
 ## 環境から判定するもの
 
@@ -56,4 +56,4 @@ weight = 6
 
 ## herdr プラグイン
 
-プラグインの起動スクリプト（`herdr/open.sh`）は、herdr が渡す `HERDR_BIN_PATH`、`HERDR_PLUGIN_CONTEXT_JSON`（フォーカスしているペインのディレクトリ）、`HERDR_PLUGIN_CONFIG_DIR`（[opt-in のファイル](@/docs/agents.ja.md#worktree-wozuo-tutatokini-kura-wokai-ku)）を読みます。プラグインが開く kura のペインは herdr のサーバが起動するので、受け継ぐのはシェルではなく**サーバの**環境です。`KURA_WATCH` などは、herdr のサーバを起動する環境に設定してください。
+プラグインの起動スクリプト（`herdr/open.sh`）は、herdr が渡す `HERDR_BIN_PATH`、`HERDR_PLUGIN_CONTEXT_JSON`（フォーカスしているペインのフォルダ）、`HERDR_PLUGIN_CONFIG_DIR`（[opt-in のファイル](@/docs/agents.ja.md#worktree-wozuo-tutatokini-kura-wokai-ku)）を読みます。プラグインが開く kura のペインは herdr のサーバが起動するので、受け継ぐのはシェルではなく**サーバの**環境です。`KURA_WATCH` などは、herdr のサーバを起動する環境に設定してください。

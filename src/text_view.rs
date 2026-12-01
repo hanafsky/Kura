@@ -719,7 +719,7 @@ pub fn load_preview(fs: &dyn Fs, path: &Path) -> Result<PreviewContent, String> 
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     if fs.is_dir(path) {
-        let text = crate::i18n::Tr::new("Directory", "ディレクトリ");
+        let text = crate::i18n::Tr::new("Directory", "フォルダ");
         return Ok(PreviewContent::Message(text.get().to_string()));
     }
     let mut bytes = Vec::new();

@@ -391,7 +391,7 @@ pub fn prefetch_paths(pane: &Pane, indices: Vec<usize>) -> Vec<Listed> {
 /// diff, the editor, the ADE integration) used on another location.
 pub const LOCAL_ONLY: Tr = Tr::new(
     "Only available for local directories",
-    "ローカルのディレクトリでのみ使える",
+    "ローカルのフォルダでのみ使える",
 );
 
 /// Largest file the text viewer (`Enter`) opens from an ssh host.
@@ -712,7 +712,7 @@ impl App {
         if from.location == to.location {
             self.notify_info(Tr::new(
                 "Already in the same directory",
-                "すでに同じディレクトリ",
+                "すでに同じフォルダ",
             ));
             return;
         }
@@ -820,7 +820,7 @@ impl App {
             // Everything here is ignored, so the filter hides nothing.
             Tr::new(
                 "Already inside an ignored directory",
-                "すでに無視されるディレクトリの中",
+                "すでに無視されるフォルダの中",
             )
         } else if pane.hide_ignored {
             Tr::new("Hiding git-ignored files", "git に無視されるファイルを隠す")

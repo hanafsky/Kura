@@ -60,15 +60,12 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
     (
         "move_left",
         Command::MoveLeft,
-        Tr::new("Left pane / parent directory", "左ペイン／親ディレクトリへ"),
+        Tr::new("Left pane / parent directory", "左ペイン／親フォルダへ"),
     ),
     (
         "move_right",
         Command::MoveRight,
-        Tr::new(
-            "Right pane / parent directory",
-            "右ペイン／親ディレクトリへ",
-        ),
+        Tr::new("Right pane / parent directory", "右ペイン／親フォルダへ"),
     ),
     ("open", Command::Open, Tr::new("Open", "開く")),
     (

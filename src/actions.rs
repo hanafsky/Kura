@@ -493,7 +493,7 @@ fn trash_error_message(err: &trash::Error, path: &Path) -> String {
         }
         trash::Error::TargetedRoot => Tr::new(
             "cannot trash the root directory",
-            "ルートディレクトリはゴミ箱へ移せない",
+            "ルートフォルダはゴミ箱へ移せない",
         )
         .get()
         .to_string(),

@@ -305,7 +305,7 @@ export function press(st, key) {
 
 // ── commands (App::apply) ───────────────────────────────────────────────
 
-const SAME_DIR = tr("Already in the same directory", "すでに同じディレクトリ");
+const SAME_DIR = tr("Already in the same directory", "すでに同じフォルダ");
 
 export function apply(st, cmd, n = 1) {
   const mode = st.mode.name;
@@ -691,9 +691,9 @@ function showDiff(st) {
   const ea = items(st, a)[a.selected];
   const eb = items(st, b)[b.selected];
   if (!ea) return info(st, tr("No file under the cursor", "カーソルの下にファイルがない"));
-  if (ea.dir) return info(st, tr("Cannot diff a directory", "ディレクトリの差分は取れない"));
+  if (ea.dir) return info(st, tr("Cannot diff a directory", "フォルダの差分は取れない"));
   if (!eb) return info(st, tr("No file under the cursor", "カーソルの下にファイルがない"));
-  if (eb.dir) return info(st, tr("Cannot diff a directory", "ディレクトリの差分は取れない"));
+  if (eb.dir) return info(st, tr("Cannot diff a directory", "フォルダの差分は取れない"));
   const pa = a.path + "/" + ea.name;
   const pb = b.path + "/" + eb.name;
   if (pa === pb) return info(st, tr("Both panes point to the same file", "左右のペインが同じファイルを指している"));
@@ -766,7 +766,7 @@ function historyStep(st, n, backward) {
     }
   }
   if (found === null) {
-    return info(st, backward ? tr("No older directory", "これより前のディレクトリがない") : tr("No newer directory", "これより後のディレクトリがない"));
+    return info(st, backward ? tr("No older directory", "これより前のフォルダがない") : tr("No newer directory", "これより後のフォルダがない"));
   }
   h.index = found;
   changeDir(st, p, h.entries[found], false);
@@ -795,7 +795,7 @@ function openBookmark(st) {
   st.mode = { name: "filer" };
   const p = pane(st);
   const node = nodeAt(st.root, path);
-  if (!node || !node.dir) return error(st, fmt(tr("No such file or directory: {name}", "ファイルやディレクトリがない: {name}"), { name: baseName(path) }));
+  if (!node || !node.dir) return error(st, fmt(tr("No such file or directory: {name}", "ファイルやフォルダがない: {name}"), { name: baseName(path) }));
   if (p.path !== path) changeDir(st, p, path);
 }
 function removeBookmark(st) {

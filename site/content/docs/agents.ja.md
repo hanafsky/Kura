@@ -14,7 +14,7 @@ kura は Claude Code などのコーディングエージェントの隣で使�
 
 ## herdr プラグイン
 
-プラグインを入れると、[herdr](https://herdr.dev/) のペインとして、エージェントの隣に、フォーカスしているペインのディレクトリで kura を開けます。
+プラグインを入れると、[herdr](https://herdr.dev/) のペインとして、エージェントの隣に、フォーカスしているペインのフォルダで kura を開けます。
 
 先に `kura` 本体を入れてください（[インストール](@/docs/install.ja.md)）。プラグインは kura をビルドせず、herdr の**サーバ**の `PATH` にある `kura` を起動します（Cargo で入れた場合は `~/.cargo/bin` が入っていることを確かめてください）。 macOS では、先にターミナルで一度 `kura --version` を実行してください。ブラウザで落とした kura は Gatekeeper に止められ、プラグインのペインからだと、ペインがすぐ閉じるだけに見えます（インストールの macOS の注意を参照）。そのうえで、herdr 0.9.5 以降で：
 
@@ -55,7 +55,7 @@ description = "open kura (popup)"
 
 ### worktree を作ったときに kura を開く
 
-herdr が worktree を作ったとき（`herdr worktree create` か、ソケットの `worktree.create`）にも kura を開けます。新しい worktree のペインの右に、その worktree で kura を分割して開き、フォーカスは動かしません。その worktree のワークスペースがフォーカスされていなくても開きます。イベントのフックはプラグインを入れた全員で動くので、**既定では無効**です。有効にするには、プラグインの設定ディレクトリに空のファイルを作ります。
+herdr が worktree を作ったとき（`herdr worktree create` か、ソケットの `worktree.create`）にも kura を開けます。新しい worktree のペインの右に、その worktree で kura を分割して開き、フォーカスは動かしません。その worktree のワークスペースがフォーカスされていなくても開きます。イベントのフックはプラグインを入れた全員で動くので、**既定では無効**です。有効にするには、プラグインの設定フォルダに空のファイルを作ります。
 
 ```sh
 touch "$(herdr plugin config-dir kura)/open-on-worktree-created"
@@ -65,9 +65,9 @@ touch "$(herdr plugin config-dir kura)/open-on-worktree-created"
 
 ## `Y`：エージェントに @path を送る
 
-`Y` はカーソル下のエントリ、またはマークしたすべてのエントリを、Claude Code などのコーディングエージェントが読む `@path` の形で書きます（`@src/main.rs @"docs/my notes.md"`）。パスは kura を起動したディレクトリからの相対パスで（その外にあるものは絶対パス）、空白で区切ります。空白を含むパスは `@"..."` と引用符で囲みます。`KURA_AT_PATH=absolute` で常に絶対パスにします。
+`Y` はカーソル下のエントリ、またはマークしたすべてのエントリを、Claude Code などのコーディングエージェントが読む `@path` の形で書きます（`@src/main.rs @"docs/my notes.md"`）。パスは kura を起動したフォルダからの相対パスで（その外にあるものは絶対パス）、空白で区切ります。空白を含むパスは `@"..."` と引用符で囲みます。`KURA_AT_PATH=absolute` で常に絶対パスにします。
 
-**herdr の中**では、`Y` は herdr のソケット経由でエージェントのペインに入力します。末尾に空白を付け、Enter は押しません。送り先は kura と同じワークスペースにある、kura 自身以外のエージェントで、パスはそのエージェントの作業ディレクトリからの相対パスになります。
+**herdr の中**では、`Y` は herdr のソケット経由でエージェントのペインに入力します。末尾に空白を付け、Enter は押しません。送り先は kura と同じワークスペースにある、kura 自身以外のエージェントで、パスはそのエージェントの作業フォルダからの相対パスになります。
 
 - エージェントが 1 つなら、すぐに送ります。
 - 複数あるときは、ダイアログで選びます（`j` / `k`、`Enter` で送る、`Esc` / `q` で取り消し）。
@@ -102,20 +102,20 @@ touch "$(herdr plugin config-dir kura)/open-on-worktree-created"
 
 - ログは `$XDG_STATE_HOME/kura/agent-changes.log`、既定では `~/.local/state/kura/agent-changes.log` です。すべてのプロジェクトで 1 つのファイルで、プロジェクトの外に置くので未追跡のファイルとして出てきません。`KURA_AGENT_LOG` で別のファイルを使えます。フックと kura が同じ値を見ている必要があります。
 - フックを入れたエージェントはすべて同じログに追記します。扱いを分けたいエージェント（社内の LLM だけで動かすものなど）があるときは、そのエージェントと一緒に使う kura に専用の `KURA_AGENT_LOG` を設定してください。そうしないと、そのエージェントが触ったパスが共有のログに残り、他の誰からも読めます。
-- kura は、起動したディレクトリの下にあるファイルだけを、1 つずつ一覧にします。読むのはログの末尾 1 MiB だけです。最初からやり直すにはファイルを消してください。
+- kura は、起動したフォルダの下にあるファイルだけを、1 つずつ一覧にします。読むのはログの末尾 1 MiB だけです。最初からやり直すにはファイルを消してください。
 - 一覧を開いている間はログを監視するので（`KURA_WATCH=off` のときは `R`）、新しい編集は自動で出てきて、ファイル一覧と同じように強調されます。
-- もう存在しないファイルは一覧に残り、薄く `(削除済み)` と表示されます。その上で `Enter` を押すと、あったディレクトリへ移ります。
+- もう存在しないファイルは一覧に残り、薄く `(削除済み)` と表示されます。その上で `Enter` を押すと、あったフォルダへ移ります。
 - 記録されるのはファイルのツールでの編集だけです。エージェントが実行したシェルのコマンド（`mv`、`rm`、`sed -i`、フォーマッタなど）による変更は記録されません。
 
 一覧では、`j` / `k`、`gg` / `G` で移動し、`Enter` でそのファイルへ移り（一覧は閉じる）、`e` でエディタで開き（Office 文書と PDF は既定のアプリで開く）、`Y` で `@path` としてコピー／送り、`R` でログを読み直し、`A`・`q`・`Esc` で閉じます。
 
 ## `W`：worktree
 
-`W` は現在のペインのリポジトリの git worktree を一覧にします（`git worktree list --porcelain`）。各行にはブランチ（または `(detached …)`）とパス、さらに herdr か Herdr.app の中では、作業ディレクトリがその worktree にあるエージェントを出します（エージェントが多いときは、先頭の名前と残りの数。例: `claude +6`）。ペインが今いる worktree には `*` が付きます。
+`W` は現在のペインのリポジトリの git worktree を一覧にします（`git worktree list --porcelain`）。各行にはブランチ（または `(detached …)`）とパス、さらに herdr か Herdr.app の中では、作業フォルダがその worktree にあるエージェントを出します（エージェントが多いときは、先頭の名前と残りの数。例: `claude +6`）。ペインが今いる worktree には `*` が付きます。
 
 `Enter` でその worktree を現在のペインで開き、`R` で読み直し、`W`・`q`・`Esc` で閉じます。git リポジトリの外では、ステータスラインに `git のリポジトリではない`（英語の画面では `Not a git repository`）と出ます。
 
-Herdr.app では `hc ls` がエージェントを**起動した**ディレクトリを返すので、起動後に移動したエージェントは、起動したディレクトリの worktree に表示されます（そこが worktree でなければ表示されません）。
+Herdr.app では `hc ls` がエージェントを**起動した**フォルダを返すので、起動後に移動したエージェントは、起動したフォルダの worktree に表示されます（そこが worktree でなければ表示されません）。
 
 ## `kura msg`
 
@@ -123,7 +123,7 @@ Herdr.app では `hc ls` がエージェントを**起動した**ディレクト
 
 ```sh
 kura msg reveal src/main.rs        # アクティブなペインにファイルを表示し、カーソルを合わせる
-kura msg cd ~/project              # アクティブなペインをそのディレクトリへ移す
+kura msg cd ~/project              # アクティブなペインをそのフォルダへ移す
 kura msg do move_down --count 3    # 操作を実行する（一覧は下）
 kura msg do copy_to_other          # c: 印を付けたエントリを反対のペインへコピーする
 kura msg run "Zip into the other pane"   # ai = true の [[commands]] を実行する
@@ -132,7 +132,7 @@ kura msg plan plan.json            # ファイル操作の計画を送り、承�
 kura msg list                      # 動いている kura を JSON で出す
 ```
 
-相対パスは送る側の作業ディレクトリから解決します。
+相対パスは送る側の作業フォルダから解決します。
 
 ### 送り先の kura
 
@@ -147,7 +147,7 @@ kura msg list                      # 動いている kura を JSON で出す
 
 同じワークスペースに kura が複数あるとき（`ambiguous`）や、そこに kura が無いとき・Herdr.app から送ったとき（`not_here`）は、どれにも送りません。`kura msg` は候補を `candidates` に並べて終了ステータス 2 で終わるので、`--pane` か `--terminal` で選んでください。`kura msg list` は動いている kura を、プロセス ID、herdr のペインとワークスペース、Herdr.app のターミナル、起動フォルダ（AI ガードが許すときだけ）とともに一覧します。これらは kura が起動時に記録します。
 
-kura はそれぞれ `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR` がなければ `<一時ディレクトリ>/kura-<uid>/kura-<pid>.sock`）で待ち受け、終了するとソケットを消します。
+kura はそれぞれ `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR` がなければ `<一時フォルダ>/kura-<uid>/kura-<pid>.sock`）で待ち受け、終了するとソケットを消します。
 
 ### 操作・外部コマンド・状態
 

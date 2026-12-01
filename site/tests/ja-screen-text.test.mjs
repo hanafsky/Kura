@@ -9,9 +9,9 @@
 // beside it as "（英語の画面では `...`）" (or "…。英語の画面では `...`）" at the
 // end of a parenthesis).
 //
-// Texts that stay English on the Japanese screen (the progress line, OS
-// and ssh errors, what `kura msg` answers, `kura config check`) are not
-// pairs with a Japanese side, so they are not caught.
+// Texts that stay English on the Japanese screen (OS and ssh errors,
+// what `kura msg` answers, `kura config check`) are not pairs with a
+// Japanese side, so they are not caught.
 //
 // No dependencies: node:test and node:assert only.
 
@@ -169,7 +169,7 @@ test("the patterns match what the screen shows", () => {
   const find = (q) => all.find((t) => t.re.test(q));
   assert.equal(find("Moved 3 item(s) to ~/proj/docs")?.ja, "{n} 件を {to} へ{verb}{skipped}");
   assert.equal(find("File watching disabled: …")?.ja, "ファイルの監視を止めた: {e}");
-  assert.equal(find("Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel"), undefined);
+  assert.equal(find("Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel")?.ja, "コピー中 {item}/{items} {name} {size}  Esc: 止める");
   assert.equal(find("Undo: Moved 3 item(s) to ~/docs? (y/n)")?.ja, "取り消す: {}{lost}? (y/n)");
   assert.equal(find("Bookmarked ~/foo")?.ja, "お気に入りに登録: {label}");
   assert.equal(find("done"), undefined);
