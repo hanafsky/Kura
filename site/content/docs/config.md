@@ -157,7 +157,7 @@ mode = "background"
 [[commands]]
 name = "Edit in Neovim"
 run = "nvim {file}"
-key = "E"
+key = "O"
 
 [[commands]]
 name = "Diff with the other pane"
