@@ -287,7 +287,10 @@ impl MouseState {
         }
         match ev.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(split) = map.split {
+                // A row of a list (the sort menu and the agent choice lie over
+                // the border) wins over the border.
+                let on_row = map.list.and_then(|l| l.row_at(x, y)).is_some();
+                if let Some(split) = map.split.filter(|_| !on_row) {
                     if let Some(grab) = on_border(split, ratio, x).filter(|_| contains(split, x, y))
                     {
                         self.drag = Some(grab);
@@ -686,6 +689,35 @@ mod tests {
             assert_eq!(m.translate(&map, &mode, 500, false, down(45, 3), t), None);
             let wheel = ev(MouseEventKind::ScrollDown, 45, 3);
             assert_eq!(m.translate(&map, &mode, 500, false, wheel, t), None);
+        }
+    }
+
+    #[test]
+    fn a_menu_over_the_border_takes_the_click() {
+        // The sort menu, centred, lies over the border (columns 39 and 40).
+        let map = ScreenMap {
+            list: Some(ListArea {
+                area: Rect::new(24, 3, 32, 9),
+                offset: 0,
+                len: 7,
+            }),
+            ..two_panes()
+        };
+        let mut m = MouseState::default();
+        let t = Instant::now();
+        let mode = Mode::Sort { selected: 0 };
+        for x in [39, 40] {
+            let act = m.translate(
+                &map,
+                &mode,
+                500,
+                false,
+                down(x, 5),
+                t + Duration::from_secs(u64::from(x)),
+            );
+            assert_eq!(act.unwrap().commands, [Command::SelectRow(1)]);
+            let drag = ev(MouseEventKind::Drag(MouseButton::Left), 20, 5);
+            assert_eq!(m.translate(&map, &mode, 500, false, drag, t), None);
         }
     }
 
