@@ -190,7 +190,6 @@ fn shorten(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     fn lines(text: &[&str]) -> Vec<String> {
@@ -254,8 +253,7 @@ mod tests {
     /// are ignored).
     fn fake_ssh(dir: &Path, script: &str) -> PathBuf {
         let path = dir.join("fake-ssh");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::document::tests::write_script(&path, script);
         path
     }
 

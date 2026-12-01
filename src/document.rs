@@ -857,13 +857,34 @@ pub(crate) mod tests {
         assert_eq!(parse_page_count(""), None);
     }
 
+    /// Writes an executable `#!/bin/sh` script running `body`.
+    ///
+    /// The text goes to a side file and `cp` makes the script, so the
+    /// tests never hold the script open for writing themselves: a child
+    /// forked meanwhile by another test's thread would keep that
+    /// descriptor until it execs, and running the script then fails with
+    /// "Text file busy" on Linux (#168). Renaming would not help (the
+    /// file stays the same).
     pub(crate) fn write_script(path: &Path, body: &str) {
-        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let text = format!("#!/bin/sh\n{body}\n");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let mut side = path.as_os_str().to_owned();
+            side.push(".text");
+            let side = PathBuf::from(side);
+            fs::write(&side, text).unwrap();
+            let copied = std::process::Command::new("cp")
+                .arg(&side)
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(copied.success(), "cp {} failed", side.display());
+            fs::remove_file(&side).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        #[cfg(not(unix))]
+        fs::write(path, text).unwrap();
     }
 
     #[cfg(unix)]
