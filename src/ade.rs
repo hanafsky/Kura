@@ -242,19 +242,20 @@ impl HerdrClient {
         };
 
         let stream = UnixStream::connect(&self.socket).map_err(io_err)?;
+        // Both timeouts before the request: herdr may answer and close at
+        // once, and macOS then refuses socket options with EINVAL although
+        // the reply is already buffered.
         stream
             .set_write_timeout(Some(self.timeout))
+            .map_err(io_err)?;
+        stream
+            .set_read_timeout(Some(self.timeout))
             .map_err(io_err)?;
         let mut line = json!({ "id": id, "method": method, "params": params }).to_string();
         line.push('\n');
         (&stream).write_all(line.as_bytes()).map_err(io_err)?;
 
-        // Set once: macOS refuses socket options after the peer closed, and
-        // the reply may already be buffered by then. Lines for other ids
-        // are skipped until the deadline.
-        stream
-            .set_read_timeout(Some(self.timeout))
-            .map_err(io_err)?;
+        // Lines for other ids are skipped until the deadline.
         let deadline = Instant::now() + self.timeout;
         let mut reader = BufReader::new(&stream);
         loop {
