@@ -621,6 +621,9 @@ pub struct App {
     pub zoxide: crate::zoxide::Zoxide,
     /// Romaji search of Japanese names, see [`crate::migemo`].
     pub migemo: crate::migemo::Migemo,
+    /// Agents that finished their work, in herdr / Herdr.app
+    /// ([`crate::agent_events`]); `None` elsewhere and in tests.
+    pub agent_watch: Option<crate::agent_events::Watch>,
 }
 
 impl App {
@@ -688,6 +691,7 @@ impl App {
             plan: None,
             zoxide: crate::zoxide::Zoxide::default(),
             migemo: crate::migemo::Migemo::default(),
+            agent_watch: None,
         })
     }
 

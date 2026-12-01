@@ -1,6 +1,7 @@
 mod actions;
 mod ade;
 mod agent_changes;
+mod agent_events;
 mod agent_guide;
 mod agent_msg;
 mod app;
@@ -83,6 +84,7 @@ fn run(
     app.graphics_info = detected.info;
     app.graphics_retry = detected.retry;
     app.ade = ade::Ade::from_env();
+    app.agent_watch = agent_events::start(&app.ade, &app.launch_dir);
     app.progress = Box::new(progress::TerminalProgress::default());
     let mut errors: Vec<i18n::Text> = ipc_error.into_iter().chain(config.errors).collect();
     for pane in [&mut app.left, &mut app.right] {

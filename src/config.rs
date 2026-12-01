@@ -78,6 +78,20 @@ const fn setting(
 /// Sort orders for `[startup] sort`, as shown in the pane title.
 pub const SORT_NAMES: &[&str] = &["name", "ext", "size", "mtime", "ctime"];
 
+/// Values of `[agent] on_done`.
+pub const ON_DONE: &[&str] = &["notify", "open_changes", "off"];
+
+/// What kura does when an agent finishes (`[agent] on_done`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnDone {
+    /// Re-read the panes (and the `A` list) and say so.
+    Notify,
+    /// Like `Notify`, and open the `A` list when the file list is shown.
+    OpenChanges,
+    /// Nothing.
+    Off,
+}
+
 /// Every setting besides the keys (`[keys.<mode>]`, see
 /// [`crate::keymap`]).
 pub const SETTINGS: &[Setting] = &[
@@ -164,6 +178,13 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Path,
         Some("KURA_AGENT_LOG"),
         "Log of the files the agent edited, read by `A`",
+    ),
+    setting(
+        "agent",
+        "on_done",
+        Kind::OneOf(ON_DONE),
+        None,
+        "When an agent in herdr / Herdr.app finishes its work: re-read the panes and say so (notify), also open the `A` list (open_changes), or nothing (off)",
     ),
     setting(
         "startup",
@@ -306,6 +327,15 @@ impl Settings {
         self.text("preview", "remote_max_size")
             .and_then(|t| parse_size(t).ok())
             .unwrap_or(crate::preview::REMOTE_PREVIEW_MAX)
+    }
+
+    /// `[agent] on_done` (default [`OnDone::Notify`]).
+    pub fn agent_on_done(&self) -> OnDone {
+        match self.text("agent", "on_done") {
+            Some("open_changes") => OnDone::OpenChanges,
+            Some("off") => OnDone::Off,
+            _ => OnDone::Notify,
+        }
     }
 
     /// `[ai] claude_settings` (default true).
@@ -1978,6 +2008,28 @@ run = "tar --files={files}"
         assert_eq!(pick("KURA_WATCH", Some("off")), Some("off".into()));
         assert_eq!(pick("KURA_AGENT_LOG", None), Some("/home/u/a.log".into()));
         assert_eq!(pick("KURA_AGENT_LOG", Some("/x")), Some("/x".into()));
+    }
+
+    #[test]
+    fn agent_on_done_defaults_to_notify() {
+        let on_done = |text: &str| {
+            let (config, errs) = parse(text);
+            (config.settings.agent_on_done(), errs.len())
+        };
+        assert_eq!(on_done(""), (OnDone::Notify, 0));
+        assert_eq!(
+            on_done("[agent]\non_done = \"notify\"\n"),
+            (OnDone::Notify, 0)
+        );
+        assert_eq!(
+            on_done("[agent]\non_done = \"open_changes\"\n"),
+            (OnDone::OpenChanges, 0)
+        );
+        assert_eq!(on_done("[agent]\non_done = \"off\"\n"), (OnDone::Off, 0));
+        // A mistake is reported and keeps the default.
+        let errs = errors("[agent]\non_done = \"open\"\n");
+        assert_eq!(errs[0].item, "agent.on_done");
+        assert_eq!(on_done("[agent]\non_done = \"open\"\n").0, OnDone::Notify);
     }
 
     #[test]

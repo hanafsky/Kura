@@ -109,6 +109,16 @@ Add the hook to `~/.claude/settings.json` (all projects) or to a project's `.cla
 
 In the list: `j` / `k`, `gg` / `G` move, `Enter` goes to the file (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application), `Y` copies or sends it as `@path`, `R` re-reads the log, and `A`, `q` or `Esc` closes the list.
 
+### When an agent finishes {#when-an-agent-finishes}
+
+Inside herdr and Herdr.app, kura follows the status of the agents and notices when one goes from working to waiting for input (`working` → `idle` / `done`). It then re-reads both panes (panes on an ssh host are left alone) and the `A` list if it is open, and says `<agent> finished its work (A: see the changes)` in the status line. `[agent] on_done` chooses what happens:
+
+- `"notify"` (default): as above.
+- `"open_changes"`: also opens the `A` list, but only when the file list is shown; over a prompt, a dialog or another list it only says so.
+- `"off"`: nothing.
+
+Which agents: in herdr, those in kura's workspace (other than kura's own pane), through herdr's `events.subscribe`. In Herdr.app, which has no workspaces, the terminals working in the directory kura was started in or below it, through `hc events`; a terminal in a directory above it (the home, …) is not followed. When the connection is lost (herdr restarted, …), kura connects again by itself after a pause. Outside both, nothing runs.
+
 ## `W`: worktrees
 
 `W` lists the git worktrees of the current pane's repository (`git worktree list --porcelain`). Each row shows the branch (or `(detached …)`), the path and — inside herdr or Herdr.app — the agents whose working directory is in that worktree (with many agents, the first name and the number of the others, e.g. `claude +6`). `*` marks the worktree the pane is in.
