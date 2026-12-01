@@ -30,14 +30,14 @@ curl -LO "https://github.com/hanafsky/Kura/releases/latest/download/kura-${TARGE
 shasum -a 256 -c "kura-${TARGET}.tar.gz.sha256"    # macOS
 # sha256sum -c "kura-${TARGET}.tar.gz.sha256"      # Linux / WSL2
 
-# 展開する（中身は kura-<target>/ ディレクトリ）
+# 展開する（中身は kura-<target>/ フォルダ）
 tar -xzf "kura-${TARGET}.tar.gz"
 
 mkdir -p ~/.local/bin
 mv "kura-${TARGET}/kura" ~/.local/bin/
 ```
 
-`~/.local/bin`（または選んだディレクトリ）が `PATH` に入っていることを確かめ、`kura --version` を実行してみてください。
+`~/.local/bin`（または選んだフォルダ）が `PATH` に入っていることを確かめ、`kura --version` を実行してみてください。
 
 ### macOS：ブラウザで落としたアーカイブ
 

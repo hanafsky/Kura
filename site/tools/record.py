@@ -224,10 +224,10 @@ CHAPTERS = [
             k("j", "j", "Down", "下へ", 600),
             k("j", "j", "Down", "下へ", 600),
             k("j", "j", "Down: src/", "下へ：src/", 900),
-            k(ENTER, "Enter", "Enter the directory", "ディレクトリに入る", 1800),
+            k(ENTER, "Enter", "Enter the directory", "フォルダに入る", 1800),
             k("j", "j", "The preview follows", "プレビューが付いてくる", 1600),
             k("j", "j", "…a changed file", "…変更されたファイル", 1800),
-            k("h", "h", "Parent directory", "親ディレクトリへ", 1600),
+            k("h", "h", "Parent directory", "親フォルダへ", 1600),
         ],
     },
     {

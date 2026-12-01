@@ -163,9 +163,9 @@ impl App {
         match self.current_pane().history.step(n, back, is_gone) {
             Some(index) => self.go_to_history(index),
             None => self.notify_info(if back {
-                Tr::new("No older directory", "これより前のディレクトリがない")
+                Tr::new("No older directory", "これより前のフォルダがない")
             } else {
-                Tr::new("No newer directory", "これより後のディレクトリがない")
+                Tr::new("No newer directory", "これより後のフォルダがない")
             }),
         }
     }

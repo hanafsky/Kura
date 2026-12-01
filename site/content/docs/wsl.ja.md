@@ -47,4 +47,4 @@ WSL の中に Linux のパッケージを入れます（`sudo apt install popple
 
 ## `A` のフック
 
-`A` のための Claude Code のフックには `jq` と POSIX シェルが必要です（WSL の中では `sudo apt install jq`、Windows では `winget install jqlang.jq`）。フックと kura が同じログファイル（`KURA_AGENT_LOG`）を書き・読みしている必要があり、`A` に出るのは kura を起動したディレクトリの下にあるファイルだけです。
+`A` のための Claude Code のフックには `jq` と POSIX シェルが必要です（WSL の中では `sudo apt install jq`、Windows では `winget install jqlang.jq`）。フックと kura が同じログファイル（`KURA_AGENT_LOG`）を書き・読みしている必要があり、`A` に出るのは kura を起動したフォルダの下にあるファイルだけです。

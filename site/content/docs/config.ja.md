@@ -97,9 +97,9 @@ columns = true
 | 設定 | 値 | 環境変数 | 効果 |
 | --- | --- | --- | --- |
 | `clipboard` | `"auto"`（既定） · `"osc52"` · `"native"` | `KURA_CLIPBOARD` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。 |
-| `at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` | `Y` で書くパス。kura を起動したディレクトリからの相対パスか、絶対パスか。 |
+| `at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` | `Y` で書くパス。kura を起動したフォルダからの相対パスか、絶対パスか。 |
 | `send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` | herdr の中で `always` にすると、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
-| `log` | パス（`~/` はホームディレクトリ） | `KURA_AGENT_LOG` | `A` が読む、エージェントが編集したファイルのログ。ログを書くフックはこのファイルを読まないので、フックにも同じパスを渡してください（[エージェント](@/docs/agents.ja.md) を参照）。 |
+| `log` | パス（`~/` はホームフォルダ） | `KURA_AGENT_LOG` | `A` が読む、エージェントが編集したファイルのログ。ログを書くフックはこのファイルを読まないので、フックにも同じパスを渡してください（[エージェント](@/docs/agents.ja.md) を参照）。 |
 
 ### `[ai]`
 
@@ -261,8 +261,8 @@ mode = "background"
 | `half_page_up` | 半画面上へ | viewer, diff |
 | `go_top` | 先頭へ | visual, sort 以外 |
 | `go_bottom` | 末尾へ | visual, sort 以外 |
-| `move_left` | 左ペイン／親ディレクトリ | filer |
-| `move_right` | 右ペイン／親ディレクトリ | filer |
+| `move_left` | 左ペイン／親フォルダ | filer |
+| `move_right` | 右ペイン／親フォルダ | filer |
 | `open` | 開く（コマンドのメニューでは実行） | filer, changes, worktrees, hosts, history, bookmarks, commands |
 | `open_external` | 既定のアプリで開く | filer, preview |
 | `open_editor` | エディタで開く | filer, changes |
