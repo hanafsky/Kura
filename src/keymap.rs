@@ -518,8 +518,8 @@ impl Key {
 
     /// Read the config notation. Names (`enter`, `ctrl-`, `F5`, ...) are
     /// case-insensitive; a single character is taken as written.
-    pub fn parse(s: &str) -> Result<Key, String> {
-        let invalid = || format!("unknown key \"{s}\"");
+    pub fn parse(s: &str) -> Result<Key, crate::i18n::Text> {
+        let invalid = || crate::i18n::tt!("unknown key \"{s}\"", "知らないキー \"{s}\"");
         let lower = s.to_ascii_lowercase();
         let (ctrl, rest) = match lower
             .strip_prefix("ctrl-")

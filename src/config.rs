@@ -20,6 +20,7 @@ use toml::Spanned;
 
 use crate::external::{External, RunMode, Template};
 use crate::fs_utils::SortBy;
+use crate::i18n::{tt, Text, Tr};
 use crate::keymap::{self, Key, KeyMode, Keymap};
 
 /// Environment variable naming the config file to read instead of the
@@ -365,7 +366,9 @@ pub struct ConfigError {
     pub line: Option<usize>,
     /// What it is about, e.g. `keys.filer.c` (empty for the whole file).
     pub item: String,
-    pub reason: String,
+    /// Why: `kura config check` gives the English, the status line the
+    /// language of the screen.
+    pub reason: Text,
 }
 
 impl std::fmt::Display for ConfigError {
@@ -376,7 +379,7 @@ impl std::fmt::Display for ConfigError {
         if !self.item.is_empty() {
             write!(f, "{}: ", self.item)?;
         }
-        f.write_str(&self.reason)
+        f.write_str(&self.reason.en)
     }
 }
 
@@ -396,7 +399,7 @@ struct Checker<'t> {
 }
 
 impl Checker<'_> {
-    fn error<T>(&mut self, at: &Spanned<T>, item: impl Into<String>, reason: impl Into<String>) {
+    fn error<T>(&mut self, at: &Spanned<T>, item: impl Into<String>, reason: impl Into<Text>) {
         self.errors.push(ConfigError {
             line: Some(line_of(self.text, at.span().start)),
             item: item.into(),
@@ -405,17 +408,41 @@ impl Checker<'_> {
     }
 }
 
-fn type_name(v: &DeValue) -> &'static str {
+fn type_name(v: &DeValue) -> Tr {
     match v {
-        DeValue::String(_) => "a string",
-        DeValue::Integer(_) => "an integer",
-        DeValue::Float(_) => "a number",
-        DeValue::Boolean(_) => "true / false",
-        DeValue::Datetime(_) => "a date",
-        DeValue::Array(_) => "an array",
-        DeValue::Table(_) => "a table",
+        DeValue::String(_) => Tr::new("a string", "文字列"),
+        DeValue::Integer(_) => Tr::new("an integer", "整数"),
+        DeValue::Float(_) => Tr::new("a number", "数"),
+        DeValue::Boolean(_) => Tr::new("true / false", "真偽値 (true / false)"),
+        DeValue::Datetime(_) => Tr::new("a date", "日付"),
+        DeValue::Array(_) => Tr::new("an array", "配列"),
+        DeValue::Table(_) => Tr::new("a table", "テーブル"),
     }
 }
+
+/// "must be true or false, not a string" and the like.
+fn must_be(what: Tr, v: &DeValue) -> Text {
+    let (Tr { en, ja }, t) = (what, type_name(v));
+    let (ten, tja) = (t.en, t.ja);
+    tt!("must be {en}, not {ten}", "{ja}にする ({tja}ではなく)")
+}
+
+/// "must be a list of strings, not of integers" and the like.
+fn must_be_list_of_strings(v: &DeValue) -> Text {
+    let t = type_name(v);
+    let (ten, tja) = (t.en, t.ja);
+    tt!(
+        "must be a list of strings, not of {ten}",
+        "文字列のリストにする ({tja}のリストではなく)"
+    )
+}
+
+const TRUE_OR_FALSE: Tr = Tr::new("true or false", "true か false の値");
+const A_STRING: Tr = Tr::new("a string", "文字列");
+const LIST_OF_STRINGS: Tr = Tr::new("a list of strings", "文字列のリスト");
+const NOT_EMPTY: Tr = Tr::new("must not be empty", "空にしない");
+const NO_EMPTY_STRINGS: Tr = Tr::new("must not have empty strings", "空の文字列を入れない");
+const UNKNOWN_SECTION: Tr = Tr::new("unknown section", "知らないセクション");
 
 /// Read the config file's text. Never fails: the mistakes are returned
 /// (ordered by line) and the items they are about keep their defaults.
@@ -429,7 +456,8 @@ pub fn parse(text: &str) -> (Config, Vec<ConfigError>) {
         ck.errors.push(ConfigError {
             line: e.span().map(|s| line_of(text, s.start)),
             item: String::new(),
-            reason: e.message().trim().to_string(),
+            // toml's own words, the same in both languages.
+            reason: Text::from(e.message().trim()),
         });
     }
     let mut config = Config::default();
@@ -442,9 +470,9 @@ pub fn parse(text: &str) -> (Config, Vec<ConfigError>) {
         }
         let DeValue::Table(table) = value.get_ref() else {
             let reason = if SETTINGS.iter().any(|s| s.section == name) || name == "keys" {
-                format!("must be a table ([{name}])")
+                tt!("must be a table ([{name}])", "テーブル ([{name}]) にする")
             } else {
-                "unknown section".to_string()
+                UNKNOWN_SECTION.into()
             };
             ck.error(section, name, reason);
             continue;
@@ -454,7 +482,7 @@ pub fn parse(text: &str) -> (Config, Vec<ConfigError>) {
         } else if SETTINGS.iter().any(|s| s.section == name) {
             check_section(&mut ck, name, table, &mut config.settings);
         } else {
-            ck.error(section, name, "unknown section");
+            ck.error(section, name, UNKNOWN_SECTION);
         }
     }
     // After the keys: a command's key must not be one [keys.filer] changes.
@@ -476,45 +504,45 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
     for (key, value) in table {
         let item = format!("{section}.{}", key.get_ref());
         let Some(s) = find_setting(section, key.get_ref()) else {
-            ck.error(key, item, "unknown setting");
+            ck.error(key, item, Tr::new("unknown setting", "知らない設定"));
             continue;
         };
         let checked = match (s.kind, value.get_ref()) {
             (Kind::Bool, DeValue::Boolean(b)) => Ok(Value::Bool(*b)),
-            (Kind::Bool, v) => Err(format!("must be true or false, not {}", type_name(v))),
+            (Kind::Bool, v) => Err(must_be(TRUE_OR_FALSE, v)),
             (Kind::List, DeValue::Array(items)) => items
                 .iter()
                 .map(|i| match i.get_ref() {
                     DeValue::String(t) if (s.section, s.key) == ("ai", "allow") => {
                         match crate::guard::allow_entry_error(t) {
-                            _ if t.trim().is_empty() => Err("must not have empty strings".into()),
-                            Some(why) => Err(format!("\"{t}\": {why}")),
+                            _ if t.trim().is_empty() => Err(NO_EMPTY_STRINGS.into()),
+                            Some(Tr { en, ja }) => Err(tt!("\"{t}\": {en}", "\"{t}\": {ja}")),
                             None => Ok(t.to_string()),
                         }
                     }
                     DeValue::String(t) if !t.trim().is_empty() => Ok(t.to_string()),
-                    DeValue::String(_) => Err("must not have empty strings".to_string()),
-                    v => Err(format!(
-                        "must be a list of strings, not of {}",
-                        type_name(v)
-                    )),
+                    DeValue::String(_) => Err(NO_EMPTY_STRINGS.into()),
+                    v => Err(must_be_list_of_strings(v)),
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::List),
-            (Kind::List, v) => Err(format!("must be a list of strings, not {}", type_name(v))),
+            (Kind::List, v) => Err(must_be(LIST_OF_STRINGS, v)),
             // Kept as text, as it is read again by `parse_size`.
             (Kind::Size, DeValue::Integer(i)) => u64::from_str_radix(i.as_str(), i.radix())
                 .ok()
                 .filter(|&n| n > 0)
                 .map(|n| Value::Text(n.to_string()))
-                .ok_or_else(|| SIZE_ABOVE_ZERO.to_string()),
+                .ok_or_else(|| SIZE_ABOVE_ZERO.into()),
             (Kind::Size, DeValue::String(t)) => parse_size(t).map(|_| Value::Text(t.to_string())),
-            (Kind::Size, v) => Err(format!(
-                "must be a size such as \"64MiB\" or a number of bytes, not {}",
-                type_name(v)
+            (Kind::Size, v) => Err(must_be(
+                Tr::new(
+                    "a size such as \"64MiB\" or a number of bytes",
+                    "\"64MiB\" のような大きさかバイト数",
+                ),
+                v,
             )),
             (_, DeValue::String(t)) => check_text(s.kind, t).map(|()| Value::Text(t.to_string())),
-            (_, v) => Err(format!("must be a string, not {}", type_name(v))),
+            (_, v) => Err(must_be(A_STRING, v)),
         };
         match checked {
             Ok(v) => {
@@ -525,8 +553,10 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
     }
 }
 
-const SIZE_ABOVE_ZERO: &str =
-    "must be more than 0 bytes (there is no unlimited: give a large size such as \"100GiB\")";
+const SIZE_ABOVE_ZERO: Tr = Tr::new(
+    "must be more than 0 bytes (there is no unlimited: give a large size such as \"100GiB\")",
+    "0 バイトより大きくする (無制限はない。\"100GiB\" のような大きな値にする)",
+);
 
 /// Units of [`Kind::Size`] (case-insensitive), with their bytes.
 const SIZE_UNITS: &[(&str, u64)] = &[
@@ -542,13 +572,16 @@ const SIZE_UNITS: &[(&str, u64)] = &[
 /// A size: a whole number of bytes, optionally followed by a unit of
 /// [`SIZE_UNITS`] (`"64MiB"`, `"200 MB"`, `"1048576"`). The error is the
 /// reason for `kura config check`.
-pub fn parse_size(t: &str) -> Result<u64, String> {
+pub fn parse_size(t: &str) -> Result<u64, Text> {
     let t = t.trim();
     let digits = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
     let (number, unit) = t.split_at(digits);
     let unit = unit.trim_start();
     let invalid = || {
-        format!("\"{t}\" is not a size such as \"64MiB\", \"200MB\" or a number of bytes (units: B, KB, MB, GB, KiB, MiB, GiB)")
+        tt!(
+            "\"{t}\" is not a size such as \"64MiB\", \"200MB\" or a number of bytes (units: B, KB, MB, GB, KiB, MiB, GiB)",
+            "\"{t}\" は \"64MiB\"・\"200MB\" のような大きさでもバイト数でもない (単位: B, KB, MB, GB, KiB, MiB, GiB)"
+        )
     };
     let n: u64 = number.parse().map_err(|_| invalid())?;
     let scale = match unit {
@@ -564,22 +597,30 @@ pub fn parse_size(t: &str) -> Result<u64, String> {
     match n.checked_mul(scale) {
         Some(0) => Err(SIZE_ABOVE_ZERO.into()),
         Some(bytes) => Ok(bytes),
-        None => Err(format!("\"{t}\" is too large")),
+        None => Err(tt!("\"{t}\" is too large", "\"{t}\" は大きすぎる")),
     }
 }
 
 /// Whether the string `t` is a valid value of `kind`.
-fn check_text(kind: Kind, t: &str) -> Result<(), String> {
+fn check_text(kind: Kind, t: &str) -> Result<(), Text> {
     match kind {
-        Kind::OneOf(allowed) if !allowed.contains(&t) => {
-            Err(format!("\"{t}\" is not one of {}", allowed.join(", ")))
-        }
-        Kind::CellSize if crate::graphics::parse_cell_size(t).is_none() => Err(format!(
-            "\"{t}\" is not WIDTHxHEIGHT in pixels, e.g. \"12x32\""
+        Kind::OneOf(allowed) if !allowed.contains(&t) => Err(not_one_of(t, allowed)),
+        Kind::CellSize if crate::graphics::parse_cell_size(t).is_none() => Err(tt!(
+            "\"{t}\" is not WIDTHxHEIGHT in pixels, e.g. \"12x32\"",
+            "\"{t}\" はピクセルの 幅x高さ (例: \"12x32\") ではない"
         )),
-        Kind::Text | Kind::Path if t.trim().is_empty() => Err("must not be empty".into()),
+        Kind::Text | Kind::Path if t.trim().is_empty() => Err(NOT_EMPTY.into()),
         _ => Ok(()),
     }
+}
+
+/// "\"x\" is not one of a, b".
+fn not_one_of(t: &str, allowed: &[&str]) -> Text {
+    let allowed = allowed.join(", ");
+    tt!(
+        "\"{t}\" is not one of {allowed}",
+        "\"{t}\" は {allowed} のどれでもない"
+    )
 }
 
 /// `[keys.<mode>]`: `"<key>" = "<action>"` or `"none"`.
@@ -588,12 +629,23 @@ fn check_keys(ck: &mut Checker, table: &DeTable, keymap: &mut Keymap) {
         let item = format!("keys.{}", mode_name.get_ref());
         let Some(mode) = KeyMode::from_name(mode_name.get_ref()) else {
             let modes: Vec<&str> = KeyMode::ALL.iter().map(|m| m.name()).collect();
-            let reason = format!("unknown mode (modes: {})", modes.join(", "));
+            let modes = modes.join(", ");
+            let reason = tt!(
+                "unknown mode (modes: {modes})",
+                "知らないモード (モード: {modes})"
+            );
             ck.error(mode_name, item, reason);
             continue;
         };
         let DeValue::Table(keys) = value.get_ref() else {
-            ck.error(value, item, "must be a table of \"key\" = \"action\"");
+            ck.error(
+                value,
+                item,
+                Tr::new(
+                    "must be a table of \"key\" = \"action\"",
+                    "\"キー\" = \"操作\" のテーブルにする",
+                ),
+            );
             continue;
         };
         let allowed = keymap::mode_actions(mode);
@@ -607,9 +659,9 @@ fn check_keys(ck: &mut Checker, table: &DeTable, keymap: &mut Keymap) {
                 }
             };
             let DeValue::String(name) = action.get_ref() else {
-                let reason = format!(
-                    "must be an action name (a string), not {}",
-                    type_name(action.get_ref())
+                let reason = must_be(
+                    Tr::new("an action name (a string)", "操作の名前 (文字列)"),
+                    action.get_ref(),
                 );
                 ck.error(action, item, reason);
                 continue;
@@ -624,10 +676,18 @@ fn check_keys(ck: &mut Checker, table: &DeTable, keymap: &mut Keymap) {
                     keymap.bind(mode, parsed, Some(cmd.clone()));
                 }
                 Some(_) => {
-                    let reason = format!("\"{name}\" does nothing in {}", mode.name());
+                    let mode = mode.name();
+                    let reason = tt!(
+                        "\"{name}\" does nothing in {mode}",
+                        "\"{name}\" は {mode} では何もしない"
+                    );
                     ck.error(action, item, reason);
                 }
-                None => ck.error(action, item, format!("unknown action \"{name}\"")),
+                None => ck.error(
+                    action,
+                    item,
+                    tt!("unknown action \"{name}\"", "知らない操作 \"{name}\""),
+                ),
             }
         }
     }
@@ -667,14 +727,28 @@ pub const COMMAND_FIELDS: &[(&str, &str)] = &[
 /// `[keys.filer]` or an earlier command already uses that key.
 fn check_commands(ck: &mut Checker, value: &Spanned<DeValue>, config: &mut Config) {
     let DeValue::Array(entries) = value.get_ref() else {
-        ck.error(value, "commands", "must be a list of tables ([[commands]])");
+        ck.error(
+            value,
+            "commands",
+            Tr::new(
+                "must be a list of tables ([[commands]])",
+                "テーブル ([[commands]]) のリストにする",
+            ),
+        );
         return;
     };
     let mut keys: Vec<Key> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let item = format!("commands[{}]", i + 1);
         let DeValue::Table(table) = entry.get_ref() else {
-            ck.error(entry, item, "must be a table ([[commands]])");
+            ck.error(
+                entry,
+                item,
+                Tr::new(
+                    "must be a table ([[commands]])",
+                    "テーブル ([[commands]]) にする",
+                ),
+            );
             continue;
         };
         if let Some(cmd) = check_command(ck, &item, entry, table, &config.keys, &keys) {
@@ -714,12 +788,11 @@ fn check_command(
         match v.get_ref() {
             DeValue::String(t) if !t.trim().is_empty() => Some(t.to_string()),
             DeValue::String(_) => {
-                ck.error(v, format!("{item}.{name}"), "must not be empty");
+                ck.error(v, format!("{item}.{name}"), NOT_EMPTY);
                 None
             }
             other => {
-                let reason = format!("must be a string, not {}", type_name(other));
-                ck.error(v, format!("{item}.{name}"), reason);
+                ck.error(v, format!("{item}.{name}"), must_be(A_STRING, other));
                 None
             }
         }
@@ -727,17 +800,28 @@ fn check_command(
     for (key, _) in table {
         if !COMMAND_FIELDS.iter().any(|(f, _)| f == key.get_ref()) {
             let names: Vec<&str> = COMMAND_FIELDS.iter().map(|(f, _)| *f).collect();
-            let reason = format!("unknown field (fields: {})", names.join(", "));
+            let names = names.join(", ");
+            let reason = tt!(
+                "unknown field (fields: {names})",
+                "知らない項目 (項目: {names})"
+            );
             ck.error(key, format!("{item}.{}", key.get_ref()), reason);
         }
     }
     let name = text(ck, "name");
     if name.is_none() && field("name").is_none() {
-        ck.error(entry, item, "needs a name");
+        ck.error(entry, item, Tr::new("needs a name", "name が要る"));
     }
     let run = match field("run") {
         None => {
-            ck.error(entry, item, "needs run (the program and its arguments)");
+            ck.error(
+                entry,
+                item,
+                Tr::new(
+                    "needs run (the program and its arguments)",
+                    "run (プログラムとその引数) が要る",
+                ),
+            );
             None
         }
         Some(v) => {
@@ -747,15 +831,12 @@ fn check_command(
                     .iter()
                     .map(|i| match i.get_ref() {
                         DeValue::String(t) => Ok(t.to_string()),
-                        other => Err(format!(
-                            "must be a list of strings, not of {}",
-                            type_name(other)
-                        )),
+                        other => Err(must_be_list_of_strings(other)),
                     })
                     .collect(),
-                other => Err(format!(
-                    "must be a string or a list of strings, not {}",
-                    type_name(other)
+                other => Err(must_be(
+                    Tr::new("a string or a list of strings", "文字列か文字列のリスト"),
+                    other,
                 )),
             };
             let text = match v.get_ref() {
@@ -783,13 +864,19 @@ fn check_command(
                 None
             }
             Ok(key) if taken.contains(&key) => {
-                let reason = format!("\"{k}\" is already the key of another command");
+                let reason = tt!(
+                    "\"{k}\" is already the key of another command",
+                    "\"{k}\" はもう別のコマンドのキー"
+                );
                 ck.error(v, key_item, reason);
                 None
             }
             // The earlier commands' keys are bound by now.
             Ok(key) if keymap.lookup(KeyMode::Filer, key).is_some() => {
-                let reason = format!("\"{k}\" is already changed in [keys.filer]");
+                let reason = tt!(
+                    "\"{k}\" is already changed in [keys.filer]",
+                    "\"{k}\" はもう [keys.filer] で変えてある"
+                );
                 ck.error(v, key_item, reason);
                 None
             }
@@ -801,8 +888,11 @@ fn check_command(
         if allowed.contains(&t.as_str()) {
             return Some(t);
         }
-        let reason = format!("\"{t}\" is not one of {}", allowed.join(", "));
-        ck.error(field(name)?, format!("{item}.{name}"), reason);
+        ck.error(
+            field(name)?,
+            format!("{item}.{name}"),
+            not_one_of(&t, allowed),
+        );
         None
     };
     let mode = one_of(ck, "mode", RunMode::NAMES)
@@ -819,14 +909,16 @@ fn check_command(
         Some(v) => match v.get_ref() {
             // An AI may not take over the user's screen.
             DeValue::Boolean(true) if mode != RunMode::Background => {
-                let reason = "ai = true needs mode = \"background\"";
+                let reason = Tr::new(
+                    "ai = true needs mode = \"background\"",
+                    "ai = true には mode = \"background\" が要る",
+                );
                 ck.error(v, format!("{item}.ai"), reason);
                 false
             }
             DeValue::Boolean(b) => *b,
             other => {
-                let reason = format!("must be true or false, not {}", type_name(other));
-                ck.error(v, format!("{item}.ai"), reason);
+                ck.error(v, format!("{item}.ai"), must_be(TRUE_OR_FALSE, other));
                 false
             }
         },
@@ -886,7 +978,7 @@ pub fn read_file(path: &Path, explicit: bool) -> (Config, Vec<ConfigError>) {
                 // which the status line shows first.
                 reason: crate::app::fs_error_message(&e, Path::new(""))
                     .trim_end_matches(": ")
-                    .to_string(),
+                    .into(),
             };
             (Config::default(), vec![error])
         }
@@ -904,28 +996,32 @@ pub fn error_line(file: &Path, e: &ConfigError) -> String {
     if !e.item.is_empty() {
         text.push_str(&format!("{}: ", e.item));
     }
-    text.push_str(&e.reason);
+    text.push_str(&e.reason.en);
     text
 }
 
 /// The status line text for the config file's mistakes: the first one
-/// and how many more there are.
-pub fn errors_summary(path: Option<&Path>, errors: &[ConfigError]) -> Option<String> {
+/// and how many more there are. Made in both languages, as the config
+/// file is read before the language is chosen.
+pub fn errors_summary(path: Option<&Path>, errors: &[ConfigError]) -> Option<Text> {
     let first = errors.first()?;
     let file = path
         .and_then(Path::file_name)
         .map_or_else(|| "config".into(), |n| n.to_string_lossy().into_owned());
-    let mut text = match first.line {
+    let mut place = match first.line {
         Some(line) => format!("{file}:{line}: "),
         None => format!("{file}: "),
     };
     if !first.item.is_empty() {
-        text.push_str(&format!("{}: ", first.item));
+        place.push_str(&format!("{}: ", first.item));
     }
-    text.push_str(&first.reason);
+    let (en, ja) = (&first.reason.en, &first.reason.ja);
+    let mut text = tt!("{place}{en}", "{place}{ja}");
     if errors.len() > 1 {
-        // English like the rest of the line (and `kura config check`).
-        text.push_str(&format!(" (+{} more)", errors.len() - 1));
+        let n = errors.len() - 1;
+        let more = tt!(" (+{n} more)", " (ほか {n} 件)");
+        text.en.push_str(&more.en);
+        text.ja.push_str(&more.ja);
     }
     Some(text)
 }
@@ -957,7 +1053,7 @@ pub struct Loaded {
     /// External commands (`[[commands]]`).
     pub commands: Vec<External>,
     /// The mistakes for the status line (see [`errors_summary`]).
-    pub errors: Option<String>,
+    pub errors: Option<Text>,
     /// Why `[ai] deny` may be missing ([`ai_deny_unsure`]); the AI guard
     /// then refuses every request from an AI.
     pub ai_unsure: Option<String>,
@@ -1262,9 +1358,13 @@ x = 1
                 (Some(13), "theme"),
             ]
         );
-        assert!(errs[0].reason.contains("native, poll, off"), "{}", errs[0]);
-        assert_eq!(errs[2].reason, "unknown setting");
-        assert_eq!(errs[6].reason, "unknown section");
+        assert!(
+            errs[0].reason.en.contains("native, poll, off"),
+            "{}",
+            errs[0]
+        );
+        assert_eq!(errs[2].reason.en, "unknown setting");
+        assert_eq!(errs[6].reason.en, "unknown section");
     }
 
     #[test]
@@ -1352,7 +1452,7 @@ filer2 = "quit"
         );
         let got: Vec<(Option<usize>, &str, &str)> = errs
             .iter()
-            .map(|e| (e.line, e.item.as_str(), e.reason.as_str()))
+            .map(|e| (e.line, e.item.as_str(), e.reason.en.as_str()))
             .collect();
         assert_eq!(got.len(), 6, "{got:?}");
         assert_eq!(got[0].0, Some(2));
@@ -1365,6 +1465,55 @@ filer2 = "quit"
         );
         assert_eq!((got[4].0, got[4].1), (Some(9), "keys.dialog"));
         assert_eq!((got[5].0, got[5].1), (Some(13), "keys.filer2"));
+    }
+
+    /// Every reason `kura config check` gives in English is shown in
+    /// Japanese on a Japanese screen (toml's own words aside).
+    #[test]
+    fn every_mistake_has_a_japanese_reason() {
+        let docs = [
+            "general = 1\nnothing = 1\n[nothing2]\n",
+            "[general]\nwatch = \"x\"\nopener = \" \"\nlang = 1\nwhat = 1\n",
+            "[startup]\nhidden = \"yes\"\n",
+            "[ai]\nallow = [\"src/*\", \" \", 1]\ndeny = \"x\"\n",
+            "[preview]\ncell_size = \"12\"\nremote_max_size = 0\n",
+            "[preview]\nremote_max_size = \"1 parsec\"\n",
+            "[preview]\nremote_max_size = \"99999999999GiB\"\n",
+            "[preview]\nremote_max_size = true\n",
+            "[keys]\nfiler2 = {}\nviewer = 1\n",
+            "[keys.filer]\n\"shift-x\" = \"quit\"\n\"a\" = 1\n\"b\" = \"nope\"\n",
+            "[keys.viewer]\n\"x\" = \"paste\"\n",
+            "commands = 1\n",
+            "commands = [1]\n",
+            "[[commands]]\nfoo = 1\n",
+            "[[commands]]\nname = 1\nrun = 1\n",
+            "[[commands]]\nname = \"\"\nrun = [1]\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x 'y\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x \\\"y\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x \\\\\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x {nope}\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x {file\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x a}b\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x a{files}\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"{files}\"\n",
+            "[[commands]]\nname = \"a\"\nrun = [\"\"]\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x\"\nkey = \"shift-x\"\nmode = \"x\"\nai = 1\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x\"\nai = true\n",
+            "[keys.filer]\n\"z\" = \"quit\"\n[[commands]]\nname = \"a\"\nrun = \"x\"\nkey = \"z\"\n",
+            "[[commands]]\nname = \"a\"\nrun = \"x\"\nkey = \"z\"\n[[commands]]\nname = \"b\"\nrun = \"x\"\nkey = \"z\"\n",
+        ];
+        let mut count = 0;
+        for doc in docs {
+            let errs = errors(doc);
+            assert!(!errs.is_empty(), "{doc}");
+            for e in errs {
+                count += 1;
+                assert_ne!(e.reason.en, e.reason.ja, "{doc}");
+                assert!(e.reason.en.is_ascii(), "{e}");
+                assert!(!e.reason.ja.is_ascii(), "{doc}: {}", e.reason.ja);
+            }
+        }
+        assert!(count > 40, "{count}");
     }
 
     #[test]
@@ -1421,7 +1570,7 @@ remote = "refuse"
         let errs = errors("[[commands]]\nname = \"A\"\nrun = \"true\"\nai = \"yes\"\n");
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert_eq!(errs[0].item, "commands[1].ai");
-        assert!(errs[0].reason.contains("true or false"), "{errs:?}");
+        assert!(errs[0].reason.en.contains("true or false"), "{errs:?}");
         // Only background commands: an AI may not take over the screen.
         for mode in ["", "mode = \"terminal\"\n"] {
             let text = format!("[[commands]]\nname = \"A\"\nrun = \"true\"\n{mode}ai = true\n");
@@ -1429,7 +1578,7 @@ remote = "refuse"
             assert_eq!(errs.len(), 1, "{errs:?}");
             assert_eq!(errs[0].item, "commands[1].ai");
             assert_eq!(errs[0].line, Some(if mode.is_empty() { 4 } else { 5 }));
-            assert!(errs[0].reason.contains("background"), "{errs:?}");
+            assert!(errs[0].reason.en.contains("background"), "{errs:?}");
         }
         let (config_off, errs) = parse("[[commands]]\nname = \"A\"\nrun = \"true\"\nai = false\n");
         assert!(errs.is_empty() && !config_off.commands[0].ai);
@@ -1509,7 +1658,7 @@ run = "tar --files={files}"
             ],
             "{errs:#?}"
         );
-        let reasons: Vec<&str> = errs.iter().map(|e| e.reason.as_str()).collect();
+        let reasons: Vec<&str> = errs.iter().map(|e| e.reason.en.as_str()).collect();
         assert!(reasons[0].starts_with("unknown placeholder {flie}"));
         assert_eq!(reasons[1], "\"z\" is already changed in [keys.filer]");
         assert_eq!(reasons[2], "\"k\" is already the key of another command");
@@ -1556,7 +1705,9 @@ run = "tar --files={files}"
     fn dialog_and_text_input_commands_are_no_actions() {
         let errs = errors("[keys.filer]\n\"y\" = \"confirm_delete\"\n\"z\" = \"insert_char\"\n");
         assert_eq!(errs.len(), 2);
-        assert!(errs.iter().all(|e| e.reason.starts_with("unknown action")));
+        assert!(errs
+            .iter()
+            .all(|e| e.reason.en.starts_with("unknown action")));
     }
 
     #[test]
@@ -1581,9 +1732,24 @@ run = "tar --files={files}"
     fn errors_summary_shows_the_first_and_the_count() {
         let errs = errors("[general]\nwatch = 1\nopener = 2\n");
         let path = Path::new("/h/.config/kura/config.toml");
+        let summary = errors_summary(Some(path), &errs).unwrap();
         assert_eq!(
-            errors_summary(Some(path), &errs).unwrap(),
+            summary.en,
             "config.toml:2: general.watch: must be a string, not an integer (+1 more)"
+        );
+        // The status line of a Japanese screen; `kura config check` stays
+        // English.
+        assert_eq!(
+            summary.ja,
+            "config.toml:2: general.watch: 文字列にする (整数ではなく) (ほか 1 件)"
+        );
+        assert_eq!(
+            error_line(path, &errs[0]),
+            "/h/.config/kura/config.toml:2: general.watch: must be a string, not an integer"
+        );
+        assert_eq!(
+            errs[0].to_string(),
+            "line 2: general.watch: must be a string, not an integer"
         );
         assert_eq!(errors_summary(Some(path), &[]), None);
     }
@@ -1638,8 +1804,9 @@ run = "tar --files={files}"
         }
         assert!(parse_size("99999999999GiB")
             .unwrap_err()
+            .en
             .contains("too large"));
-        assert!(parse_size("0").unwrap_err().contains("no unlimited"));
+        assert!(parse_size("0").unwrap_err().en.contains("no unlimited"));
     }
 
     #[test]
@@ -1670,7 +1837,7 @@ run = "tar --files={files}"
             assert_eq!(errs.len(), 1, "{value}: {errs:?}");
             assert_eq!(errs[0].line, Some(4), "{value}");
             assert_eq!(errs[0].item, "preview.remote_max_size");
-            assert!(errs[0].reason.contains(reason), "{value}: {}", errs[0]);
+            assert!(errs[0].reason.en.contains(reason), "{value}: {}", errs[0]);
             // The default stays.
             assert_eq!(
                 config.settings.remote_preview_max(),
@@ -1764,9 +1931,9 @@ run = "tar --files={files}"
         // Mistakes keep the default.
         let errs = errors("[ai]\nallow = \"~/x\"\ndeny = [1]\n");
         assert_eq!(errs.len(), 2, "{errs:?}");
-        assert_eq!(errs[0].reason, "must be a list of strings, not a string");
+        assert_eq!(errs[0].reason.en, "must be a list of strings, not a string");
         assert_eq!(
-            errs[1].reason,
+            errs[1].reason.en,
             "must be a list of strings, not of an integer"
         );
         assert_eq!(errors("[ai]\ndeny = [\" \"]\n").len(), 1);

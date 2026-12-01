@@ -41,7 +41,7 @@ use serde_json::{json, Map, Value};
 
 use crate::app::{fs_error_message, App};
 use crate::guard::{Policy, Refusal};
-use crate::i18n::{tf, tt, Tr};
+use crate::i18n::{tf, tt, Text, Tr};
 use crate::ipc::{Failure, Outcome, Responder};
 use crate::mode::Mode;
 use crate::undo::Action;
@@ -419,8 +419,9 @@ pub enum Outcome2 {
     Failed(String),
     /// Not chosen.
     Skipped,
-    /// Refused by the AI guard (the reason word and the message).
-    Refused(&'static str, String),
+    /// Refused by the AI guard (the reason word and the message: the
+    /// English for the sender, both for the screen).
+    Refused(&'static str, Text),
     /// Stopped before it ran.
     Cancelled,
 }
@@ -571,7 +572,7 @@ impl Review {
                         "failed"
                     }
                     Outcome2::Refused(reason, e) => {
-                        v["error"] = Value::String(e.clone());
+                        v["error"] = Value::String(e.en.clone());
                         v["reason"] = Value::String((*reason).into());
                         "refused"
                     }
@@ -720,9 +721,13 @@ impl App {
                     None => Ok(()),
                 };
                 if let Err(e) = self.log_agent(&op, path, &result) {
-                    let text = format!("AI guard refused the plan: cannot write the AI log ({e})");
-                    self.notify_error(text.clone());
-                    return Err(Failure::new(text, "log"));
+                    let text = tt!(
+                        "AI guard refused the plan: cannot write the AI log ({e})",
+                        "AI ガードが計画を拒否: AI のログを書けない ({e})"
+                    );
+                    let en = text.en.clone();
+                    self.notify_error(text);
+                    return Err(Failure::new(en, "log"));
                 }
             }
         }
@@ -842,7 +847,10 @@ impl App {
                 (Err(r), _) => Outcome2::Refused(r.reason(), r.message(&op)),
                 (Ok(()), Err(e)) => Outcome2::Refused(
                     "log",
-                    format!("AI guard refused {op}: cannot write the AI log ({e})"),
+                    tt!(
+                        "AI guard refused {op}: cannot write the AI log ({e})",
+                        "AI ガードが {op} を拒否: AI のログを書けない ({e})"
+                    ),
                 ),
                 (Ok(()), Ok(())) => match crate::i18n::in_english(|| run_step(&step, &*self.bin)) {
                     Ok(actions) => {
@@ -1345,6 +1353,50 @@ mod tests {
         assert!(!s.proj.join("a.txt").exists());
         assert!(s.proj.join(".env").exists());
         assert!(!s.proj.join("sub/b.txt").exists());
+    }
+
+    #[test]
+    fn refused_steps_are_shown_in_the_language_of_the_screen() {
+        use crate::command::Command;
+        let _ja = crate::i18n::use_lang(crate::i18n::Lang::Ja);
+        let mut s = setup();
+        let (responder, answer) = Responder::channel();
+        let request = Request::Plan {
+            plan: plan(json!([
+                {"op": "trash", "path": ".env"},
+                {"op": "mkdir", "path": "docs"},
+            ])),
+            wait: true,
+            sender: None,
+        };
+        s.app.handle_incoming(request, responder);
+        let review = s.app.plan.as_mut().unwrap();
+        let label = review.rows[0].refusal.as_ref().unwrap().label();
+        assert_eq!((label.en, label.get()), ("denied", "禁止の場所"));
+        // Chosen anyway (as if the guard changed after the screen
+        // opened): the step is checked again when it runs.
+        review.rows[0].refusal = None;
+        review.rows[0].chosen = true;
+        keys(&mut s.app, &[Command::ConfirmPlan]);
+        s.app.step_plan();
+        let outcome = s.app.plan.as_ref().unwrap().rows[0].outcome.clone();
+        let Some(Outcome2::Refused("denied", text)) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(
+            text.get(),
+            "AI ガードが plan trash を拒否: [ai] deny で禁じられた場所"
+        );
+        s.app.run_plan();
+        // The sender is answered in English.
+        let data = answer.try_recv().unwrap().unwrap();
+        let step = &data["steps"][0];
+        assert_eq!(step["status"], "refused");
+        assert_eq!(
+            step["error"],
+            "AI guard refused plan trash: the path is denied by [ai] deny"
+        );
+        assert!(s.proj.join(".env").exists());
     }
 
     #[test]
