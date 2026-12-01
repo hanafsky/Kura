@@ -10,10 +10,10 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 | Key | Action |
 | --- | --- |
-| `q` | Quit kura. Not while typing (search, rename, new folder) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document) and the `A` / `W` / `S` / `H` / `B` lists it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
+| `q` | Quit kura. Not while typing (search, rename, new folder, a pattern for `+` / `-` / `|`, a red pen note) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document) the `A` / `W` / `S` / `H` / `B` lists, the `:` command menu, the `=` compare menu and the `?` key help it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
 | `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` / `H` / `B` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
-| `?` | List the keys of the current mode, with the changes of the [config file](@/docs/config.md): keys, action name and what it does. `j` / `k`, `gg` / `G` move; `?`, `q`, `Esc` or `Enter` go back. Not while typing or in a dialog. |
+| `?` | List the keys of the current mode, with the changes of the [config file](@/docs/config.md): keys, action name and what it does. `j` / `k`, `gg` / `G`, `Home` / `End`, `PageDown` / `PageUp` move; `?`, `q`, `Esc` or `Enter` go back. Not while typing or in a dialog. |
 | `G` | Go to the bottom. In the text viewer the last line then stays on the bottom row when the terminal is resized, until you scroll up. |
 
 ## File list
@@ -241,6 +241,10 @@ A plan sent by an AI (`kura msg plan`, see [Approving AI plans](@/docs/ai-plans.
 
 After `F`. Every key types into the name, `Backspace` deletes, `Enter` creates the folder, `Esc` cancels.
 
+## Pattern prompt
+
+After `+`, `-` or `|` (see [Marking](@/docs/basics.md#marking) and [Filters](@/docs/basics.md#filters)). Every key types into the pattern, `Backspace` deletes, `Enter` marks, unmarks or sets the mask (an empty mask shows everything again), `Esc` cancels.
+
 ## Copy in progress
 
 While a paste copies to or from an ssh host, the status line shows `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`. `Esc` (or `Ctrl-C`) stops it; other keys are ignored until it is done.
@@ -267,7 +271,7 @@ After `=`. See [Comparing the two folders](@/docs/basics.md#comparing-the-two-fo
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `↓` / `↑`, `Home` / `End` | Move |
+| `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End` | Move |
 | `Enter` | Compare the highlighted way and mark |
 | `n` / `t` / `s` / `c` | Compare by name / modified time / size / contents and mark |
 | `=` / `Esc` / `q` | Close |

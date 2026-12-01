@@ -91,8 +91,8 @@
     this.seek.max = String(d.duration);
     this.box.querySelector("[data-stage]").hidden = false;
     this.box.classList.add("has-player");
-    this.fit();
     this.show(0);
+    this.fit(); // after the first screen: an empty one has no width
   };
 
   Player.prototype.runHtml = function (run) {
