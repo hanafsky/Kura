@@ -29,7 +29,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `o` | Open with the default application (`KURA_OPENER` overrides it) |
 | `e` | Open in your editor (`$VISUAL`, `$EDITOR`, `vi`); Office documents and PDFs with the default application |
 | `v` | Mark / unmark the entry |
-| `+` / `-` | Mark / unmark the entries matching a pattern (`*.jpg`; `*` for all; see [Marking](@/docs/basics.md#marking)) |
+| `+` / `-` | Mark / unmark the files matching a pattern (`*.jpg`; `*` for all files; `2024-*/` for folders; see [Marking](@/docs/basics.md#marking)) |
 | `*` | Invert the marks |
 | `V` | Start a range selection ([Visual](#visual-selection)) |
 | `y` | Copy the selection to kura's clipboard |

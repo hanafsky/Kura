@@ -753,7 +753,8 @@ impl App {
     }
 
     /// Carry out the pattern `text` typed for `kind` on the active pane.
-    /// Marks act on the listed entries only, never on ones a filter hides.
+    /// Marks act on the listed entries only, never on ones a filter hides,
+    /// and on files only unless the pattern ends in `/` ([`Pattern`]).
     fn apply_pattern(&mut self, kind: PatternKind, text: &str) {
         let pattern = Pattern::parse(text);
         if kind == PatternKind::Mask {
@@ -769,7 +770,7 @@ impl App {
         let matching: Vec<PathBuf> = pane
             .items
             .iter()
-            .filter(|e| pattern.matches(&e.file_name().to_string_lossy(), ignore_case))
+            .filter(|e| pattern.matches(&e.file_name().to_string_lossy(), e.is_dir, ignore_case))
             .map(|e| e.path().to_path_buf())
             .collect();
         let n = matching.len();
@@ -3156,19 +3157,27 @@ mod tests {
             names(&app),
             ["pics.jpg", "2024-01.md", "a.jpg", "b.png", "c.txt"]
         );
+        // Files only: not the folder `pics.jpg`.
         type_pattern(&mut app, Command::MarkPattern, "*.jpg");
-        // Folders are entries too.
-        assert_eq!(marked(&app), [0, 2]);
-        assert_eq!(info_text(&app), "Marked 2 item(s)");
+        assert_eq!(marked(&app), [2]);
+        assert_eq!(info_text(&app), "Marked 1 item(s)");
         type_pattern(&mut app, Command::MarkPattern, "*.png; 2024-*");
-        assert_eq!(marked(&app), [0, 1, 2, 3]);
-        type_pattern(&mut app, Command::UnmarkPattern, "pics*");
         assert_eq!(marked(&app), [1, 2, 3]);
-        assert_eq!(info_text(&app), "Unmarked 1 item(s)");
-        // `*`: all.
+        // `*`: every file.
         type_pattern(&mut app, Command::MarkPattern, "*");
+        assert_eq!(marked(&app), [1, 2, 3, 4]);
+        // A trailing `/`: folders (each alternative on its own).
+        type_pattern(&mut app, Command::MarkPattern, "pics*/");
         assert_eq!(marked(&app), [0, 1, 2, 3, 4]);
+        type_pattern(&mut app, Command::UnmarkPattern, "*.md;*/");
+        assert_eq!(marked(&app), [2, 3, 4]);
+        assert_eq!(info_text(&app), "Unmarked 2 item(s)");
         type_pattern(&mut app, Command::UnmarkPattern, "*");
+        assert!(app.current_pane().marked.is_empty());
+        // `*` (the key) inverts folders too.
+        let _ = app.apply(Command::InvertMarks);
+        assert_eq!(marked(&app), [0, 1, 2, 3, 4]);
+        type_pattern(&mut app, Command::UnmarkPattern, "*;*/");
         assert!(app.current_pane().marked.is_empty());
 
         // No match: said, nothing changes.
@@ -3253,10 +3262,11 @@ mod tests {
         // Combined with `.`; marking acts on the listed entries only.
         let _ = app.apply(Command::ToggleHidden);
         assert_eq!(names(&app), ["pics.jpg", "sub", "a.jpg"]);
-        type_pattern(&mut app, Command::MarkPattern, "*");
+        type_pattern(&mut app, Command::MarkPattern, "*;*/");
         assert_eq!(app.current_pane().marked.len(), 3);
         let _ = app.apply(Command::ToggleHidden);
-        type_pattern(&mut app, Command::UnmarkPattern, "*");
+        type_pattern(&mut app, Command::UnmarkPattern, "*;*/");
+        assert!(app.current_pane().marked.is_empty());
 
         // Kept in another folder, per pane.
         app.current_pane_mut()
@@ -4274,6 +4284,8 @@ mod tests {
                 app.left.marked,
                 [PathBuf::from("/r/sub"), PathBuf::from("/r/B.TXT")].into()
             );
+            type_pattern(&mut app, Command::UnmarkPattern, "*/");
+            assert_eq!(app.left.marked, [PathBuf::from("/r/B.TXT")].into());
             type_pattern(&mut app, Command::Mask, "*.TXT");
             assert_eq!(names(&app), ["sub", "B.TXT"]);
             assert_eq!(info(&app), "Showing only *.TXT and the folders");

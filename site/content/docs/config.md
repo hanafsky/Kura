@@ -267,8 +267,8 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `open_external` | Open with the default app | filer, preview |
 | `open_editor` | Open in the editor | filer, changes |
 | `toggle_mark` | Mark / unmark | filer |
-| `mark_pattern` | Mark by pattern | filer |
-| `unmark_pattern` | Unmark by pattern | filer |
+| `mark_pattern` | Mark files by pattern (folders: end it with /) | filer |
+| `unmark_pattern` | Unmark files by pattern (folders: end it with /) | filer |
 | `invert_marks` | Invert the marks | filer |
 | `mask` | Show only names matching a pattern | filer |
 | `visual_start` | Select a range | filer |

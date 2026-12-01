@@ -107,7 +107,7 @@ pub fn is_visible(name: &str, status: Option<FileStatus>, filter: ListFilter) ->
 /// Whether the display mask `mask` lists `e`: folders (and links to
 /// them) always, other entries when the name matches.
 pub fn mask_lists(mask: &Pattern, e: &Entry, ignore_case: bool) -> bool {
-    e.is_dir || mask.matches(&e.file_name().to_string_lossy(), ignore_case)
+    e.is_dir || mask.matches(&e.file_name().to_string_lossy(), false, ignore_case)
 }
 
 /// Keep only the entries `filter` and the display mask `mask` let through.

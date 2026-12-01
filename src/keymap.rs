@@ -86,12 +86,18 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
     (
         "mark_pattern",
         Command::MarkPattern,
-        Tr::new("Mark by pattern", "パターンで印を付ける"),
+        Tr::new(
+            "Mark files by pattern (folders: end it with /)",
+            "パターンでファイルに印を付ける（末尾に / でフォルダ）",
+        ),
     ),
     (
         "unmark_pattern",
         Command::UnmarkPattern,
-        Tr::new("Unmark by pattern", "パターンで印を外す"),
+        Tr::new(
+            "Unmark files by pattern (folders: end it with /)",
+            "パターンでファイルの印を外す（末尾に / でフォルダ）",
+        ),
     ),
     (
         "invert_marks",

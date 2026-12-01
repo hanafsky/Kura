@@ -5,6 +5,8 @@
 //! - `[abc]` one of the characters, `[a-z]` a range, `[!abc]` none of them
 //!   (a `[` without its `]` is the character itself)
 //! - `;` separates alternatives: `*.jpg;*.png`
+//! - an alternative ending in `/` is for folders (`2024-*/`), the others
+//!   for every other entry
 //!
 //! Matching is by character, never by byte, so non-ASCII names work.
 
@@ -13,7 +15,15 @@
 pub struct Pattern {
     /// As typed (trimmed), for the pane title.
     source: String,
-    alternatives: Vec<Vec<Token>>,
+    alternatives: Vec<Alternative>,
+}
+
+/// One alternative of a [`Pattern`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Alternative {
+    tokens: Vec<Token>,
+    /// Written with a trailing `/`: it matches folders, and only them.
+    dirs: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,14 +44,22 @@ enum ClassItem {
 }
 
 impl Pattern {
-    /// Read `src`. `None` when it has no alternative (empty, or only `;`
-    /// and spaces).
+    /// Read `src`. `None` when it has no alternative (empty, or only `;`,
+    /// `/` and spaces).
     pub fn parse(src: &str) -> Option<Pattern> {
-        let alternatives: Vec<Vec<Token>> = src
+        let alternatives: Vec<Alternative> = src
             .split(';')
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(tokens)
+            .filter_map(|s| {
+                let (body, dirs) = match s.strip_suffix('/') {
+                    Some(body) => (body.trim_end(), true),
+                    None => (s, false),
+                };
+                (!body.is_empty()).then(|| Alternative {
+                    tokens: tokens(body),
+                    dirs,
+                })
+            })
             .collect();
         (!alternatives.is_empty()).then(|| Pattern {
             source: src.trim().to_string(),
@@ -54,9 +72,10 @@ impl Pattern {
         &self.source
     }
 
-    /// Whether `name` matches one of the alternatives. With
-    /// `ignore_case`, letters match either case.
-    pub fn matches(&self, name: &str, ignore_case: bool) -> bool {
+    /// Whether the entry `name` matches one of the alternatives: for a
+    /// folder (`is_dir`) the ones ending in `/`, for anything else the
+    /// others. With `ignore_case`, letters match either case.
+    pub fn matches(&self, name: &str, is_dir: bool, ignore_case: bool) -> bool {
         let name: Vec<char> = if ignore_case {
             name.chars().flat_map(char::to_lowercase).collect()
         } else {
@@ -64,7 +83,8 @@ impl Pattern {
         };
         self.alternatives
             .iter()
-            .any(|alt| match_tokens(alt, &name, ignore_case))
+            .filter(|alt| alt.dirs == is_dir)
+            .any(|alt| match_tokens(&alt.tokens, &name, ignore_case))
     }
 }
 
@@ -192,11 +212,25 @@ mod tests {
     use super::*;
 
     fn m(pattern: &str, name: &str) -> bool {
-        Pattern::parse(pattern).unwrap().matches(name, false)
+        Pattern::parse(pattern).unwrap().matches(name, false, false)
     }
 
     fn mi(pattern: &str, name: &str) -> bool {
-        Pattern::parse(pattern).unwrap().matches(name, true)
+        Pattern::parse(pattern).unwrap().matches(name, false, true)
+    }
+
+    #[test]
+    fn a_trailing_slash_is_for_folders_only() {
+        let p = Pattern::parse("2024-*/; *.jpg").unwrap();
+        assert!(p.matches("2024-01", true, false));
+        assert!(!p.matches("2024-01", false, false));
+        assert!(p.matches("a.jpg", false, false));
+        assert!(!p.matches("pics.jpg", true, false));
+        let all_dirs = Pattern::parse("*/").unwrap();
+        assert!(all_dirs.matches("src", true, false));
+        assert!(!all_dirs.matches("a.txt", false, false));
+        assert_eq!(Pattern::parse("/"), None);
+        assert_eq!(Pattern::parse(" / ; "), None);
     }
 
     #[test]
@@ -249,9 +283,9 @@ mod tests {
     fn several_patterns() {
         let p = Pattern::parse("*.jpg; *.png ;").unwrap();
         assert_eq!(p.as_str(), "*.jpg; *.png ;");
-        assert!(p.matches("a.jpg", false));
-        assert!(p.matches("b.png", false));
-        assert!(!p.matches("c.gif", false));
+        assert!(p.matches("a.jpg", false, false));
+        assert!(p.matches("b.png", false, false));
+        assert!(!p.matches("c.gif", false, false));
     }
 
     #[test]

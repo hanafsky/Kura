@@ -32,8 +32,8 @@ The keys `h` and `l` point outwards, to the parent directory, and inwards, to th
 
 - `v` marks or unmarks the entry under the cursor (marked entries show `*`).
 - `V` starts a range selection like Vim's Visual Line mode: move with `j` / `k`, then `V` or `Esc` leaves it with the range marked.
-- `+` asks for a pattern and marks the entries whose name matches it; `-` unmarks them. `*.jpg` marks the JPEG files, `2024-*` the names starting with `2024-`, and `*` everything (so `-` then `*` clears all marks). `*` (the key) inverts the marks: marked entries are unmarked and the others marked.
-- Patterns: `*` is any run of characters, `?` one character, `[abc]` one of `a` `b` `c` (`[a-z]` a range, `[!abc]` any other character). Separate several patterns with `;`: `*.jpg;*.png`. On macOS and Windows a pattern ignores case (`*.jpg` matches `A.JPG`); on Linux and on ssh hosts it does not.
+- `+` asks for a pattern and marks the files whose name matches it; `-` unmarks them. `*.jpg` marks the JPEG files, `2024-*` the files starting with `2024-`, and `*` every file. Folders are left alone unless the pattern ends in `/`: `2024-*/` marks the folders starting with `2024-`, and `*;*/` everything (so `-` then `*;*/` clears all marks). With `;`, each pattern decides for itself: `*.jpg;raw/` marks the JPEG files and the folder `raw`. `*` (the key) inverts the marks of every entry, folders too: marked entries are unmarked and the others marked.
+- Patterns (the same for the mask `|`): `*` is any run of characters, `?` one character, `[abc]` one of `a` `b` `c` (`[a-z]` a range, `[!abc]` any other character). Separate several patterns with `;`: `*.jpg;*.png`. On macOS and Windows a pattern ignores case (`*.jpg` matches `A.JPG`); on Linux and on ssh hosts it does not.
 - Only the listed entries are marked: what a filter hides is never marked.
 
 Marks and the cursor stay on the same files when the list is reloaded or re-sorted. Commands that act on "the selection" use all marked entries, or the entry under the cursor when nothing is marked.
