@@ -3900,6 +3900,10 @@ mod tests {
             let _ = app.apply(Command::InsertChar(c));
         }
         assert_eq!(selected_name(&app), "かいぎ.txt");
+        // The fake cmigemo was started (if it could not be, kura goes on
+        // with kana only and the kanji name below is not found).
+        let args = fs::read_to_string(fake.path().join("args")).unwrap_or_default();
+        assert!(args.starts_with("-q"), "cmigemo not started: {args:?}");
         let _ = app.apply(Command::SearchConfirm);
         let _ = app.apply(Command::Back);
         assert_eq!(app.last_search.as_deref(), Some("kaigi"));
