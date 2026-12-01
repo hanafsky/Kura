@@ -32,7 +32,7 @@ WSL の中に Linux のパッケージを入れます（`sudo apt install popple
 
 1. `pdftoppm -v` と `soffice --version` がバージョンを出す。
 2. kura で PDF に `Enter` を押すと 1 ページ目が、`]` で次のページが出る。
-3. pptx や docx に `Enter` を押すと「Converting…」と出たあと、1 ページ目が出る。kura を起動して最初の変換は、LibreOffice がプロファイルを作るので一番時間がかかります。
+3. pptx や docx に `Enter` を押すと「変換中…」と出たあと、1 ページ目が出る。kura を起動して最初の変換は、LibreOffice がプロファイルを作るので一番時間がかかります。
 
 ## クリップボード
 
