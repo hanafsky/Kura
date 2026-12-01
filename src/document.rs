@@ -222,6 +222,21 @@ pub fn cache_key(path: &Path, modified: Option<SystemTime>, len: u64) -> String 
     format!("{:016x}", h.finish())
 }
 
+/// Whether showing `path` still needs a slow conversion: an Office file
+/// that LibreOffice (or Quick Look) has not converted under `cache` yet.
+/// The preview runs these on their own worker (#107), so images and
+/// already converted documents do not wait behind a conversion.
+pub fn needs_conversion(path: &Path, cache: &Path) -> bool {
+    if kind(path) != Some(DocKind::Office) {
+        return false;
+    }
+    let Ok(meta) = fs::metadata(path) else {
+        return true;
+    };
+    let dir = cache.join(cache_key(path, meta.modified().ok(), meta.len()));
+    !dir.join("document.pdf").exists() && !dir.join("quicklook.png").exists()
+}
+
 /// Page `n` steps after (`forward`) or before `page` (0-based) in a
 /// document of `total` pages, and how many steps were actually taken
 /// (fewer than `n` at the first / last page).

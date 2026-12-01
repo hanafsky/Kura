@@ -199,18 +199,28 @@ fn decode_image(path: &Path) -> io::Result<DynamicImage> {
 /// under `cache` (see [`crate::document`]). Slow (image decoding, ffmpeg,
 /// document conversion): call it off the UI thread.
 pub fn load(path: &Path, page: usize, cache: &Path) -> Option<Loaded> {
+    load_with(path, page, cache, document::Tools::get())
+}
+
+/// [`load`] with the document commands `tools` (tests pass stand-ins).
+pub fn load_with(
+    path: &Path,
+    page: usize,
+    cache: &Path,
+    tools: &document::Tools,
+) -> Option<Loaded> {
     if is_image(path) {
         Some(load_image(path))
     } else if is_video(path) {
         Some(load_video(path))
     } else if document::is_document(path) {
-        Some(load_document(path, page, cache))
+        Some(load_document(path, page, cache, tools))
     } else {
         None
     }
 }
 
-fn load_document(path: &Path, page: usize, cache: &Path) -> Loaded {
+fn load_document(path: &Path, page: usize, cache: &Path, tools: &document::Tools) -> Loaded {
     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let format = ext_lower(path).unwrap_or_default().to_uppercase();
     let title = file_name(path);
@@ -222,7 +232,6 @@ fn load_document(path: &Path, page: usize, cache: &Path) -> Loaded {
             pages: None,
         };
     };
-    let tools = document::Tools::get();
     let Some(backend) = document::choose_backend(kind, tools) else {
         return Loaded {
             title,

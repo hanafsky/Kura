@@ -11,6 +11,11 @@
 //! - The previous / next media entries are prefetched ([`PREFETCH`] in each
 //!   direction) and encoded for the last known pane size, so stepping to them
 //!   is usually instant.
+//! - Office documents not converted yet go to a worker of their own
+//!   ([`Lane::Convert`]): LibreOffice may take up to
+//!   [`document::CONVERT_TIMEOUT`], and images, videos and PDF pages keep
+//!   loading meanwhile (#107). Only one conversion runs at a time, and one
+//!   the cursor left before it started is dropped from the queue.
 //! - Loaded previews are cached, bounded by [`CACHE_ENTRIES`] and
 //!   [`CACHE_BYTES`]; the cache is dropped when the preview is closed.
 //! - The encoding depends on the pane size. When it changes, the decoded image
@@ -77,9 +82,35 @@ pub const CACHE_ENTRIES: usize = 5;
 /// 2048 x 2048 RGBA = 16 MiB; the encoded data is counted as the same size
 /// again (see [`Entry::bytes`]).
 pub const CACHE_BYTES: usize = 128 << 20;
-/// Worker threads: one can run a slow ffmpeg prefetch while the other loads
-/// the entry the user is waiting for.
+/// Worker threads for images, videos and document pages: one can run a
+/// slow ffmpeg prefetch while the other loads the entry the user is waiting
+/// for. Office conversions have one more worker of their own (see
+/// [`Lane`]).
 const WORKERS: usize = 2;
+
+/// Which workers take a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    /// Encodes, images, videos, PDFs and converted Office documents.
+    Load,
+    /// Office documents still to be converted (LibreOffice, up to a
+    /// minute): one worker, so one conversion at a time.
+    Convert,
+}
+
+/// The lane loading `target` takes: a file on a host is fetched first, so
+/// whether it was converted is not known yet.
+fn lane_of(target: &Target, cache: &Path) -> Lane {
+    let slow = match target.host {
+        Some(_) => document::kind(&target.path) == Some(document::DocKind::Office),
+        None => document::needs_conversion(&target.path, cache),
+    };
+    if slow {
+        Lane::Convert
+    } else {
+        Lane::Load
+    }
+}
 
 const RESIZE: Resize = Resize::Fit(None);
 
@@ -400,6 +431,8 @@ enum Done {
 struct Jobs {
     encodes: VecDeque<Job>,
     loads: VecDeque<Job>,
+    /// Loads that convert an Office document first ([`Lane::Convert`]).
+    converts: VecDeque<Job>,
     /// Targets being loaded right now (until the result is received).
     running: HashSet<Target>,
     /// Jobs taken by a worker whose result has not been received yet.
@@ -417,14 +450,17 @@ struct Queue {
     /// The picker loads use, and its generation (bumped by
     /// [`Previewer::set_picker`]).
     picker: Mutex<(Picker, u64)>,
+    /// The document commands (stand-ins in tests).
+    tools: document::Tools,
 }
 
 impl Queue {
-    fn new(picker: Picker) -> Self {
+    fn new(picker: Picker, tools: document::Tools) -> Self {
         Queue {
             jobs: Mutex::default(),
             ready: Condvar::new(),
             picker: Mutex::new((picker, 0)),
+            tools,
         }
     }
 
@@ -448,42 +484,55 @@ impl Queue {
         self.jobs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Replace the pending loads (in priority order), skipping targets
-    /// that are being loaded already.
-    fn set_loads(&self, loads: Vec<(Target, Option<Fetch>)>) {
+    /// Replace the pending loads and conversions (in priority order),
+    /// skipping targets that are being loaded already. `cache` is where
+    /// converted documents are (to tell which still need converting).
+    fn set_loads(&self, loads: Vec<(Target, Option<Fetch>)>, cache: &Path) {
         let mut jobs = self.lock();
-        jobs.loads = loads
+        let (converts, loads): (Vec<_>, Vec<_>) = loads
             .into_iter()
             .filter(|(t, _)| !jobs.running.contains(t))
-            .map(|(t, fetch)| Job::Load(t, fetch))
-            .collect();
+            .partition(|(t, _)| lane_of(t, cache) == Lane::Convert);
+        let job = |(t, fetch)| Job::Load(t, fetch);
+        jobs.loads = loads.into_iter().map(job).collect();
+        jobs.converts = converts.into_iter().map(job).collect();
         self.ready.notify_all();
     }
 
     fn push_encode(&self, job: Job) {
         self.lock().encodes.push_back(job);
-        self.ready.notify_one();
+        // All: the conversion worker waits on the same condition and does
+        // not take encodes.
+        self.ready.notify_all();
     }
 
     fn clear(&self) {
         let mut jobs = self.lock();
         jobs.loads.clear();
+        jobs.converts.clear();
         jobs.encodes.clear();
     }
 
     fn idle(&self) -> bool {
         let jobs = self.lock();
-        jobs.busy == 0 && jobs.loads.is_empty() && jobs.encodes.is_empty()
+        jobs.busy == 0
+            && jobs.loads.is_empty()
+            && jobs.converts.is_empty()
+            && jobs.encodes.is_empty()
     }
 
-    /// Next job for a worker (encodes first); None once closed.
-    fn take(&self) -> Option<Job> {
+    /// Next job for a worker of `lane` (encodes first); None once closed.
+    fn take(&self, lane: Lane) -> Option<Job> {
         let mut jobs = self.lock();
         loop {
             if jobs.closed {
                 return None;
             }
-            if let Some(job) = jobs.encodes.pop_front().or_else(|| jobs.loads.pop_front()) {
+            let next = match lane {
+                Lane::Load => jobs.encodes.pop_front().or_else(|| jobs.loads.pop_front()),
+                Lane::Convert => jobs.converts.pop_front(),
+            };
+            if let Some(job) = next {
                 if let Job::Load(target, _) = &job {
                     jobs.running.insert(target.clone());
                 }
@@ -504,8 +553,8 @@ impl Queue {
     }
 }
 
-fn worker(queue: Arc<Queue>, cache: PathBuf, tx: mpsc::Sender<Done>) {
-    while let Some(job) = queue.take() {
+fn worker(queue: Arc<Queue>, lane: Lane, cache: PathBuf, tx: mpsc::Sender<Done>) {
+    while let Some(job) = queue.take(lane) {
         let (target, done) = run_job(job, &queue, &cache);
         match done {
             // Finished by the receiver, so the job counts as busy until
@@ -531,7 +580,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
             let fetch_error = source.as_ref().err().cloned();
             let local_source = source.as_ref().ok().cloned();
             let loaded = match source {
-                Ok(local) => media::load(&local, target.page, cache),
+                Ok(local) => media::load_with(&local, target.page, cache, &queue.tools),
                 Err(reason) => Some(media::Loaded {
                     title: target
                         .path
@@ -630,13 +679,19 @@ pub struct Previewer {
 
 impl Previewer {
     pub fn new(picker: Picker) -> Self {
-        let queue = Arc::new(Queue::new(picker));
+        Self::with_tools(picker, document::Tools::get().clone())
+    }
+
+    /// A previewer converting documents with `tools`.
+    fn with_tools(picker: Picker, tools: document::Tools) -> Self {
+        let queue = Arc::new(Queue::new(picker, tools));
         let (tx, results) = mpsc::channel();
         let cache = SessionCache::new();
-        for _ in 0..WORKERS {
+        let lanes = std::iter::repeat_n(Lane::Load, WORKERS).chain([Lane::Convert]);
+        for lane in lanes {
             let (queue, tx) = (queue.clone(), tx.clone());
             let dir = cache.0.clone();
-            std::thread::spawn(move || worker(queue, dir, tx));
+            std::thread::spawn(move || worker(queue, lane, dir, tx));
         }
         Self {
             queue,
@@ -795,7 +850,7 @@ impl Previewer {
                 (t.clone(), fetch)
             })
             .collect();
-        self.queue.set_loads(missing);
+        self.queue.set_loads(missing, &self._cache.0);
     }
 
     /// The shown page (0-based) and the number of pages, once known, of
@@ -1338,6 +1393,104 @@ mod tests {
         assert!(e.info[0].starts_with("Cannot decode image"));
     }
 
+    /// Office documents not converted yet go to the conversion worker;
+    /// images, PDFs and converted documents to the others. On a host an
+    /// Office file is not known to be converted before it is fetched.
+    #[test]
+    fn office_documents_to_convert_take_their_own_lane() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let pptx = dir.path().join("a.pptx");
+        std::fs::write(&pptx, b"x").unwrap();
+        let local = |p: &Path| Target::first(None, p.to_path_buf());
+        assert_eq!(lane_of(&local(&pptx), &cache), Lane::Convert);
+        assert_eq!(lane_of(&local(Path::new("/d/a.png")), &cache), Lane::Load);
+        assert_eq!(lane_of(&local(Path::new("/d/a.pdf")), &cache), Lane::Load);
+        let host = |p: &str| Target::first(Some("web"), PathBuf::from(p));
+        assert_eq!(lane_of(&host("/srv/a.docx"), &cache), Lane::Convert);
+        assert_eq!(lane_of(&host("/srv/a.pdf"), &cache), Lane::Load);
+        // Converted already: turning its pages does not wait for others.
+        let meta = std::fs::metadata(&pptx).unwrap();
+        let key = cache.join(document::cache_key(&pptx, meta.modified().ok(), meta.len()));
+        std::fs::create_dir(&key).unwrap();
+        std::fs::write(key.join("document.pdf"), b"%PDF").unwrap();
+        assert_eq!(lane_of(&local(&pptx), &cache), Lane::Load);
+    }
+
+    /// #107: while LibreOffice converts one document (played by a script
+    /// that sleeps), an image still loads, the document the cursor passed
+    /// is not converted, and LibreOffice never runs twice at once.
+    #[cfg(unix)]
+    #[test]
+    fn images_load_while_a_document_converts() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let soffice = d.join("soffice");
+        let (lock, started, runs, overlap) = (
+            d.join("lock"),
+            d.join("started"),
+            d.join("runs"),
+            d.join("overlap"),
+        );
+        document::tests::write_script(
+            &soffice,
+            &format!(
+                "mkdir '{lock}' 2>/dev/null || echo overlap >> '{overlap}'
+touch '{started}'
+sleep 3
+echo run >> '{runs}'
+rmdir '{lock}'
+echo 'Error: fake LibreOffice' >&2
+exit 1",
+                lock = lock.display(),
+                started = started.display(),
+                runs = runs.display(),
+                overlap = overlap.display()
+            ),
+        );
+        // Never run: the conversion fails first.
+        let tools = document::Tools {
+            soffice: Some(soffice.clone()),
+            pdftoppm: Some(soffice.clone()),
+            pdfinfo: Some(soffice.clone()),
+            ..Default::default()
+        };
+        let a = d.join("a.pptx");
+        let b = d.join("b.pptx");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let png = write_png(d, "c.png");
+        let mut p = Previewer::with_tools(Picker::halfblocks(), tools);
+
+        p.show(a.clone(), vec![]);
+        let start = Instant::now();
+        while !started.exists() {
+            assert!(start.elapsed() < Duration::from_secs(10), "soffice not run");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // `j` to the next document, then to an image.
+        p.show(b.clone(), vec![]);
+        std::thread::sleep(Duration::from_millis(100));
+        p.show(png.clone(), vec![]);
+        let start = Instant::now();
+        while p.shown_info().is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "the image waited for the conversion"
+            );
+            p.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!runs.exists(), "the conversion is still running");
+        assert!(p.busy() || !p.queue.idle());
+
+        p.wait_idle();
+        let runs = std::fs::read_to_string(&runs).unwrap();
+        assert_eq!(runs.lines().count(), 1, "b.pptx was not converted");
+        assert!(!overlap.exists(), "LibreOffice ran twice at once");
+    }
+
     fn poppler() -> bool {
         let tools = document::Tools::detect();
         tools.pdftoppm.is_some() && tools.pdfinfo.is_some()
@@ -1730,17 +1883,25 @@ mod tests {
 
     #[test]
     fn new_request_replaces_pending_loads() {
-        let q = Queue::new(Picker::halfblocks());
-        let paths: Vec<Target> = ["a", "b", "c"]
+        let q = Queue::new(Picker::halfblocks(), document::Tools::default());
+        let cache = Path::new("/nonexistent-kura-cache");
+        let paths: Vec<Target> = ["a", "b.pptx", "c", "d.docx"]
             .iter()
-            .map(|p| Target::first(None, PathBuf::from(p)))
+            .map(|p| Target::first(Some("web"), PathBuf::from(p)))
             .collect();
         let loads = |t: &[Target]| t.iter().map(|t| (t.clone(), None)).collect();
-        q.set_loads(loads(&paths));
-        q.set_loads(loads(&paths[2..]));
+        q.set_loads(loads(&paths), cache);
+        {
+            let jobs = q.lock();
+            assert_eq!((jobs.loads.len(), jobs.converts.len()), (2, 2));
+        }
+        // The cursor left b.pptx before its conversion started.
+        q.set_loads(loads(&paths[2..]), cache);
         let jobs = q.lock();
         assert_eq!(jobs.loads.len(), 1);
         assert!(matches!(&jobs.loads[0], Job::Load(t, _) if t == &paths[2]));
+        assert_eq!(jobs.converts.len(), 1);
+        assert!(matches!(&jobs.converts[0], Job::Load(t, _) if t == &paths[3]));
     }
 
     #[test]
