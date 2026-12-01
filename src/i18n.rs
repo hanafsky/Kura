@@ -9,7 +9,8 @@
 //! Not translated: key names, file names and paths, errors from the OS and
 //! other programs, action and setting names, and everything a program
 //! reads (`kura msg` replies, `kura config check`, the agent guide, what
-//! is sent to herdr).
+//! is sent to herdr). The red pen's request to an agent is the exception:
+//! it is written in the language of the screen ([`crate::annotate`]).
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};

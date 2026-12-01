@@ -331,6 +331,7 @@ mode = "background"
 | `reload_config` | [設定ファイルを読み直す](#reading-it-again)（`Ctrl-r`） | filer |
 | `sort_confirm` | 選んだ順で並べ替え | sort |
 | `sort_reverse` | 逆順にする | sort |
+| `annotate` | 赤ペン: 画像に書き込んでエージェントに送る（`a`） | preview |
 | `narrow_pane` | このペインを狭める（`{`） | filer, preview |
 | `widen_pane` | このペインを広げる（`}`） | filer, preview |
 | `equal_panes` | 左右のペインを同じ幅に戻す（`_`） | filer, preview |

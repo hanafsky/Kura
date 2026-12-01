@@ -365,6 +365,9 @@ struct Entry {
     pages: Option<usize>,
     /// Why the file could not be fetched from its host (also in `info`).
     fetch_error: Option<String>,
+    /// The local file it was loaded from (the fetched copy of a file on a
+    /// host), to decode again for the red pen.
+    source: Option<PathBuf>,
     image: Image,
     /// Estimated memory: decoded pixels plus about as much for the encoding.
     bytes: usize,
@@ -526,6 +529,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                 _ => (stamp(&target.path), Ok(target.path.clone())),
             };
             let fetch_error = source.as_ref().err().cloned();
+            let local_source = source.as_ref().ok().cloned();
             let loaded = match source {
                 Ok(local) => media::load(&local, target.page, cache),
                 Err(reason) => Some(media::Loaded {
@@ -567,6 +571,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     info,
                     pages: loaded.pages,
                     fetch_error,
+                    source: local_source.clone(),
                     image,
                     bytes,
                     generation,
@@ -985,9 +990,31 @@ impl Previewer {
     }
 
     /// Where the image was drawn at the last draw, in cells.
-    #[allow(dead_code)] // used by #144 (drawing on the preview)
+    #[allow(dead_code)] // the red pen keeps its own (see `annotate`)
     pub fn image_rect(&self) -> Option<Rect> {
         self.image_rect
+    }
+
+    /// The local file and page of the shown image or document page, once
+    /// it is shown (for the red pen, which decodes it again); None while
+    /// it loads or when there is no image.
+    pub fn annotation_source(&self) -> Option<(PathBuf, usize)> {
+        let shown = self.wanted.first().filter(|_| !self.hidden)?;
+        let entry = self.entries.iter().find(|e| &e.target == shown)?;
+        if matches!(entry.image, Image::None) {
+            return None;
+        }
+        Some((entry.source.clone()?, shown.page))
+    }
+
+    /// The picker images are made with.
+    pub fn picker(&self) -> Picker {
+        self.queue.picker().0
+    }
+
+    /// Where converted documents are kept (for [`media::load`]).
+    pub fn cache_dir(&self) -> &Path {
+        &self._cache.0
     }
 
     /// Draw the shown preview's image (Tr::new("Loading…", "読み込み中…") until it is ready) and
@@ -1728,6 +1755,7 @@ mod tests {
                 info: vec![],
                 pages: None,
                 fetch_error: None,
+                source: None,
                 image: Image::None,
                 bytes: 1,
                 generation: 0,

@@ -58,6 +58,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             | Mode::MakeDir { .. }
             | Mode::Pattern { .. }
             | Mode::Preview
+            | Mode::Annotate { .. }
     ) {
         let v = Layout::default()
             .direction(Direction::Vertical)
@@ -124,6 +125,18 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
                 app.preview.draw(f, preview_area);
                 screen.preview = Some(preview_area);
+            }
+            // The red pen, where the preview was.
+            Mode::Annotate { .. } => {
+                let (pane_area, preview_area) = if left_active {
+                    (panes[0], panes[1])
+                } else {
+                    (panes[1], panes[0])
+                };
+                let pane = if left_active { &app.left } else { &app.right };
+                let offset = draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
+                screen.annotate = draw_annotation(f, preview_area, app);
             }
             // Agent changes (`A`) replace the active pane.
             Mode::Changes { items, selected } => {
@@ -353,6 +366,13 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             }
             Mode::MakeDir { buffer } => tf!("new folder: {buffer}", "新しいフォルダ: {buffer}"),
             Mode::Pattern { kind, buffer } => pattern_prompt(*kind, buffer),
+            Mode::Annotate { step } => {
+                let placing = app.annotation.as_ref().is_some_and(|s| s.placing);
+                let number = app.annotation.as_ref().map_or(1, |s| {
+                    crate::annotate::next_number(&s.marks).saturating_sub(1)
+                });
+                crate::annotate::footer(step, placing, number)
+            }
             Mode::Preview => {
                 // Page keys only for a document with more than one page.
                 let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
@@ -1687,6 +1707,34 @@ fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// The red pen (`a` in the preview): the image with the marks, the notes
+/// below it. Returns where the image is, for the mouse.
+fn draw_annotation(f: &mut Frame, area: Rect, app: &mut App) -> Option<Rect> {
+    let title = app.preview.title().unwrap_or_default();
+    let block = Block::default().borders(Borders::ALL).title(Span::styled(
+        format!(" {} {title} ", Tr::new("Red pen:", "赤ペン:").get()),
+        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+    ));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let session = app.annotation.as_mut()?;
+    let notes = crate::annotate::notes(&session.marks);
+    let rows = (notes.len() as u16).min(inner.height / 3);
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(rows)])
+        .split(inner);
+    session.draw(f, parts[0]);
+    let skipped = notes.len().saturating_sub(usize::from(rows));
+    let lines: Vec<Line> = notes
+        .iter()
+        .skip(skipped)
+        .map(|n| Line::from(Span::styled(n.as_str(), Style::default().fg(Color::Red))))
+        .collect();
+    f.render_widget(Paragraph::new(lines), parts[1]);
+    session.image_rect()
+}
+
 /// Pane preview (`P`) of an image / video, loaded in the background by
 /// `app.preview` ("Loading…" until it is ready).
 fn draw_media_preview(f: &mut Frame, area: Rect, app: &mut App) {
@@ -2453,7 +2501,7 @@ mod tests {
         let footer: String = (0..120).map(|x| buf[(x, 10)].symbol()).collect();
         assert_eq!(
             footer.trim_end(),
-            "j/k: next/prev   Enter/Esc/q: close preview   x: open in default app   [Kitty 12x32px]"
+            "j/k: next/prev   Enter/Esc/q: close preview   x: open in default app   a: red pen   [Kitty 12x32px]"
         );
     }
 

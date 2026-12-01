@@ -526,6 +526,8 @@ pub struct App {
     pub clipboard: Clipboard,
     /// Image / video preview (Mode::Preview) and its background loader.
     pub preview: Previewer,
+    /// What the red pen draws on the preview (`Mode::Annotate`).
+    pub annotation: Option<Box<crate::annotate::Session>>,
     /// Detected graphics protocol / font size (for the preview footer).
     pub graphics_info: String,
     /// The terminal gave no cell size at startup: try again on a resize
@@ -654,6 +656,7 @@ impl App {
             mode: Mode::Filer,
             clipboard: Clipboard::default(),
             preview: Previewer::new(picker),
+            annotation: None,
             graphics_info: String::new(),
             graphics_retry: None,
             message: None,

@@ -319,6 +319,18 @@ pub fn copy_paths(app: &mut App, paths: &[PathBuf]) -> bool {
     }
 }
 
+/// Copy `text` as it is; on failure the status line says why. Returns
+/// whether it was copied (the caller says what was).
+pub fn copy_text_for(app: &mut App, text: &str) -> bool {
+    match deliver(text, &choose_plan(&ClipEnv::current())) {
+        Ok(_) => true,
+        Err(e) => {
+            app.notify_error(tt!("Copy failed: {e}", "コピーできなかった: {e}"));
+            false
+        }
+    }
+}
+
 #[cfg(not(test))]
 fn deliver(text: &str, plan: &Plan) -> Result<(), String> {
     copy_text(text, plan)

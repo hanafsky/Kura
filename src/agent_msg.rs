@@ -77,6 +77,7 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         Mode::SendTarget { .. } => "send_target",
         Mode::Help { .. } => "help",
         Mode::Plan => "plan",
+        Mode::Annotate { .. } => "annotate",
         Mode::ConfirmUndo { .. } => "confirm_undo",
         Mode::Dirs {
             kind: crate::history::DirListKind::Zoxide,
@@ -183,6 +184,7 @@ impl App {
                 | Mode::ConfirmQuit { .. }
                 | Mode::SendTarget { .. }
                 | Mode::Plan
+                | Mode::Annotate { .. }
                 | Mode::ConfirmUndo { .. }
         )
     }

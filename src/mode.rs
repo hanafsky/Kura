@@ -63,6 +63,11 @@ pub enum Mode {
     /// Image/video preview shown in the pane opposite to the active one
     /// (content lives in `App::preview`).
     Preview,
+    /// The red pen on the preview (`a`): what is drawn lives in
+    /// `App::annotation`; see [`crate::annotate`].
+    Annotate {
+        step: AnnotateStep,
+    },
     /// Paste collision dialog: an entry with the same name already exists
     /// in the destination (Overwrite / Skip / Keep both).
     PasteConflict {
@@ -129,6 +134,9 @@ pub enum Mode {
         selected: usize,
         /// The entries to send.
         paths: Vec<PathBuf>,
+        /// The numbered notes of the red pen: the one path is a marked-up
+        /// image, sent with a request to fix it ([`crate::annotate`]).
+        request: Option<Vec<String>>,
         /// Where the dialog was opened (the file list or the agent
         /// changes list), restored when it closes.
         back: Box<Mode>,
@@ -151,6 +159,17 @@ pub enum Mode {
         /// The mode to go back to.
         back: Box<Mode>,
     },
+}
+
+/// Where the red pen ([`Mode::Annotate`]) is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnnotateStep {
+    /// Placing frames, drawing lines.
+    Draw,
+    /// Typing the note of the frame just put down.
+    Note { buffer: String },
+    /// `Esc` with marks drawn: `y` throws them away, other keys go back.
+    Discard,
 }
 
 /// What a typed name pattern ([`Mode::Pattern`]) is for.
