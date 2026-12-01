@@ -20,6 +20,7 @@ Most `KURA_*` settings can also be written in the [config file](@/docs/config.md
 | `KURA_CLIPBOARD` | `auto` (default) · `osc52` · `native` | How `Y` copies: OSC 52 plus the native tool (`auto`; OSC 52 only over ssh), OSC 52 only, or the native tool only. |
 | `KURA_AT_PATH` | `absolute` (`abs`) | `Y` writes absolute paths instead of paths relative to the directory kura was started in. |
 | `KURA_SEND_CONFIRM` | `always` | In herdr, `Y` asks which agent to send to even when there is only one. |
+| `KURA_ZOXIDE_ADD` | `true` (`1`, `yes`, `on`) · `false` | Hand the local directories you move to to `zoxide add`. See [`zoxide_add`](@/docs/config.md#general). |
 | `KURA_AGENT_LOG` | a file path | The log of files edited by the agent, read by `A` (and written by the hook). Default: `$XDG_STATE_HOME/kura/agent-changes.log`, i.e. `~/.local/state/kura/agent-changes.log`. |
 | `KURA_CONFIG` | a file path | The [config file](@/docs/config.md) to read instead of `$XDG_CONFIG_HOME/kura/config.toml` (`~/.config/kura/config.toml`). |
 | `KURA_SOCKET` | a socket path | Where `kura msg` sends to (unless `--socket`, `--pane` or `--terminal` is given). kura sets it for the programs it starts (the editor opened with `e`, …) so they reach their own kura. |

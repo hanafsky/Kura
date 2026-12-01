@@ -163,6 +163,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `H`: 現在のペインのフォルダの履歴を新しい順に現在のペインに並べ、ペインが今いる位置に `*` を付けます。ssh の接続先は `host:/path`、ホームは `~` で表示し、消えたローカルのフォルダは薄く `(消えた)` 付きで表示します。一覧では `j` / `k` または `↓` / `↑`（数字プレフィックス付きも可）、`gg` / `G` または `Home` / `End` で移動し、`Enter` でそこへ移り（`Ctrl-o` / `Ctrl-i` をその回数押したのと同じで、先の履歴は残ります。切断済みの接続先には接続し直します）、`H`・`q`・`Esc` でファイル一覧に戻ります。開けないフォルダはステータスラインにエラーを出します。
 - `b`: 現在のペインのフォルダをお気に入りに登録します。登録済みなら解除します。ステータスラインに `お気に入りに登録: ~/foo` / `お気に入りから外した: ~/foo`（英語の画面では `Bookmarked ~/foo` / `Removed bookmark ~/foo`）と出ます。ssh の接続先のフォルダも登録できます（[お気に入り](#お気に入り) を参照）。
 - `B`: お気に入りを登録した順に現在のペインに並べ、ペインが今いるフォルダに `*` を付けます。表示は `H` の一覧と同じです（`host:/path`、ホームは `~`、消えたローカルのフォルダは薄く `(消えた)` 付き）。一覧では `j` / `k` または `↓` / `↑`（数字プレフィックス付きも可）、`gg` / `G` または `Home` / `End` で移動し、`Enter` でそこへ移り（切断済みの接続先には接続し直します）、`d` で選んでいるお気に入りを消し、`B`・`q`・`Esc` でファイル一覧に戻ります。開けないフォルダはステータスラインにエラーを出します。
+- `z`: [zoxide](https://github.com/ajeetdsouza/zoxide) が覚えているフォルダ（`zoxide query --list --score`）をスコアの高い順に現在のペインに並べます。`H` の一覧と同じく、ペインが今いるフォルダに `*` を付け、消えたローカルのフォルダは薄く `(消えた)` 付きで表示します。文字を打つと絞り込みます。スペースで区切った語がすべてパスに含まれるものを、大文字小文字を区別せずに残し、`Backspace` で 1 文字戻します。文字は入力に使うので、`↓` / `↑` または `Ctrl-n` / `Ctrl-p`（と `Home` / `End`）で移動し、`Enter` でそこへ移り、`Esc` でファイル一覧に戻ります。zoxide が無ければステータスラインに `zoxide が見つからない` と出ます。移動したフォルダを `zoxide add` に渡すには `[general] zoxide_add = true` か `KURA_ZOXIDE_ADD=true` にします（既定は渡さない。ローカルのフォルダだけで、自分で移動したときだけ。`kura msg` で頼まれた移動は渡しません）。
 - `S`: `~/.ssh/config` の ssh の接続先を現在のペインに並べ、選んだ接続先を SFTP でそのペインに開きます。先頭の行 `Local` でローカルに戻ります（[ssh の接続先](#ssh-の接続先) を参照）。一覧では `j` / `k` または `↓` / `↑`、`gg` / `G` または `Home` / `End` で移動し、`Enter` で開き、`S`・`q`・`Esc` でファイル一覧に戻ります。
 - `:`: 設定ファイルの[外部コマンド](#外部コマンド)を今のペインに一覧で出します。`j` / `k` で動き、`Enter` で実行、`:`・`q`・`Esc` でファイル一覧に戻ります。
 - `r`: 選択中のファイル名を変更します。下部にリネーム用プロンプトが表示されます。
@@ -235,6 +236,7 @@ columns = true
 | `[general] watch` | `"native"`（既定） · `"poll"` · `"off"` | `KURA_WATCH` |
 | `[general] input_source` | macOS の入力ソースの ID（既定 `"com.apple.keylayout.ABC"`）、切り替えないなら `"off"` | — |
 | `[general] lang` | 画面の言語：`"auto"`（既定。`LC_ALL` / `LC_MESSAGES` / `LANG` が `ja` で始まれば日本語） · `"en"` · `"ja"` | `KURA_LANG` |
+| `[general] zoxide_add` | `false`（既定） · `true`：移動したフォルダを `zoxide add` に渡す（環境変数は `true` / `false`） | `KURA_ZOXIDE_ADD` |
 | `[preview] image_protocol` | `"auto"`（既定） · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` |
 | `[preview] cell_size` | `"12x32"`（ピクセル） | `KURA_CELL_SIZE` |
 | `[preview] remote_max_size` | プレビューのために ssh の接続先から取ってくるファイルの上限：`"64MiB"`（既定）、`"200MB"`、またはバイト数（0 より大きい値） | — |
@@ -253,7 +255,7 @@ columns = true
 
 | モード（`[keys.<モード>]`） | 操作 |
 | --- | --- |
-| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
+| `filer` （ファイル一覧） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `move_left` `move_right` `open` `open_external` `open_editor` `toggle_mark` `mark_pattern` `unmark_pattern` `invert_marks` `mask` `visual_start` `yank` `paste` `copy_to_other` `move_to_other` `sync_from_other` `sync_to_other` `copy_at_paths` `delete` `delete_permanent` `rename_start` `search_start` `search_next` `search_prev` `sort_menu` `toggle_git_filter` `toggle_hidden` `toggle_ignored` `toggle_columns` `diff` `toggle_text_preview` `toggle_markdown` `refresh` `toggle_agent_changes` `toggle_worktrees` `toggle_hosts` `history_back` `history_forward` `toggle_history` `toggle_bookmark` `toggle_bookmarks` `zoxide` `make_dir_start` `undo` `command_menu` `reload_config` `help` |
 | `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |

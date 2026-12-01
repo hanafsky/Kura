@@ -226,7 +226,7 @@ pub fn hosts(keymap: &Keymap) -> String {
     framed(KeyMode::Hosts, keymap, &[&OPEN, &CLOSE])
 }
 
-/// The folder history (`H`) or the bookmarks (`B`).
+/// The folder history (`H`), the bookmarks (`B`) or the zoxide list (`z`).
 pub fn dirs(keymap: &Keymap, kind: DirListKind) -> String {
     const OPEN: Hint = open(Tr::new("open", "開く"));
     const REMOVE: Hint = Hint {
@@ -238,6 +238,13 @@ pub fn dirs(keymap: &Keymap, kind: DirListKind) -> String {
     match kind {
         DirListKind::History => framed(KeyMode::History, keymap, &[&OPEN, &HISTORY]),
         DirListKind::Bookmarks => framed(KeyMode::Bookmarks, keymap, &[&OPEN, &REMOVE, &BOOKMARKS]),
+        // Its keys cannot be changed (see `crate::input::zoxide_key`).
+        DirListKind::Zoxide => Tr::new(
+            " type: narrow down  ↑/↓/Ctrl-n/Ctrl-p: move  Enter: open  Esc: close ",
+            " 文字: 絞り込む  ↑/↓/Ctrl-n/Ctrl-p: 移動  Enter: 開く  Esc: 閉じる ",
+        )
+        .get()
+        .to_string(),
     }
 }
 

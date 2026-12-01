@@ -65,6 +65,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `H` | List this pane's directory history, to go back to one |
 | `b` | Bookmark this pane's directory, or remove its bookmark (see [Moving](@/docs/basics.md#moving)) |
 | `B` | List the bookmarks, to go to one |
+| `z` | List the directories zoxide knows, to go to one (see [zoxide list](#zoxide-list)) |
 | `:` | List the external commands of the config file, to run one |
 | `q` | Quit |
 
@@ -166,6 +167,18 @@ After `B`. The bookmarked directories in the order they were added; `*` marks th
 | `Enter` | Go to the directory in the current pane (closes the list). A host that is no longer connected is connected again |
 | `d` | Remove the highlighted bookmark |
 | `B` / `q` / `Esc` | Back to the file list |
+
+## zoxide list
+
+After `z`. The directories [zoxide](https://github.com/ajeetdsouza/zoxide) knows (`zoxide query --list --score`), best first; `*` marks the one the pane is in and local ones that no longer exist are dimmed and marked `(gone)`. Typing narrows the list down: every word (split at spaces) must be in the path, ignoring case. Letters, digits and `q` are typed, so the list has keys of its own, which the config file cannot change. Without zoxide the status line says `zoxide not found` and nothing opens. To teach zoxide the directories you move to in kura, see [`zoxide_add`](@/docs/config.md#general).
+
+| Key | Action |
+| --- | --- |
+| characters | Narrow the list down (shown in the title) |
+| `Backspace` | Take the last character back |
+| `↓` / `↑`, `Ctrl-n` / `Ctrl-p`, `Home` / `End` | Move |
+| `Enter` | Go to the directory in the current pane (closes the list) |
+| `Esc` | Back to the file list |
 
 ## Command menu
 

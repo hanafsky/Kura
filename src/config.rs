@@ -110,6 +110,13 @@ pub const SETTINGS: &[Setting] = &[
         "Language of the screen: \"en\", \"ja\" or \"auto\" (from LC_ALL / LC_MESSAGES / LANG)",
     ),
     setting(
+        "general",
+        "zoxide_add",
+        Kind::Bool,
+        Some("KURA_ZOXIDE_ADD"),
+        "Hand the folders you move to to `zoxide add` (default false); the variable takes true / false",
+    ),
+    setting(
         "preview",
         "image_protocol",
         Kind::OneOf(&["auto", "kitty", "sixel", "iterm2", "halfblocks"]),
@@ -296,6 +303,9 @@ impl Settings {
     /// variable takes. A leading `~/` of a path is expanded with `home`.
     pub fn env_value(&self, env: &str, home: Option<&OsStr>) -> Option<OsString> {
         let s = SETTINGS.iter().find(|s| s.env == Some(env))?;
+        if s.kind == Kind::Bool {
+            return self.flag(s.section, s.key).map(|b| b.to_string().into());
+        }
         let value = self.text(s.section, s.key)?;
         if s.kind == Kind::Path {
             return Some(expand_home(value, home).into_os_string());
@@ -1954,6 +1964,33 @@ run = "tar --files={files}"
         assert_eq!(pick("KURA_WATCH", Some("off")), Some("off".into()));
         assert_eq!(pick("KURA_AGENT_LOG", None), Some("/home/u/a.log".into()));
         assert_eq!(pick("KURA_AGENT_LOG", Some("/x")), Some("/x".into()));
+    }
+
+    #[test]
+    fn zoxide_add_comes_from_the_file_or_the_variable() {
+        use crate::zoxide::add_enabled;
+        let on = |text: &str, var: Option<&str>| {
+            let (config, errs) = parse(text);
+            assert_eq!(errs, [], "{text}");
+            let v = pick(
+                "KURA_ZOXIDE_ADD",
+                var.map(OsString::from),
+                &config.settings,
+                None,
+            );
+            add_enabled(v.map(|(v, _)| v.to_string_lossy().into_owned()).as_deref())
+        };
+        assert!(!on("", None));
+        assert!(on("[general]\nzoxide_add = true\n", None));
+        assert!(!on("[general]\nzoxide_add = false\n", None));
+        // The variable wins, either way.
+        assert!(!on("[general]\nzoxide_add = true\n", Some("false")));
+        assert!(on("[general]\nzoxide_add = false\n", Some("1")));
+        assert!(on("", Some("true")));
+        // Only true / false in the file.
+        let errs = errors("[general]\nzoxide_add = \"yes\"\n");
+        assert_eq!(errs[0].item, "general.zoxide_add");
+        assert_eq!(errs[0].reason.en, "must be true or false, not a string");
     }
 
     #[test]

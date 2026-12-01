@@ -278,6 +278,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         Tr::new("Bookmarks", "お気に入り"),
     ),
     (
+        "zoxide",
+        Command::Zoxide,
+        Tr::new(
+            "Folders zoxide knows (type to narrow down)",
+            "zoxide が覚えているフォルダ (文字を打って絞り込む)",
+        ),
+    ),
+    (
         "remove_bookmark",
         Command::RemoveBookmark,
         Tr::new("Remove the bookmark", "お気に入りから消す"),
@@ -500,6 +508,11 @@ impl KeyMode {
             | Mode::Rename { .. }
             | Mode::MakeDir { .. }
             | Mode::Pattern { .. }
+            // Typing narrows the zoxide list down: its keys are fixed.
+            | Mode::Dirs {
+                kind: DirListKind::Zoxide,
+                ..
+            }
             | Mode::Help { .. } => return None,
         })
     }

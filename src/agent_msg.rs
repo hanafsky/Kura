@@ -78,6 +78,10 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         Mode::Help { .. } => "help",
         Mode::Plan => "plan",
         Mode::ConfirmUndo { .. } => "confirm_undo",
+        Mode::Dirs {
+            kind: crate::history::DirListKind::Zoxide,
+            ..
+        } => "zoxide",
         // Covered by `KeyMode::of`.
         Mode::Filer
         | Mode::Visual { .. }
