@@ -83,6 +83,7 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `watch` | `"native"` (default) · `"poll"` · `"off"` | `KURA_WATCH` | How the panes notice changes: OS events, a re-scan every second, or not at all (`R` reloads). |
 | `input_source` | an input source ID, or `"off"` | — | macOS only: the input source selected when kura starts, so Vim-like keys work at once. Default `"com.apple.keylayout.ABC"` (ASCII). `"off"` keeps the current one. |
 | `lang` | `"auto"` (default) · `"en"` · `"ja"` | `KURA_LANG` | Language of the screen (status line, dialogs, list titles, key hints, the key help). `auto` uses Japanese when the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set starts with `ja`, else English. Key names, file names, OS errors, action and setting names stay as they are; what programs read (`kura msg`, `kura config check`, the agent guide) stays English. `Ctrl-r` applies a change. |
+| `zoxide_add` | `false` (default) · `true` | `KURA_ZOXIDE_ADD` | Hand the local folders you move to to `zoxide add`, so that zoxide (and `z` in kura) learns them. Only moves you make, not those asked for by `kura msg`. The variable takes `true` / `false` (also `1` / `0`). Applies at once, also after `Ctrl-r`. |
 
 ### `[preview]`
 
@@ -226,7 +227,7 @@ Press `?` to list the keys of the current mode, with the changes of the config f
 | `commands` | External command menu (`:`) |
 | `sort` | Sort menu (`s`) |
 
-The keys of dialogs (delete confirmation, paste conflict, send target), of typing (search, rename, new folder) and of the key help itself cannot be changed.
+The keys of dialogs (delete confirmation, paste conflict, send target), of typing (search, rename, new folder, the zoxide list `z`) and of the key help itself cannot be changed.
 
 ### Writing keys
 
@@ -299,6 +300,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `toggle_bookmark` | Bookmark this folder / remove it | filer |
 | `toggle_bookmarks` | Bookmarks | filer, bookmarks |
 | `remove_bookmark` | Remove the bookmark | bookmarks |
+| `zoxide` | Folders zoxide knows (`z`) | filer |
 | `make_dir_start` | New folder | filer |
 | `undo` | Undo the last file operation (`u`) | filer |
 | `command_menu` | [External commands](#external-commands) (`:`) | filer, commands |

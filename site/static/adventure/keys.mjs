@@ -167,6 +167,7 @@ export const NOT_IN_GAME = {
     F: ["makes a new folder", "新しいフォルダを作る"],
     u: ["undoes the last file operation", "直前のファイル操作を取り消す"],
     H: ["lists this pane's folder history", "このペインの履歴を一覧にする"],
+    z: ["lists the folders zoxide knows", "zoxide が覚えているフォルダを一覧にする"],
     ":": ["lists the external commands", "外部コマンドを一覧にする"],
     // A browser moves the focus with Tab; taking it would trap the keyboard.
     Tab: ["goes forward (same as Ctrl-i; Tab moves the focus in a browser)", "進む（Ctrl-i と同じ）"],

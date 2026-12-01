@@ -83,6 +83,7 @@ columns = true
 | `watch` | `"native"`（既定） · `"poll"` · `"off"` | `KURA_WATCH` | ペインが変更に気づく方法。OS のイベント、1 秒ごとの読み直し、監視なし（`R` で読み直す）。 |
 | `input_source` | 入力ソースの ID、または `"off"` | — | macOS のみ。kura の起動時に選ぶ入力ソース（Vim 風のキーがすぐ効くように）。既定は `"com.apple.keylayout.ABC"`（英数）。`"off"` で切り替えません。 |
 | `lang` | `"auto"`（既定） · `"en"` · `"ja"` | `KURA_LANG` | 画面の言語（ステータスライン、ダイアログ、一覧のタイトル、下端のキーの案内、キーの一覧 `?`）。`auto` は `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に設定されているものが `ja` で始まれば日本語、それ以外は英語。キー名・ファイル名・OS のエラー・操作名・設定の項目名はそのまま、プログラムが読むもの（`kura msg`・`kura config check`・agent-guide）は英語のままです。`Ctrl-r` で変更が効きます。 |
+| `zoxide_add` | `false`（既定） · `true` | `KURA_ZOXIDE_ADD` | 移動したローカルのフォルダを `zoxide add` に渡し、zoxide（と kura の `z`）に覚えさせます。自分で移動したときだけで、`kura msg` で頼まれた移動は渡しません。環境変数は `true` / `false`（`1` / `0` も可）。すぐ効き、`Ctrl-r` の後も同じです。 |
 
 ### `[preview]`
 
@@ -226,7 +227,7 @@ mode = "background"
 | `commands` | 外部コマンドのメニュー（`:`） |
 | `sort` | 並べ替えのメニュー（`s`） |
 
-ダイアログ（削除の確認・同名の衝突・送り先の選択）、文字の入力中（検索・リネーム・フォルダ作成）、キーのヘルプ自身のキーは変えられません。
+ダイアログ（削除の確認・同名の衝突・送り先の選択）、文字の入力中（検索・リネーム・フォルダ作成・zoxide の一覧 `z`）、キーのヘルプ自身のキーは変えられません。
 
 ### キーの書き方
 
@@ -299,6 +300,7 @@ mode = "background"
 | `toggle_bookmark` | このフォルダをお気に入りに登録／解除 | filer |
 | `toggle_bookmarks` | お気に入り | filer, bookmarks |
 | `remove_bookmark` | お気に入りから外す | bookmarks |
+| `zoxide` | zoxide が覚えているフォルダ（`z`） | filer |
 | `make_dir_start` | 新しいフォルダ | filer |
 | `undo` | 直前のファイル操作を取り消す（`u`） | filer |
 | `command_menu` | [外部コマンド](#external-commands)のメニュー（`:`） | filer, commands |

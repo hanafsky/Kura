@@ -168,6 +168,8 @@ pub enum Command {
     ToggleBookmark,
     /// List the bookmarked folders (`B`), or go back to the file list.
     ToggleBookmarks,
+    /// List the folders zoxide knows (`z`); see [`crate::zoxide`].
+    Zoxide,
     /// List the external commands of the config file (`:`), or go back
     /// to the file list.
     CommandMenu,
@@ -436,6 +438,7 @@ impl App {
             Command::ToggleBookmarks if filer => self.open_bookmarks(),
             Command::ToggleBookmarks if dirs => self.mode = Mode::Filer,
             Command::RemoveBookmark if dirs => self.remove_selected_bookmark(),
+            Command::Zoxide if filer => self.open_zoxide(),
             Command::CommandMenu if filer => self.open_externals(),
             Command::CommandMenu if commands => self.mode = Mode::Filer,
             Command::RunExternal(i) if filer => self.run_external(Origin::User, i),
@@ -500,6 +503,7 @@ impl App {
                     self.search_step(SearchFrom::Here);
                 }
                 Mode::Rename { buffer, .. } | Mode::MakeDir { buffer } => buffer.push(c),
+                Mode::Dirs { .. } => self.zoxide_edit(Some(c)),
                 _ => {}
             },
             Command::DeleteChar => match &mut self.mode {
@@ -510,6 +514,7 @@ impl App {
                 Mode::Rename { buffer, .. } | Mode::MakeDir { buffer } => {
                     buffer.pop();
                 }
+                Mode::Dirs { .. } => self.zoxide_edit(None),
                 _ => {}
             },
             Command::Back => match self.mode {
@@ -577,7 +582,12 @@ impl App {
     /// place) goes to the status line.
     pub fn apply_from(&mut self, origin: Origin, cmd: Command) -> ControlFlow<()> {
         match origin {
-            Origin::User => self.apply(cmd),
+            Origin::User => {
+                let before = self.local_dirs();
+                let flow = self.apply(cmd);
+                self.zoxide_add_moves(&before);
+                flow
+            }
             Origin::Agent => match self.authorize_agent(cmd) {
                 Ok(cmd) => self.apply(cmd),
                 Err(text) => {

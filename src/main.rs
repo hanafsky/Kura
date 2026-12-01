@@ -49,6 +49,7 @@ mod undo;
 mod vfs;
 mod watch;
 mod worktrees;
+mod zoxide;
 
 use app::App;
 use clap::Parser;

@@ -83,7 +83,8 @@ pub enum Mode {
         selected: usize,
     },
     /// A list of directories, in the active pane: the folder history
-    /// (`H`) or the bookmarks (`B`); see [`crate::history`].
+    /// (`H`), the bookmarks (`B`) or the folders zoxide knows (`z`); see
+    /// [`crate::history`].
     Dirs {
         kind: crate::history::DirListKind,
         items: Vec<crate::history::DirRow>,

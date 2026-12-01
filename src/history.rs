@@ -106,6 +106,9 @@ pub enum DirListKind {
     /// The bookmarked folders (`B`), in the order they were added; see
     /// [`crate::bookmarks`].
     Bookmarks,
+    /// The folders zoxide knows (`z`), best first, narrowed down by
+    /// typing; see [`crate::zoxide`].
+    Zoxide,
 }
 
 impl DirListKind {
@@ -115,6 +118,7 @@ impl DirListKind {
         match self {
             DirListKind::History => Tr::new(" History ", " 履歴 "),
             DirListKind::Bookmarks => Tr::new(" Bookmarks ", " お気に入り "),
+            DirListKind::Zoxide => Tr::new(" zoxide ", " zoxide のフォルダ "),
         }
     }
 }
@@ -196,7 +200,7 @@ impl App {
                 let index = self.current_pane().history.index();
                 len.checked_sub(1 + index)
             }
-            DirListKind::Bookmarks => {
+            DirListKind::Bookmarks | DirListKind::Zoxide => {
                 let here = &self.current_pane().location;
                 match &self.mode {
                     Mode::Dirs { items, .. } => items.iter().position(|r| &r.location == here),
@@ -223,6 +227,11 @@ impl App {
 
     /// Enter in the directory list: go to the highlighted directory.
     pub fn open_selected_dir(&mut self) {
+        // Nothing to open: the zoxide list stays, to type something else.
+        if matches!(&self.mode, Mode::Dirs { kind: DirListKind::Zoxide, items, .. } if items.is_empty())
+        {
+            return;
+        }
         let Mode::Dirs {
             kind,
             items,
@@ -237,7 +246,7 @@ impl App {
         // A missing folder fails to open, with its error in the status line.
         match kind {
             DirListKind::History => self.go_to_history(items.len() - 1 - selected),
-            DirListKind::Bookmarks => {
+            DirListKind::Bookmarks | DirListKind::Zoxide => {
                 let location = items[selected].location.clone();
                 let _ = self.go_to_location(location);
             }

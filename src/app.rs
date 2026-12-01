@@ -573,6 +573,8 @@ pub struct App {
     /// The plan from an AI waiting for the user, or being carried out
     /// ([`crate::plan`]).
     pub plan: Option<Box<crate::plan::Review>>,
+    /// zoxide and its list (`z`), see [`crate::zoxide`].
+    pub zoxide: crate::zoxide::Zoxide,
 }
 
 impl App {
@@ -638,6 +640,7 @@ impl App {
             undo: crate::undo::UndoLog::default(),
             bin: std::sync::Arc::new(crate::undo::OsBin),
             plan: None,
+            zoxide: crate::zoxide::Zoxide::default(),
         })
     }
 

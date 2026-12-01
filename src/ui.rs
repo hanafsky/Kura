@@ -132,7 +132,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 draw_hosts(f, list_area, app, items, *selected);
                 draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
             }
-            // Directory lists (`H`, `B`) replace the active pane.
+            // Directory lists (`H`, `B`, `z`) replace the active pane.
             Mode::Dirs {
                 kind,
                 items,
@@ -1218,7 +1218,7 @@ fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: 
     f.render_stateful_widget(list, area, &mut state);
 }
 
-/// Directory list (`H`, `B`): `*` marks where the active pane is; folders that
+/// Directory list (`H`, `B`, `z`): `*` marks where the active pane is; folders that
 /// no longer exist are dimmed.
 fn draw_dirs(
     f: &mut Frame,
@@ -1229,15 +1229,29 @@ fn draw_dirs(
     selected: usize,
 ) {
     let current = app.dir_list_current(kind, items.len());
+    let mut title = vec![Span::styled(
+        kind.title().get(),
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    )];
+    // The zoxide list shows what was typed to narrow it down.
+    if kind == crate::history::DirListKind::Zoxide {
+        title.push(Span::raw(format!("{}_ ", app.zoxide.query)));
+    }
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(Span::styled(
-            kind.title().get(),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ))
+        .title(Line::from(title))
         .title_bottom(hint_footer(&crate::hints::dirs(&app.keymap, kind), area));
+    if items.is_empty() {
+        let text = Paragraph::new(Span::styled(
+            Tr::new("  No matching folder", "  一致するフォルダがない").get(),
+            Style::default().fg(Color::DarkGray),
+        ))
+        .block(block);
+        f.render_widget(text, area);
+        return;
+    }
     let rows: Vec<ListItem> = items
         .iter()
         .enumerate()
@@ -2174,6 +2188,49 @@ mod tests {
     }
 
     #[test]
+    fn the_zoxide_list_shows_what_was_typed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().to_path_buf(),
+        )
+        .unwrap();
+        app.zoxide.query = "dev ku".into();
+        app.mode = Mode::Dirs {
+            kind: crate::history::DirListKind::Zoxide,
+            items: vec![crate::history::DirRow::new(crate::vfs::Location::Local(
+                tmp.path().join("gone"),
+            ))],
+            selected: 0,
+        };
+        let mut term = Terminal::new(TestBackend::new(200, 12)).unwrap();
+        term.draw(|f| ui(f, &mut app)).unwrap();
+        let rows: Vec<String> = {
+            let buf = term.backend().buffer();
+            (0..12)
+                .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect())
+                .collect()
+        };
+        let text = rows.join("\n");
+        assert!(text.contains(" zoxide dev ku_ "), "{text}");
+        assert!(text.contains("(gone)"), "{text}");
+        assert!(text.contains("Esc: close"), "{text}");
+        // Nothing left after narrowing down.
+        app.mode = Mode::Dirs {
+            kind: crate::history::DirListKind::Zoxide,
+            items: vec![],
+            selected: 0,
+        };
+        term.draw(|f| ui(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let text: String = (0..12)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("No matching folder"), "{text}");
+    }
+
+    #[test]
     fn pane_preview_draws_images_then_text_without_leftovers() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.png"), "").unwrap();
@@ -2471,6 +2528,11 @@ mod tests {
                 },
                 Mode::Dirs {
                     kind: crate::history::DirListKind::Bookmarks,
+                    items: vec![],
+                    selected: 0,
+                },
+                Mode::Dirs {
+                    kind: crate::history::DirListKind::Zoxide,
                     items: vec![],
                     selected: 0,
                 },

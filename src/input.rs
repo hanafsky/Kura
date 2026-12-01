@@ -75,6 +75,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('H'), Command::ToggleHistory),
     (KeyCode::Char('b'), Command::ToggleBookmark),
     (KeyCode::Char('B'), Command::ToggleBookmarks),
+    (KeyCode::Char('z'), Command::Zoxide),
     (KeyCode::Char(':'), Command::CommandMenu),
     // `Ctrl-i` arrives as `Tab` in a terminal.
     (KeyCode::Tab, Command::HistoryForward(1)),
@@ -326,10 +327,16 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         Mode::Changes { .. } => lookup(CHANGES_KEYS, code),
         Mode::Worktrees { .. } => lookup(WORKTREE_KEYS, code),
         Mode::Hosts { .. } => lookup(HOSTS_KEYS, code),
+        Mode::Dirs {
+            kind: DirListKind::Zoxide,
+            ..
+        } => zoxide_key(code, false),
         Mode::Dirs { kind, .. } => {
             let own = match kind {
                 DirListKind::History => HISTORY_KEYS,
                 DirListKind::Bookmarks => BOOKMARK_KEYS,
+                // Handled above.
+                DirListKind::Zoxide => &[],
             };
             lookup(own, code).or_else(|| lookup(DIRS_KEYS, code))
         }
@@ -385,6 +392,30 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             _ => Command::Back,
         }),
         Mode::Plan => lookup(PLAN_KEYS, code),
+    }
+}
+
+/// The zoxide list (`z`): characters narrow it down (so `j` / `k`, `q`,
+/// digits and `g` are typed), the arrows and `Ctrl-n` / `Ctrl-p` move.
+/// Other keys with `Ctrl` do nothing. Its keys cannot be changed.
+fn zoxide_key(code: KeyCode, ctrl: bool) -> Option<Command> {
+    if ctrl {
+        return match code {
+            KeyCode::Char('n') => Some(Command::MoveDown(1)),
+            KeyCode::Char('p') => Some(Command::MoveUp(1)),
+            _ => None,
+        };
+    }
+    match code {
+        KeyCode::Char(c) => Some(Command::InsertChar(c)),
+        KeyCode::Backspace => Some(Command::DeleteChar),
+        KeyCode::Down => Some(Command::MoveDown(1)),
+        KeyCode::Up => Some(Command::MoveUp(1)),
+        KeyCode::Home => Some(Command::GoTop),
+        KeyCode::End => Some(Command::GoBottom),
+        KeyCode::Enter => Some(Command::Open),
+        KeyCode::Esc => Some(Command::Back),
+        _ => None,
     }
 }
 
@@ -480,6 +511,15 @@ impl KeyState {
     pub fn translate(&mut self, mode: &Mode, key: KeyEvent) -> Option<Command> {
         let code = key.code;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Mode::Dirs {
+            kind: DirListKind::Zoxide,
+            ..
+        } = mode
+        {
+            self.prefix = 0;
+            self.last_key_g = false;
+            return zoxide_key(code, ctrl);
+        }
         // A key changed by the config file wins over every default,
         // including `q`, `gg` / `G` and the digits of a count.
         // `Ctrl` with a key that means nothing of its own acts as the
@@ -939,7 +979,7 @@ mod tests {
         for c in ['.', 'i', 'L', 'n', 'N'] {
             assert_eq!(run(&search(), &[ch(c)]), [Command::InsertChar(c)]);
         }
-        assert_eq!(run(&f, &[ch('z')]), []);
+        assert_eq!(run(&f, &[ch('Z')]), []);
         assert_eq!(run(&f, &[KeyCode::Insert]), []);
     }
 
@@ -1577,6 +1617,48 @@ mod tests {
         assert!(run(&list, &[ch('x')]).is_empty());
         assert!(run_keys(&list, &[ctrl('d'), ctrl('b')]).is_empty());
         assert_eq!(run(&search(), &[ch('b')]), [Command::InsertChar('b')]);
+    }
+
+    #[test]
+    fn zoxide_list_keys() {
+        let list = Mode::Dirs {
+            kind: crate::history::DirListKind::Zoxide,
+            items: Vec::new(),
+            selected: 0,
+        };
+        assert_eq!(run(&Mode::Filer, &[ch('z')]), [Command::Zoxide]);
+        // Every character is typed, even those that are keys elsewhere.
+        assert_eq!(
+            run(
+                &list,
+                &[
+                    ch('j'),
+                    ch('k'),
+                    ch('q'),
+                    ch('5'),
+                    ch('g'),
+                    ch('G'),
+                    ch('z'),
+                    ch(' ')
+                ]
+            ),
+            ['j', 'k', 'q', '5', 'g', 'G', 'z', ' '].map(Command::InsertChar)
+        );
+        assert_eq!(run(&list, &[KeyCode::Backspace]), [Command::DeleteChar]);
+        // The arrows and Ctrl-n / Ctrl-p move.
+        assert_eq!(run(&list, &[KeyCode::Down]), [Command::MoveDown(1)]);
+        assert_eq!(run(&list, &[KeyCode::Up]), [Command::MoveUp(1)]);
+        assert_eq!(run_keys(&list, &[ctrl('n')]), [Command::MoveDown(1)]);
+        assert_eq!(run_keys(&list, &[ctrl('p')]), [Command::MoveUp(1)]);
+        assert_eq!(run(&list, &[KeyCode::Home]), [Command::GoTop]);
+        assert_eq!(run(&list, &[KeyCode::End]), [Command::GoBottom]);
+        assert_eq!(run(&list, &[KeyCode::Enter]), [Command::Open]);
+        assert_eq!(run(&list, &[KeyCode::Esc]), [Command::Back]);
+        // Other Ctrl keys and other keys do nothing.
+        assert!(run_keys(&list, &[ctrl('o'), ctrl('d'), ctrl('b')]).is_empty());
+        assert!(run(&list, &[KeyCode::Tab, KeyCode::PageDown]).is_empty());
+        // Its keys cannot be changed.
+        assert_eq!(KeyMode::of(&list), None);
     }
 
     #[test]
