@@ -144,7 +144,7 @@
       "title": { "en": "Fix the labels", "ja": "札を直す" },
       "task": {
         "en": "Three labels were written in a hurry: lanturn, teapott and umbrela. Rename them to lantern, teapot and umbrella.",
-        "ja": "急いで書いたせいで、3 枚の札が書き間違えています。lanturn、teapott、umbrela を、lantern、teapot、umbrella に直してください。"
+        "ja": "急いで書いたせいで、札が 3 枚書き間違えてあります。lanturn、teapott、umbrela を、lantern、teapot、umbrella に直してください。"
       },
       "tree": {
         "kura/": {
@@ -360,7 +360,7 @@
         { "keys": ["j"], "en": "down to note.txt", "ja": "note.txt へ下りる" },
         { "keys": ["Enter"], "en": "read it: the seal", "ja": "開いて読む（答えは seal）" },
         { "keys": ["q"], "en": "close it", "ja": "閉じる" },
-        { "keys": ["4", "Ctrl-o"], "en": "back four folders, into the box", "ja": "4 つ前のフォルダ、箱へ戻る" },
+        { "keys": ["4", "Ctrl-o"], "en": "back four folders, into the box", "ja": "4 つ前のフォルダ（箱）へ戻る" },
         { "keys": ["j", "j"], "en": "down to seal", "ja": "seal へ下りる" },
         { "keys": ["m"], "en": "move the seal to the lockbox", "ja": "印章を金庫へ移す" }
       ]

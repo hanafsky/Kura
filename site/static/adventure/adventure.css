@@ -165,6 +165,7 @@
 .adv-clear-title { font: 700 1.4rem/1.3 var(--mono); }
 .adv-clear-mark { color: var(--accent); font-size: 1.6em; vertical-align: middle; margin-right: 6px; }
 .adv-clear-act { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 0 !important; }
+.adv-clear-sol { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line); }
 @media (prefers-reduced-motion: no-preference) {
   .adv-clear:not([hidden]) { animation: adv-in 260ms ease-out; }
   @keyframes adv-in { from { opacity: 0; transform: translate(-50%, -40%); } }

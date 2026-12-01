@@ -309,11 +309,13 @@ async function start(root) {
       `<p>${esc(T(lang, UI.clearKeys, { n: st.keys, par: level.par, rank: `${T(lang, UI.rankWord)} ${T(lang, RANKS[r].name)}` }))}` +
       (peeked ? ` <small class="adv-peeked">${esc(T(lang, UI.peeked))}</small>` : "") +
       `</p>` +
-      `<div class="adv-clear-sol">${solutionHtml()}</div>` +
       (last ? `<p>${esc(T(lang, UI.last))}</p>` : "") +
       `<p class="adv-clear-act">` +
       (last ? "" : `<button type="button" class="btn" data-act="next">${esc(T(lang, UI.next))} →</button> `) +
-      `<button type="button" class="btn btn-ghost" data-act="retry">${esc(T(lang, UI.retry))}</button></p>`;
+      `<button type="button" class="btn btn-ghost" data-act="retry">${esc(T(lang, UI.retry))}</button></p>` +
+      // The steps last: they can be long, and the buttons (which take the
+      // focus) stay next to the rank on a small screen.
+      `<div class="adv-clear-sol">${solutionHtml()}</div>`;
     clearEl.hidden = false;
     liveEl.textContent =
       `${T(lang, UI.clear)} ${T(lang, UI.clearKeys, { n: st.keys, par: level.par, rank: T(lang, RANKS[r].name) })}` +
