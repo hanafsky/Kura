@@ -59,6 +59,13 @@ const CMIGEMO_MAX_LEN: usize = 200;
 const KANA_MAX_LEN: usize = 127;
 /// Largest compiled pattern of cmigemo kept; bigger ones are dropped.
 const REGEX_SIZE_LIMIT: usize = 8 << 20;
+/// Cache of the lazy DFA of a pattern. cmigemo's patterns are big
+/// alternations; with the default cache (2 MiB) matching falls back to a
+/// slow engine (seconds for 5000 names with 20000 words, against
+/// milliseconds with this). It grows only as far as needed.
+const DFA_SIZE_LIMIT: usize = 16 << 20;
+/// Patterns kept by query.
+const CACHE_MAX: usize = 32;
 
 /// `[search] migemo`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -563,11 +570,12 @@ pub fn find_dict(explicit: Option<&Path>, candidates: &[&str]) -> Option<PathBuf
 }
 
 /// A running cmigemo: queries go to its stdin, answers come back through
-/// a thread reading its stdout.
+/// a thread reading its stdout and compiling them (a pattern of a short
+/// query can be big: compiling it does not hold up the keys).
 struct Process {
     child: Child,
     stdin: ChildStdin,
-    answers: Receiver<String>,
+    answers: Receiver<Option<Regex>>,
     /// Queries sent and not answered yet, oldest first.
     pending: VecDeque<String>,
 }
@@ -691,7 +699,7 @@ impl Migemo {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                if tx.send(line).is_err() {
+                if tx.send(compile(&line)).is_err() {
                     break;
                 }
             }
@@ -753,14 +761,14 @@ impl Migemo {
             let process = self.process.as_mut()?;
             let left = deadline.saturating_duration_since(Instant::now());
             match process.answers.recv_timeout(left) {
-                Ok(pattern) => {
+                Ok(regex) => {
                     let Some(asked) = process.pending.pop_front() else {
                         continue;
                     };
-                    if self.cache.len() > 256 {
+                    if self.cache.len() >= CACHE_MAX {
                         self.cache.clear();
                     }
-                    self.cache.insert(asked.clone(), compile(&pattern));
+                    self.cache.insert(asked.clone(), regex);
                     if asked == query {
                         return self.cache.get(query).cloned().flatten();
                     }
@@ -785,6 +793,7 @@ fn compile(pattern: &str) -> Option<Regex> {
     RegexBuilder::new(pattern)
         .case_insensitive(true)
         .size_limit(REGEX_SIZE_LIMIT)
+        .dfa_size_limit(DFA_SIZE_LIMIT)
         .build()
         .ok()
 }
@@ -1047,6 +1056,37 @@ mod tests {
         assert!(search.is_match("かいぎ"));
         // Said once.
         assert!(migemo.search("kaigi", true).1.is_none());
+    }
+
+    /// How long a big pattern (like cmigemo's for a short query) takes to
+    /// compile: `cargo test --release migemo_compile_bench -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn migemo_compile_bench() {
+        for words in [1_000, 5_000, 20_000] {
+            let pattern: Vec<String> = (0..words)
+                .map(|i| {
+                    let c = |k: u32| char::from_u32(0x4E00 + (i * 7 + k) % 20000).unwrap();
+                    format!("{}{}{}", c(0), c(1), c(2))
+                })
+                .collect();
+            let pattern = format!("(ka|か|カ|{})", pattern.join("|"));
+            let start = Instant::now();
+            let re = compile(&pattern);
+            let took = start.elapsed();
+            let names: Vec<String> = (0..5000).map(|i| format!("{i:04}_会議資料.pptx")).collect();
+            let start = Instant::now();
+            let found = re
+                .as_ref()
+                .map_or(0, |re| names.iter().filter(|n| re.is_match(n)).count());
+            println!(
+                "{words:6} words, {:7} bytes: compiled {} in {took:?}, 5000 names in {:?} ({found} found)",
+                pattern.len(),
+                re.is_some(),
+                start.elapsed()
+            );
+        }
     }
 
     /// `cargo test --release migemo_bench -- --ignored --nocapture`
