@@ -646,6 +646,20 @@ pub struct App {
     /// Clear the screen before the next draw (an image drawn at another
     /// size must not stay behind).
     pub clear_screen: bool,
+    /// The file an AI asks the user to fill in ([`crate::ask_edit`]).
+    pub ask: Option<Box<crate::ask_edit::Ask>>,
+    /// The user said yes to [`App::ask`]: the event loop opens the editor
+    /// (it owns the terminal, like [`App::pending_edit`]).
+    pub pending_ask_edit: bool,
+    /// The red pen's requests saved since an AI last asked for them
+    /// (`kura mcp` `get_annotations`), oldest first.
+    pub annotations_sent: Vec<crate::agent_msg::SentAnnotation>,
+    /// The page (0-based) of the shown document to turn to once its pages
+    /// are known (`kura mcp` `show`).
+    pub wanted_page: Option<(PathBuf, usize)>,
+    /// What [`App::preview_fullscreen`] was before `show` turned it on,
+    /// given back when that preview closes.
+    pub fullscreen_after_preview: Option<bool>,
 }
 
 impl App {
@@ -722,6 +736,11 @@ impl App {
             pane_zoom: crate::fullscreen::PaneZoom::default(),
             clear_screen: false,
             screen: crate::mouse::ScreenMap::default(),
+            ask: None,
+            pending_ask_edit: false,
+            annotations_sent: Vec::new(),
+            wanted_page: None,
+            fullscreen_after_preview: None,
         })
     }
 
@@ -1199,6 +1218,13 @@ impl App {
             self.preview.close();
         }
         self.mode = Mode::Filer;
+        // `show` of `kura mcp` asked for the full screen for this preview only.
+        if let Some(before) = self.fullscreen_after_preview.take() {
+            if self.preview_fullscreen != before {
+                self.preview_fullscreen = before;
+                self.clear_screen = true;
+            }
+        }
     }
 
     pub fn on_enter(&mut self) {

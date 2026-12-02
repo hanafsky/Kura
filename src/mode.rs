@@ -150,6 +150,10 @@ pub enum Mode {
     /// A plan from an AI waiting for the user's approval, or running; the
     /// plan is [`crate::app::App::plan`]. See [`crate::plan`].
     Plan,
+    /// An AI asks the user to fill in a file (`kura mcp` `ask_edit`): `y`
+    /// opens the editor, any other key declines. The question is
+    /// [`crate::app::App::ask`]; see [`crate::ask_edit`].
+    AskEdit,
     /// `u`: undo the last operation? `y` undoes it, any other key keeps it.
     ConfirmUndo {
         /// What would be undone, as the question shown.

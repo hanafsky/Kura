@@ -67,6 +67,10 @@ pub enum CliCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Serve MCP on stdin/stdout, for AI agents to ask you for something in
+    /// the running kura: show a file, fill one in, read your red pen (use
+    /// `./mcp` for a directory named mcp)
+    Mcp,
     /// Print the guide for AI agents that write kura's config (Markdown),
     /// or install it as a skill
     AgentGuide {
@@ -358,6 +362,12 @@ mod tests {
             })
         );
         assert!(parse(&["agent-guide", "--install", "vim"]).is_err());
+        assert_eq!(parse(&["mcp"]).unwrap().command, Some(CliCommand::Mcp));
+        assert!(parse(&["mcp", "x"]).is_err());
+        assert_eq!(
+            parse(&["./mcp"]).unwrap().left,
+            Some(PathBuf::from("./mcp"))
+        );
         // --project and --force only with --install.
         assert!(parse(&["agent-guide", "--force"]).is_err());
         assert!(parse(&["agent-guide", "--project"]).is_err());

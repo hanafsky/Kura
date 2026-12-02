@@ -6,6 +6,7 @@ mod agent_guide;
 mod agent_msg;
 mod annotate;
 mod app;
+mod ask_edit;
 mod bookmarks;
 mod bulk_rename;
 mod cli;
@@ -35,6 +36,7 @@ mod input_source;
 mod ipc;
 mod keymap;
 mod markdown;
+mod mcp;
 mod media;
 mod migemo;
 mod mode;
@@ -213,7 +215,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// `kura msg | config | agent-guide`. Returns the exit status.
+/// `kura msg | config | log | mcp | agent-guide`. Returns the exit status.
 fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
     // Like `print!`, but a closed pipe (`kura config schema | head`) is
     // no panic.
@@ -264,6 +266,7 @@ fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
             cwd,
             human_log::log_path_from_env().as_deref(),
         )),
+        CliCommand::Mcp => mcp::run(cwd),
         CliCommand::AgentGuide { install: None, .. } => {
             out(&agent_guide::guide());
             0

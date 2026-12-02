@@ -144,6 +144,9 @@ pub enum Command {
     /// Carry out the renames listed (`y` in its question; other keys
     /// cancel).
     ConfirmBulkRename,
+    /// Open the editor for the file an AI asks the user to fill in (`y`
+    /// in its question; other keys decline); see [`crate::ask_edit`].
+    ConfirmAskEdit,
     /// Start an incremental search.
     SearchStart,
     /// Jump to the next match of the current query (while searching) or of
@@ -637,6 +640,7 @@ impl App {
                 }
             }
             Command::ConfirmReload => self.confirm_reload(),
+            Command::ConfirmAskEdit => self.confirm_ask_edit(),
             Command::MakeDirStart if filer => self.start_make_dir(),
             Command::MakeDirCommit => {
                 if let Mode::MakeDir { buffer } = &mut self.mode {
@@ -711,6 +715,7 @@ impl App {
                     self.mode = Mode::Filer;
                     self.notify_info(Tr::new("Not undone", "取り消さなかった"));
                 }
+                Mode::AskEdit => self.decline_ask_edit(),
                 Mode::ConfirmBulkRename { .. } => {
                     self.mode = Mode::Filer;
                     self.notify_info(Tr::new("Rename cancelled", "名前の変更をやめた"));
@@ -900,7 +905,8 @@ impl App {
             | Mode::Plan
             | Mode::Annotate { .. }
             | Mode::ConfirmUndo { .. }
-            | Mode::ConfirmBulkRename { .. } => {
+            | Mode::ConfirmBulkRename { .. }
+            | Mode::AskEdit => {
                 self.notify_error(tt!(
                     "Cannot {what}: finish the current prompt first",
                     "{what} できない: 先に入力を終える"

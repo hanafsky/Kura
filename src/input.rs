@@ -486,6 +486,11 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             KeyCode::Char('y' | 'Y') => Command::ConfirmBulkRename,
             _ => Command::Back,
         }),
+        // Only `y` opens the editor; any other key declines.
+        Mode::AskEdit => Some(match code {
+            KeyCode::Char('y' | 'Y') => Command::ConfirmAskEdit,
+            _ => Command::Back,
+        }),
         Mode::Plan => lookup(PLAN_KEYS, code),
         Mode::Annotate { step } => match step {
             AnnotateStep::Draw => lookup(ANNOTATE_KEYS, code),
@@ -678,6 +683,7 @@ impl KeyState {
                 | Mode::Plan
                 | Mode::ConfirmUndo { .. }
                 | Mode::ConfirmBulkRename { .. }
+                | Mode::AskEdit
                 | Mode::Annotate { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
@@ -869,6 +875,10 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         if app.step_plan() {
             dirty = true;
         }
+        if app.step_ask(Instant::now()) {
+            dirty = true;
+        }
+        app.publish_private();
         if app.collect_external() {
             dirty = true;
         }
@@ -880,6 +890,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.preview.poll() {
+            dirty = true;
+        }
+        if app.turn_to_wanted_page() {
             dirty = true;
         }
         if expiry.is_some_and(|d| started.elapsed() >= d) {
@@ -897,6 +910,7 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
 ) -> io::Result<ControlFlow<()>> {
     // A status message stays until the next key press.
     app.message = None;
+    app.touched();
     if let Some(cmd) = keys.translate(&app.mode, key) {
         return run_command(terminal, app, keys, cmd);
     }
@@ -928,6 +942,7 @@ fn handle_mouse<B: Backend<Error = io::Error> + Write>(
         return Ok(ControlFlow::Continue(false));
     };
     app.message = None;
+    app.touched();
     for cmd in action.commands {
         if run_command(terminal, app, keys, cmd)?.is_break() {
             return Ok(ControlFlow::Break(()));
@@ -958,6 +973,9 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
     }
     if let Some(req) = app.pending_bulk_rename.take() {
         crate::bulk_rename::edit(terminal, app, req)?;
+    }
+    if std::mem::take(&mut app.pending_ask_edit) {
+        crate::ask_edit::edit(terminal, app)?;
     }
     if let Some(run) = app.pending_run.take() {
         crate::external::run_in_terminal(terminal, app, &run)?;
@@ -1506,6 +1524,17 @@ mod tests {
         assert_eq!(run(&t, &[ch('q')]), [Command::Back]);
         // Filer keys do nothing in the dialog.
         assert_eq!(run(&t, &[ch('Y'), ch('x')]), []);
+    }
+
+    #[test]
+    fn an_ai_request_to_fill_in_a_file_opens_only_with_y() {
+        let m = Mode::AskEdit;
+        assert_eq!(run(&m, &[ch('y')]), [Command::ConfirmAskEdit]);
+        assert_eq!(run(&m, &[ch('Y')]), [Command::ConfirmAskEdit]);
+        // Every other key declines; `q` does not quit.
+        for k in [ch('n'), ch('q'), ch('e'), KeyCode::Enter, KeyCode::Esc] {
+            assert_eq!(run(&m, &[k]), [Command::Back]);
+        }
     }
 
     #[test]

@@ -321,6 +321,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         draw_confirm_undo(f, question);
     }
 
+    if let (Mode::AskEdit, Some(ask)) = (&app.mode, app.ask.as_deref()) {
+        draw_ask_edit(f, ask, app);
+    }
+
     if let Mode::ConfirmBulkRename { renames, .. } = &app.mode {
         draw_confirm_bulk_rename(f, renames, app.current_pane().location.host());
     }
@@ -570,6 +574,50 @@ fn draw_confirm_undo(f: &mut Frame, question: &str) {
     let popup = centered_rect(70, 30, f.area());
     let block = Block::default()
         .title(Tr::new(" Undo? ", " 取り消す? ").get())
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let paragraph = Paragraph::new(lines)
+        .block(block)
+        .alignment(Alignment::Center)
+        .wrap(ratatui::widgets::Wrap { trim: false });
+    f.render_widget(Clear, popup);
+    f.render_widget(paragraph, popup);
+}
+
+/// An AI asks the user to fill in a file (`kura mcp` `ask_edit`).
+fn draw_ask_edit(f: &mut Frame, ask: &crate::ask_edit::Ask, app: &App) {
+    let path = plan_path(Some(&ask.path), app);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            tf!(
+                "An AI asks you to fill in {path}",
+                "AI が {path} の記入を頼んでいます"
+            ),
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+    if !ask.message.is_empty() {
+        lines.push(Line::from(format!("\u{201c}{}\u{201d}", ask.message)));
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(
+        Tr::new(
+            "y: open it in the editor   other keys: decline",
+            "y: エディタで開く   他のキー: 断る",
+        )
+        .get(),
+    ));
+    lines.push(Line::from(
+        Tr::new(
+            "The AI is told only saved / cancelled / timeout, never what you write.",
+            "AI に伝えるのは saved / cancelled / timeout だけ。書いた中身は伝えない。",
+        )
+        .get(),
+    ));
+    let popup = centered_rect(70, 40, f.area());
+    let block = Block::default()
+        .title(Tr::new(" Fill in a file? ", " 記入する? ").get())
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
