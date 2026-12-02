@@ -17,6 +17,10 @@ pub struct Cli {
     /// On exit, write the active pane's directory to FILE (for cd-on-exit)
     #[arg(long, value_name = "FILE")]
     pub last_dir_path: Option<PathBuf>,
+    /// Private mode: log nothing of what you do (`kura log`); also
+    /// KURA_LOG=off
+    #[arg(long)]
+    pub private: bool,
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -47,6 +51,21 @@ pub enum CliCommand {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+    /// Print what you did to files in kura, oldest first, for AI agents to
+    /// read before they work (use `./log` for a directory named log)
+    Log {
+        /// Only from this time on: 30s, 10m, 2h, 3d, or
+        /// 2026-11-30T12:00:00Z (UTC)
+        #[arg(long, value_name = "WHEN")]
+        since: Option<String>,
+        /// Only what touched DIR (`.` is the current folder; host:/path
+        /// for an ssh host)
+        #[arg(long, value_name = "DIR")]
+        under: Option<String>,
+        /// Print each change as a line of JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Print the guide for AI agents that write kura's config (Markdown),
     /// or install it as a skill
@@ -159,7 +178,8 @@ mod tests {
                 command: None,
                 left: None,
                 right: None,
-                last_dir_path: None
+                last_dir_path: None,
+                private: false,
             }
         );
     }

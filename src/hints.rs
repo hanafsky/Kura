@@ -62,6 +62,11 @@ const fn close(toggle: &'static [(&'static str, &'static [Key])]) -> Hint {
 
 const BACK: (&str, &[Key]) = ("back", &[ch('q'), ESC]);
 
+const TAB: Key = Key {
+    code: KeyCode::Tab,
+    ctrl: false,
+};
+
 /// How a key is written in a hint: as in the config, with the named keys
 /// capitalized (`Enter`, `Esc`, `Space`, `PageDown`).
 fn label(key: Key) -> String {
@@ -216,9 +221,28 @@ pub fn changes(keymap: &Keymap, send: bool) -> String {
         actions: &[("copy_at_paths", &[ch('Y')])],
         text: Text::Shared(Tr::new("copy @path", "@path をコピー")),
     };
+    const MINE: Hint = Hint {
+        actions: &[("toggle_my_changes", &[TAB])],
+        text: Text::Shared(Tr::new("mine", "自分の操作")),
+    };
     const CLOSE: Hint = close(&[("toggle_agent_changes", &[ch('A')]), BACK]);
     let y = if send { &SEND } else { &COPY };
-    framed(KeyMode::Changes, keymap, &[&GO, &EDIT, y, &CLOSE])
+    framed(KeyMode::Changes, keymap, &[&GO, &EDIT, y, &MINE, &CLOSE])
+}
+
+/// The list of what the user did (`Tab` in the agent changes list).
+pub fn my_changes(keymap: &Keymap) -> String {
+    const GO: Hint = open(Tr::new("go to file", "ファイルへ"));
+    const PRIVATE: Hint = Hint {
+        actions: &[("toggle_private", &[ch('p')])],
+        text: Text::Shared(Tr::new("private mode", "プライベートモード")),
+    };
+    const AGENT: Hint = Hint {
+        actions: &[("toggle_my_changes", &[TAB])],
+        text: Text::Shared(Tr::new("agent's", "エージェントの変更")),
+    };
+    const CLOSE: Hint = close(&[BACK]);
+    framed(KeyMode::MyChanges, keymap, &[&GO, &PRIVATE, &AGENT, &CLOSE])
 }
 
 /// The worktree list (`W`).
@@ -307,11 +331,15 @@ mod tests {
         assert_eq!(pane_preview(&km), " P: close preview ");
         assert_eq!(
             changes(&km, true),
-            " Enter: go to file  e: edit  Y: send @path  A/q/Esc: close "
+            " Enter: go to file  e: edit  Y: send @path  Tab: mine  A/q/Esc: close "
         );
         assert_eq!(
             changes(&km, false),
-            " Enter: go to file  e: edit  Y: copy @path  A/q/Esc: close "
+            " Enter: go to file  e: edit  Y: copy @path  Tab: mine  A/q/Esc: close "
+        );
+        assert_eq!(
+            my_changes(&km),
+            " Enter: go to file  p: private mode  Tab: agent's  q/Esc: close "
         );
         assert_eq!(worktrees(&km), " Enter: open  R: reload  W/q/Esc: close ");
         assert_eq!(hosts(&km), " Enter: open  S/q/Esc: close ");

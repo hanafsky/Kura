@@ -145,13 +145,26 @@ impl App {
         let pane = self.current_pane_mut();
         let path = pane.current_dir().join(name);
         let result = pane.fs.create_dir(&path);
-        if result.is_ok() {
+        let hosts = crate::human_log::Hosts::same(pane.location.host());
+        let op = crate::human_log::Op::Mkdir;
+        let (actions, failed) = if result.is_ok() {
             let local = pane.local_dir().is_some();
-            if let Some(a) = crate::undo::Action::created(&path, &pane.fs.clone(), local) {
-                self.undo
-                    .push(tf!("Created {name}", "{name} を作成"), vec![a]);
-            }
-        }
+            let made = crate::undo::Action::created(&path, &pane.fs.clone(), local);
+            (made.into_iter().collect(), vec![])
+        } else {
+            let to = Some(pane.location.with_path(path.clone()));
+            (
+                vec![],
+                vec![crate::human_log::Change::new(op.name(), None, to, false)],
+            )
+        };
+        self.record_done(
+            op,
+            tf!("Created {name}", "{name} を作成"),
+            actions,
+            hosts,
+            failed,
+        );
         let pane = self.current_pane_mut();
         let _ = pane.refresh();
         if let Some(pos) = pane.items.iter().position(|e| e.path() == path) {

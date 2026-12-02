@@ -111,7 +111,7 @@ Add the hook to `~/.claude/settings.json` (all projects) or to a project's `.cla
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
 - Only edits made with the file tools are logged. Files changed by shell commands the agent runs (`mv`, `rm`, `sed -i`, formatters, …) are not.
 
-In the list: `j` / `k`, `gg` / `G` move, `Enter` goes to the file (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application), `Y` copies or sends it as `@path`, `R` re-reads the log, and `A`, `q` or `Esc` closes the list.
+In the list: `j` / `k`, `gg` / `G` move, `Enter` goes to the file (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application), `Y` copies or sends it as `@path`, `R` re-reads the log, `Tab` shows what you did instead ([`kura log`](#what-you-did-kura-log)), and `A`, `q` or `Esc` closes the list.
 
 ### When an agent finishes {#when-an-agent-finishes}
 
@@ -122,6 +122,42 @@ Inside herdr and Herdr.app, kura follows the status of the agents and notices wh
 - `"off"`: nothing.
 
 Which agents: in herdr, those in kura's workspace (other than kura's own pane), through herdr's `events.subscribe`. In Herdr.app, which has no workspaces, the terminals working in the directory kura was started in or below it, through `hc events`; a terminal in a directory above it (the home, …) is not followed. When the connection is lost (herdr restarted, …), kura connects again by itself after a pause. Outside both, nothing runs.
+
+## What you did: `kura log` {#what-you-did-kura-log}
+
+The other way round from `A`: kura logs what **you** do to files, so that an agent learns that a file it works on was moved, renamed or thrown away, instead of carrying on with the old path. Tell your agent to read it, e.g. in the project's `CLAUDE.md`:
+
+```markdown
+Before you start, and when a path you use is gone, run `kura log --since 10m --under .`:
+it lists the files the user moved, renamed, copied or deleted in kura.
+```
+
+```sh
+kura log                          # everything, oldest first
+kura log --since 10m --under .    # the last 10 minutes, about this folder only
+kura log --since 2026-11-30T12:00:00Z --json   # one JSON object per line
+```
+
+- `--since` takes `30s`, `10m`, `2h`, `3d` or a UTC time. The text shows times in local time; the file and `--json` keep UTC. `--under DIR` keeps the changes whose old or new path lies in `DIR` (`host:/path` for an ssh host): what happened in other projects stays out. To open a directory named `log`, write `kura ./log`.
+- Each line: `time` (UTC, milliseconds), `seq` (a number per kura), `op` (`copy`, `move`, `rename`, `bulk_rename`, `mkdir`, `trash`, `delete`, `undo`, `plan_move`, `plan_copy`, …), `from` / `to` (real paths, `host:/path` on an ssh host; `null` for a new folder or a removal), `result` (`ok`, `failed`, `undone`), `group` (the files one key moved), `undoes` (for an undo: the group it took back), `by` (`user`, or `agent` for what an AI asked through `kura msg`) and `instance` (which kura: pid, start time, start folder, herdr workspace / tab / pane or hc terminal). Only paths are written: never the contents.
+- In kura, `Tab` in the `A` list shows the same changes under the start folder, newest first: `Enter` goes to the file, `p` switches private mode, `Tab` goes back to the agent's changes.
+
+### Several kura
+
+All kura write to one log, `$XDG_STATE_HOME/kura/human-changes.log` (by default `~/.local/state/kura/human-changes.log`; folder `0700`, file `0600`). A file moved in the kura of one herdr tab reaches the agent of another tab: readers choose lines by place (`--under`), not by kura. Each write opens the file, takes a lock, writes and closes, so lines never mix; the kura that trims old lines (older than `[log] keep_days`, beyond `[log] keep_lines`) writes a new file and renames it, under the same lock, so no other kura's line is lost. Lines are sorted by time, and by `seq` within one kura. Undo stays inside the kura that did the operation.
+
+### Private places and private mode
+
+The paths of private places are never written to the file, not even hashed: an agent can read the file itself, so hiding them later would not do. Private are the places of `[ai] deny`, the `Read(...)` rules of Claude Code's `permissions.deny` (the user's, and those of the project each path is in, found by walking up from the path, whichever kura it was), `[log] private`, and `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh` and other places of keys. Paths are checked as written and as their real path (links and `..` resolved). A settings file kura cannot read makes its project private.
+
+| Operation | Logged |
+| --- | --- |
+| Inside private places only | nothing |
+| Out of a private place | `to` only; `from` is `"<private>"` |
+| Into a private place | `from` only; `to` is `"<private>"` |
+| Deleting a private file | nothing |
+
+**Private mode**: started with `kura --private` or `KURA_LOG=off`, or in a private folder, a kura logs nothing at all and the status line shows `🔒 private`. `p` in the list turns it off for that kura only (and on again); even then, private places stay out. Moving into a private folder later does not turn it on: the table above applies.
 
 ## `W`: worktrees
 

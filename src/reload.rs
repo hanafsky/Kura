@@ -112,6 +112,17 @@ impl App {
             // `[general] lang` may have changed.
             crate::i18n::init();
         }
+        // The log's private places, from the (maybe rebuilt) guard.
+        let sensitive = crate::human_log::sensitive(
+            &self.guard,
+            &config.settings,
+            self.config_file.home.as_deref(),
+        );
+        self.journal.reconfigure(
+            config.settings.log_human_changes(),
+            sensitive,
+            config.settings.log_keep(),
+        );
         self.config_file.settings = config.settings;
         if errors.is_empty() {
             self.notify_info(RELOADED);

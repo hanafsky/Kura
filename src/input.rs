@@ -117,6 +117,27 @@ const CHANGES_KEYS: Bindings = &[
     (KeyCode::Char('Y'), Command::CopyAtPaths),
     (KeyCode::Char('R'), Command::Refresh),
     (KeyCode::Char('A'), Command::ToggleAgentChanges),
+    (KeyCode::Tab, Command::ToggleMyChanges),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
+];
+
+/// What the user did (`Tab` in the agent changes list).
+const MY_CHANGES_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::PageDown, Command::PageDown(1)),
+    (KeyCode::PageUp, Command::PageUp(1)),
+    (KeyCode::Enter, Command::Open),
+    (KeyCode::Char('R'), Command::Refresh),
+    (KeyCode::Char('p'), Command::TogglePrivate),
+    (KeyCode::Tab, Command::ToggleMyChanges),
+    (KeyCode::Char('A'), Command::ToggleAgentChanges),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('?'), Command::Help),
@@ -385,6 +406,7 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         Mode::Viewer { .. } => lookup(VIEWER_KEYS, code),
         Mode::Preview => lookup(PREVIEW_KEYS, code),
         Mode::Changes { .. } => lookup(CHANGES_KEYS, code),
+        Mode::MyChanges { .. } => lookup(MY_CHANGES_KEYS, code),
         Mode::Worktrees { .. } => lookup(WORKTREE_KEYS, code),
         Mode::Hosts { .. } => lookup(HOSTS_KEYS, code),
         Mode::Dirs {
@@ -525,6 +547,7 @@ pub fn default_bindings(mode: KeyMode) -> Vec<(Key, Command)> {
         KeyMode::Diff => [keys(DIFF_KEYS, false), keys(VIEWER_CTRL_KEYS, true)].concat(),
         KeyMode::Preview => keys(PREVIEW_KEYS, false),
         KeyMode::Changes => keys(CHANGES_KEYS, false),
+        KeyMode::MyChanges => keys(MY_CHANGES_KEYS, false),
         KeyMode::Worktrees => keys(WORKTREE_KEYS, false),
         KeyMode::Hosts => keys(HOSTS_KEYS, false),
         KeyMode::History => [keys(HISTORY_KEYS, false), keys(DIRS_KEYS, false)].concat(),
@@ -665,6 +688,7 @@ impl KeyState {
             Mode::Viewer { .. }
                 | Mode::Preview
                 | Mode::Changes { .. }
+                | Mode::MyChanges { .. }
                 | Mode::Worktrees { .. }
                 | Mode::Hosts { .. }
                 | Mode::Dirs { .. }
@@ -683,6 +707,7 @@ impl KeyState {
                     | Mode::Viewer { .. }
                     | Mode::Preview
                     | Mode::Changes { .. }
+                    | Mode::MyChanges { .. }
                     | Mode::Worktrees { .. }
                     | Mode::Dirs { .. }
             ) && c.is_ascii_digit()
@@ -1495,6 +1520,7 @@ mod tests {
                 ssh: false,
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
+                hosts: Default::default(),
             },
             reason: "secret is denied".into(),
         };
@@ -1592,6 +1618,7 @@ mod tests {
                 ssh: false,
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
+                hosts: Default::default(),
             },
         };
         assert_eq!(run(&p, &[ch('q')]), []);
@@ -1722,6 +1749,32 @@ mod tests {
             anchor: PathBuf::from("/x"),
         };
         assert!(run(&visual, &[ch('<'), ch('>')]).is_empty());
+    }
+
+    #[test]
+    fn my_changes_keys() {
+        let changes = Mode::Changes {
+            items: vec![],
+            selected: 0,
+        };
+        let mine = Mode::MyChanges {
+            items: vec![],
+            selected: 0,
+        };
+        assert_eq!(run(&changes, &[KeyCode::Tab]), [Command::ToggleMyChanges]);
+        assert_eq!(run(&mine, &[KeyCode::Tab]), [Command::ToggleMyChanges]);
+        assert_eq!(run(&mine, &[ch('p')]), [Command::TogglePrivate]);
+        assert_eq!(run(&mine, &[ch('A')]), [Command::ToggleAgentChanges]);
+        assert_eq!(run(&mine, &[KeyCode::Enter]), [Command::Open]);
+        assert_eq!(run(&mine, &[ch('R')]), [Command::Refresh]);
+        assert_eq!(run(&mine, &[ch('2'), ch('j')]), [Command::MoveDown(2)]);
+        assert_eq!(run(&mine, &[ch('k')]), [Command::MoveUp(1)]);
+        assert_eq!(run(&mine, &[ch('q')]), [Command::Back]);
+        assert_eq!(run(&mine, &[KeyCode::Esc]), [Command::Back]);
+        // Not a file list: its keys do nothing here.
+        assert_eq!(run(&mine, &[ch('x'), ch('Y')]), []);
+        // The file list keeps `p` and Tab.
+        assert_eq!(run(&Mode::Filer, &[ch('p')]), [Command::Paste]);
     }
 
     #[test]
@@ -2042,6 +2095,10 @@ mod tests {
             KeyMode::Diff => diff_viewer(),
             KeyMode::Preview => Mode::Preview,
             KeyMode::Changes => Mode::Changes {
+                items: Vec::new(),
+                selected: 0,
+            },
+            KeyMode::MyChanges => Mode::MyChanges {
                 items: Vec::new(),
                 selected: 0,
             },

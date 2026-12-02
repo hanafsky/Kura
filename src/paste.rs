@@ -258,6 +258,8 @@ pub struct PendingPaste {
     /// Trash).
     pub dst_local: bool,
     pub transfer: Transfer,
+    /// The hosts of both sides, for the log of what the user did.
+    pub hosts: crate::human_log::Hosts,
 }
 
 /// What a key press in the collision dialog means.

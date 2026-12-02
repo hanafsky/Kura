@@ -90,6 +90,7 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         | Mode::Viewer { .. }
         | Mode::Preview
         | Mode::Changes { .. }
+        | Mode::MyChanges { .. }
         | Mode::Worktrees { .. }
         | Mode::Hosts { .. }
         | Mode::Dirs { .. }

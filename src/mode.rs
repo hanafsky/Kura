@@ -86,6 +86,12 @@ pub enum Mode {
         items: Vec<PathBuf>,
         selected: usize,
     },
+    /// What the user did to files (`Tab` in the agent changes list),
+    /// newest first; see [`crate::human_log`].
+    MyChanges {
+        items: Vec<crate::human_log::Entry>,
+        selected: usize,
+    },
     /// Git worktrees of the active pane's repository (`W`), listed in the
     /// active pane; see [`crate::worktrees`].
     Worktrees {

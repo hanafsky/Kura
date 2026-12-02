@@ -28,6 +28,7 @@ mod guard;
 mod hints;
 mod history;
 mod home;
+mod human_log;
 mod i18n;
 mod input;
 mod input_source;
@@ -69,7 +70,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 /// Run the TUI. Returns the directory for `--last-dir-path` (see
-/// [`App::exit_dir`]).
+/// [`App::exit_dir`]). `private` starts it in private mode (`--private`,
+/// `KURA_LOG=off`).
+#[allow(clippy::too_many_arguments)]
 fn run(
     left: PathBuf,
     right: PathBuf,
@@ -78,6 +81,7 @@ fn run(
     ipc_info: std::sync::Arc<ipc::Info>,
     ipc_error: Option<i18n::Text>,
     config: config::Loaded,
+    private: bool,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
@@ -121,6 +125,20 @@ fn run(
         ai_unsure: config.ai_unsure.is_some(),
     };
     let (policy, guard_errors) = guard::Policy::build(&sources);
+    app.journal = human_log::Journal::start(
+        human_log::log_path_from_env(),
+        &app.launch_dir,
+        app.config_file.settings.log_human_changes(),
+        private,
+        human_log::sensitive(&policy, &app.config_file.settings, sources.home.as_deref()),
+        human_log::Instance::new(
+            std::process::id(),
+            human_log::now_ms(),
+            String::new(),
+            &ade::AdeVars::current(),
+        ),
+        app.config_file.settings.log_keep(),
+    );
     app.guard = policy;
     app.ipc_info = Some(ipc_info);
     app.publish_dir();
@@ -140,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let cwd = std::env::current_dir()?;
     if let Some(command) = cli.command {
-        if cli.left.is_some() || cli.last_dir_path.is_some() {
+        if cli.left.is_some() || cli.last_dir_path.is_some() || cli.private {
             eprintln!("kura: a subcommand cannot be combined with directories or options");
             std::process::exit(2);
         }
@@ -179,7 +197,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     terminal::enter()?;
     let ipc_error = ipc_server.as_ref().err().cloned();
-    let res = run(left, right, cwd, ipc_rx, ipc_info, ipc_error, config);
+    let private =
+        cli.private || human_log::env_says_off(std::env::var(human_log::LOG_ENV).ok().as_deref());
+    let res = run(
+        left, right, cwd, ipc_rx, ipc_info, ipc_error, config, private,
+    );
     terminal::restore();
     // Returning the error prints it to stderr after the terminal is restored.
     drop(ipc_server);
@@ -235,6 +257,13 @@ fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
             }
             ConfigAction::Path => report(config_cli::path()),
         },
+        CliCommand::Log { since, under, json } => report(human_log::run_cli(
+            since.as_deref(),
+            under.as_deref(),
+            json,
+            cwd,
+            human_log::log_path_from_env().as_deref(),
+        )),
         CliCommand::AgentGuide { install: None, .. } => {
             out(&agent_guide::guide());
             0

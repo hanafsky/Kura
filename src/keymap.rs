@@ -289,6 +289,22 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         Tr::new("Files the agent changed", "エージェントが変更したファイル"),
     ),
     (
+        "toggle_my_changes",
+        Command::ToggleMyChanges,
+        Tr::new(
+            "What I did to files (the log for AI)",
+            "自分がファイルにしたこと (AI 向けの記録)",
+        ),
+    ),
+    (
+        "toggle_private",
+        Command::TogglePrivate,
+        Tr::new(
+            "Private mode: stop / start logging what I do",
+            "プライベートモード: 操作の記録を止める／戻す",
+        ),
+    ),
+    (
         "toggle_worktrees",
         Command::ToggleWorktrees,
         Tr::new("Git worktrees", "git の worktree"),
@@ -488,6 +504,7 @@ pub enum KeyMode {
     Diff,
     Preview,
     Changes,
+    MyChanges,
     Worktrees,
     Hosts,
     History,
@@ -498,13 +515,14 @@ pub enum KeyMode {
 }
 
 impl KeyMode {
-    pub const ALL: [KeyMode; 13] = [
+    pub const ALL: [KeyMode; 14] = [
         KeyMode::Filer,
         KeyMode::Visual,
         KeyMode::Viewer,
         KeyMode::Diff,
         KeyMode::Preview,
         KeyMode::Changes,
+        KeyMode::MyChanges,
         KeyMode::Worktrees,
         KeyMode::Hosts,
         KeyMode::History,
@@ -523,6 +541,7 @@ impl KeyMode {
             KeyMode::Diff => "diff",
             KeyMode::Preview => "preview",
             KeyMode::Changes => "changes",
+            KeyMode::MyChanges => "my_changes",
             KeyMode::Worktrees => "worktrees",
             KeyMode::Hosts => "hosts",
             KeyMode::History => "history",
@@ -552,6 +571,7 @@ impl KeyMode {
             KeyMode::Diff => Tr::new("diff viewer", "差分ビューア"),
             KeyMode::Preview => Tr::new("preview", "プレビュー"),
             KeyMode::Changes => Tr::new("agent changes", "エージェントの変更"),
+            KeyMode::MyChanges => Tr::new("my changes", "自分の操作"),
             KeyMode::Worktrees => Tr::new("worktrees", "worktree"),
             KeyMode::Hosts => Tr::new("ssh hosts", "ssh の接続先"),
             KeyMode::History => Tr::new("folder history", "フォルダの履歴"),
@@ -571,6 +591,7 @@ impl KeyMode {
             Mode::Viewer { .. } => KeyMode::Viewer,
             Mode::Preview => KeyMode::Preview,
             Mode::Changes { .. } => KeyMode::Changes,
+            Mode::MyChanges { .. } => KeyMode::MyChanges,
             Mode::Worktrees { .. } => KeyMode::Worktrees,
             Mode::Hosts { .. } => KeyMode::Hosts,
             Mode::Dirs {
