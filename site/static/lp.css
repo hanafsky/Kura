@@ -1,402 +1,302 @@
 /* Landing page (templates/index.html). Loaded after style.css, only there.
  *
- * The gate: a kura (storehouse) seen from the front — roof tiles, white
- * plaster, the namako wall (dark tiles with white raised joints), a stone
- * base — and a doorway with two heavy, black, iron-bound doors. lp.js adds
- * `gate-on` to <html> when motion is welcome; then the section is tall, the
- * stage sticks to the viewport, and the keyframes below are driven by the
- * scroll: by a CSS view timeline where the browser has one (`gate-sda`), or
- * by lp.js setting each animation's currentTime (`gate-js`). Only transform
- * and opacity move. First the wooden bar (kannuki) slides out of its
- * brackets, then the doors open. Without `gate-on` (no JavaScript, reduced
- * motion) the same stage is drawn once with the bar out, the doors open and
- * kura in the doorway.
+ * A kura (storehouse) at night. The hero has the headline across the page,
+ * and under it the words on the left and the storehouse's doorway on the
+ * right: an eave of roof tiles, a thick black frame, and in it kura itself
+ * (a video recorded on a real screen; only its poster is loaded).
  *
- * The outside stays light and the inside dark in both themes: the plaster
- * is only dimmed in dark mode, and the inside is near black always.
+ * The doors. Two black, iron-bound doors stand in front of that screen and a
+ * wooden bar (kannuki) lies across them. When the page loads the bar slides
+ * out and the doors open, once, in about a second and a half, by CSS alone
+ * (transform and opacity only). Then one word of the headline is circled by
+ * hand in vermilion. All of this is inside
+ * `@media (prefers-reduced-motion: no-preference)`: with reduced motion the
+ * doors are not drawn and the circle is simply there.
+ *
+ * Colours come from style.css (night by default, day with a light system
+ * setting). kura's own screens stay dark in both.
  */
 
 :root {
-  --g-plaster: #f1ede3;
-  --g-plaster-2: #e2dccd;
-  --g-ink: #1b1915;
-  --g-tile: #2b2c2e;
-  --g-tile-2: #3b3d40;
-  --g-joint: #f4f1ea;
-  --g-stone: #8d8a83;
-  --g-stone-2: #77746d;
-  --g-door: #1a1815;
-  --g-door-2: #2a2621;
-  --g-iron: #4a4640;
-  --g-iron-hi: #9b9488;
-  --g-bengara: #9a3a22;
-  --in-bg: #0b0a08;
-  --in-bg-2: #16140f;
+  --in-bg: #24211c;
+  --in-bg-2: #2e2a24;
   --in-ink: #ece6d8;
   --in-ink-2: #a9a192;
-  --in-line: #3a352d;
-  --in-accent: #e8866a;
+  --in-line: #4d473d;
+  --in-accent: #f26a49;
   --t-default_fg: #e6e1d6;
   --t-default_bg: #16140f;
+  --frame-step: #4d473d;
+  --door: #28241f;
+  --door-2: #3a342d;
+  --iron: #4a4640;
+  --iron-hi: #9b9488;
+  --tile: #2b2c2e;
+  --gutter: clamp(16px, 4vw, 40px);
+  --wide: 76rem;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --g-plaster: #b9b2a3;
-    --g-plaster-2: #a59e8f;
-    --g-joint: #c9c3b6;
-    --g-stone: #6f6c66;
-    --g-stone-2: #5e5b55;
-  }
+@media (prefers-color-scheme: light) {
+  :root { --frame-step: #e2dccd; }
 }
 
-/* ── the gate ───────────────────────────────────────────────────── */
+.landing :lang(ja) h1, .landing :lang(ja) h2,
+html:lang(ja) .landing h1, html:lang(ja) .landing h2 { font-family: var(--mincho); }
 
-.gate { position: relative; background: var(--in-bg); }
+/* ── the hero ───────────────────────────────────────────────────── */
 
-.gate-stage {
-  /* Sizes of the doorway, all from the viewport: --ow wide, --oh high,
-     standing --ob above the bottom. --tw: kura's screen when it has come
-     forward. --s0 (set by lp.js) scales that screen down into the doorway. */
-  --ow: min(60vw, 40vh);
-  --ow: min(60vw, 40svh);
-  --oh: calc(var(--ow) * 1.3);
-  --ob: 9vh;
-  --ob: 9svh;
-  --roof: clamp(28px, 7svh, 64px);
-  --tw: min(94vw, calc((100vh - 48px) * 1.7143));
-  --tw: min(94vw, calc((100svh - 48px) * 1.7143));
-  --dy: calc(50svh - var(--ob) - var(--oh) / 2);
-  --s0: 0.3;
-  position: relative;
-  height: 100vh;
-  height: 100svh;
-  min-height: 22rem;
-  overflow: clip;
-  overflow: hidden;
-  background: var(--in-bg);
-  isolation: isolate;
+.hero { position: relative; overflow: hidden; }
+.hero-in {
+  position: relative; z-index: 1;
+  max-width: var(--wide); margin: 0 auto; box-sizing: content-box;
+  padding: clamp(28px, 5vw, 56px) var(--gutter) clamp(36px, 5vw, 64px);
+  display: grid; gap: 0 clamp(24px, 4vw, 56px);
+  grid-template-columns: minmax(0, 6fr) minmax(0, 7fr);
+  grid-template-areas: "eyebrow eyebrow" "title title" "copy stage";
 }
-@supports (overflow: clip) { .gate-stage { overflow: clip; } }
+.eyebrow, .act-num {
+  margin: 0; font: 700 0.8rem/1.5 var(--mono); letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--ink-2);
+}
+.eyebrow { grid-area: eyebrow; }
+.eyebrow::before { content: "蔵"; margin-right: 0.9em; color: var(--accent); font: 700 1.25em/1 var(--mincho); letter-spacing: 0; }
 
-.gate-wall {
-  position: absolute; inset: 0; z-index: 1;
+.hero h1 {
+  grid-area: title; margin: 0.28em 0 0.5em;
+  font: 800 clamp(2.2rem, 5.6vw, 5rem)/1.04 var(--text);
+  letter-spacing: -0.025em;
+}
+html:lang(ja) .hero h1 { font-weight: 700; font-size: clamp(1.75rem, 5.1vw, 4.4rem); line-height: 1.22; letter-spacing: 0.01em; }
+.h1-line { display: block; }
+.landing h1, .landing h2 { text-wrap: balance; }
+/* Japanese headings break between phrases, not inside a word (where supported) */
+html:lang(ja) .landing h1, html:lang(ja) .landing h2 { word-break: auto-phrase; }
+/* a heading broken where its text says so ("\n" in the front matter); on a
+   narrow screen the lines run on */
+.h2-line { display: block; }
+@media (max-width: 560px) { .h2-line { display: inline; } }
+
+/* one word in vermilion, with no ring (Japanese: 朱) */
+.shu { color: var(--accent); }
+/* one word circled by the red pen */
+.pen { position: relative; display: inline-block; white-space: nowrap; margin: 0 0.06em 0 0.1em; }
+.pen-ring {
+  position: absolute; left: -0.22em; top: -0.1em; width: calc(100% + 0.44em); height: calc(100% + 0.22em);
+  overflow: visible; pointer-events: none;
+}
+.pen-ring path { fill: none; stroke: var(--accent); stroke-width: 4.2; stroke-linecap: round; stroke-linejoin: round; }
+
+.hero-copy { grid-area: copy; align-self: start; min-width: 0; }
+.hero-lede { margin: 0 0 22px; font-size: 1.08rem; line-height: 1.7; color: var(--ink-2); max-width: 34rem; }
+.hero-lede strong { display: block; margin-bottom: 0.35em; color: var(--ink); font-size: 1.12em; }
+.hero-cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0 0; }
+.hero-meta { margin: 16px 0 0; font: 0.82rem/1.5 var(--mono); letter-spacing: 0.06em; color: var(--ink-2); }
+
+.cmdline { display: flex; align-items: stretch; max-width: 34rem; }
+.hero .cmd { font-size: 0.85rem; }
+.cmdline .cmd { flex: 1 1 auto; min-width: 0; }
+.cmd, .install-more pre {
+  margin: 0; padding: 12px 14px; background: var(--sumi); color: var(--sumi-ink);
+  border: 1px solid var(--line);
+  overflow-x: auto; white-space: pre; font-size: 0.95rem; line-height: 1.5;
+}
+.cmd code { font-size: inherit; }
+.cmd code::before { content: "$ "; color: #f26a49; }
+.copy {
+  flex: none; font: 700 0.85rem/1 var(--mono); padding: 0 14px; min-height: 44px; cursor: pointer;
+  background: var(--plaster-2); color: var(--ink); border: 1px solid var(--line); border-left: 0;
+}
+.copy:hover { color: var(--accent); }
+
+.btn {
+  display: inline-block; padding: 12px 18px; font: 700 1rem/1 var(--mono); text-decoration: none;
+  background: var(--accent); color: var(--accent-ink); border: 2px solid var(--accent);
+}
+.btn:hover { color: var(--accent-ink); filter: brightness(1.1); }
+.btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+.btn-ghost:hover { color: var(--accent); filter: none; }
+
+/* down the edge of the page, where there is room */
+.hero-side {
+  display: none; position: absolute; z-index: 1; top: clamp(28px, 5vw, 56px);
+  right: calc((100% - var(--wide)) / 2 - 64px - var(--gutter));
+  margin: 0; writing-mode: vertical-rl; font: 0.85rem/1 var(--mincho); letter-spacing: 0.5em; color: var(--ink-2);
+}
+.hero-side::first-letter { color: var(--accent); }
+.hero-side span::before { content: "・"; }
+@media (min-width: 1500px) { .hero-side { display: block; } }
+
+/* the doorway */
+.hero-stage { grid-area: stage; min-width: 0; position: relative; }
+.hero-stage::before {
+  /* the lamp: a warm light behind the doorway, at night only */
+  content: ""; position: absolute; z-index: -1; pointer-events: none; inset: -18% -14% 0;
+  background: radial-gradient(closest-side, var(--lamp), transparent);
+}
+.doorway { position: relative; padding: 0 11px 11px; }
+.eave {
+  height: clamp(16px, 2.6vw, 30px); margin: 0 -11px 11px;
   background:
-    radial-gradient(120% 70% at 50% 35%, rgba(255, 255, 255, 0.35), transparent 70%),
-    var(--g-plaster);
-  transform-origin: 50% calc(100% - var(--ob) - var(--oh) / 2);
+    linear-gradient(180deg, transparent 55%, rgba(0, 0, 0, 0.55)),
+    repeating-linear-gradient(90deg, var(--tile) 0 9px, #4a4b4e 9px 11px, #1f2022 11px 20px);
+  clip-path: polygon(3% 0, 97% 0, 100% 100%, 0 100%);
 }
+.stage {
+  position: relative; margin: 0; background: #000;
+  container-type: inline-size;
+  box-shadow: 0 0 0 5px #070605, 0 0 0 9px var(--frame-step), 0 0 0 11px #070605, 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+.reel { display: block; width: 100%; height: auto; background: #16140f; }
+.reel-play {
+  position: absolute; z-index: 2; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 12px 18px; min-height: 44px; cursor: pointer; white-space: nowrap;
+  font: 700 0.95rem/1 var(--mono); letter-spacing: 0.04em;
+  background: #f26a49; color: #1a0d08; border: 0;
+  box-shadow: 0 0 0 4px rgba(8, 7, 6, 0.7), 0 10px 30px rgba(0, 0, 0, 0.6);
+}
+.reel-play:hover { filter: brightness(1.1); }
+.reel-play:focus-visible { outline: 3px solid #8ab4ff; outline-offset: 5px; }
 
-.kura-roof {
-  position: absolute; left: 0; right: 0; top: 0; height: var(--roof);
-  background:
-    linear-gradient(180deg, transparent 72%, rgba(0, 0, 0, 0.45) 100%),
-    repeating-linear-gradient(90deg, var(--g-tile) 0 13px, #4a4b4e 13px 16px, #1f2022 16px 30px);
-  box-shadow: 0 10px 18px -6px rgba(0, 0, 0, 0.45);
-  border-bottom: 5px solid var(--g-joint);
-}
-
-.kura-namako {
-  position: absolute; left: 0; right: 0; bottom: var(--ob); height: 36%;
-  background-color: var(--g-tile-2);
-  background-image:
-    repeating-linear-gradient(45deg, transparent 0 calc(var(--ow) * 0.07), var(--g-joint) calc(var(--ow) * 0.07) calc(var(--ow) * 0.09)),
-    repeating-linear-gradient(-45deg, transparent 0 calc(var(--ow) * 0.07), var(--g-joint) calc(var(--ow) * 0.07) calc(var(--ow) * 0.09));
-  border-top: 6px solid var(--g-joint);
-  box-shadow: 0 -3px 0 rgba(0, 0, 0, 0.18);
-}
-
-.kura-base {
-  position: absolute; left: 0; right: 0; bottom: 0; height: var(--ob);
-  background:
-    repeating-linear-gradient(90deg, transparent 0 calc(var(--ow) * 0.42), rgba(0, 0, 0, 0.25) calc(var(--ow) * 0.42) calc(var(--ow) * 0.42 + 2px)),
-    linear-gradient(180deg, var(--g-stone), var(--g-stone-2));
-  border-top: 3px solid rgba(0, 0, 0, 0.3);
-}
-
-/* the doorway: a thick black frame, a plaster step, a black edge */
-.kura-opening {
-  position: absolute; left: calc(50% - var(--ow) / 2); bottom: var(--ob);
-  width: var(--ow); height: var(--oh);
-  background: var(--in-bg);
-  box-shadow:
-    0 0 0 calc(var(--ow) * 0.045) #12110f,
-    0 0 0 calc(var(--ow) * 0.075) var(--g-plaster-2),
-    0 0 0 calc(var(--ow) * 0.09) #12110f,
-    0 18px 30px calc(var(--ow) * 0.06) rgba(0, 0, 0, 0.35);
-}
-.kura-glow {
-  position: absolute; inset: 0;
-  background: radial-gradient(70% 55% at 50% 58%, rgba(255, 178, 92, 0.32), rgba(255, 140, 60, 0.08) 55%, transparent 75%);
-}
-
-/* the small roof over the doors */
-.kura-hisashi {
-  position: absolute; left: calc(50% - var(--ow) * 0.82);
-  bottom: calc(var(--ob) + var(--oh) + var(--ow) * 0.09);
-  width: calc(var(--ow) * 1.64); height: calc(var(--ow) * 0.13);
-  background:
-    linear-gradient(180deg, transparent 60%, rgba(0, 0, 0, 0.5)),
-    repeating-linear-gradient(90deg, var(--g-tile) 0 9px, #4a4b4e 9px 11px, #1f2022 11px 20px);
-  clip-path: polygon(8% 0, 92% 0, 100% 100%, 0 100%);
-  filter: drop-shadow(0 8px 6px rgba(0, 0, 0, 0.35));
-}
-
-.gate-title {
-  position: absolute; left: 16px; right: 16px;
-  top: calc(var(--roof) + 2.5svh);
-  bottom: calc(var(--ob) + var(--oh) + var(--ow) * 0.26);
-  display: flex; flex-direction: column; justify-content: center; align-items: center;
-  text-align: center; color: var(--g-ink);
-}
-.gate-title h1 {
-  margin: 0; font: 700 clamp(1.6rem, min(6vw, 7svh), 3.6rem)/1 var(--mono);
-  letter-spacing: 0.24em; padding-left: 0.24em;
-}
-.gate-kanji {
-  font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP", serif;
-  color: var(--g-bengara); letter-spacing: 0;
-}
-.gate-tag {
-  margin: 0.7em 0 0; font: 700 clamp(0.95rem, min(2.4vw, 3svh), 1.45rem)/1.35 var(--text);
-  max-width: 34em;
-}
-
-/* kura's screen in the doorway */
-.gate-tui {
-  position: absolute; z-index: 2; margin: 0;
-  width: calc(var(--ow) * 0.86);
-  left: calc(50% - var(--ow) * 0.43);
-  top: calc(100% - var(--ob) - var(--oh) / 2 - var(--ow) * 0.86 / 3.4286);
-  background: var(--t-default_bg);
-  box-shadow: 0 0 0 1px #000, 0 0 40px rgba(255, 170, 90, 0.18), 0 30px 80px rgba(0, 0, 0, 0.6);
-}
-.gate-tui svg { display: block; width: 100%; height: auto; }
-
-/* the doors */
-.gate-doors {
-  position: absolute; z-index: 3;
-  left: calc(50% - var(--ow) / 2); bottom: var(--ob);
-  width: var(--ow); height: var(--oh);
-  perspective: calc(var(--ow) * 3.2);
-  pointer-events: none;
-}
+.doors { display: none; position: absolute; z-index: 3; inset: 0; perspective: 1400px; pointer-events: none; }
 .door {
-  --t: calc(var(--ow) * 0.07); /* thickness */
-  position: absolute; top: 0; width: 50%; height: 100%;
-  transform-style: preserve-3d;
-}
-.door-l { left: 0; transform-origin: 0 50%; transform: rotateY(-168deg); }
-.door-r { right: 0; transform-origin: 100% 50%; transform: rotateY(168deg); }
-
-.door-face, .door-back { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; overflow: hidden; }
-.door-face {
+  position: absolute; top: 0; width: calc(50% + 1px); height: 100%; overflow: hidden;
+  backface-visibility: hidden; -webkit-backface-visibility: hidden;
   background:
     linear-gradient(90deg, rgba(255, 255, 255, 0.05), transparent 30%, rgba(0, 0, 0, 0.25)),
-    linear-gradient(180deg, var(--g-door-2), var(--g-door));
-  /* stepped edges (掛子) */
-  box-shadow:
-    inset 0 0 0 calc(var(--ow) * 0.012) #0b0a09,
-    inset 0 0 0 calc(var(--ow) * 0.026) #2f2a24,
-    inset 0 0 0 calc(var(--ow) * 0.034) #0b0a09;
+    linear-gradient(180deg, var(--door-2), var(--door));
+  box-shadow: inset 0 0 0 3px #0b0a09, inset 0 0 0 7px #2f2a24, inset 0 0 0 9px #0b0a09;
 }
-/* iron straps with rivets, one per door: each stops short of the meeting
-   edge at an iron end plate, so the two never read as one bar */
-.door-face::before, .door-face::after {
-  --pw: calc(var(--ow) * 0.06); /* the end plate */
-  content: ""; position: absolute; height: 9%;
+.door-l { left: 0; transform-origin: 0 50%; }
+.door-r { right: 0; transform-origin: 100% 50%; }
+/* iron straps with rivets */
+.door::before, .door::after {
+  content: ""; position: absolute; left: 0; right: 0; height: 9%;
   background:
-    radial-gradient(circle, var(--g-iron-hi) 0 15%, #23201c 21%, transparent 27%) var(--end) / var(--pw) 100% no-repeat,
-    linear-gradient(180deg, #6a655d, var(--g-iron) 50%, #23201c) var(--end) / var(--pw) 100% no-repeat,
-    radial-gradient(circle, var(--g-iron-hi) 0 18%, transparent 24%) var(--start) 50% / calc(var(--ow) * 0.075) 78% repeat-x,
-    linear-gradient(180deg, #5a554e, var(--g-iron) 45%, #2c2925) 0 50% / 100% 78% no-repeat;
-  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.5));
+    radial-gradient(circle, var(--iron-hi) 0 16%, transparent 22%) 0 50% / 9% 80% repeat-x,
+    linear-gradient(180deg, #5a554e, var(--iron) 45%, #2c2925);
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.5);
 }
-.door-l .door-face::before, .door-l .door-face::after { --start: 0; --end: 100% 0; left: 0; right: calc(var(--ow) * 0.05); }
-.door-r .door-face::before, .door-r .door-face::after { --start: 100%; --end: 0 0; right: 0; left: calc(var(--ow) * 0.05); }
-.door-face::before { top: 13%; }
-.door-face::after { bottom: 13%; }
+.door::before { top: 12%; }
+.door::after { bottom: 12%; }
+/* 蔵, half on each door */
 .door-kanji {
-  position: absolute; top: 50%; margin-top: -0.55em;
-  font: 700 calc(var(--ow) * 0.5)/1.1 "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP", serif;
-  color: var(--g-plaster);
-  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.6), 0 -1px 0 rgba(255, 255, 255, 0.3);
-  width: 1em; text-align: center;
+  position: absolute; top: 42%; width: 1em; margin-top: -0.55em; text-align: center;
+  font: 700 110px/1.1 var(--mincho); font-size: 25cqw;
+  color: #ece6d8; text-shadow: 0 2px 0 rgba(0, 0, 0, 0.6);
 }
-.door-l .door-kanji { right: -0.5em; }
-.door-r .door-kanji { left: -0.5em; }
-.door-ring {
-  position: absolute; top: 66%; width: calc(var(--ow) * 0.075); height: calc(var(--ow) * 0.075);
-  border: calc(var(--ow) * 0.009) solid var(--g-iron-hi); border-radius: 50%;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.6);
-}
-.door-l .door-ring { right: 8%; }
-.door-r .door-ring { left: 8%; }
-/* the brackets (kasugai) the bar runs through: an iron plate on the door
-   and a loop over the bar. The loop is drawn twice: here, on the door, and
-   in .kannuki-holds above the bar, flat, exactly over this one. */
-.door-hold {
-  position: absolute; top: calc(var(--ow) * 0.282); width: calc(var(--ow) * 0.07); height: calc(var(--ow) * 0.111);
-  background:
-    radial-gradient(circle, var(--g-iron-hi) 0 30%, transparent 42%) 50% 0 / calc(var(--ow) * 0.02) calc(var(--ow) * 0.02) no-repeat,
-    radial-gradient(circle, var(--g-iron-hi) 0 30%, transparent 42%) 50% 100% / calc(var(--ow) * 0.02) calc(var(--ow) * 0.02) no-repeat,
-    linear-gradient(180deg, #4f4a43, #2a2722);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
-}
-.door-l .door-hold { right: calc(var(--ow) * 0.091); }
-.door-r .door-hold { left: calc(var(--ow) * 0.091); }
-.door-hold::after, .kannuki-holds span {
-  content: ""; position: absolute; width: calc(var(--ow) * 0.032); height: calc(var(--ow) * 0.095);
-  background: linear-gradient(90deg, #2c2925, var(--g-iron-hi) 40%, var(--g-iron) 60%, #1f1c19);
-  border-radius: calc(var(--ow) * 0.006);
-  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.55);
-}
-.door-hold::after { left: calc(var(--ow) * 0.019); top: calc(var(--ow) * 0.008); }
-
-/* the bar (kannuki): a heavy squared timber across both doors */
-.kannuki, .kannuki-holds { display: none; }
+.door-l .door-kanji { right: calc(1px - 0.5em); }
+.door-r .door-kanji { left: calc(1px - 0.5em); }
 .kannuki {
-  position: absolute; z-index: 1;
-  left: calc(50% - var(--ow) * 0.25); top: calc(var(--ow) * 0.3);
-  width: calc(var(--ow) * 0.5); height: calc(var(--ow) * 0.075);
+  position: absolute; left: 20%; width: 60%; top: 68%; height: 8%;
   background:
-    linear-gradient(90deg, #3a2a1c, transparent 4%, transparent 96%, #3a2a1c),
+    linear-gradient(90deg, #3a2a1c, transparent 3%, transparent 97%, #3a2a1c),
     repeating-linear-gradient(180deg, transparent 0 3px, rgba(60, 38, 20, 0.22) 3px 4px, transparent 4px 7px),
     linear-gradient(180deg, #b48a5e, #8d6640 45%, #5c4029);
   border-radius: 2px;
   box-shadow: 0 3px 4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 235, 200, 0.25);
 }
-.kannuki-holds { position: absolute; z-index: 2; inset: 0; }
-.kannuki-holds span { top: calc(var(--ow) * 0.29); }
-.kannuki-holds .hold-l { left: calc(50% - var(--ow) * 0.142); }
-.kannuki-holds .hold-r { left: calc(50% + var(--ow) * 0.11); }
 
-.door-edge {
-  position: absolute; top: 0; height: 100%; width: var(--t);
-  background: linear-gradient(90deg, #0c0b0a, #26221d);
+.stage-note { margin: 14px 0 0; font: 0.8rem/1.6 var(--mono); color: var(--ink-2); }
+.dot { display: inline-block; width: 0.6em; height: 0.6em; margin-right: 0.7em; border-radius: 50%; background: var(--accent); }
+.keychips { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 28px 0 0; padding: 20px 0 0; border-top: 1px solid var(--hair); max-width: 34rem; }
+.keychips a {
+  display: inline-flex; align-items: center; gap: 0.7ch; padding: 5px 10px 5px 6px;
+  border: 1px solid var(--hair); background: var(--plaster-2); text-decoration: none; font: 0.85rem/1.2 var(--mono);
 }
-.door-l .door-edge { left: 100%; transform-origin: 0 50%; transform: rotateY(90deg); }
-.door-r .door-edge { right: 100%; transform-origin: 100% 50%; transform: rotateY(-90deg); }
-.door-back {
-  transform: translateZ(calc(-1 * var(--t))) rotateY(180deg);
-  background:
-    repeating-linear-gradient(90deg, transparent 0 calc(var(--ow) * 0.1), rgba(0, 0, 0, 0.28) calc(var(--ow) * 0.1) calc(var(--ow) * 0.1 + 2px)),
-    linear-gradient(180deg, #5b4532, #3e2e21);
+.keychips a:hover { border-color: var(--accent); color: inherit; }
+.keychips kbd, .act-text kbd {
+  display: inline-block; min-width: 1.9em; padding: 0.28em 0.45em 0.22em; text-align: center;
+  font: 700 0.85rem/1 var(--mono); color: #1b1915;
+  background: linear-gradient(180deg, #fbf7ee, #ddd5c5); border-radius: 5px; box-shadow: 0 2px 0 #8f887a;
 }
 
-.gate-hint {
-  position: absolute; z-index: 4; left: 0; right: 0; bottom: calc(var(--ob) * 0.22);
-  margin: 0; text-align: center; font: 700 0.85rem/1.4 var(--mono); color: #fbf8f1;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
-  display: none;
+.hero .namako { position: relative; z-index: 1; height: 36px; border-bottom-width: 1px; border-top-width: 1px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .doors { display: block; }
+  .door-l { animation: door-l 1500ms 250ms cubic-bezier(0.55, 0, 0.25, 1) both; }
+  .door-r { animation: door-r 1500ms 250ms cubic-bezier(0.55, 0, 0.25, 1) both; }
+  .kannuki { animation: kannuki 1500ms 250ms linear both; }
+  .pen-ring path { stroke-dasharray: 1; animation: pen-ring 700ms 1750ms cubic-bezier(0.3, 0.1, 0.2, 1) both; }
+  /* the bar slides out (to 30 %), then the doors swing towards you and are
+     gone when they pass edge-on (their backs are not drawn) */
+  @keyframes kannuki {
+    0%, 6% { transform: translateX(0); opacity: 1; animation-timing-function: cubic-bezier(0.55, 0, 0.75, 0.7); }
+    30% { transform: translateX(75%); opacity: 1; }
+    34%, 100% { transform: translateX(80%); opacity: 0; }
+  }
+  @keyframes door-l {
+    0%, 30% { transform: rotateY(0deg); }
+    99% { transform: rotateY(-100deg); visibility: visible; }
+    100% { transform: rotateY(-100deg); visibility: hidden; }
+  }
+  @keyframes door-r {
+    0%, 30% { transform: rotateY(0deg); }
+    99% { transform: rotateY(100deg); visibility: visible; }
+    100% { transform: rotateY(100deg); visibility: hidden; }
+  }
+  @keyframes pen-ring { from { stroke-dashoffset: 1; opacity: 0; } 5% { opacity: 1; } to { stroke-dashoffset: 0; opacity: 1; } }
 }
 
-/* ── the gate, moving ───────────────────────────────────────────── */
+/* ── the acts: words on one side, kura on the other ─────────────── */
 
-html.gate-on .gate { height: 460vh; }
-html.gate-on .gate-stage { position: sticky; top: 0; }
-html.gate-on .gate-hint, html.gate-on .kannuki, html.gate-on .kannuki-holds { display: block; }
-html.gate-on .gate-tui {
-  width: var(--tw);
-  left: calc(50% - var(--tw) / 2);
-  top: calc(50% - var(--tw) / 3.4286);
-  will-change: transform, opacity;
+.act {
+  max-width: var(--wide); margin: 0 auto; box-sizing: content-box;
+  padding: clamp(48px, 7vw, 88px) var(--gutter) 0;
+  display: grid; gap: 28px clamp(24px, 4vw, 56px);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start;
 }
-html.gate-on .gate-wall, html.gate-on .gate-doors { will-change: transform, opacity; }
-/* not opacity here: it would flatten the door's 3D (its edge and back) */
-html.gate-on .door { will-change: transform; }
-
-html.gate-on .door-l { animation: gate-door-l 1000ms linear both; }
-html.gate-on .door-r { animation: gate-door-r 1000ms linear both; }
-html.gate-on .kura-glow { animation: gate-glow 1000ms linear both; }
-html.gate-on .gate-tui { animation: gate-tui 1000ms linear both; }
-html.gate-on .gate-wall { animation: gate-push 1000ms linear both; }
-html.gate-on .gate-doors { animation: gate-push-doors 1000ms linear both; }
-html.gate-on .gate-hint { animation: gate-hint 1000ms linear both; }
-html.gate-on .kannuki { animation: gate-kannuki 1000ms linear both; will-change: transform; }
-html.gate-on .kannuki-holds { animation: gate-kannuki-holds 1000ms linear both; }
-
-/* (the timeline comes after the shorthands, which would reset it) */
-html.gate-sda .gate { view-timeline: --gate block; }
-html.gate-sda .door, html.gate-sda .kura-glow, html.gate-sda .gate-tui,
-html.gate-sda .gate-wall, html.gate-sda .gate-doors, html.gate-sda .gate-hint,
-html.gate-sda .kannuki, html.gate-sda .kannuki-holds {
-  animation-duration: auto;
-  animation-timeline: --gate;
-  animation-range: contain 0% contain 100%;
+.act-flip .act-show { order: -1; }
+.act-flip { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+.act-text, .act-show { min-width: 0; }
+.act-num { display: flex; align-items: center; gap: 1em; margin-bottom: 12px; }
+.act-num span { font: 700 1.9rem/1 var(--mincho); letter-spacing: 0; color: var(--accent); }
+.act h2, .inside-head h2, .features h2, .install h2, .docs-door h2 {
+  margin: 0 0 16px; font: 800 clamp(1.5rem, 3.1vw, 2.4rem)/1.18 var(--text); letter-spacing: -0.02em;
 }
-html.gate-js .door, html.gate-js .kura-glow, html.gate-js .gate-tui,
-html.gate-js .gate-wall, html.gate-js .gate-doors, html.gate-js .gate-hint,
-html.gate-js .kannuki, html.gate-js .kannuki-holds {
-  animation-play-state: paused;
+html:lang(ja) .act h2, html:lang(ja) .inside-head h2, html:lang(ja) .features h2,
+html:lang(ja) .install h2, html:lang(ja) .docs-door h2 { font-weight: 700; letter-spacing: 0; line-height: 1.35; }
+.act-text ul { list-style: none; margin: 0; padding: 0; }
+.act-text li { padding: 12px 0; border-top: 1px solid var(--hair); }
+.act-text li:last-child { border-bottom: 1px solid var(--hair); }
+.act-text p { color: var(--ink-2); }
+.act-text :not(pre) > code, .tracks code {
+  background: var(--code-bg); padding: 0.05em 0.3em; border-radius: 2px;
+}
+.act-text li strong code {
+  /* the key that leads the line, as a key cap */
+  display: inline-block; min-width: 1.9em; padding: 0.28em 0.45em 0.22em; margin-right: 0.3em; text-align: center;
+  font: 700 0.85rem/1 var(--mono); color: #1b1915;
+  background: linear-gradient(180deg, #fbf7ee, #ddd5c5); border-radius: 5px; box-shadow: 0 2px 0 #8f887a;
 }
 
-/* Progress through the gate: 0–2 % still; 2–11 % the bar slides out of
-   its brackets to the right and off the screen (the loops over it then hand
-   over to their copies on the doors); 12–50 % the doors open, slowly at
-   first, as heavy doors do; the inside lights up and kura's screen appears
-   in the doorway; the open doors fade (49–58 %); 54–93 % the screen comes
-   forward to fill the view while the front of the storehouse goes by and
-   into the dark. */
-@keyframes gate-kannuki {
-  0%, 2% { transform: translateX(0); animation-timing-function: cubic-bezier(0.55, 0, 0.75, 0.7); }
-  11%, 100% { transform: translateX(calc(50vw + var(--ow) * 0.3)); }
-}
-@keyframes gate-kannuki-holds {
-  0%, 11.5% { opacity: 1; }
-  11.6%, 100% { opacity: 0; }
-}
-@keyframes gate-door-l {
-  0%, 12% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
-  20% { transform: rotateY(-16deg); animation-timing-function: cubic-bezier(0.2, 0.3, 0.3, 1); }
-  50%, 100% { transform: rotateY(-168deg); }
-}
-@keyframes gate-door-r {
-  0%, 12% { transform: rotateY(0deg); animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.6); }
-  20% { transform: rotateY(16deg); animation-timing-function: cubic-bezier(0.2, 0.3, 0.3, 1); }
-  50%, 100% { transform: rotateY(168deg); }
-}
-@keyframes gate-glow {
-  0%, 13% { opacity: 0; }
-  36%, 100% { opacity: 1; }
-}
-@keyframes gate-tui {
-  0%, 17% { opacity: 0; transform: translateY(var(--dy)) scale(calc(var(--s0) * 0.82)); }
-  36% { opacity: 1; }
-  54% { transform: translateY(var(--dy)) scale(var(--s0)); animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1); }
-  93%, 100% { opacity: 1; transform: translateY(0) scale(1); }
-}
-@keyframes gate-push {
-  0%, 47% { opacity: 1; transform: scale(1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4); }
-  89%, 100% { opacity: 0; transform: scale(2.8); }
-}
-/* the open doors stand in front of kura's screen: gone before it grows */
-@keyframes gate-push-doors {
-  0%, 49% { opacity: 1; transform: scale(1); animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4); }
-  58% { opacity: 0; }
-  89%, 100% { opacity: 0; transform: scale(2.8); }
-}
-@keyframes gate-hint {
-  0% { opacity: 1; }
-  4%, 100% { opacity: 0; }
-}
+.frame { position: relative; margin: 0; background: var(--sumi); border: 1px solid var(--line); }
+.frame figcaption { padding: 8px 12px 10px; font: 0.82rem/1.5 var(--mono); color: var(--sumi-ink); border-top: 1px solid var(--in-line); }
+.frame .reel-play { top: calc(50% - 1.2rem); }
+.shinobi.on-frame { position: absolute; z-index: 1; right: 9%; top: -45px; width: 72px; height: auto; }
+
+.tracks { margin-top: 20px; }
+.tracks p { margin: 10px 0 0; color: var(--ink-2); font-size: 0.95rem; }
+.tracks strong { color: var(--ink); }
+.act .clip { margin: 0; border-width: 1px; }
 
 /* ── inside: the demo ───────────────────────────────────────────── */
 
 .inside {
   background: var(--in-bg); color: var(--in-ink);
-  padding: 40px clamp(16px, 4vw, 40px) 64px;
+  margin-top: clamp(48px, 7vw, 88px);
+  padding: 56px var(--gutter) 64px;
+  border-top: 1px solid var(--in-line); border-bottom: 1px solid var(--in-line);
   color-scheme: dark;
 }
+.inside .act-num { color: var(--in-ink-2); }
+.inside .act-num span { color: var(--in-accent); }
 .inside a { color: inherit; }
 .inside a:hover { color: var(--in-accent); }
 .inside :focus-visible { outline-color: #8ab4ff; }
-.inside-head { max-width: 72rem; margin: 0 auto 20px; }
-.inside-head h2, .features h2, .install h2, .docs-door h2 {
-  margin: 0 0 8px; font: 700 clamp(1.5rem, 3.2vw, 2.3rem)/1.2 var(--text);
-}
+.inside-head { max-width: var(--wide); margin: 0 auto 20px; }
 .inside-head p { margin: 0; max-width: 46rem; color: var(--in-ink-2); }
 
-.demo-chapters { max-width: 72rem; margin: 0 auto 14px; }
+.demo-chapters { max-width: var(--wide); margin: 0 auto 14px; }
 .demo-chapters ol { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
 .demo-chapters a {
   display: inline-flex; align-items: baseline; gap: 0.6ch;
@@ -407,7 +307,7 @@ html.gate-js .kannuki, html.gate-js .kannuki-holds {
 .demo-chapters a[aria-current="true"] { background: var(--in-ink); color: var(--in-bg); border-color: var(--in-ink); }
 .demo-chapters a[aria-current="true"] .num { color: var(--in-bg); }
 
-.demo-player { max-width: 72rem; margin: 0 auto; }
+.demo-player { max-width: var(--wide); margin: 0 auto; }
 .demo-screen {
   position: relative; background: var(--t-default_bg); padding: 10px;
   border: 2px solid #000;
@@ -485,7 +385,7 @@ html.gate-js .kannuki, html.gate-js .kannuki-holds {
 .demo-help { flex: 1 0 100%; margin: 0; font: 0.8rem/1.5 var(--mono); color: var(--in-ink-2); }
 
 .demo-scripts {
-  max-width: 72rem; margin: 20px auto 0;
+  max-width: var(--wide); margin: 20px auto 0;
   display: grid; gap: 16px 28px; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
 }
 .demo-script h3 { margin: 0 0 6px; font: 700 1rem/1.4 var(--mono); }
@@ -502,67 +402,73 @@ html.gate-js .kannuki, html.gate-js .kannuki-holds {
 .has-player .demo-scripts { display: block; }
 .has-player .demo-script[hidden] { display: none; }
 
-/* ── outside again: features, install, docs ─────────────────────── */
+/* ── features, install, docs ────────────────────────────────────── */
 
 .features, .install, .docs-door {
-  max-width: 72rem; margin: 0 auto; padding: 56px clamp(16px, 4vw, 40px) 0;
+  max-width: var(--wide); margin: 0 auto; padding: clamp(48px, 7vw, 88px) var(--gutter) 0;
   box-sizing: content-box;
 }
-.features-lede { margin: 0; max-width: 46rem; color: var(--ink-2); font-size: 1.05rem; }
 .feature-grid {
-  display: grid; gap: 20px; margin-top: 20px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  display: grid; gap: 16px; margin-top: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
 }
-.feature { border: 2px solid var(--line); padding: 20px 20px 8px; min-width: 0; }
+.feature { border: 1px solid var(--line); background: var(--plaster-2); padding: 20px 20px 8px; min-width: 0; }
 .feature-title { margin: 0 0 12px; font: 700 1.05rem/1.4 var(--mono); }
-.feature-title::before { content: "┌ "; color: var(--ink-2); }
+.feature-title::before { content: "┌ "; color: var(--accent); }
 .feature-body > :first-child { margin-top: 0; }
 .feature-body ul { padding-left: 1.3em; }
 .feature-body li + li { margin-top: 0.3em; }
 .feature-body :not(pre) > code, .install :not(pre) > code {
   background: var(--code-bg); padding: 0.05em 0.3em; border-radius: 2px;
 }
+.feature :not(pre) > code { background: var(--plaster); }
 .feature-body table { border-collapse: collapse; font-size: 0.93rem; display: block; overflow-x: auto; }
-.feature-body th, .feature-body td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.feature-body th, .feature-body td { border: 1px solid var(--hair); padding: 3px 8px; text-align: left; vertical-align: top; }
+/* the key table: across the page, its rows flowing into columns */
+#keys { grid-column: 1 / -1; }
+#keys table, #keys tbody { display: block; }
+#keys thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#keys tbody { columns: 3 17rem; column-gap: 28px; }
+#keys tr { display: flex; gap: 12px; break-inside: avoid; padding: 5px 0; border-bottom: 1px solid var(--hair); }
+#keys td { border: 0; padding: 0; }
+#keys td:first-child { flex: 0 0 7.5em; white-space: nowrap; }
 
-.install-cmd { margin-top: 16px; }
-.cmd-label { margin: 0 0 6px; font: 0.85rem/1.4 var(--mono); color: var(--ink-2); }
-.cmd, .install-more pre {
-  margin: 0; padding: 12px 14px; background: var(--sumi); color: var(--sumi-ink);
-  overflow-x: auto; white-space: pre; font-size: 0.95rem; line-height: 1.5;
-}
-.cmd code { font-size: inherit; }
-.cmd code::before { content: "$ "; color: #9cc57a; }
+.install-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); }
+.install-way { min-width: 0; }
+.install h3 { margin: 0 0 8px; font: 700 0.95rem/1.4 var(--mono); }
+.install .cmdline { max-width: none; }
 .cmd-alt { margin: 8px 0 0; font-size: 0.95rem; color: var(--ink-2); }
-.copy {
-  margin-top: 8px; font: 0.85rem/1 var(--mono); padding: 6px 10px; cursor: pointer;
-  background: transparent; color: var(--ink); border: 1px solid var(--line);
-}
-.install-more { margin-top: 24px; max-width: 52rem; }
+.install-more { margin-top: 28px; max-width: 52rem; }
 
-.docs-door { padding-bottom: 8px; }
-.docs-door > p { max-width: 46rem; color: var(--ink-2); }
+.docs-door { padding-bottom: 8px; display: grid; gap: 56px clamp(24px, 4vw, 56px); grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); align-items: end; }
+.docs-main { min-width: 0; }
+.docs-main > p { color: var(--ink-2); }
+.docs-door > p, .docs-play { max-width: 46rem; color: var(--ink-2); }
 .docs-links { display: flex; flex-wrap: wrap; gap: 12px; }
-.btn {
-  display: inline-block; padding: 10px 16px; font: 700 1rem/1 var(--mono); text-decoration: none;
-  background: var(--accent); color: var(--accent-ink); border: 2px solid var(--accent);
-}
-.btn:hover { color: var(--accent-ink); filter: brightness(1.08); }
-.btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
-.btn-ghost:hover { color: var(--accent); }
+.play-door { position: relative; padding: 18px 20px 20px; border: 1px solid var(--line); min-width: 0; }
+.play-door .docs-play { margin-top: 0; }
+.play-door .docs-links { margin-bottom: 0; }
+.shinobi.on-play { position: absolute; right: 28px; top: -45px; width: 72px; height: auto; }
 
+/* ── narrow screens: one column, the words first ────────────────── */
+
+@media (max-width: 900px) {
+  .hero-in { grid-template-columns: minmax(0, 1fr); grid-template-areas: "eyebrow" "title" "copy" "stage"; }
+  .hero-stage { margin-top: 32px; }
+  .act, .act-flip { grid-template-columns: minmax(0, 1fr); }
+  .act-flip .act-show { order: 0; }
+  .act-show { margin-top: 24px; }
+}
 @media (max-width: 640px) {
+  .eyebrow, .act-num { font-size: 0.var(--wide); letter-spacing: 0.1em; }
+  .cmd { font-size: 0.82rem; }
+  .hero-cta .btn { flex: 1 1 auto; text-align: center; }
   .demo-keys { flex-direction: column; align-items: flex-start; padding: 8px; }
   .demo-screen { padding: 6px; }
   .feature { padding: 16px 14px 4px; }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  html.gate-on .gate-hint span { display: inline-block; animation: hint-bob 1.6s ease-in-out infinite; }
-  @keyframes hint-bob { 50% { transform: translateY(4px); } }
+  .shinobi.on-frame, .shinobi.on-play { width: 56px; top: -35px; }
 }
 
 @media print {
-  .gate-doors, .kannuki, .kannuki-holds, .demo-player, .gate-hint { display: none; }
-  .gate { height: auto; }
+  .doors, .demo-player, .reel-play, .hero-side { display: none; }
 }

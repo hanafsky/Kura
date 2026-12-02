@@ -13,7 +13,7 @@ zola build && zola check
   Content is templated by Tera: do not write `{{`, `{%` or `{#` in it.
 - `content/docs/` — the docs, ordered by `weight`. The key reference follows `src/input.rs`.
 - `templates/` — layouts; `components.html` holds `screen` and `panel`, used from the Markdown.
-- `static/screens/` — real kura screens (used by the docs and the landing page's gate).
+- `static/screens/` — real kura screens (used by the docs).
 - `static/demo/kura-demo.json` — real kura sessions for the landing page's player.
 
 Both come from kura itself, run in a pseudo-terminal with a temporary `HOME`
@@ -61,18 +61,32 @@ in a Ghostty window; `--dry-run` tries a script without Ghostty); the mouse
 and herdr by hand. See `recording-real.md` (Japanese). `tests/clips.test.mjs` checks the recordings and the
 names the pages use.
 
-The landing page (`templates/index.html`, `static/lp.css`, `static/lp.js`, `static/player.js`):
+**The look.** A kura (storehouse) at night: a warm black ground, plaster-white text and one
+accent, the vermilion of the red pen (the tokens at the top of `static/style.css`). Night is
+the default; `prefers-color-scheme: light` gets the same storehouse by day. Headings in
+Japanese use the system's mincho. A small shinobi (the `shinobi` component, drawn in
+`templates/components.html`) looks over a frame on the landing page, kura adventure and the
+404 page; it is decoration only.
 
-- **The gate.** Scrolling opens the doors of a kura and kura's screen comes forward.
-  The keyframes in `lp.css` are driven by a CSS view timeline (`animation-timeline`)
-  where the browser has one, else by `lp.js` setting the animations' `currentTime`
-  from the scroll position (force that path with `?gate=js`). Only `transform` and
-  `opacity` move. With `prefers-reduced-motion: reduce` or without JavaScript the
-  doors are drawn open and nothing moves.
+The landing page (`templates/index.html`, `static/lp.css`, `static/lp.js`, `static/player.js`, `static/clip.js`):
+
+- **The hero.** The headline, the install command and kura in the storehouse's doorway: a
+  video recorded on a real screen (the `reel` component). Only its poster comes with the
+  page (`preload="none"`); `lp.js` puts one play button over it. When the page loads, the
+  wooden bar slides out and the two doors open, once, by CSS alone (`transform` and
+  `opacity`), and one word of the headline is circled in vermilion. With
+  `prefers-reduced-motion: reduce` the doors are not drawn and nothing moves.
+- **The acts.** Beside your agents (the herdr video), guard and undo (the `ai-plan` clip,
+  played by `clip.js`), then the player.
 - **The player.** `player.js` plays the recorded steps, shows the typed keys as
   keycaps with what they did (English / Japanese from the JSON), plays while on
   screen and never by itself with reduced motion. Keys: Space / `k` play and
   pause, ← / → step, 1–6 chapter. The chapter and key lists are written into the
   page at build time from the same JSON, so they read without JavaScript.
+- **The texts** are the `extra` keys of `content/_index.md` and `_index.ja.md`; both must
+  have the same keys. `tests/landing.test.mjs` checks that, and that videos wait to be
+  played, that every animation is inside `prefers-reduced-motion: no-preference`, that
+  nothing is loaded from another site, that only real ways to install are shown, and the
+  contrast of both themes.
 
 No analytics, CDNs or web fonts: the site loads only its own files.
