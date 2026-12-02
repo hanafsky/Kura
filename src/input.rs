@@ -883,6 +883,8 @@ fn handle_mouse<B: Backend<Error = io::Error> + Write>(
     ev: MouseEvent,
 ) -> io::Result<ControlFlow<(), bool>> {
     let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
+    // Read each time: the config file may have been read again.
+    mouse.set_wheel_rows(crate::config::settings().wheel_rows());
     let action = mouse.translate(
         &app.screen,
         &app.mode,

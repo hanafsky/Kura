@@ -43,8 +43,13 @@ pub const RATIO_STEP: u16 = 50;
 /// Narrowest a pane gets (borders included), when the screen is wide
 /// enough for two.
 pub const MIN_PANE_WIDTH: u16 = 12;
-/// Rows the wheel moves in a list or the text viewer.
-pub const WHEEL_ROWS: usize = 3;
+/// Rows the wheel moves in a list or the text viewer, unless
+/// `[general] wheel_rows` says otherwise.
+pub const WHEEL_ROWS: usize = 1;
+/// Wheel events closer together than this are one turn where the wheel
+/// steps through files or pages (the previews): a trackpad or a smooth
+/// scrolling terminal sends many for one gesture.
+pub const WHEEL_GESTURE: Duration = Duration::from_millis(150);
 /// Longest time between the two clicks of a double click.
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
@@ -246,18 +251,41 @@ enum Target {
     Row(usize),
 }
 
-/// Mouse state between events: the last click (for double clicks) and the
-/// pane border being dragged.
-#[derive(Debug, Default)]
+/// Mouse state between events: the last click (for double clicks), the
+/// pane border being dragged and the last wheel event.
+#[derive(Debug)]
 pub struct MouseState {
     last_click: Option<(Instant, Target)>,
     /// Columns from the mouse to the end of the left pane, while dragging.
     drag: Option<u16>,
     /// The red pen is drawing a line (the button went down on the image).
     pen: bool,
+    /// Rows the wheel moves in a list, the text viewer and the diff.
+    wheel_rows: usize,
+    /// The last wheel event where the wheel steps through files or pages:
+    /// when, and whether it went down.
+    last_step: Option<(Instant, bool)>,
+}
+
+impl Default for MouseState {
+    fn default() -> Self {
+        MouseState {
+            last_click: None,
+            drag: None,
+            pen: false,
+            wheel_rows: WHEEL_ROWS,
+            last_step: None,
+        }
+    }
 }
 
 impl MouseState {
+    /// Rows the wheel moves from now on (`[general] wheel_rows`, at least
+    /// 1).
+    pub fn set_wheel_rows(&mut self, rows: usize) {
+        self.wheel_rows = rows.max(1);
+    }
+
     /// Turn a mouse event into what it does, given the last draw (`map`),
     /// the mode, the active pane, the pane ratio and whether the preview
     /// shows a document with more than one page. `now` is the time of the
@@ -318,8 +346,8 @@ impl MouseState {
                 self.drag = None;
                 None
             }
-            MouseEventKind::ScrollDown => Self::wheel(map, mode, pages, x, y, true),
-            MouseEventKind::ScrollUp => Self::wheel(map, mode, pages, x, y, false),
+            MouseEventKind::ScrollDown => self.wheel(map, mode, pages, (x, y), true, now),
+            MouseEventKind::ScrollUp => self.wheel(map, mode, pages, (x, y), false, now),
             _ => None,
         }
     }
@@ -392,13 +420,17 @@ impl MouseState {
         })
     }
 
+    /// The wheel. Where it steps through files or pages, a run of events
+    /// each within [`WHEEL_GESTURE`] of the one before (in the same
+    /// direction) is one step.
     fn wheel(
+        &mut self,
         map: &ScreenMap,
         mode: &Mode,
         pages: bool,
-        x: u16,
-        y: u16,
+        (x, y): (u16, u16),
         down: bool,
+        now: Instant,
     ) -> Option<MouseAction> {
         let rows = |n: usize| {
             if down {
@@ -407,6 +439,21 @@ impl MouseState {
                 Command::MoveUp(n)
             }
         };
+        let steps = match mode {
+            Mode::Preview => true,
+            // Over the `P` preview.
+            Mode::Filer => map.preview.is_some_and(|p| contains(p, x, y)),
+            _ => false,
+        };
+        if steps {
+            let last = self.last_step.replace((now, down));
+            let same_gesture = last.is_some_and(|(t, d)| {
+                d == down && now.saturating_duration_since(t) < WHEEL_GESTURE
+            });
+            if same_gesture {
+                return None;
+            }
+        }
         let cmd = match mode {
             // The previous / next image, or page of a document.
             Mode::Preview if pages => {
@@ -418,19 +465,19 @@ impl MouseState {
             }
             Mode::Preview => rows(1),
             // Over the `P` preview: the previous / next entry.
-            Mode::Filer if map.preview.is_some_and(|p| contains(p, x, y)) => rows(1),
+            Mode::Filer if steps => rows(1),
             Mode::Filer => {
                 let pane = [(PaneType::Left, map.left), (PaneType::Right, map.right)]
                     .into_iter()
                     .find_map(|(p, l)| l.filter(|l| contains(l.area, x, y)).map(|_| p))?;
                 Command::ScrollPane {
                     pane,
-                    rows: WHEEL_ROWS,
+                    rows: self.wheel_rows,
                     down,
                 }
             }
             Mode::Sort { .. } | Mode::SendTarget { .. } => rows(1),
-            _ => rows(WHEEL_ROWS),
+            _ => rows(self.wheel_rows),
         };
         MouseAction::of(cmd)
     }
@@ -843,34 +890,42 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_wheel_scrolls_what_is_under_it() {
-        let map = ScreenMap {
+    fn wheel(down: bool, x: u16) -> MouseEvent {
+        ev(
+            if down {
+                MouseEventKind::ScrollDown
+            } else {
+                MouseEventKind::ScrollUp
+            },
+            x,
+            5,
+        )
+    }
+
+    fn with_preview() -> ScreenMap {
+        ScreenMap {
             preview: Some(Rect::new(40, 1, 40, 12)),
             ..two_panes()
-        };
+        }
+    }
+
+    #[test]
+    fn the_wheel_scrolls_what_is_under_it() {
+        let map = with_preview();
         let mut m = MouseState::default();
-        let t = Instant::now();
-        let wheel = |down: bool, x| {
-            ev(
-                if down {
-                    MouseEventKind::ScrollDown
-                } else {
-                    MouseEventKind::ScrollUp
-                },
-                x,
-                5,
-            )
-        };
-        let cmds = |m: &mut MouseState, mode: &Mode, pages, e| {
-            m.translate(&map, mode, 500, pages, e, t)
+        let t0 = Instant::now();
+        // Each event a second after the one before: no two are one turn.
+        let mut secs = 0;
+        let mut cmds = |m: &mut MouseState, mode: &Mode, pages, e| {
+            secs += 1;
+            m.translate(&map, mode, 500, pages, e, t0 + Duration::from_secs(secs))
                 .map(|a| a.commands)
         };
         assert_eq!(
             cmds(&mut m, &Mode::Filer, false, wheel(true, 5)),
             Some(vec![Command::ScrollPane {
                 pane: PaneType::Left,
-                rows: WHEEL_ROWS,
+                rows: 1,
                 down: true
             }])
         );
@@ -892,7 +947,7 @@ mod tests {
             cmds(&mut m, &Mode::Preview, true, wheel(false, 50)),
             Some(vec![Command::PageUp(1)])
         );
-        // Lists and the viewer scroll a few rows.
+        // Lists and the viewer scroll one row.
         assert_eq!(
             cmds(
                 &mut m,
@@ -900,11 +955,97 @@ mod tests {
                 false,
                 wheel(true, 5)
             ),
-            Some(vec![Command::MoveDown(WHEEL_ROWS)])
+            Some(vec![Command::MoveDown(1)])
         );
         assert_eq!(
             cmds(&mut m, &Mode::Sort { selected: 0 }, false, wheel(true, 5)),
             Some(vec![Command::MoveDown(1)])
         );
+    }
+
+    #[test]
+    fn wheel_rows_sets_how_far_lists_and_the_viewer_scroll() {
+        let map = with_preview();
+        let mut m = MouseState::default();
+        m.set_wheel_rows(5);
+        let t = Instant::now();
+        let mut cmds = |mode: &Mode, e| {
+            m.translate(&map, mode, 500, false, e, t)
+                .map(|a| a.commands)
+        };
+        assert_eq!(
+            cmds(&Mode::Filer, wheel(false, 5)),
+            Some(vec![Command::ScrollPane {
+                pane: PaneType::Left,
+                rows: 5,
+                down: false
+            }])
+        );
+        // Every event counts there, however close together.
+        assert_eq!(
+            cmds(&Mode::Filer, wheel(false, 5)),
+            Some(vec![Command::ScrollPane {
+                pane: PaneType::Left,
+                rows: 5,
+                down: false
+            }])
+        );
+        assert_eq!(
+            cmds(&Mode::Commands { selected: 0 }, wheel(true, 5)),
+            Some(vec![Command::MoveDown(5)])
+        );
+        // Steps through files stay one at a time; the sort menu one row.
+        assert_eq!(
+            cmds(&Mode::Preview, wheel(true, 50)),
+            Some(vec![Command::MoveDown(1)])
+        );
+        assert_eq!(
+            cmds(&Mode::Sort { selected: 0 }, wheel(true, 5)),
+            Some(vec![Command::MoveDown(1)])
+        );
+        // Never less than a row.
+        m.set_wheel_rows(0);
+        assert_eq!(
+            m.translate(
+                &map,
+                &Mode::Commands { selected: 0 },
+                500,
+                false,
+                wheel(true, 5),
+                t
+            )
+            .map(|a| a.commands),
+            Some(vec![Command::MoveDown(1)])
+        );
+    }
+
+    #[test]
+    fn a_turn_of_the_wheel_is_one_step_in_the_previews() {
+        let map = with_preview();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        // The `Enter` preview of a document, the gallery and the `P` preview.
+        for (name, mode, pages, x, first) in [
+            ("document", Mode::Preview, true, 50, Command::PageDown(1)),
+            ("gallery", Mode::Preview, false, 50, Command::MoveDown(1)),
+            ("P", Mode::Filer, false, 50, Command::MoveDown(1)),
+        ] {
+            let mut m = MouseState::default();
+            let mut at = |n: u64, down: bool| {
+                m.translate(&map, &mode, 500, pages, wheel(down, x), ms(n))
+                    .map(|a| a.commands)
+            };
+            assert_eq!(at(0, true), Some(vec![first.clone()]), "{name}");
+            // A gesture that goes on for a second, an event every 100 ms:
+            // still the one step.
+            for n in 1..=10 {
+                assert_eq!(at(n * 100, true), None, "{name} {n}");
+            }
+            // After a pause, the next turn steps again.
+            assert_eq!(at(1000 + 150, true), Some(vec![first.clone()]), "{name}");
+            // Turning the other way is a new turn at once.
+            assert!(at(1000 + 160, false).is_some(), "{name}");
+            assert_eq!(at(1000 + 170, false), None, "{name}");
+        }
     }
 }
