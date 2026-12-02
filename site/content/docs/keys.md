@@ -84,7 +84,7 @@ The mouse is off by default, so that a drag selects text in the terminal. `[gene
 | Click a row of a list | Choose it: `A`, `W`, `S`, `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice of `Y` and the steps of a plan |
 | Wheel over a file list | Move that pane's cursor 1 row (the active pane stays; `[general] wheel_rows` changes how many) |
 | Wheel in the other lists, the text viewer and the diff | Move or scroll 1 row (`[general] wheel_rows`) |
-| Wheel in the preview (`Enter`) | Next / previous image, video or document; the pages of a PDF or Office document. Wheel events within 150 ms of each other are one step (here and over the `P` preview), so one flick of a trackpad does not skip many |
+| Wheel in the preview (`Enter`, also over the whole screen) | Next / previous image, video or document; the pages of a PDF or Office document. Wheel events within 150 ms of each other are one step (here and over the `P` preview), so one flick of a trackpad does not skip many |
 | Wheel over the `P` preview | Next / previous entry of the file list |
 | Drag the border between the panes | Change their widths, also with the `P` preview and the `Enter` preview. Each pane keeps at least 12 columns, and the share is kept when the terminal is resized (while kura runs; `[startup] pane_ratio` sets the start). `{` / `}` / `_` do the same from the keyboard |
 
@@ -136,6 +136,7 @@ After `Enter` on an image, a video or a document.
 | `]` / `[`, `PageDown` / `PageUp` | Next / previous page of a PDF or Office document (with a count: `3]`) |
 | `o` | Open with the default application |
 | `a` | Red pen: mark up the image or page and send it to the agent (see [Red pen](@/docs/preview.md#red-pen)) |
+| `f` | Over the whole screen / back in the pane (see [Full screen](@/docs/preview.md#full-screen)) |
 | `{` / `}` / `_` | Make the file list narrower / wider / as wide as the preview |
 | `Enter` / `Esc` / `q` | Back to the file list |
 

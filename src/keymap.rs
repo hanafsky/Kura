@@ -381,6 +381,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         ),
     ),
     (
+        "toggle_fullscreen",
+        Command::ToggleFullscreen,
+        Tr::new(
+            "Preview over the whole screen / in the other pane",
+            "プレビューを全画面／反対のペインで見る",
+        ),
+    ),
+    (
         "narrow_pane",
         Command::NarrowPane,
         Tr::new("Make this pane narrower", "このペインを狭める"),

@@ -131,6 +131,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
   テキストビューアではソースコードをシンタックスハイライトします。言語はファイル名・拡張子、または1行目（`#!/usr/bin/env python3` などのシバン）から判定し、枠の左下に表示します。大きなファイルでも待たされないよう、ハイライトするのは先頭 2000 行までです（残りは色なしで表示）。UTF-8 として読めないファイルはビューアで開けず、NUL 文字を含むテキストはハイライトしません。
   プレビュー中は `j` / `k` または `↓` / `↑`（`3j` のような数値プレフィックスも可）で一覧の次・前の画像または動画に、`gg` / `G` または `Home` / `End` で最初・最後の画像または動画に切り替わります。フォルダやその他のファイルは飛ばし、一覧のカーソルも一緒に動きます。端に達するとステータスラインで知らせます。読み込みは裏で行い（その間は「読み込み中…」を表示）、大きな画像や動画のサムネイルでもキー操作は止まりません。前後の画像・動画は先に読み込んでおき、プレビューを閉じるまで最大 5 枚（約 128 MB）を保持します。
   PDF と Office 文書（[PDF と Office 文書（任意）](#pdf-と-office-文書任意) を参照）は裏で変換し（その間は「変換中…」。60 秒を超えたら止めます）、画像・動画と一緒に `j` / `k` で順に見られます。`]` / `[` または `PageDown` / `PageUp`（`3]` のような数値プレフィックスも可）で次・前のページに移り、タイトルに `3/12` のようにページを出します。変換したページはファイルのパスと更新時刻ごとに一時フォルダに取っておくので、開き直しても変換し直しません。このフォルダは kura の終了時に消します。Office 文書は表示するときだけ変換し、先読みはしません。LibreOffice はこのフォルダの専用のプロファイルで起動します。コマンドが無いときは、`Enter` で入れるべきものを知らせます。
+  プレビュー中に `f` を押すと全画面で表示し（ファイル一覧を隠します。見出し・キーのヒント・ステータスラインは残ります）、もう一度 `f` でペインに戻します。`j` / `k`・`]` / `[`・赤ペンの `a`・マウスのホイールはそのまま使えます。次のプレビューは前回の状態（全画面か半分か）で開きます。`[preview] fullscreen = true` にすると、起動直後から全画面で開きます。herdr の中では、全画面の間は kura のペインも拡大し、戻したら元に戻します（もともと拡大していたらそのまま。`[preview] herdr_zoom = false` で切れます）。Herdr.app ではペインの拡大（`Cmd-Shift-Enter`）を手で行ってください。
 - テキストビューアでは `m`、ファイル一覧（プレビュー `P` 用）では `T`: Markdown ファイル（`.md`、`.markdown`）の表示を、整形表示とハイライト付きの元テキストで切り替えます（ファイル一覧では以前 `m` でしたが、`m` は反対のペインへの移動になりました）。Markdown は整形表示で開き、どちらの表示かは枠の左下に出ます。プレビューでは、カーソルを別のファイルに動かしても選んだ表示を保ちます。切り替えるものがないときはステータスラインに `Markdown を表示していない`（英語の画面では `No Markdown shown`）と表示します。
   整形表示では、見出しは `#` を残して強調し（レベル 1〜3 は色付き）、リストは `•` / `◦` / `▪` または番号を付けてネストごとに字下げし、引用には `│` を付けます。表は罫線で囲み、列幅を表示幅で揃えます（ペインより広い表は折り返します）。リンクは下線付きのテキストの後に URL を表示し、画像は `[画像: 代替テキスト]` と表示します。コードブロックは言語に合わせてシンタックスハイライトします。長い行は単語の切れ目（日本語は文字の間。`、` や `。` では行を始めません）で折り返し、リストの字下げや引用の `│` を保ちます。
 - `P`: カーソル下のエントリのプレビューを反対側のペインに表示するかを切り替えます。プレビューはカーソルの移動（`j` / `k`、検索など）に追従し、ファイル一覧のキーはそのまま使えます。もう一度 `P` で閉じます。テキストファイルはシンタックスハイライト付きで表示し、先頭 256 KiB だけ読み込みます。フォルダやバイナリファイルでは短い説明を表示します。画像・動画もその場で表示します（動画はサムネイルと情報）。`Enter` のプレビューと同じく裏で読み込むので（その間は「読み込み中…」）、カーソルを速く動かしてもキー操作は止まりません。カーソル前後の画像・動画は先に読み込み、`P` を閉じるまで最大 5 枚（約 128 MB）を保持します。この保持分は `Enter` のプレビューと共有します。画像の上で `Enter` を押すと、画像・動画だけを `j` / `k` で順に見るプレビューに切り替わり、閉じると `P` のプレビューに戻ります。プレビュー中は反対側のペインのカーソルが見えないため、`D` を押してもステータスラインに `先にプレビューを閉じる`（英語の画面では `Close the preview first`）と出すだけで差分は表示しません。
@@ -259,6 +260,8 @@ columns = true
 | `[preview] image_protocol` | `"auto"`（既定） · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` |
 | `[preview] cell_size` | `"12x32"`（ピクセル） | `KURA_CELL_SIZE` |
 | `[preview] remote_max_size` | プレビューのために ssh の接続先から取ってくるファイルの上限：`"64MiB"`（既定）、`"200MB"`、またはバイト数（0 より大きい値） | — |
+| `[preview] fullscreen` | `false`（既定） · `true`：画像・動画・文書のプレビューを全画面で開く（`f` で切り替え） | — |
+| `[preview] herdr_zoom` | `true`（既定） · `false`：herdr の中で、全画面のプレビューのときに kura のペインを拡大しない | — |
 | `[agent] clipboard` | `"auto"`（既定） · `"osc52"` · `"native"` | `KURA_CLIPBOARD` |
 | `[agent] at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` |
 | `[agent] send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` |
@@ -280,7 +283,7 @@ columns = true
 | `visual` （`V`） | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
-| `preview` （メディアで `Enter`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `annotate` `narrow_pane` `widen_pane` `equal_panes` `back` `help` |
+| `preview` （メディアで `Enter`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `annotate` `toggle_fullscreen` `narrow_pane` `widen_pane` `equal_panes` `back` `help` |
 | `changes` （`A`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `open_editor` `copy_at_paths` `refresh` `toggle_agent_changes` `back` `help` |
 | `worktrees` （`W`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `refresh` `toggle_worktrees` `back` `help` |
 | `hosts` （`S`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_hosts` `back` `help` |

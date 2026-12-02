@@ -21,6 +21,7 @@ mod document;
 mod editor;
 mod external;
 mod fs_utils;
+mod fullscreen;
 mod git;
 mod graphics;
 mod guard;
@@ -98,6 +99,7 @@ fn run(
     app.keymap = config.keys;
     app.externals = config.commands;
     app.pane_ratio = config.settings.pane_ratio();
+    app.preview_fullscreen = config.settings.preview_fullscreen();
     // After `graphics::detect`, which reads what the terminal answers:
     // a click meanwhile would not be read as keys.
     if mouse::mouse_enabled(config::env_or(mouse::MOUSE_ENV).as_deref()) {
@@ -126,7 +128,10 @@ fn run(
     if !errors.is_empty() {
         app.notify_error(i18n::Text::join(&errors, "; "));
     }
-    run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx)?;
+    let res = run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx);
+    // A pane kura zoomed in herdr for the full-screen preview.
+    app.release_pane_zoom();
+    res?;
     Ok(app.exit_dir())
 }
 

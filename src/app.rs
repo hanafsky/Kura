@@ -635,6 +635,14 @@ pub struct App {
     /// Where the last draw put the panes and lists, for the mouse
     /// ([`crate::mouse`]).
     pub screen: crate::mouse::ScreenMap,
+    /// The `Enter` preview covers the whole screen (`f`); kept for the
+    /// next preview ([`crate::fullscreen`]).
+    pub preview_fullscreen: bool,
+    /// kura's pane zoom in herdr for the full-screen preview.
+    pub pane_zoom: crate::fullscreen::PaneZoom,
+    /// Clear the screen before the next draw (an image drawn at another
+    /// size must not stay behind).
+    pub clear_screen: bool,
 }
 
 impl App {
@@ -706,6 +714,9 @@ impl App {
             migemo: crate::migemo::Migemo::default(),
             agent_watch: None,
             pane_ratio: crate::mouse::EQUAL_RATIO,
+            preview_fullscreen: false,
+            pane_zoom: crate::fullscreen::PaneZoom::default(),
+            clear_screen: false,
             screen: crate::mouse::ScreenMap::default(),
         })
     }
