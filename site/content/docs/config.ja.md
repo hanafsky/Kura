@@ -130,6 +130,17 @@ AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と
 | `deny` | パターンのリスト（例：`["~/.ssh", "*.pem", ".env"]`）、ssh の接続先は `"host:/path"` | 許可するフォルダの中でも、AI が触れてはいけない場所。 |
 | `claude_settings` | `true`（既定） · `false` | Claude Code の `permissions.deny` の `Read(...)` で禁止された場所も禁止にする。 |
 
+### `[log]`
+
+ファイルへの自分の操作を AI 向けに残す記録（`kura log`）です。[エージェント](@/docs/agents.ja.md#what-you-did-kura-log)を参照してください。
+
+| 設定 | 値 | 効果 |
+| --- | --- | --- |
+| `human_changes` | `true`（既定） · `false` | kura でファイルにしたこと（コピー・移動・名前変更・新しいフォルダ・ゴミ箱・削除・取り消し・承認した計画）を記録する。 |
+| `private` | 場所のリスト。`[ai] deny` と同じ書き方（`"~/Documents/人事"`、`"*.key"`、`"host:/path"`） | 記録に書かない場所。`[ai] deny`、Claude Code の `Read(...)`、`~/.ssh`・`~/.gnupg`・`~/.aws`・`~/.config/gh` などに加えて。 |
+| `keep_days` | 0 より大きい整数（既定 `7`） | これより古い行は捨てる。 |
+| `keep_lines` | 0 より大きい整数（既定 `10000`） | 残す行の上限。 |
+
 ### `[startup]`
 
 起動時の両ペインの表示です。起動した後はキー（`s`、`.`、`L`）でいつもどおり変えられます。
@@ -239,6 +250,7 @@ mode = "background"
 | `diff` | 差分ビューア（`D`） |
 | `preview` | 画像・動画・文書の全画面のプレビュー（`Enter`） |
 | `changes` | エージェントが変更したファイル（`A`） |
+| `my_changes` | 自分がファイルにしたこと（`A` の一覧で `Tab`） |
 | `worktrees` | worktree の一覧（`W`） |
 | `hosts` | ssh の接続先の一覧（`S`） |
 | `history` | フォルダの履歴（`H`） |
@@ -276,15 +288,15 @@ mode = "background"
 | `quit` | kura を終了 | すべて |
 | `move_down` | 下へ | すべて |
 | `move_up` | 上へ | すべて |
-| `page_down` | 1 画面下へ | filer, viewer, diff, preview, changes |
-| `page_up` | 1 画面上へ | filer, viewer, diff, preview, changes |
+| `page_down` | 1 画面下へ | filer, viewer, diff, preview, changes, my_changes |
+| `page_up` | 1 画面上へ | filer, viewer, diff, preview, changes, my_changes |
 | `half_page_down` | 半画面下へ | viewer, diff |
 | `half_page_up` | 半画面上へ | viewer, diff |
 | `go_top` | 先頭へ | visual, sort 以外 |
 | `go_bottom` | 末尾へ | visual, sort 以外 |
 | `move_left` | 左ペイン／親フォルダ | filer |
 | `move_right` | 右ペイン／親フォルダ | filer |
-| `open` | 開く（コマンドのメニューでは実行、比較のメニューでは比べる） | filer, changes, worktrees, hosts, history, bookmarks, commands, compare |
+| `open` | 開く（コマンドのメニューでは実行、比較のメニューでは比べる） | filer, changes, my_changes, worktrees, hosts, history, bookmarks, commands, compare |
 | `open_external` | 既定のアプリで開く | filer, preview |
 | `open_editor` | エディタで開く | filer, changes |
 | `toggle_mark` | マーク／解除 | filer |
@@ -320,8 +332,10 @@ mode = "background"
 | `diff` | 差分 | filer |
 | `toggle_text_preview` | 反対のペインにプレビュー | filer |
 | `toggle_markdown` | Markdown の整形表示／ソース | filer, viewer |
-| `refresh` | 読み直す | filer, changes, worktrees |
-| `toggle_agent_changes` | エージェントが変更したファイル | filer, changes |
+| `refresh` | 読み直す | filer, changes, my_changes, worktrees |
+| `toggle_agent_changes` | エージェントが変更したファイル | filer, changes, my_changes |
+| `toggle_my_changes` | 自分がファイルにしたこと（AI 向けの記録） | changes, my_changes |
+| `toggle_private` | プライベートモード：操作の記録を止める／戻す | my_changes |
 | `toggle_worktrees` | git の worktree | filer, worktrees |
 | `toggle_hosts` | ssh の接続先 | filer, hosts |
 | `history_back` | フォルダの履歴を戻る | filer |

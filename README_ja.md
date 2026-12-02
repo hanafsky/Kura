@@ -160,7 +160,7 @@ WSL では WSL の中に Linux のパッケージを入れます（Windows の L
 - `/`: 検索モードに入ります。クエリを入力すると、ファイルリスト内の一致するエントリ（大文字小文字を区別しない部分一致）にジャンプします。カーソル位置から一覧全体を探し、末尾まで行くと先頭に戻ります。EnterまたはEscで検索を終了します。ローマ字でも日本語の名前に当たります（migemo）。`kaigi` で `かいぎ.txt` や `カイギ.md` に、[cmigemo](https://github.com/koron/cmigemo) が入っていれば `会議資料.pptx` にも当たります。下の `[search] migemo` を参照。
 - `n` / `N`: 最後に検索した語の次／前の一致へ移動します（末尾・先頭で折り返します）。
 - `R`: 左右のペインをディスクから読み直します（カーソルとマークは同じファイルに残ります）。`KURA_WATCH=off` のときや、変更を取りこぼしたときに使います。
-- `A`: コーディングエージェント（Claude Code）が変更したファイルの一覧を、現在のペインに新しい順で表示します（[エージェントが変更したファイル](#エージェントが変更したファイル) を参照）。一覧では `j` / `k` または `↓` / `↑`（数字プレフィックス付きも可）、`gg` / `G` または `Home` / `End`、`PageDown` / `PageUp` で移動し、`Enter` でそのファイルのフォルダへ移動してカーソルを合わせ（一覧は閉じます）、`e` でエディタで開き（Office 文書と PDF は、ファイル一覧の `e` と同じく既定のアプリで開きます）、`Y` でファイル一覧の `Y` と同じく `@path` としてコピーし、`R` でログを読み直し、`A`・`q`・`Esc` でファイル一覧に戻ります。
+- `A`: コーディングエージェント（Claude Code）が変更したファイルの一覧を、現在のペインに新しい順で表示します（[エージェントが変更したファイル](#エージェントが変更したファイル) を参照）。一覧では `j` / `k` または `↓` / `↑`（数字プレフィックス付きも可）、`gg` / `G` または `Home` / `End`、`PageDown` / `PageUp` で移動し、`Enter` でそのファイルのフォルダへ移動してカーソルを合わせ（一覧は閉じます）、`e` でエディタで開き（Office 文書と PDF は、ファイル一覧の `e` と同じく既定のアプリで開きます）、`Y` でファイル一覧の `Y` と同じく `@path` としてコピーし、`R` でログを読み直し、`Tab` で自分の操作の一覧に切り替え（[自分の操作を AI に伝える](#自分の操作を-ai-に伝えるkura-log)を参照）、`A`・`q`・`Esc` でファイル一覧に戻ります。
 - `W`: 現在のペインのリポジトリの git worktree の一覧（`git worktree list --porcelain`）を現在のペインに表示します。各行にはブランチ（または `(detached …)`）とパス、さらに Herdr / Herdr.app（`hc`）の中では作業フォルダがその worktree にあるエージェントを表示し、ペインが今いる worktree に `*` を付けます。Herdr.app では `hc ls` が起動時のフォルダを返すため、起動後に `cd` したエージェントは起動したフォルダの worktree に表示されます（そこが worktree でなければ表示されません）。一覧では `j` / `k` または `↓` / `↑`（数字プレフィックス付きも可）と `gg` / `G` で移動し、`Enter` でその worktree を現在のペインで開き（一覧は閉じます）、`R` で読み直し、`W`・`q`・`Esc` でファイル一覧に戻ります。git リポジトリの外ではその旨をステータスラインに表示します。
 - `Ctrl-r`: 設定ファイルを読み直します（[設定ファイル](#設定ファイル)を参照）。
 - `Ctrl-o` / `Ctrl-i`（または `Tab`）: 現在のペインが表示したフォルダを、Web ブラウザのように戻る／進む（端末では `Ctrl-i` と `Tab` は同じキーです）。履歴はペインごとに最大 100 件で、ローカルも ssh の接続先も入り、kura を終了するまで覚えています。戻った位置から別のフォルダへ移ると、その先の履歴は捨てます。消えたローカルのフォルダは飛ばします。前に数字を付けるとその回数だけ戻り／進み（`3` の後に `Ctrl-o` など）、端ではステータスラインに `これより前のフォルダがない` / `これより後のフォルダがない`（英語の画面では `No older directory` / `No newer directory`）と出ます。
@@ -269,6 +269,9 @@ columns = true
 | `[agent] on_done` | herdr / Herdr.app のエージェントが作業を終えたとき：`"notify"`（既定） · `"open_changes"`（`A` の一覧も開く） · `"off"` | — |
 | `[ai] allow` / `deny` | フォルダ / パターンのリスト（ssh は `"host:/path"`）。[AI と安全](#ai-と安全)を参照 | — |
 | `[ai] claude_settings` | `true`（既定） · `false`：Claude Code の `Read(...)` の禁止も使う | — |
+| `[log] human_changes` | `true`（既定） · `false`：ファイルへの自分の操作を AI 向けに記録する（`kura log`）。[自分の操作を AI に伝える](#自分の操作を-ai-に伝えるkura-log)を参照 | — |
+| `[log] private` | その記録に書かない場所のリスト（`[ai] deny` と同じ書き方） | — |
+| `[log] keep_days` / `keep_lines` | 記録を残す長さ：`7` 日 / `10000` 行（既定） | — |
 | `[startup] sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"`（未設定なら名前のバイト順） | — |
 | `[startup] reverse` / `dirs_first` / `hidden` / `columns` | `true` / `false`（既定は `false` / `true` / `true` / `false`） | — |
 | `[startup] pane_ratio` | 左ペインの幅（パーセント）、`10` から `90`（既定 `50`） | — |
@@ -284,7 +287,8 @@ columns = true
 | `viewer` （テキストビューア） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` （`D`） | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
 | `preview` （メディアで `Enter`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `annotate` `toggle_fullscreen` `narrow_pane` `widen_pane` `equal_panes` `back` `help` |
-| `changes` （`A`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `open_editor` `copy_at_paths` `refresh` `toggle_agent_changes` `back` `help` |
+| `changes` （`A`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `open_editor` `copy_at_paths` `refresh` `toggle_agent_changes` `toggle_my_changes` `back` `help` |
+| `my_changes` （`A` の中で `Tab`） | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `refresh` `toggle_agent_changes` `toggle_my_changes` `toggle_private` `back` `help` |
 | `worktrees` （`W`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `refresh` `toggle_worktrees` `back` `help` |
 | `hosts` （`S`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_hosts` `back` `help` |
 | `history` （`H`） | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_history` `back` `help` |
@@ -322,6 +326,7 @@ kura [OPTIONS] [LEFT] [RIGHT]
 
 - `LEFT` / `RIGHT`: 左右のペインで開くフォルダ。1つだけ指定すると左ペインに使われます。省略したペインは現在のフォルダで開きます。
 - `--last-dir-path <FILE>`: 終了時に、アクティブなペインのフォルダを `FILE` に書き出します（下記参照）。
+- `--private`: プライベートモード。自分の操作を何も記録しません（[自分の操作を AI に伝える](#自分の操作を-ai-に伝えるkura-log)を参照）。`KURA_LOG=off` でも同じです。
 - `-h`, `--help` / `-V`, `--version`
 
 ### 終了時にフォルダを移動する（cd-on-exit）
@@ -391,6 +396,22 @@ end
 - 存在しなくなったファイルは一覧に残り、薄い色で `(削除済み)` と表示されます。`Enter` を押すと、そのファイルがあったフォルダへ移動します。
 - 記録されるのはファイル編集ツールによる変更だけです。エージェントが実行したシェルコマンド（`mv`・`rm`・`sed -i`・フォーマッタなど）による変更は記録されません。
 - herdr と Herdr.app の中では、kura のワークスペースのエージェント（Herdr.app では起動フォルダかその中で作業している端末）が `working` から `idle` / `done` に変わると、kura はペインと一覧を読み直し、`<エージェント> が作業を終えた（A で変更を見る）` と出します。`[agent] on_done = "open_changes"` なら一覧も開き（ファイル一覧からだけ）、`"off"` なら何もしません。[ドキュメント](https://hanafsky.com/Kura/ja/docs/agents/#when-an-agent-finishes) を参照。
+
+### 自分の操作を AI に伝える（`kura log`）
+
+`A` の逆向きです。**あなた**が kura でファイルにしたことを記録し、エージェントが「人間が動かしたのに古いパスのまま作業を続ける」ことを防ぎます。エージェントは `kura log` で読みます。プロジェクトの `CLAUDE.md` に次のように書いておきます。
+
+```markdown
+作業を始める前と、使っているパスが見つからないときは `kura log --since 10m --under .` を見る。
+ユーザーが kura で移動・名前変更・コピー・削除したファイルが分かる。
+```
+
+- `kura log [--since 10m|2h|3d|2026-11-30T12:00:00Z] [--under DIR] [--json]` は、変更を古い順に出します。時刻（UTC）、操作、`from -> to`、どの kura でしたか（`herdr w1 t2 p3`、`hc …`、または pid）。`--under` は、元のパスか新しいパスが `DIR`（ここなら `.`、ssh の接続先は `host:/path`）の下にあるものだけを残すので、ほかのプロジェクトの操作は出ません。`--json` は 1 行に 1 つの JSON を出します。`log` という名前のフォルダを開くときは `kura ./log` と書きます。
+- kura の中では、`A` の一覧で `Tab` を押すと、起動したフォルダの下の同じ変更が新しい順に出ます（`Enter` でそのファイルへ、`p` でプライベートモードの切り替え、`Tab` で戻る）。
+- 記録するもの：コピー・移動（`c`、`m`、`p`）、名前変更（`r`、`E`）、新しいフォルダ（`F`）、ゴミ箱（`x`）、完全な削除（`X`）、取り消し（`u`。取り消した操作のグループつき）、承認した AI の計画。1 ファイルにつき 1 行で、時刻、kura ごとの通し番号、結果（`ok`・`failed`・`undone`）、1 回のキーで動いたファイルをまとめるグループ、誰の依頼か（`user`、`kura msg` なら `agent`）を書きます。書くのはパスだけで、中身やステータスラインの文は書きません。パスは実パス（リンクを解いたもの）、ssh の接続先では `host:/path` です。
+- 記録しないもの：機密の場所は、ハッシュでも一切書きません。機密の場所とは、`[ai] deny`、Claude Code の `permissions.deny` の `Read(...)`（ユーザーの設定と、パスごとに上へたどって見つけたそのプロジェクトの設定）、`[log] private`、それに `~/.ssh`・`~/.gnupg`・`~/.aws`・`~/.config/gh` などの鍵の置き場所です。その中だけの操作は記録しません。中から外へは行き先だけ（`from` は `<private>`）、外から中へは元の場所だけ（`to` は `<private>`）を書き、機密のファイルの削除は記録しません。kura が読めない設定ファイルがあると、そのプロジェクト全体を機密として扱います。
+- **プライベートモード**：`kura --private` か `KURA_LOG=off` で起動したとき、または機密のフォルダで起動したとき、kura は何も記録せず、ステータスラインに `🔒 記録しない` と出します。一覧の `p` で、その kura の中だけ解除（または再開）できます。解除しても機密の場所は書きません。
+- ログはすべての kura で 1 本です：`$XDG_STATE_HOME/kura/human-changes.log`（既定は `~/.local/state/kura/human-changes.log`。フォルダは `0700`、ファイルは `0600`）、JSON Lines。書くたびにロックを取るので、複数の kura の行が混ざることはありません。`[log] keep_days`（7 日）より古い行と `[log] keep_lines`（1 万行）を超えた分は捨てます。`[log] human_changes = false` で記録をやめます。取り消しは今までどおり、その操作をした kura の中でだけできます。
 
 ### ssh の接続先
 

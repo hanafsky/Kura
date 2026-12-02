@@ -79,19 +79,43 @@ pub fn rename_selected(app: &mut App, new_name: &str) {
             pane.selected = pos;
         }
     }
-    if result.is_ok() {
-        let fs = pane.fs.clone();
-        let old_name = old.file_name().unwrap_or_default().to_string_lossy();
-        let what = tf!(
-            "Renamed {old_name} to {new_name}",
-            "{old_name} を {new_name} に名前を変更"
-        );
-        app.undo
-            .push(what, vec![Action::moved(&old, &newp, &fs, &fs, true)]);
-    }
+    let hosts = crate::human_log::Hosts::same(pane.location.host());
+    let fs = pane.fs.clone();
+    let old_name = old.file_name().unwrap_or_default().to_string_lossy();
+    let what = tf!(
+        "Renamed {old_name} to {new_name}",
+        "{old_name} を {new_name} に名前を変更"
+    );
+    let (actions, failed) = if result.is_ok() {
+        (vec![Action::moved(&old, &newp, &fs, &fs, true)], vec![])
+    } else {
+        let side = |p: &std::path::Path| Some(pane_place(&hosts, p));
+        let op = crate::human_log::Op::Rename.name();
+        (
+            vec![],
+            vec![crate::human_log::Change::new(
+                op,
+                side(&old),
+                side(&newp),
+                false,
+            )],
+        )
+    };
+    app.record_done(crate::human_log::Op::Rename, what, actions, hosts, failed);
     match result {
         Ok(()) => app.notify_info(tt!("Renamed to {new_name}", "{new_name} に名前を変更")),
         Err((e, path)) => app.notify_error(fs_error_message(&e, &path)),
+    }
+}
+
+/// `path` on the host of `hosts.src` (local if none).
+fn pane_place(hosts: &crate::human_log::Hosts, path: &std::path::Path) -> Location {
+    match &hosts.src {
+        Some(host) => Location::Remote {
+            host: host.clone(),
+            path: path.to_path_buf(),
+        },
+        None => Location::Local(path.to_path_buf()),
     }
 }
 
@@ -284,7 +308,12 @@ fn plan_transfer(
             Err(e) => failures.push((path.clone(), e)),
         }
     }
+    let hosts = crate::human_log::Hosts {
+        src: src.0.host().map(str::to_string),
+        dst: dst.0.host().map(str::to_string),
+    };
     PendingPaste {
+        hosts,
         planner: Planner::new(items, dst_dir),
         failures,
         src_fs,
@@ -362,7 +391,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
                     pending.same_fs,
                 ))
             } else {
-                Action::created(dst, &fs, pending.dst_local)
+                Action::created(dst, &fs, pending.dst_local).map(|a| a.copied_from(src))
             };
             action.map(|a| if *replaced { a.replacing() } else { a })
         })
@@ -376,7 +405,12 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
             actions.len()
         ),
     };
-    app.undo.push(what, actions);
+    let op = if moving {
+        crate::human_log::Op::Move
+    } else {
+        crate::human_log::Op::Copy
+    };
+    app.record_done(op, what, actions, pending.hosts.clone(), Vec::new());
     if pending.transfer == Transfer::Paste {
         let _ = app.current_pane_mut().refresh();
     } else {
@@ -402,6 +436,13 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
     let mut first_err: Option<String> = None;
     let bin = app.bin.clone();
     let fs = app.current_pane().fs.clone();
+    let hosts = crate::human_log::Hosts::same(app.current_pane().location.host());
+    let op = match kind {
+        DeleteKind::Normal => crate::human_log::Op::Trash,
+        DeleteKind::Permanent => crate::human_log::Op::Delete,
+    };
+    // What undo does not know of: deleting for good, and what failed.
+    let mut other = Vec::new();
     let mut trashed = Vec::new();
     for path in items {
         let at = std::time::SystemTime::now();
@@ -419,11 +460,16 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
                         path: path.clone(),
                         at,
                     });
+                } else {
+                    let from = Some(pane_place(&hosts, path));
+                    other.push(crate::human_log::Change::new(op.name(), from, None, true));
                 }
             }
             Err(msg) => {
                 failed += 1;
                 first_err.get_or_insert(msg);
+                let from = Some(pane_place(&hosts, path));
+                other.push(crate::human_log::Change::new(op.name(), from, None, false));
             }
         }
     }
@@ -432,7 +478,7 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
         "{} 件をゴミ箱へ移動",
         trashed.len()
     );
-    app.undo.push(what, trashed);
+    app.record_done(op, what, trashed, hosts, other);
     let _ = app.current_pane_mut().refresh();
     match removal_message(kind, done, failed, first_err) {
         (true, text) => app.notify_info(text),

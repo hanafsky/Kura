@@ -160,6 +160,20 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
+            // What the user did (`Tab` in the agent changes) replaces the
+            // active pane too.
+            Mode::MyChanges { items, selected } => {
+                let (list_area, pane_area) = if left_active {
+                    (panes[0], panes[1])
+                } else {
+                    (panes[1], panes[0])
+                };
+                let other = if left_active { &app.right } else { &app.left };
+                let offset = draw_my_changes(f, list_area, app, items, *selected);
+                screen.list = mode_list(list_area, offset, items.len());
+                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
+            }
             // Worktrees (`W`) replace the active pane.
             Mode::Worktrees { items, selected } => {
                 let (list_area, pane_area) = if left_active {
@@ -925,6 +939,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
     let pane = app.current_pane();
     let (selected, len) = match &app.mode {
         Mode::Changes { items, selected } => (*selected, items.len()),
+        Mode::MyChanges { items, selected } => (*selected, items.len()),
         Mode::Worktrees { items, selected } => (*selected, items.len()),
         Mode::Hosts { items, selected } => (*selected, items.len() + 1),
         Mode::Dirs {
@@ -944,6 +959,12 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
     } else {
         format!("{}/{}", selected + 1, len)
     };
+    // Whether what the user does is being logged for AI.
+    if app.journal.is_private() {
+        info = tf!("🔒 private  {info}", "🔒 記録しない  {info}");
+    } else if app.journal.error.is_some() {
+        info = tf!("log failed  {info}", "記録に失敗  {info}");
+    }
     let marked = pane.marked_count();
     if marked > 0 {
         info = tf!("{marked} selected  {info}", "{marked} 件選択  {info}");
@@ -1219,6 +1240,76 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
                 ]),
             };
             ListItem::new(line)
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(selected));
+    let list = List::new(rows)
+        .block(block)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(">> ");
+    f.render_stateful_widget(list, area, &mut state);
+    state.offset()
+}
+
+/// What the user did under the start folder (`Tab` in the agent changes),
+/// newest first: the time, the operation and the paths, as `kura log`
+/// prints them for AI. The title says when nothing is being logged.
+fn draw_my_changes(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    items: &[crate::human_log::Entry],
+    selected: usize,
+) -> usize {
+    let dir = crate::home::tilde_path(&app.launch_dir, &app.homes);
+    let title = if app.journal.is_private() {
+        tf!(
+            " My changes: {dir} (🔒 private: not logging) ",
+            " 自分の操作: {dir} (🔒 プライベート: 記録しない) "
+        )
+    } else {
+        tf!(" My changes: {dir} ", " 自分の操作: {dir} ")
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(hint_footer(&crate::hints::my_changes(&app.keymap), area));
+    if items.is_empty() {
+        let text = Span::styled(
+            Tr::new(
+                "Nothing logged here yet (what you copy, move, rename or delete in kura shows up here and in `kura log`)",
+                "まだ記録がない (kura でコピー・移動・名前変更・削除したものがここと `kura log` に出る)",
+            )
+            .get(),
+            Style::default().fg(Color::Gray),
+        );
+        f.render_widget(
+            Paragraph::new(text)
+                .block(block)
+                .wrap(ratatui::widgets::Wrap { trim: false }),
+            area,
+        );
+        return 0;
+    }
+    let roots = [crate::human_log::Under::new(&crate::vfs::Location::Local(
+        app.launch_dir.clone(),
+    ))];
+    let rows: Vec<ListItem> = items
+        .iter()
+        .map(|e| {
+            let text = crate::human_log::format_row(e, &roots);
+            let style = if e.result == "failed" {
+                Style::default().fg(Color::Red)
+            } else {
+                Style::default()
+            };
+            ListItem::new(Line::from(Span::styled(text, style)))
         })
         .collect();
     let mut state = ListState::default();

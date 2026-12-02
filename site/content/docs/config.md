@@ -130,6 +130,17 @@ What requests from an AI (`kura msg`) may touch; see [AI and safety](@/docs/ai-s
 | `deny` | a list of patterns, e.g. `["~/.ssh", "*.pem", ".env"]`; `"host:/path"` for an ssh host | Places an AI may never touch, even inside the allowed folders. |
 | `claude_settings` | `true` (default) · `false` | Also deny what the `Read(...)` rules of Claude Code's `permissions.deny` deny. |
 
+### `[log]`
+
+The log of what you do to files, for AI (`kura log`); see [Agent terminals](@/docs/agents.md#what-you-did-kura-log).
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| `human_changes` | `true` (default) · `false` | Log what you do to files in kura (copies, moves, renames, new folders, the Trash, deleting, undo, approved plans). |
+| `private` | a list of places, written like `[ai] deny` (`"~/Documents/hr"`, `"*.key"`, `"host:/path"`) | Places never written in the log, besides `[ai] deny`, Claude Code's `Read(...)` rules and `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, … |
+| `keep_days` | a whole number above 0 (default `7`) | Lines older than this many days are dropped. |
+| `keep_lines` | a whole number above 0 (default `10000`) | At most this many lines are kept. |
+
 ### `[startup]`
 
 How both panes start. The keys still change them afterwards (`s`, `.`, `L`).
@@ -239,6 +250,7 @@ Press `?` to list the keys of the current mode, with the changes of the config f
 | `diff` | Diff viewer (`D`) |
 | `preview` | Full-screen preview of an image, video or document (`Enter`) |
 | `changes` | Files changed by the agent (`A`) |
+| `my_changes` | What you did to files (`Tab` in the `A` list) |
 | `worktrees` | Worktree list (`W`) |
 | `hosts` | ssh host list (`S`) |
 | `history` | Folder history (`H`) |
@@ -276,15 +288,15 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `quit` | Quit kura | all |
 | `move_down` | Move down | all |
 | `move_up` | Move up | all |
-| `page_down` | Page down | filer, viewer, diff, preview, changes |
-| `page_up` | Page up | filer, viewer, diff, preview, changes |
+| `page_down` | Page down | filer, viewer, diff, preview, changes, my_changes |
+| `page_up` | Page up | filer, viewer, diff, preview, changes, my_changes |
 | `half_page_down` | Half page down | viewer, diff |
 | `half_page_up` | Half page up | viewer, diff |
 | `go_top` | Go to the top | all but visual, sort |
 | `go_bottom` | Go to the bottom | all but visual, sort |
 | `move_left` | Left pane / parent directory | filer |
 | `move_right` | Right pane / parent directory | filer |
-| `open` | Open (in the command menu: run; in the compare menu: compare) | filer, changes, worktrees, hosts, history, bookmarks, commands, compare |
+| `open` | Open (in the command menu: run; in the compare menu: compare) | filer, changes, my_changes, worktrees, hosts, history, bookmarks, commands, compare |
 | `open_external` | Open with the default app | filer, preview |
 | `open_editor` | Open in the editor | filer, changes |
 | `toggle_mark` | Mark / unmark | filer |
@@ -320,8 +332,10 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `diff` | Diff | filer |
 | `toggle_text_preview` | Preview in the other pane | filer |
 | `toggle_markdown` | Markdown: rendered / source | filer, viewer |
-| `refresh` | Reload | filer, changes, worktrees |
-| `toggle_agent_changes` | Files the agent changed | filer, changes |
+| `refresh` | Reload | filer, changes, my_changes, worktrees |
+| `toggle_agent_changes` | Files the agent changed | filer, changes, my_changes |
+| `toggle_my_changes` | What you did to files (the log for AI) | changes, my_changes |
+| `toggle_private` | Private mode: stop / start logging what you do | my_changes |
 | `toggle_worktrees` | Git worktrees | filer, worktrees |
 | `toggle_hosts` | ssh hosts | filer, hosts |
 | `history_back` | Back in the folder history | filer |

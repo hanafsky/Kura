@@ -675,7 +675,7 @@ pub fn run_step(step: &Step, bin: &dyn crate::undo::Bin) -> Result<Vec<Action>, 
                 // A copy that failed half way leaves nothing behind.
                 fs_error_message(&e, src)
             })?;
-            actions.extend(Action::created(dst, &fs, true));
+            actions.extend(Action::created(dst, &fs, true).map(|a| a.copied_from(src)));
         }
         (Op::Mkdir, _, Some(dst)) => {
             std::fs::create_dir(dst).map_err(|e| fs_error_message(&e, dst))?;
@@ -900,7 +900,14 @@ impl App {
         } else {
             tf!("Ran the plan \"{title}\"", "計画 \"{title}\" を実行")
         };
-        self.undo.push(what, std::mem::take(&mut review.done));
+        let done = std::mem::take(&mut review.done);
+        self.record_done(
+            crate::human_log::Op::Plan,
+            what,
+            done,
+            crate::human_log::Hosts::default(),
+            Vec::new(),
+        );
         if let Some(reply) = review.reply.take() {
             reply.send(Ok(result.clone()));
         }

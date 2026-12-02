@@ -180,6 +180,11 @@ pub enum Command {
     /// List the files the coding agent changed in the active pane (`A`),
     /// or go back to the file list.
     ToggleAgentChanges,
+    /// Switch between the agent changes list and the list of what the
+    /// user did ([`crate::human_log`]).
+    ToggleMyChanges,
+    /// Private mode on / off: whether this kura logs what the user does.
+    TogglePrivate,
     /// List the git worktrees of the active pane's repository (`W`), or
     /// go back to the file list.
     ToggleWorktrees,
@@ -320,6 +325,7 @@ impl App {
         }
         let filer = matches!(self.mode, Mode::Filer);
         let changes = matches!(self.mode, Mode::Changes { .. });
+        let mine = matches!(self.mode, Mode::MyChanges { .. });
         let worktrees = matches!(self.mode, Mode::Worktrees { .. });
         let hosts = matches!(self.mode, Mode::Hosts { .. });
         let dirs = matches!(self.mode, Mode::Dirs { .. });
@@ -399,6 +405,7 @@ impl App {
             Command::GoTop => match &mut self.mode {
                 Mode::Filer => self.current_pane_mut().selected = 0,
                 Mode::Changes { selected, .. } => *selected = 0,
+                Mode::MyChanges { selected, .. } => *selected = 0,
                 Mode::Worktrees { selected, .. } => *selected = 0,
                 Mode::Hosts { selected, .. } => *selected = 0,
                 Mode::Dirs { selected, .. } => *selected = 0,
@@ -418,6 +425,7 @@ impl App {
                     pane.selected = pane.items.len().saturating_sub(1);
                 }
                 Mode::Changes { .. } => self.select_change(usize::MAX),
+                Mode::MyChanges { items, selected } => *selected = items.len().saturating_sub(1),
                 Mode::Worktrees { .. } => self.move_worktree_cursor(usize::MAX, true),
                 Mode::Hosts { .. } => self.move_host_cursor(usize::MAX, true),
                 Mode::Dirs { .. } => self.move_dir_cursor(usize::MAX, true),
@@ -451,6 +459,7 @@ impl App {
             },
             Command::Open if filer => self.open_selected(),
             Command::Open if changes => self.jump_to_change(),
+            Command::Open if mine => self.jump_to_my_change(),
             Command::Open if worktrees => self.open_selected_worktree(),
             Command::Open if hosts => self.open_selected_host(),
             Command::Open if dirs => self.open_selected_dir(),
@@ -584,8 +593,12 @@ impl App {
                 self.reload_agent_changes();
                 self.refresh_all();
             }
-            Command::ToggleAgentChanges if filer => self.open_agent_changes(),
+            Command::ToggleAgentChanges if filer || mine => self.open_agent_changes(),
             Command::ToggleAgentChanges if changes => self.mode = Mode::Filer,
+            Command::ToggleMyChanges if changes => self.open_my_changes(),
+            Command::ToggleMyChanges if mine => self.open_agent_changes(),
+            Command::Refresh if mine => self.reload_my_changes(),
+            Command::TogglePrivate if mine => self.toggle_private(),
             Command::Refresh if worktrees => self.reload_worktrees(),
             Command::ToggleWorktrees if filer => self.open_worktrees(),
             Command::ToggleWorktrees if worktrees => self.mode = Mode::Filer,
@@ -614,8 +627,7 @@ impl App {
             },
             Command::ConfirmUndo if matches!(self.mode, Mode::ConfirmUndo { .. }) => {
                 self.mode = Mode::Filer;
-                if let Some(record) = self.undo.pop() {
-                    let (ok, text) = record.undo(&*self.bin);
+                if let Some((ok, text)) = self.undo_last() {
                     let _ = self.refresh_panes(true, true);
                     if ok {
                         self.notify_info(text);
@@ -758,7 +770,13 @@ impl App {
                 flow
             }
             Origin::Agent => match self.authorize_agent(cmd) {
-                Ok(cmd) => self.apply(cmd),
+                Ok(cmd) => {
+                    // What it does to files is logged as the AI's.
+                    let by = std::mem::replace(&mut self.journal.by, "agent");
+                    let flow = self.apply(cmd);
+                    self.journal.by = by;
+                    flow
+                }
                 Err(text) => {
                     self.notify_error(text);
                     ControlFlow::Continue(())
@@ -857,6 +875,7 @@ impl App {
             | Mode::Compare { .. }
             | Mode::Visual { .. }
             | Mode::Changes { .. }
+            | Mode::MyChanges { .. }
             | Mode::Worktrees { .. }
             | Mode::Hosts { .. }
             | Mode::Dirs { .. }
@@ -1130,6 +1149,7 @@ impl App {
     fn select_row(&mut self, row: usize) {
         match &mut self.mode {
             Mode::Changes { selected, .. }
+            | Mode::MyChanges { selected, .. }
             | Mode::Worktrees { selected, .. }
             | Mode::Hosts { selected, .. }
             | Mode::Dirs { selected, .. }
@@ -1177,6 +1197,14 @@ impl App {
             }
             Mode::Preview => self.preview_step(n, down),
             Mode::Changes { .. } => self.move_change_cursor(n, down),
+            Mode::MyChanges { items, selected } => {
+                let last = items.len().saturating_sub(1);
+                *selected = if down {
+                    selected.saturating_add(n).min(last)
+                } else {
+                    selected.saturating_sub(n)
+                };
+            }
             Mode::Worktrees { .. } => self.move_worktree_cursor(n, down),
             Mode::Hosts { .. } => self.move_host_cursor(n, down),
             Mode::Dirs { .. } => self.move_dir_cursor(n, down),
@@ -1230,7 +1258,9 @@ impl App {
     fn scroll_pages(&mut self, n: usize, half: bool, down: bool) {
         let height = match self.mode {
             Mode::Viewer { .. } => self.viewer_size.map(|(_, h)| h),
-            Mode::Filer | Mode::Changes { .. } | Mode::Help { .. } => self.list_height,
+            Mode::Filer | Mode::Changes { .. } | Mode::MyChanges { .. } | Mode::Help { .. } => {
+                self.list_height
+            }
             _ => None,
         };
         let Some(h) = height else {

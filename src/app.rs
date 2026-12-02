@@ -617,6 +617,9 @@ pub struct App {
     pub config_file: crate::config::InUse,
     /// What kura did to files, for `u` ([`crate::undo`]).
     pub undo: crate::undo::UndoLog,
+    /// The log of what the user did, for AI ([`crate::human_log`]); off
+    /// until `main` starts it (and in tests, which set their own).
+    pub journal: crate::human_log::Journal,
     /// The OS trash (replaced in tests).
     pub bin: std::sync::Arc<dyn crate::undo::Bin>,
     /// The plan from an AI waiting for the user, or being carried out
@@ -708,6 +711,7 @@ impl App {
             jobs: crate::external::Jobs::default(),
             config_file: crate::config::InUse::default(),
             undo: crate::undo::UndoLog::default(),
+            journal: crate::human_log::Journal::off(),
             bin: std::sync::Arc::new(crate::undo::OsBin),
             plan: None,
             zoxide: crate::zoxide::Zoxide::default(),
