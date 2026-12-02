@@ -1,7 +1,7 @@
 /* kura site.
  *
  * One idea: a kura (storehouse) at night, and one lamp. The ground is sumi
- * (a warm black), the text is the white of plaster (漆喰), and there is one
+ * (the warm grey-black of ink, a step lighter than the terminals on it), the text is the white of plaster (漆喰), and there is one
  * accent: shu (朱), the vermilion of the red pen. Pages are set like a kura
  * screen: a monospace grid, two panes with a hard seam, and the namako-wall
  * lattice. Night is the default; a light system setting gets the same
@@ -10,19 +10,19 @@
  */
 
 :root {
-  --plaster: #0f0e0c;   /* the ground */
-  --plaster-2: #1a1814;
+  --plaster: #1d1b17;   /* the ground: sumi ink, not black */
+  --plaster-2: #26231e;
   --ink: #ece6d8;
   --ink-2: #aaa293;
-  --sumi: #080706;      /* the black wainscot; the terminal */
+  --sumi: #080706;      /* the black wainscot; the terminal, darker than the ground */
   --sumi-ink: #ece6d8;
-  --line: #6b6558;
-  --hair: #2c2822;      /* a faint rule */
+  --line: #7d7667;
+  --hair: #3b362e;      /* a faint rule */
   --accent: #f0603f;    /* shu, vermilion: the red pen */
   --accent-ink: #1a0d08;
   --cursor-bg: #ece6d8;
-  --cursor-ink: #0f0e0c;
-  --code-bg: #211e19;
+  --cursor-ink: #1d1b17;
+  --code-bg: #302c26;
   --focus: #8ab4ff;
   --lamp: rgba(255, 160, 80, 0.2);
   --cell: 1ch;
@@ -46,7 +46,7 @@
     --sumi-ink: #ece6d8;
     --line: #1b1915;
     --hair: #d3ccba;
-    --accent: #c2361c;
+    --accent: #b8321a;
     --accent-ink: #fff8ee;
     --cursor-bg: #1b1915;
     --cursor-ink: #f2eee4;

@@ -18,17 +18,17 @@
  */
 
 :root {
-  --in-bg: #080706;
-  --in-bg-2: #16140f;
+  --in-bg: #1d1b17;
+  --in-bg-2: #26231e;
   --in-ink: #ece6d8;
   --in-ink-2: #a9a192;
-  --in-line: #3a352d;
+  --in-line: #453f36;
   --in-accent: #f0603f;
   --t-default_fg: #e6e1d6;
   --t-default_bg: #16140f;
-  --frame-step: #3a352d;
-  --door: #151310;
-  --door-2: #26221d;
+  --frame-step: #453f36;
+  --door: #211e19;
+  --door-2: #322d27;
   --iron: #4a4640;
   --iron-hi: #9b9488;
   --tile: #2b2c2e;
@@ -68,7 +68,11 @@ html:lang(ja) .landing h1, html:lang(ja) .landing h2 { font-family: var(--mincho
 html:lang(ja) .hero h1 { font-weight: 700; font-size: clamp(1.75rem, 5.1vw, 4.4rem); line-height: 1.22; letter-spacing: 0.01em; }
 .h1-line { display: block; }
 .landing h1, .landing h2 { text-wrap: balance; }
+/* Japanese headings break between phrases, not inside a word (where supported) */
+html:lang(ja) .landing h1, html:lang(ja) .landing h2 { word-break: auto-phrase; }
 
+/* one word in vermilion, with no ring (Japanese: 朱) */
+.shu { color: var(--accent); }
 /* one word circled by the red pen */
 .pen { position: relative; display: inline-block; white-space: nowrap; margin: 0 0.06em 0 0.1em; }
 .pen-ring {

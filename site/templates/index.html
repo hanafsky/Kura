@@ -7,7 +7,8 @@
        once (static/lp.css; CSS only). With reduced motion the doors are
        simply not there. Only the poster is loaded until the video is played.
        One word of the headline is circled by hand in vermilion, as kura's
-       red pen does.
+       red pen does (`h1_pen_ring = true`); without the ring the word is
+       simply set in vermilion, as 朱 is in Japanese.
     2. Beside your agents (the herdr video), guard and undo (a recorded
        clip, static/clip.js), the demo (static/player.js: real sessions
        recorded by site/tools/record.py, their chapters and keys written
@@ -26,7 +27,7 @@
     <p class="hero-side" aria-hidden="true">蔵<span>二画面</span><span>赤ペン</span><span>元に戻す</span></p>
     <div class="hero-in">
       <p class="eyebrow">{{ x.eyebrow }}</p>
-      <h1 id="hero-title"><span class="h1-line">{{ x.h1_a }}</span> <span class="h1-line">{{ x.h1_b_pre }}<span class="pen">{{ x.h1_pen }}<svg class="pen-ring" viewBox="0 0 200 80" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path pathLength="1" d="M171 14C128-1 44 1 15 24-9 43 14 70 79 75c66 5 119-12 115-41C191 13 137 3 86 6"/></svg></span>{{ x.h1_b_post }}</span></h1>
+      <h1 id="hero-title"><span class="h1-line">{{ x.h1_a }}</span> <span class="h1-line">{{ x.h1_b_pre }}{% if x.h1_pen_ring %}<span class="pen">{{ x.h1_pen }}<svg class="pen-ring" viewBox="0 0 200 80" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path pathLength="1" d="M171 14C128-1 44 1 15 24-9 43 14 70 79 75c66 5 119-12 115-41C191 13 137 3 86 6"/></svg></span>{% else %}<span class="shu">{{ x.h1_pen }}</span>{% endif %}{{ x.h1_b_post }}</span></h1>
 
       <div class="hero-copy">
         <p class="hero-lede"><strong>{{ x.tagline }}</strong> {{ x.lede }}</p>

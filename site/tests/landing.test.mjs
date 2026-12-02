@@ -52,6 +52,21 @@ test("English and Japanese landing pages have the same texts", () => {
   }
 });
 
+test("the red-pen ring of the headline is switched by the page", () => {
+  // English circles "red pen" by hand; Japanese sets 朱 in vermilion, no ring
+  assert.match(pages.en, /^h1_pen_ring = true$/m);
+  assert.match(pages.ja, /^h1_pen_ring = false$/m);
+  assert.match(pages.ja, /^h1_pen = "朱"$/m);
+  assert.match(index, /\{% if x\.h1_pen_ring %\}<span class="pen">[\s\S]*?\{% else %\}<span class="shu">/);
+  assert.match(read("static", "lp.css"), /\.shu\s*\{\s*color:\s*var\(--accent\)/);
+});
+
+test("no trademarked name for the red pen", () => {
+  for (const f of [...files("content", [".md"]), ...files("templates", [".html"])]) {
+    assert.doesNotMatch(read(f), /赤ペン先生/, f);
+  }
+});
+
 test("English and Japanese landing pages show the same features", () => {
   assert.ok(featureIds(pages.en).length > 0);
   assert.deepEqual(featureIds(pages.ja), featureIds(pages.en));
@@ -201,6 +216,9 @@ test("both themes have enough contrast", () => {
   const dayStart = css.indexOf("@media (prefers-color-scheme: light)");
   const day = { ...night, ...tokens(css.slice(dayStart, css.indexOf("*, *::before", dayStart))) };
   assert.notEqual(day.plaster, night.plaster, "two themes were read");
+  // night is sumi ink, not black: the terminals (sumi) are darker than the ground
+  assert.ok(luminance(night.plaster) > luminance(night.sumi) * 3, "the night ground is lighter than the terminal");
+  assert.ok(luminance(night["plaster-2"]) > luminance(night.plaster));
   for (const [name, t] of [["night", night], ["day", day]]) {
     const need = (fg, bg, min) => {
       const c = contrast(t[fg], t[bg]);
@@ -211,6 +229,7 @@ test("both themes have enough contrast", () => {
     need("ink-2", "plaster", 4.5);
     need("ink-2", "plaster-2", 4.5);
     need("accent", "plaster", 4.5); // links on hover, the kanji
+    need("accent", "plaster-2", 4.5);
     need("accent-ink", "accent", 4.5); // the button
     need("sumi-ink", "sumi", 7);
     need("cursor-ink", "cursor-bg", 7);
