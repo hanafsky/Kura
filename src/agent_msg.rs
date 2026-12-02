@@ -562,7 +562,9 @@ impl App {
         }
         if self.open_preview(&shown) {
             self.wanted_page = page.filter(|&p| p > 1).map(|p| (shown, p - 1));
+            // For this preview only: closing it gives the user's back.
             if fullscreen && !self.preview_fullscreen {
+                self.fullscreen_after_preview = Some(false);
                 self.toggle_fullscreen();
             }
             return Ok(());
@@ -780,10 +782,24 @@ mod tests {
         assert!(matches!(s.app.mode, Mode::Preview));
         assert_eq!(s.app.wanted_page, Some((pdf.clone(), 2)));
         assert!(s.app.preview_fullscreen);
-        // Shown again: the full screen stays on.
+        // Closed by the user: the full screen goes back to what it was.
+        let _ = s.app.apply(Command::Back);
+        assert!(matches!(s.app.mode, Mode::Filer));
+        assert!(!s.app.preview_fullscreen);
+        // Shown again over the full screen, then without asking for it.
         assert!(show(&mut s.app, &pdf, None, true).is_ok());
         assert!(s.app.preview_fullscreen);
         assert_eq!(s.app.wanted_page, None);
+        assert!(show(&mut s.app, &pdf, None, false).is_ok());
+        assert!(!s.app.preview_fullscreen);
+        let _ = s.app.apply(Command::Back);
+        // The user's own full screen is kept.
+        s.app.toggle_fullscreen();
+        assert!(show(&mut s.app, &pdf, None, true).is_ok());
+        let _ = s.app.apply(Command::Back);
+        assert!(s.app.preview_fullscreen);
+        s.app.toggle_fullscreen();
+        assert!(show(&mut s.app, &pdf, None, false).is_ok());
         // Another file closes the preview and moves the cursor.
         assert!(show(&mut s.app, &s.proj.join("a.txt"), None, false).is_ok());
         assert!(matches!(s.app.mode, Mode::Filer));

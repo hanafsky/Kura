@@ -657,6 +657,9 @@ pub struct App {
     /// The page (0-based) of the shown document to turn to once its pages
     /// are known (`kura mcp` `show`).
     pub wanted_page: Option<(PathBuf, usize)>,
+    /// What [`App::preview_fullscreen`] was before `show` turned it on,
+    /// given back when that preview closes.
+    pub fullscreen_after_preview: Option<bool>,
 }
 
 impl App {
@@ -737,6 +740,7 @@ impl App {
             pending_ask_edit: false,
             annotations_sent: Vec::new(),
             wanted_page: None,
+            fullscreen_after_preview: None,
         })
     }
 
@@ -1214,6 +1218,13 @@ impl App {
             self.preview.close();
         }
         self.mode = Mode::Filer;
+        // `show` of `kura mcp` asked for the full screen for this preview only.
+        if let Some(before) = self.fullscreen_after_preview.take() {
+            if self.preview_fullscreen != before {
+                self.preview_fullscreen = before;
+                self.clear_screen = true;
+            }
+        }
     }
 
     pub fn on_enter(&mut self) {

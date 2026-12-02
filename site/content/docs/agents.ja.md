@@ -239,7 +239,7 @@ kura はそれぞれ `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR`
 
 | 道具 | 内容 |
 | --- | --- |
-| `show(path, page?, fullscreen?)` | ファイルにカーソルを合わせてプレビューします。画像・動画・文書はプレビューで（PDF は `page` を 1 から指定、`fullscreen` は `f` と同じ全画面）、それ以外はペインのプレビューで見せます。フォルダは表示するだけです。AI が使えるフォルダの外や、AI に禁じられた場所は断ります。 |
+| `show(path, page?, fullscreen?)` | ファイルにカーソルを合わせてプレビューします。画像・動画・文書はプレビューで（PDF は `page` を 1 から指定、`fullscreen` は `f` と同じ全画面。そのプレビューだけに効き、閉じると元の設定に戻る）、それ以外はペインのプレビューで見せます。フォルダは表示するだけです。AI が使えるフォルダの外や、AI に禁じられた場所は断ります。 |
 | `ask_edit(path, message?, timeout_seconds?)` | ファイルをエディタで記入してもらいます（下を参照）。返すのは `saved`・`cancelled`・`timeout` だけです。 |
 | `get_annotations()` | 前回の取得以降に赤ペン（プレビューで `a`、`s` で保存）で保存した依頼。書き込んだ画像（添付）、番号つきのコメント、元のファイルとページを返します。読むと取り出され、次は返しません。AI に禁じられたファイルや、`[ai] allow` に無い ssh の接続先のファイルについてのものは返さず、`withheld` に数だけ出します。 |
 | `get_selection()` | 両ペインのフォルダ、カーソルのエントリ、印を付けたエントリ。`kura msg state` と同じです。 |
@@ -264,13 +264,14 @@ kura が **「AI が &lt;path&gt; の記入を頼んでいます」** とエー�
 
 ### 登録のしかた
 
-Claude Code（このプロジェクトに登録。すべてのプロジェクトなら `--scope user` を付ける）:
+Claude Code（自分の、このプロジェクトに登録。すべてのプロジェクトなら `--scope user`）:
 
 ```sh
 claude mcp add kura -- kura mcp
+claude mcp add --scope user kura -- kura mcp
 ```
 
-Codex（`~/.codex/config.toml`）:
+Codex（`codex mcp add kura -- kura mcp`、または `~/.codex/config.toml` に）:
 
 ```toml
 [mcp_servers.kura]

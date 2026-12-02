@@ -239,7 +239,7 @@ The actions `kura msg do` accepts:
 
 | Tool | What it does |
 | --- | --- |
-| `show(path, page?, fullscreen?)` | Puts the cursor on the file and previews it: images, videos and documents in the preview (`page` from 1 for a PDF; `fullscreen` as with `f`), other files in the pane preview. A folder is only revealed. Refused for places outside the folders AI may use or denied to AI. |
+| `show(path, page?, fullscreen?)` | Puts the cursor on the file and previews it: images, videos and documents in the preview (`page` from 1 for a PDF; `fullscreen` as with `f`, for that preview only: closing it gives your setting back), other files in the pane preview. A folder is only revealed. Refused for places outside the folders AI may use or denied to AI. |
 | `ask_edit(path, message?, timeout_seconds?)` | Asks you to fill in the file in your editor (see below). Returns only `saved`, `cancelled` or `timeout`. |
 | `get_annotations()` | The requests you saved with the red pen (`a` in the preview, then `s`) since the agent last asked: the marked-up image (attached), the numbered notes, the file and page. Taken out once read. Those about a file denied to AI, or on an ssh host `[ai] allow` does not name, are left out (only counted as `withheld`). |
 | `get_selection()` | Both panes' folders, the entry under the cursor and the marked entries — the same as `kura msg state`. |
@@ -264,13 +264,14 @@ A kura in private mode (`🔒 private`) is never chosen and refuses these reques
 
 ### Registering it
 
-Claude Code (for this project; add `--scope user` for all of them):
+Claude Code (for you in this project; `--scope user` for all your projects):
 
 ```sh
 claude mcp add kura -- kura mcp
+claude mcp add --scope user kura -- kura mcp
 ```
 
-Codex (`~/.codex/config.toml`):
+Codex (`codex mcp add kura -- kura mcp`, or in `~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.kura]
