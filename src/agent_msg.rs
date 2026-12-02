@@ -776,7 +776,9 @@ mod tests {
     #[test]
     fn show_previews_an_image_on_its_page_and_over_the_screen() {
         let mut s = setup();
-        let pdf = s.proj.join("sub/doc.pdf");
+        // An image (a PDF needs a converter, which CI may not have); the
+        // page waits for the pages to be known.
+        let pdf = s.proj.join("sub/pic.png");
         fs::write(&pdf, "not really").unwrap();
         assert!(show(&mut s.app, &pdf, Some(3), true).is_ok());
         assert!(matches!(s.app.mode, Mode::Preview));
