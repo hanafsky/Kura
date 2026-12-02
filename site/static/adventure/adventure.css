@@ -17,7 +17,10 @@
 }
 
 .adv { padding: 0 clamp(16px, 4vw, 40px); max-width: 84rem; margin: 0 auto; }
-.adv-head { margin: 32px 0 20px; }
+.adv-head { position: relative; margin: 32px 0 0; padding-bottom: 20px; border-bottom: 2px solid var(--line); }
+/* the shinobi looks over the line under the head; its footprints go off under it */
+.shinobi.on-adv { position: absolute; right: 6%; bottom: 0; width: 72px; height: auto; }
+.adv-tracks { margin: 8px 0 4px; }
 .adv-head h1 { font: 700 clamp(1.6rem, 4vw, 2.4rem)/1.2 var(--mono); margin: 0 0 10px; }
 .adv-kanji { color: var(--accent); }
 .adv-lede { max-width: 46rem; margin: 0; font-size: 1.05rem; }
@@ -31,7 +34,7 @@
 
 .adv-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
-  border-top: 2px solid var(--line); padding-top: 16px;
+  padding-top: 8px;
 }
 .adv-bar h2 { font: 700 1.25rem/1.4 var(--mono); margin: 0; }
 .adv-ctl { display: flex; flex-wrap: wrap; gap: 8px; }

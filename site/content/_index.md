@@ -3,20 +3,59 @@ title = "kura"
 template = "index.html"
 
 [extra]
+eyebrow = "Two-pane terminal file manager · beside your coding agents"
+h1_a = "Your agents write."
+h1_b_pre = "You hold the "
+h1_pen = "red pen"
+h1_b_post = "."
 tagline = "Two panes for the files your agents touch."
-lede = "kura (蔵, a storehouse) is a two-pane file manager for the terminal, with Vim-like keys. It previews code, Markdown, images and video beside the list, diffs the two panes, and works next to coding agents: it sends @path references to them, lists the files they changed and moves between their git worktrees."
-scroll_hint = "Scroll to open the doors"
-gate_alt = "kura in a terminal: the file list on the left, README.md rendered in the right pane"
+lede = "kura (蔵, a storehouse) sits in the pane next to Claude Code and its kind. See what they changed, circle what is wrong on an image or a PDF page and hand it back, check a plan before it runs — and undo it afterwards."
+hero_binaries = "Prebuilt binaries"
+stage_note = "Recorded on a real screen: the red pen. Every screen on this page is kura itself."
+chip_pen = "red pen"
+chip_path = "@path to the agent"
+chip_changes = "what the agent changed"
+chip_undo = "undo a plan"
+
+agents_label = "Beside your agents"
+agents_title = "It lives in the pane next to them."
+agents_caption = "kura in herdr, recorded on a real screen: Y types @path into the agent's prompt."
+agents_md = """
+- **`Y`** sends the selected files to the agent as `@path` references. Inside [herdr](https://herdr.dev) or Herdr.app it types them straight into the agent's pane; anywhere else it copies them.
+- **`A`** lists the files the agent edited, newest first (from a Claude Code hook).
+- **`W`** lists the git worktrees of the repository and which agents work in each, and opens one.
+- **`kura msg reveal <file>`** lets an agent, or your editor, point a running kura at a file.
+
+More in [Agent terminals](@/docs/agents.md).
+"""
+tracks = "**Shinobi leave footprints.** A name that changed in the last 10 seconds is highlighted, so you see each edit land — and `D` diffs the same file in your checkout and in the agent's worktree."
+
+guard_label = "Guard and undo"
+guard_title = "They propose. You approve. You can take it back."
+guard_md = """
+- **Plans.** Instead of moving your files itself, an agent sends kura a plan (`kura msg plan`). kura shows each step and what the folder will hold afterwards; `y` runs the steps you kept, and `u` undoes the whole plan.
+- **AI guard.** What an agent asks kura to do stays inside the folder you started kura in, its worktrees and the folders you allow. `[ai] deny` and Claude Code's `Read(...)` deny rules are refused, symlinks included.
+- **Nothing is deleted for good.** A plan can move to the trash; it cannot delete.
+
+kura is not a sandbox for the agent itself — read [AI and safety](@/docs/ai-safety.md) and [Approving AI plans](@/docs/ai-plans.md).
+"""
+
+demo_label = "A file manager first"
 demo_title = "See it work"
 demo_lede = "This is kura itself, not a mock-up: it ran in a pseudo-terminal and every screen was read back cell by cell (site/tools/record.py). The keys under the screen are the ones that were typed."
-features_title = "What it does"
-install_title = "Install"
-install_label = "Install with Cargo"
-install_alt = "Or take a prebuilt binary for macOS, Linux or WSL2 from [GitHub Releases](https://github.com/hanafsky/Kura/releases) — see [Installation](@/docs/install.md)."
+features_label = "What it does"
+features_title = "Two panes, Vim-like keys, a preview for everything"
+install_label_num = "Install"
+install_title = "One binary. macOS, Linux, WSL2."
+install_label = "With Cargo"
+install_cargo_note = "Builds from source with a Rust toolchain. Native Windows is not supported; use WSL2. Details in [Installation](@/docs/install.md)."
+install_plugin_label = "As a herdr pane"
+install_plugin_note = "Install kura first, then the plugin (herdr 0.9.5 or later): it opens kura beside your agents. See [Agent terminals](@/docs/agents.md)."
+install_bin_label = "Prebuilt binaries"
 docs_title = "Read the docs"
 docs_lede = "Getting started, every key, the preview, agent terminals, WSL2 and what to do when something looks wrong."
 docs_cta = "Read the docs"
-adventure_lede = "New to Vim-like keys? Learn them in a game: tidy up a storehouse whose two shelves mirror each other."
+adventure_lede = "New to Vim-like keys? Learn them in a game: tidy up a storehouse whose two shelves mirror each other. A shinobi is watching."
 adventure_cta = "Play kura adventure"
 install_md = '''
 Prebuilt binaries for macOS (Apple Silicon, Intel) and Linux / WSL2 (x86_64, aarch64) are on [GitHub Releases](https://github.com/hanafsky/Kura/releases), each with a SHA-256 checksum:
@@ -30,10 +69,9 @@ shasum -a 256 -c "kura-${TARGET}.tar.gz.sha256"   # Linux: sha256sum -c
 tar -xzf "kura-${TARGET}.tar.gz"
 mv "kura-${TARGET}/kura" ~/.local/bin/
 ```
-
-Or build it: `cargo install --git https://github.com/hanafsky/Kura`. Native Windows is not supported; use WSL2. Details in [Installation](@/docs/install.md).
 '''
 +++
+
 
 
 {% <feature id="readme" name="README.md"> %}
@@ -60,18 +98,6 @@ More in [Viewer and preview](@/docs/preview.md).
 `D` diffs the files under the two cursors — the same file in the main checkout and in an agent's worktree, say. With one file in a git repository it shows that file's changes against `HEAD`.
 
 Names carry their git status, and anything that changed in the last 10 seconds — by kura or by an agent — is highlighted, so you see the edits land.
-{% </feature> %}
-
-{% <feature id="agents" name="agents/"> %}
-kura is made to sit beside a coding agent.
-
-- **`Y`** copies the selected files as `@path` references (`@src/main.rs`). Inside [herdr](https://herdr.dev) it types them straight into the agent's pane instead.
-- **`A`** lists the files the agent edited, newest first, from a Claude Code hook.
-- **`W`** lists the git worktrees of the repository and which agents work in each, and opens one.
-- **`kura msg reveal <file>`** lets an agent or your editor point a running kura at a file.
-- **A herdr plugin** opens kura as a pane next to your agents, and can open it in every new worktree.
-
-See [Agent terminals](@/docs/agents.md).
 {% </feature> %}
 
 {% <feature id="keys" name="keys.toml"> %}

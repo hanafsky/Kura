@@ -78,3 +78,32 @@
 </figure>
 {%- endif %}
 {% endcomponent clip %}
+
+{#- A video of kura recorded on a real screen (static/clips/real/<name>.*),
+    for the landing page. Only the poster is loaded with the page
+    (preload="none"): the video itself is fetched when it is played. lp.js
+    adds a large play button over the poster; without JavaScript the
+    browser's own controls do the same. -#}
+{% component reel(name: string, lang: string = "en", play: string = "Play") %}
+{%- set real = load_data(path="static/clips/real/" ~ name ~ ".json") %}
+<video class="reel" data-reel controls playsinline muted preload="none" width="{{ real.width }}" height="{{ real.height }}"
+       poster="{{ get_url(path='clips/real/' ~ name ~ '.jpg', cachebust=true) }}" aria-label="{{ real.title[lang] }}">
+<source src="{{ get_url(path='clips/real/' ~ name ~ '.webm', cachebust=true) }}" type="video/webm">
+<source src="{{ get_url(path='clips/real/' ~ name ~ '.mp4', cachebust=true) }}" type="video/mp4">
+</video>
+<button type="button" class="reel-play" data-reel-play hidden><span aria-hidden="true">▶</span> {{ play }} · {{ real.duration | round | int }} s</button>
+{% endcomponent reel %}
+
+{#- The shinobi: a small shadow looking over the top edge of whatever it is
+    put on. Drawn here (no borrowed character), decoration only. Its eyes
+    follow the pointer a little where motion is welcome (style.css). -#}
+{% component shinobi(class: string = "") %}
+<svg class="shinobi {{ class }}" viewBox="0 0 96 46" width="96" height="46" aria-hidden="true" focusable="false">
+<path class="shinobi-tail" d="M72 22c7-5 12-3 17-8M72 26c8-1 11 3 18 1" fill="none" stroke-width="3" stroke-linecap="round"/>
+<path class="shinobi-body" d="M22 46V31a26 26 0 0 1 52 0v15z"/>
+<rect class="shinobi-skin" x="29" y="23" width="38" height="11" rx="5.5"/>
+<g class="shinobi-eyes"><circle cx="40" cy="28.5" r="2.6"/><circle cx="56" cy="28.5" r="2.6"/></g>
+<rect class="shinobi-body" x="9" y="38" width="13" height="8" rx="3.5"/>
+<rect class="shinobi-body" x="74" y="38" width="13" height="8" rx="3.5"/>
+</svg>
+{% endcomponent shinobi %}

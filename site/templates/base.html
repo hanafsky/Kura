@@ -5,7 +5,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark light">
 <title>{% block title %}{{ current.title }} · kura{% endblock title %}</title>
 <meta name="description" content="{% if current.description %}{{ current.description }}{% else %}{{ config.languages?[lang]?.description or config.description }}{% endif %}">
 <link rel="stylesheet" href="{{ get_url(path='style.css', cachebust=true) }}">

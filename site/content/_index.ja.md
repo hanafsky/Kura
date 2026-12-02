@@ -3,20 +3,59 @@ title = "kura"
 template = "index.html"
 
 [extra]
+eyebrow = "ターミナルの 2 画面ファイラ · コーディングエージェントの隣に"
+h1_a = "エージェントが書く。"
+h1_b_pre = ""
+h1_pen = "赤ペン"
+h1_b_post = "は、あなたが持つ。"
 tagline = "エージェントが触るファイルを、2 画面で。"
-lede = "kura（蔵）は、Vim 風のキーで操作するターミナルの 2 画面ファイラです。コード・Markdown・画像・動画を一覧の隣でプレビューし、左右のファイルの差分を出し、コーディングエージェントの隣で働きます。エージェントへ @path を送り、エージェントが変更したファイルを一覧にし、git の worktree を行き来できます。"
-scroll_hint = "スクロールで扉が開きます"
-gate_alt = "ターミナルで動く kura。左に一覧、右のペインに README.md を整形して表示"
+lede = "kura（蔵）は、Claude Code などの隣のペインに置くファイラです。変更されたファイルを見て、画像や PDF のページに朱を入れて返し、計画は確かめてから実行し、あとから取り消せます。"
+hero_binaries = "ビルド済みバイナリ"
+stage_note = "実機の画面を録画したもの（赤ペン）。このページの画面は、すべて kura そのものです。"
+chip_pen = "赤ペン"
+chip_path = "エージェントへ @path"
+chip_changes = "エージェントの変更"
+chip_undo = "計画を取り消す"
+
+agents_label = "エージェントの隣で"
+agents_title = "エージェントの、隣のペインに。"
+agents_caption = "herdr の中の kura（実機の録画）：Y でエージェントの入力欄に @path を入れる。"
+agents_md = """
+- **`Y`** は、選んだファイルを `@path` 形式でエージェントへ送ります。[herdr](https://herdr.dev) や Herdr.app の中ではエージェントのペインへ直接入力し、それ以外ではコピーします。
+- **`A`** は、エージェントが編集したファイルを新しい順に一覧にします（Claude Code のフックを使います）。
+- **`W`** は、リポジトリの git worktree と、それぞれで作業しているエージェントを一覧にし、開けます。
+- **`kura msg reveal <file>`** で、エージェントやエディタから、動いている kura にファイルを指させます。
+
+詳しくは [エージェント用ターミナルとの連携](@/docs/agents.ja.md)。
+"""
+tracks = "**忍びの足跡は残ります。** 直近 10 秒以内に変わった名前は強調されるので、編集が入った瞬間が見えます。`D` を押せば、手元のチェックアウトとエージェントの worktree にある同じファイルの差分が出ます。"
+
+guard_label = "ガードと取り消し"
+guard_title = "エージェントは提案する。決めるのはあなた。あとで戻せる。"
+guard_md = """
+- **計画。** エージェントにファイルを直接動かさせる代わりに、作業を計画として kura に送らせます（`kura msg plan`）。kura は手順と、実行後にフォルダがどうなるかを出します。`y` で残した手順を実行し、`u` で計画をまとめて取り消します。
+- **AI ガード。** エージェントが kura に頼めるのは、kura を起動したフォルダ、その worktree、許可したフォルダの中だけです。`[ai] deny` と Claude Code の `Read(...)` の禁止ルールに当たるものは、symlink の先も含めて断ります。
+- **完全には消しません。** 計画でできるのはゴミ箱への移動までで、完全に消す操作は入れられません。
+
+kura はエージェント自身のサンドボックスの代わりにはなりません。[AI と安全](@/docs/ai-safety.ja.md)、[AI の計画を承認する](@/docs/ai-plans.ja.md) を読んでください。
+"""
+
+demo_label = "まずはファイラとして"
 demo_title = "動かして見る"
 demo_lede = "作りものではなく、kura そのものです。疑似端末で動かし、画面を 1 文字ずつ読み取って記録しました（site/tools/record.py）。画面の下に出るのは、そのとき押したキーです。"
-features_title = "できること"
-install_title = "インストール"
+features_label = "できること"
+features_title = "2 画面、Vim 風のキー、何でもプレビュー"
+install_label_num = "インストール"
+install_title = "バイナリ 1 つ。macOS・Linux・WSL2。"
 install_label = "Cargo で入れる"
-install_alt = "macOS・Linux・WSL2 向けのビルド済みバイナリは [GitHub Releases](https://github.com/hanafsky/Kura/releases) にあります。[インストール](@/docs/install.ja.md) を参照してください。"
+install_cargo_note = "Rust のツールチェーンでソースからビルドします。Windows ネイティブには対応していないので、WSL2 を使ってください。詳しくは [インストール](@/docs/install.ja.md)。"
+install_plugin_label = "herdr のペインとして"
+install_plugin_note = "先に kura 本体を入れてから、プラグインを入れます（herdr 0.9.5 以降）。エージェントの隣に kura を開けます。[エージェント用ターミナルとの連携](@/docs/agents.ja.md) を参照してください。"
+install_bin_label = "ビルド済みバイナリ"
 docs_title = "ドキュメント"
 docs_lede = "はじめかた、すべてのキー、プレビュー、エージェント用ターミナルとの連携、WSL2、困ったときの対処。"
 docs_cta = "ドキュメントを読む"
-adventure_lede = "Vim 風のキーに慣れていなくても大丈夫です。左右の棚が鏡合わせになった蔵を整理整頓するゲームで、キーを覚えられます。"
+adventure_lede = "Vim 風のキーに慣れていなくても大丈夫です。左右の棚が鏡合わせになった蔵を整理整頓するゲームで、キーを覚えられます。忍びが見ています。"
 adventure_cta = "kura adventure で遊ぶ"
 install_md = '''
 macOS（Apple Silicon・Intel）と Linux / WSL2（x86_64・aarch64）向けのビルド済みバイナリが、SHA-256 のチェックサム付きで [GitHub Releases](https://github.com/hanafsky/Kura/releases) にあります。
@@ -30,10 +69,9 @@ shasum -a 256 -c "kura-${TARGET}.tar.gz.sha256"   # Linux: sha256sum -c
 tar -xzf "kura-${TARGET}.tar.gz"
 mv "kura-${TARGET}/kura" ~/.local/bin/
 ```
-
-ソースからビルドするなら `cargo install --git https://github.com/hanafsky/Kura`。Windows ネイティブには対応していないので、WSL2 を使ってください。詳しくは [インストール](@/docs/install.ja.md)。
 '''
 +++
+
 
 
 {% <feature id="readme" name="README.md"> %}
@@ -60,18 +98,6 @@ mv "kura-${TARGET}/kura" ~/.local/bin/
 `D` は左右のカーソル下のファイルの差分を出します。たとえば main のチェックアウトとエージェントの worktree にある同じファイルを比べられます。git リポジトリ内のファイルが 1 つだけなら、そのファイルの `HEAD` との差分を出します。
 
 名前の前には git の状態が付き、直近 10 秒以内に変わったもの（kura でもエージェントでも）は強調されるので、編集が入った瞬間が見えます。
-{% </feature> %}
-
-{% <feature id="agents" name="agents/"> %}
-kura はコーディングエージェントの隣に置くために作っています。
-
-- **`Y`** は選んだファイルを `@path` 形式（`@src/main.rs`）でコピーします。[herdr](https://herdr.dev) の中では、エージェントのペインへ直接入力します。
-- **`A`** は、エージェントが編集したファイルを新しい順に一覧にします（Claude Code のフックを使います）。
-- **`W`** は、リポジトリの git worktree と、それぞれで作業しているエージェントを一覧にし、開けます。
-- **`kura msg reveal <file>`** で、エージェントやエディタから動いている kura にファイルを指させます。
-- **herdr のプラグイン**で、エージェントの隣のペインに kura を開けます。worktree を作るたびに開くこともできます。
-
-[エージェント用ターミナルとの連携](@/docs/agents.ja.md) を参照してください。
 {% </feature> %}
 
 {% <feature id="keys" name="keys.toml"> %}

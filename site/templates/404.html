@@ -1,0 +1,45 @@
+{#- Not found (GitHub Pages serves this for any missing path). It stands by
+    itself: there is no page or section here, and the address may be at any
+    depth, so every link is absolute. Both languages on the one page. -#}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="robots" content="noindex">
+<title>404 · kura</title>
+<link rel="stylesheet" href="{{ get_url(path='style.css', cachebust=true) }}">
+<link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
+</head>
+<body class="lost">
+<header class="bar">
+  <a class="brand" href="{{ get_url(path='@/_index.md') }}"><span class="brand-kanji" aria-hidden="true">蔵</span> kura</a>
+  <nav class="bar-nav" aria-label="Site">
+    <a href="{{ get_url(path='@/docs/_index.md') }}">Docs</a>
+    <a href="{{ get_url(path='@/_index.md', lang='ja') }}" hreflang="ja" lang="ja">日本語</a>
+  </nav>
+</header>
+<main id="main" class="lost-main">
+  <div class="lost-scene" aria-hidden="true">
+    <pre class="lost-list">   ~/storehouse ─────────── name ↑
+>> ..
+   (nothing here)</pre>
+    {{ <shinobi class="on-lost" /> }}
+    <div class="footprints"></div>
+  </div>
+  <h1>404 <span lang="ja">ドロン</span></h1>
+  <p>A shinobi went through here and left nothing behind. This page is not in the storehouse.</p>
+  <p lang="ja">忍びが通ったあとで、何も残っていません。このページは蔵にありません。</p>
+  <p class="lost-links">
+    <a class="lost-btn" href="{{ get_url(path='@/_index.md') }}">Home →</a>
+    <a class="lost-btn" href="{{ get_url(path='@/_index.md', lang='ja') }}" lang="ja">ホームへ →</a>
+    <a class="lost-btn" href="{{ get_url(path='@/adventure.md') }}">kura adventure →</a>
+  </p>
+</main>
+<footer class="foot">
+  <div class="namako" aria-hidden="true"></div>
+  <p>kura {{ config.extra.version }} · <a href="{{ config.extra.repo }}">github.com/hanafsky/Kura</a> · MIT</p>
+</footer>
+</body>
+</html>

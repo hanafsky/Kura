@@ -37,7 +37,7 @@ generate_feeds = false
 [extra]
 repo = "https://github.com/hanafsky/Kura"
 releases = "https://github.com/hanafsky/Kura/releases"
-version = "1.4.0"
+version = "1.5.0"
 
 # UI strings. Page text lives in content/ (foo.md and foo.ja.md).
 [translations]

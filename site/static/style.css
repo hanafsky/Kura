@@ -1,51 +1,59 @@
 /* kura site.
  *
- * One idea: the page is a kura screen. Everything is set in a monospace grid
- * and split into two panes with a hard seam, like kura's left and right
- * panes. Materials come from a kura (storehouse): white plaster (漆喰), the
- * black wainscot (腰板) and the namako-wall lattice. No web fonts: the
- * system's monospace and Japanese fonts are used.
+ * One idea: a kura (storehouse) at night, and one lamp. The ground is sumi
+ * (a warm black), the text is the white of plaster (漆喰), and there is one
+ * accent: shu (朱), the vermilion of the red pen. Pages are set like a kura
+ * screen: a monospace grid, two panes with a hard seam, and the namako-wall
+ * lattice. Night is the default; a light system setting gets the same
+ * storehouse by day (white plaster, ink, a darker vermilion).
+ * No web fonts: the system's monospace, sans and Japanese mincho are used.
  */
 
 :root {
-  --plaster: #f2eee4;
-  --plaster-2: #e7e1d3;
-  --ink: #1b1915;
-  --ink-2: #555046;
-  --sumi: #1c1a16;      /* the black wainscot; the terminal */
+  --plaster: #0f0e0c;   /* the ground */
+  --plaster-2: #1a1814;
+  --ink: #ece6d8;
+  --ink-2: #aaa293;
+  --sumi: #080706;      /* the black wainscot; the terminal */
   --sumi-ink: #ece6d8;
-  --line: #1b1915;
-  --accent: #9a3a22;    /* bengara, the red-brown of old storehouse doors */
-  --accent-ink: #fff8ee;
-  --cursor-bg: #1b1915;
-  --cursor-ink: #f2eee4;
-  --code-bg: #e7e1d3;
-  --focus: #1f5fbf;
+  --line: #6b6558;
+  --hair: #2c2822;      /* a faint rule */
+  --accent: #f0603f;    /* shu, vermilion: the red pen */
+  --accent-ink: #1a0d08;
+  --cursor-bg: #ece6d8;
+  --cursor-ink: #0f0e0c;
+  --code-bg: #211e19;
+  --focus: #8ab4ff;
+  --lamp: rgba(255, 160, 80, 0.2);
   --cell: 1ch;
   --mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
     "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans Mono CJK JP", "Noto Sans CJK JP",
     "Yu Gothic", "BIZ UDGothic", monospace;
   --text: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN",
     "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", "Yu Gothic", Meiryo, sans-serif;
-  color-scheme: light;
+  --mincho: "Hiragino Mincho ProN", "Yu Mincho", "YuMincho", "Noto Serif CJK JP", "Noto Serif JP",
+    "BIZ UDMincho", serif;
+  color-scheme: dark;
 }
 
-@media (prefers-color-scheme: dark) {
+@media (prefers-color-scheme: light) {
   :root {
-    --plaster: #191713;
-    --plaster-2: #24211b;
-    --ink: #ece6d8;
-    --ink-2: #b3ab9b;
-    --sumi: #0f0e0b;
+    --plaster: #f2eee4;
+    --plaster-2: #e7e1d3;
+    --ink: #1b1915;
+    --ink-2: #555046;
+    --sumi: #1c1a16;
     --sumi-ink: #ece6d8;
-    --line: #ece6d8;
-    --accent: #e8866a;
-    --accent-ink: #1b1915;
-    --cursor-bg: #ece6d8;
-    --cursor-ink: #191713;
-    --code-bg: #24211b;
-    --focus: #8ab4ff;
-    color-scheme: dark;
+    --line: #1b1915;
+    --hair: #d3ccba;
+    --accent: #c2361c;
+    --accent-ink: #fff8ee;
+    --cursor-bg: #1b1915;
+    --cursor-ink: #f2eee4;
+    --code-bg: #e7e1d3;
+    --focus: #1f5fbf;
+    --lamp: rgba(255, 170, 90, 0);
+    color-scheme: light;
   }
 }
 
@@ -83,7 +91,7 @@ code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
   gap: 4px 24px;
   padding: 10px clamp(16px, 4vw, 40px);
   font-family: var(--mono);
-  border-bottom: 2px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; text-decoration: none; letter-spacing: 0.04em; }
 .brand-kanji { color: var(--accent); }
@@ -211,6 +219,13 @@ code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
 .prose h3 { font: 700 1.05rem/1.4 var(--mono); margin: 1.8em 0 0.4em; }
 .prose h2 a.zola-anchor, .prose h3 a.zola-anchor { text-decoration: none; color: var(--ink-2); }
 .prose li + li { margin-top: 0.25em; }
+/* code: a block scrolls sideways by itself, the page never does */
+.prose pre {
+  overflow-x: auto; padding: 12px 14px; line-height: 1.5;
+  background: var(--sumi); color: var(--sumi-ink); border: 1px solid var(--line);
+}
+.prose :not(pre) > code { background: var(--code-bg); padding: 0.05em 0.3em; border-radius: 2px; }
+.prose table { display: block; overflow-x: auto; border-collapse: collapse; }
 .prose blockquote { margin: 1em 0; padding: 4px 16px; border-left: 4px solid var(--accent); color: var(--ink-2); }
 .prose dl dt { font-family: var(--mono); font-weight: 700; margin-top: 1em; }
 .prose dl dd { margin-left: 1.5em; }
@@ -236,18 +251,18 @@ code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
 .foot p { margin: 0; padding: 16px clamp(16px, 4vw, 40px) 24px; color: var(--ink-2); }
 .namako {
   height: 72px;
-  background-color: var(--sumi);
+  background-color: #000;
   background-image:
-    repeating-linear-gradient(45deg, transparent 0 15px, var(--plaster-2) 15px 19px),
-    repeating-linear-gradient(-45deg, transparent 0 15px, var(--plaster-2) 15px 19px);
+    repeating-linear-gradient(45deg, transparent 0 15px, #4a453b 15px 19px),
+    repeating-linear-gradient(-45deg, transparent 0 15px, #4a453b 15px 19px);
   border-top: 2px solid var(--line); border-bottom: 2px solid var(--line);
 }
-@media (prefers-color-scheme: dark) {
+@media (prefers-color-scheme: light) {
   .namako {
-    background-color: #000;
+    background-color: var(--sumi);
     background-image:
-      repeating-linear-gradient(45deg, transparent 0 15px, #4a453b 15px 19px),
-      repeating-linear-gradient(-45deg, transparent 0 15px, #4a453b 15px 19px);
+      repeating-linear-gradient(45deg, transparent 0 15px, var(--plaster-2) 15px 19px),
+      repeating-linear-gradient(-45deg, transparent 0 15px, var(--plaster-2) 15px 19px);
   }
 }
 
@@ -264,3 +279,48 @@ code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
 @media print {
   .bar-nav, .namako, .skip { display: none; }
 }
+
+/* ── the shinobi (templates/components.html) ────────────────────── */
+
+.shinobi { display: block; overflow: visible; pointer-events: auto; }
+.shinobi-body { fill: #24222b; stroke: #4b4757; stroke-width: 1; }
+.shinobi-skin { fill: #ecdcc2; }
+.shinobi-eyes { fill: #14120f; }
+.shinobi-tail { stroke: var(--accent); }
+@media (prefers-color-scheme: light) {
+  .shinobi-body { fill: #1b1915; stroke: #1b1915; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shinobi-eyes { transition: transform 240ms ease; }
+  .shinobi:hover .shinobi-eyes { transform: translateX(2.5px); }
+}
+@media print { .shinobi { display: none; } }
+
+/* footprints, left and right, going off to the right */
+.footprints {
+  height: 20px; opacity: 0.8;
+  background:
+    radial-gradient(ellipse 6px 3.5px at 9px 5px, var(--ink-2) 96%, transparent) 0 0 / 40px 20px repeat-x,
+    radial-gradient(ellipse 6px 3.5px at 29px 15px, var(--ink-2) 96%, transparent) 0 0 / 40px 20px repeat-x;
+  -webkit-mask-image: linear-gradient(90deg, #000, transparent 85%);
+  mask-image: linear-gradient(90deg, #000, transparent 85%);
+}
+
+/* ── not found (templates/404.html) ─────────────────────────────── */
+
+.lost-main { max-width: 44rem; margin: 0 auto; padding: 72px clamp(16px, 4vw, 40px) 0; }
+.lost-scene { position: relative; margin-bottom: 36px; }
+.lost-list {
+  margin: 0 0 14px; padding: 14px 16px 26px; border: 1px solid var(--line); background: var(--sumi); color: var(--sumi-ink);
+  font-size: 0.9rem; line-height: 1.5; overflow: hidden;
+}
+.shinobi.on-lost { position: absolute; right: 12%; top: -45px; width: 72px; height: auto; }
+.lost-main h1 { margin: 0 0 12px; font: 800 clamp(2.4rem, 8vw, 4rem)/1.1 var(--text); letter-spacing: -0.02em; }
+.lost-main h1 span { font: 700 0.6em/1 var(--mincho); color: var(--accent); letter-spacing: 0.1em; margin-left: 0.3em; }
+.lost-main p { color: var(--ink-2); margin: 0 0 6px; }
+.lost-links { display: flex; flex-wrap: wrap; gap: 12px; padding-top: 22px; }
+.lost-btn {
+  display: inline-block; padding: 11px 16px; font: 700 0.95rem/1 var(--mono); text-decoration: none;
+  border: 2px solid var(--line); color: var(--ink);
+}
+.lost-btn:first-child { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }

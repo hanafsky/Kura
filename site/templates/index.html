@@ -1,52 +1,97 @@
 {% extends "base.html" %}
-{#- Landing page.
+{#- Landing page: a kura (storehouse) at night.
 
-    1. The gate: the front of a closed kura (storehouse). Scrolling first
-       slides the wooden bar (kannuki) out of its brackets, then opens the
-       doors, and kura's own screen comes forward out of the dark inside
-       (static/lp.css, static/lp.js). Without JavaScript, or with reduced
-       motion, the doors are drawn open, the bar out, and nothing moves.
-    2. The demo: real kura sessions recorded by site/tools/record.py, played
-       back by static/player.js with the keys shown. The chapters and their
-       keys are written out here from the same JSON, so they can be read
-       without JavaScript.
-    3. Features, install, docs. -#}
+    1. The hero. The headline, how to install, and kura itself: a video
+       recorded on a real screen, standing in the storehouse's doorway. When
+       the page loads, the wooden bar slides out and the two doors open,
+       once (static/lp.css; CSS only). With reduced motion the doors are
+       simply not there. Only the poster is loaded until the video is played.
+       One word of the headline is circled by hand in vermilion, as kura's
+       red pen does.
+    2. Beside your agents (the herdr video), guard and undo (a recorded
+       clip, static/clip.js), the demo (static/player.js: real sessions
+       recorded by site/tools/record.py, their chapters and keys written
+       out here so they read without JavaScript).
+    3. Features, install, docs.
+
+    Every text is in content/_index.md and _index.ja.md (`extra`); both
+    must have the same keys (site/tests/landing.test.mjs). -#}
 {% block title %}kura — {{ section.extra.tagline }}{% endblock title %}
 {% block body_class %}landing{% endblock body_class %}
 {% block main %}
 {%- set demo = load_data(path="static/demo/kura-demo.json") -%}
+{%- set x = section.extra -%}
 <main id="main" tabindex="-1">
-  <section class="gate" data-gate aria-labelledby="hero-title">
-    <div class="gate-stage">
-      <div class="gate-wall">
-        <div class="kura-roof" aria-hidden="true"></div>
-        <div class="kura-namako" aria-hidden="true"></div>
-        <div class="kura-base" aria-hidden="true"></div>
-        <div class="kura-opening" aria-hidden="true"><div class="kura-glow"></div></div>
-        <div class="kura-hisashi" aria-hidden="true"></div>
-        <header class="gate-title">
-          <h1 id="hero-title"><span class="gate-kanji" aria-hidden="true">蔵</span> kura</h1>
-          <p class="gate-tag">{{ section.extra.tagline }}</p>
-        </header>
+  <section class="hero" aria-labelledby="hero-title">
+    <p class="hero-side" aria-hidden="true">蔵<span>二画面</span><span>赤ペン</span><span>元に戻す</span></p>
+    <div class="hero-in">
+      <p class="eyebrow">{{ x.eyebrow }}</p>
+      <h1 id="hero-title"><span class="h1-line">{{ x.h1_a }}</span> <span class="h1-line">{{ x.h1_b_pre }}<span class="pen">{{ x.h1_pen }}<svg class="pen-ring" viewBox="0 0 200 80" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path pathLength="1" d="M171 14C128-1 44 1 15 24-9 43 14 70 79 75c66 5 119-12 115-41C191 13 137 3 86 6"/></svg></span>{{ x.h1_b_post }}</span></h1>
+
+      <div class="hero-copy">
+        <p class="hero-lede"><strong>{{ x.tagline }}</strong> {{ x.lede }}</p>
+        <div class="cmdline">
+          <pre class="cmd"><code id="hero-cmd">cargo install --git https://github.com/hanafsky/Kura</code></pre>
+          <button type="button" class="copy" data-copy="hero-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
+        </div>
+        <p class="hero-cta">
+          <a class="btn" href="{{ get_url(path='@/docs/_index.md', lang=lang) }}">{{ x.docs_cta }} →</a>
+          <a class="btn btn-ghost" href="#install">{{ x.hero_binaries }} ↓</a>
+        </p>
+        <p class="hero-meta">v{{ config.extra.version }} · MIT · macOS · Linux · WSL2</p>
+        <ul class="keychips">
+          <li><a href="{{ get_url(path='@/docs/preview.md', lang=lang) }}#red-pen"><kbd>a</kbd>{{ x.chip_pen }}</a></li>
+          <li><a href="#agents"><kbd>Y</kbd>{{ x.chip_path }}</a></li>
+          <li><a href="#agents"><kbd>A</kbd>{{ x.chip_changes }}</a></li>
+          <li><a href="#guard"><kbd>u</kbd>{{ x.chip_undo }}</a></li>
+        </ul>
       </div>
-      <figure class="gate-tui">
-        {{ load_data(path="static/screens/filer-markdown.svg", format="plain") | replace(from='aria-label="kura: the file list on the left, README.md rendered in the right pane (P)"', to='aria-label="' ~ section.extra.gate_alt ~ '"') | safe }}
+
+      <div class="hero-stage">
+        <div class="doorway">
+          <div class="eave" aria-hidden="true"></div>
+          <figure class="stage">
+            {{ <reel name="red-pen" lang={lang} play={trans(key="play", lang=lang)} /> }}
+            <div class="doors" aria-hidden="true">
+              <div class="door door-l"><span class="door-kanji">蔵</span></div>
+              <div class="door door-r"><span class="door-kanji">蔵</span></div>
+              <div class="kannuki"></div>
+            </div>
+          </figure>
+        </div>
+        <p class="stage-note"><span class="dot" aria-hidden="true"></span>{{ x.stage_note }}</p>
+      </div>
+    </div>
+    <div class="namako" aria-hidden="true"></div>
+  </section>
+
+  <section class="act" id="agents" aria-labelledby="agents-title">
+    <div class="act-text">
+      <p class="act-num"><span aria-hidden="true">壱</span>{{ x.agents_label }}</p>
+      <h2 id="agents-title">{{ x.agents_title }}</h2>
+      {{ x.agents_md | markdown | safe }}
+    </div>
+    <div class="act-show">
+      <figure class="frame">
+        {{ <shinobi class="on-frame" /> }}
+        {{ <reel name="herdr" lang={lang} play={trans(key="play", lang=lang)} /> }}
+        <figcaption>{{ x.agents_caption }}</figcaption>
       </figure>
-      <div class="gate-doors" aria-hidden="true">
-        <div class="door door-l">
-          <div class="door-face"><span class="door-kanji">蔵</span><span class="door-ring"></span><span class="door-hold"></span></div>
-          <div class="door-edge"></div>
-          <div class="door-back"></div>
-        </div>
-        <div class="door door-r">
-          <div class="door-face"><span class="door-kanji">蔵</span><span class="door-ring"></span><span class="door-hold"></span></div>
-          <div class="door-edge"></div>
-          <div class="door-back"></div>
-        </div>
-        <div class="kannuki"></div>
-        <div class="kannuki-holds"><span class="hold-l"></span><span class="hold-r"></span></div>
+      <div class="tracks">
+        <div class="footprints" aria-hidden="true"></div>
+        <p>{{ x.tracks | markdown(inline=true) | safe }}</p>
       </div>
-      <p class="gate-hint" aria-hidden="true">{{ section.extra.scroll_hint }} <span>↓</span></p>
+    </div>
+  </section>
+
+  <section class="act act-flip" id="guard" aria-labelledby="guard-title">
+    <div class="act-text">
+      <p class="act-num"><span aria-hidden="true">弐</span>{{ x.guard_label }}</p>
+      <h2 id="guard-title">{{ x.guard_title }}</h2>
+      {{ x.guard_md | markdown | safe }}
+    </div>
+    <div class="act-show">
+      {{ <clip name="ai-plan" lang={lang} /> }}
     </div>
   </section>
 
@@ -54,8 +99,9 @@
            data-player data-src="{{ get_url(path='demo/kura-demo.json', cachebust=true) }}" data-lang="{{ lang }}"
            data-play="{{ trans(key='play', lang=lang) }}" data-pause="{{ trans(key='pause', lang=lang) }}">
     <div class="inside-head">
-      <h2 id="demo-title">{{ section.extra.demo_title }}</h2>
-      <p>{{ section.extra.demo_lede }}</p>
+      <p class="act-num"><span aria-hidden="true">参</span>{{ x.demo_label }}</p>
+      <h2 id="demo-title">{{ x.demo_title }}</h2>
+      <p>{{ x.demo_lede }}</p>
     </div>
     <nav class="demo-chapters" aria-label="{{ trans(key='chapters', lang=lang) }}">
       <ol>
@@ -94,42 +140,63 @@
   </section>
 
   <section class="features" aria-labelledby="features-title">
-    <h2 id="features-title">{{ section.extra.features_title }}</h2>
-    <p class="features-lede">{{ section.extra.lede }}</p>
+    <p class="act-num"><span aria-hidden="true">肆</span>{{ x.features_label }}</p>
+    <h2 id="features-title">{{ x.features_title }}</h2>
     <div class="feature-grid">
       {{ section.content | safe }}
     </div>
   </section>
 
   <section class="install" id="install" aria-labelledby="install-title">
-    <h2 id="install-title">{{ section.extra.install_title }}</h2>
-    <div class="install-cmd">
-      <p class="cmd-label">{{ section.extra.install_label }}</p>
-      <pre class="cmd"><code id="install-cmd">cargo install --git https://github.com/hanafsky/Kura</code></pre>
-      <button type="button" class="copy" data-copy="install-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
-      <p class="cmd-alt">{{ section.extra.install_alt | markdown(inline=true) | safe }}</p>
+    <p class="act-num"><span aria-hidden="true">伍</span>{{ x.install_label_num }}</p>
+    <h2 id="install-title">{{ x.install_title }}</h2>
+    <div class="install-grid">
+      <div class="install-way">
+        <h3>{{ x.install_label }}</h3>
+        <div class="cmdline">
+          <pre class="cmd"><code id="install-cmd">cargo install --git https://github.com/hanafsky/Kura</code></pre>
+          <button type="button" class="copy" data-copy="install-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
+        </div>
+        <p class="cmd-alt">{{ x.install_cargo_note | markdown(inline=true) | safe }}</p>
+      </div>
+      <div class="install-way">
+        <h3>{{ x.install_plugin_label }}</h3>
+        <div class="cmdline">
+          <pre class="cmd"><code id="plugin-cmd">herdr plugin install hanafsky/Kura</code></pre>
+          <button type="button" class="copy" data-copy="plugin-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
+        </div>
+        <p class="cmd-alt">{{ x.install_plugin_note | markdown(inline=true) | safe }}</p>
+      </div>
     </div>
     <div class="install-more">
-      {{ section.extra.install_md | markdown | safe }}
+      <h3>{{ x.install_bin_label }}</h3>
+      {{ x.install_md | markdown | safe }}
     </div>
   </section>
 
   <section class="docs-door" aria-labelledby="docs-title">
-    <h2 id="docs-title">{{ section.extra.docs_title }}</h2>
-    <p>{{ section.extra.docs_lede }}</p>
-    <p class="docs-links">
-      <a class="btn" href="{{ get_url(path='@/docs/_index.md', lang=lang) }}">{{ section.extra.docs_cta }} →</a>
-      <a class="btn btn-ghost" href="{{ config.extra.repo }}">{{ trans(key="github", lang=lang) }} ↗</a>
-    </p>
-    <p class="docs-play">{{ section.extra.adventure_lede }}</p>
-    <p class="docs-links">
-      <a class="btn btn-ghost" href="{{ get_url(path='@/adventure.md', lang=lang) }}"><span aria-hidden="true">蔵</span> {{ section.extra.adventure_cta }} →</a>
-    </p>
+    <div class="docs-main">
+      <h2 id="docs-title">{{ x.docs_title }}</h2>
+      <p>{{ x.docs_lede }}</p>
+      <p class="docs-links">
+        <a class="btn" href="{{ get_url(path='@/docs/_index.md', lang=lang) }}">{{ x.docs_cta }} →</a>
+        <a class="btn btn-ghost" href="{{ config.extra.repo }}">{{ trans(key="github", lang=lang) }} ↗</a>
+      </p>
+    </div>
+    <div class="play-door">
+      {{ <shinobi class="on-play" /> }}
+      <p class="docs-play">{{ x.adventure_lede }}</p>
+      <p class="docs-links">
+        <a class="btn btn-ghost" href="{{ get_url(path='@/adventure.md', lang=lang) }}"><span aria-hidden="true">蔵</span> {{ x.adventure_cta }} →</a>
+      </p>
+    </div>
   </section>
 </main>
 {% endblock main %}
 {% block scripts %}
 <script src="{{ get_url(path='lp.js', cachebust=true) }}" defer></script>
 <script src="{{ get_url(path='player.js', cachebust=true) }}" defer></script>
+<script src="{{ get_url(path='clip.js', cachebust=true) }}" defer></script>
 {% endblock scripts %}
-{% block head %}<link rel="stylesheet" href="{{ get_url(path='lp.css', cachebust=true) }}">{% endblock head %}
+{% block head %}<link rel="stylesheet" href="{{ get_url(path='lp.css', cachebust=true) }}">
+<link rel="preload" as="image" href="{{ get_url(path='clips/real/red-pen.jpg', cachebust=true) }}">{% endblock head %}
