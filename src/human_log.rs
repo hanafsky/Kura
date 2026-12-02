@@ -273,8 +273,41 @@ fn place(host: &Option<String>, path: &Path) -> Location {
     }
 }
 
-/// The changes `actions` made, as the operation `op` did them.
+/// The changes `actions` made, as the operation `op` did them. A bulk
+/// rename moves each entry through a temporary name: only where it
+/// started and where it ended are written ([`join_moves`]).
 pub fn changes_of(op: Op, actions: &[Action], hosts: &Hosts) -> Vec<Change> {
+    let changes = changes_of_each(op, actions, hosts);
+    if op == Op::BulkRename {
+        join_moves(changes)
+    } else {
+        changes
+    }
+}
+
+/// Moves that go on from where an earlier one ended (`a → tmp`, then
+/// `tmp → b`) as one (`a → b`); one that ends where it started is
+/// dropped. Only moves that worked are joined.
+pub fn join_moves(changes: Vec<Change>) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::new();
+    for c in changes {
+        if let (Some(from), Some(_), true) = (&c.from, &c.to, c.ok) {
+            if let Some(prev) = out
+                .iter_mut()
+                .rev()
+                .find(|p| p.ok && p.from.is_some() && p.to.as_ref() == Some(from))
+            {
+                prev.to = c.to;
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out.retain(|c| c.from.is_none() || c.from != c.to);
+    out
+}
+
+fn changes_of_each(op: Op, actions: &[Action], hosts: &Hosts) -> Vec<Change> {
     actions
         .iter()
         .map(|a| {
@@ -312,9 +345,10 @@ pub fn changes_of(op: Op, actions: &[Action], hosts: &Hosts) -> Vec<Change> {
         .collect()
 }
 
-/// The changes taking `actions` back made (`each`: which were taken back).
+/// The changes taking `actions` back made (`each`: which were taken back),
+/// moves through temporary names joined ([`join_moves`]).
 pub fn undo_changes(actions: &[Action], each: &[bool], hosts: &Hosts) -> Vec<Change> {
-    actions
+    let changes = actions
         .iter()
         .zip(each)
         .rev()
@@ -334,7 +368,8 @@ pub fn undo_changes(actions: &[Action], each: &[bool], hosts: &Hosts) -> Vec<Cha
                 ok,
             }
         })
-        .collect()
+        .collect();
+    join_moves(changes)
 }
 
 /// How `place` is written: its real path (`host:/path` on an ssh host,
@@ -1649,6 +1684,59 @@ mod tests {
         assert_eq!(got[1].op, "rename");
         assert_eq!(got[1].from.as_deref(), Some("web:/r/x"));
         assert_eq!(got[1].to.as_deref(), Some("web:/r/xy"));
+    }
+
+    #[test]
+    fn a_bulk_rename_is_logged_without_its_temporary_names() {
+        let w = world();
+        for name in ["a", "b", "c"] {
+            fs::write(w.proj.join(name), name).unwrap();
+        }
+        let fsys: Arc<dyn crate::vfs::Fs> = Arc::new(crate::vfs::LocalFs);
+        // a ↔ b swap, c → d.
+        let renames = [
+            ("a".to_string(), "b".to_string()),
+            ("b".to_string(), "a".to_string()),
+            ("c".to_string(), "d".to_string()),
+        ];
+        let out = crate::bulk_rename::execute(&*fsys, &w.proj, &renames);
+        assert_eq!(out.done.len(), 3);
+        let actions: Vec<Action> = out
+            .steps
+            .iter()
+            .map(|(f, t)| Action::moved(f, t, &fsys, &fsys, true))
+            .collect();
+        let shown = |cs: &[Change]| -> Vec<(String, String)> {
+            let name = |p: &Option<Location>| {
+                p.as_ref()
+                    .and_then(|p| p.path().file_name())
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let mut v: Vec<_> = cs.iter().map(|c| (name(&c.from), name(&c.to))).collect();
+            v.sort();
+            v
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let done = changes_of(Op::BulkRename, &actions, &Hosts::default());
+        assert_eq!(
+            shown(&done),
+            [pair("a", "b"), pair("b", "a"), pair("c", "d")]
+        );
+        let undone = undo_changes(&actions, &vec![true; actions.len()], &Hosts::default());
+        assert_eq!(
+            shown(&undone),
+            [pair("a", "b"), pair("b", "a"), pair("d", "c")]
+        );
+        // A move back to where it was is no change.
+        let a = local(Path::new("/p/a"));
+        let t = local(Path::new("/p/.t"));
+        let back = join_moves(vec![
+            Change::new("m", a.clone(), t.clone(), true),
+            Change::new("m", t, a, true),
+        ]);
+        assert!(back.is_empty());
     }
 
     #[test]

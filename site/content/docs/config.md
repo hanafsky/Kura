@@ -22,7 +22,7 @@ The file is read when kura starts. After editing it, press `Ctrl-r` in the file 
 
 - A file with a mistake is **not used at all**: the status line shows the first mistake and the current config stays. Fix it (`kura config check` lists them all) and press `Ctrl-r` again.
 - Keys and settings change at once. `[startup]`, `[preview]`, `watch`, `input_source` and `send_confirm` are read when kura starts: restart kura for them.
-- When `[ai]` changes (an `allow` or `deny` entry added or removed, `claude_settings`) an external command is added or changed (its `name` and `run`) or `opener` (the program `o` runs) changes, kura lists the change first: `y` uses the new file, any other key keeps the current config. An AI that edits the file cannot widen what it may touch or slip in a command unseen. The AI guard (with Claude Code's settings) is read again only then.
+- When `[ai]` changes (an `allow` or `deny` entry added or removed, `claude_settings`), a `[log] private` entry is removed or `[log] human_changes` is turned on, an external command is added or changed (its `name` and `run`) or `opener` (the program `o` runs) changes, kura lists the change first: `y` uses the new file, any other key keeps the current config. An AI that edits the file cannot widen what it may touch or slip in a command unseen. The AI guard (with Claude Code's settings) is read again only then.
 - Only your key reads it again: requests from an AI (`kura msg`) cannot.
 
 ## Mistakes

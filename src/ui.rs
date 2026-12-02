@@ -1269,7 +1269,7 @@ fn draw_my_changes(
             " 自分の操作: {dir} (🔒 プライベート: 記録しない) "
         )
     } else {
-        tf!(" My changes: {dir} ", " 自分の操作: {dir} ")
+        tf!(" My changes: {dir} (UTC) ", " 自分の操作: {dir} (時刻は UTC) ")
     };
     let block = Block::default()
         .borders(Borders::ALL)

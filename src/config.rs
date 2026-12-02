@@ -1319,6 +1319,7 @@ pub fn settings() -> &'static Settings {
 /// What reading the config file again would change that widens what can
 /// run or what an AI may touch, one line each, for the confirmation:
 /// `[ai]` (allow and deny entries added or removed, `claude_settings`),
+/// `[log]` (`private` entries removed, `human_changes` turned on),
 /// `[general] opener` (the program `o` runs) and the `[[commands]]` added
 /// or changed (name and run). Empty when
 /// only other settings or keys change, or commands are only removed.
@@ -1341,6 +1342,16 @@ pub fn guarded_changes(
     let (before, after) = (old.ai_claude_settings(), new.ai_claude_settings());
     if before != after {
         lines.push(format!("[ai] claude_settings: {before} -> {after}"));
+    }
+    // What the log for AI may write ([`crate::human_log`]): places that
+    // stop being private, and the log turned on.
+    let (before, after) = (old.list("log", "private"), new.list("log", "private"));
+    for removed in before.iter().filter(|e| !after.contains(e)) {
+        lines.push(format!("[log] private - \"{removed}\""));
+    }
+    let (before, after) = (old.log_human_changes(), new.log_human_changes());
+    if !before && after {
+        lines.push("[log] human_changes: false -> true".to_string());
     }
     // `o` runs it, like an external command.
     let (before, after) = (old.text("general", "opener"), new.text("general", "opener"));
@@ -1802,6 +1813,31 @@ remote = "refuse"
             &old.commands,
         );
         assert_eq!(lines, ["changed command \"A\": true"]);
+    }
+
+    #[test]
+    fn places_that_stop_being_private_in_the_log_ask_first() {
+        let (old, _) = parse("[log]\nprivate = [\"~/hr\", \"*.key\"]\nhuman_changes = false\n");
+        let (new, _) = parse("[log]\nprivate = [\"*.key\", \"~/tax\"]\nkeep_days = 3\n");
+        let lines = guarded_changes(&old.settings, &[], &new.settings, &[]);
+        assert_eq!(
+            lines,
+            [
+                "[log] private - \"~/hr\"",
+                "[log] human_changes: false -> true"
+            ]
+        );
+        // A private place added, or the log turned off: nothing to ask.
+        assert_eq!(
+            guarded_changes(&new.settings, &[], &old.settings, &[]),
+            ["[log] private - \"~/tax\""]
+        );
+        assert_eq!(new.settings.log_keep().days, 3);
+        assert_eq!(new.settings.log_keep().lines, crate::human_log::KEEP_LINES);
+        assert!(errors("[log]\nkeep_lines = 0\n")[0]
+            .reason
+            .en
+            .contains("more than 0"));
     }
 
     #[test]
