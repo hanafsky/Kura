@@ -161,4 +161,4 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "kura ${GITHUB_REF_NAME#v}"
-          git push origin HEAD
+          git push origin HEAD:main

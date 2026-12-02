@@ -118,7 +118,8 @@
     there. static/install-os.mjs (loaded by the pages that use this) finds
     the reader's OS in the browser only (nothing is sent anywhere), shows
     the tabs and puts the ways in the order for that OS; the reader can pick
-    another tab. Commands are here, not in the script. -#}
+    another tab. The note on WSL2 is shown without JavaScript and on the
+    Windows tab. Commands are here, not in the script. -#}
 {% component install_ways(lang: string = "en") %}
 {%- set install = get_url(path="@/docs/install.md", lang=lang) %}
 <div class="ways" data-ways>
@@ -128,7 +129,7 @@
 <button type="button" role="tab" id="ways-tab-windows" data-os="windows" aria-controls="ways-panel" aria-selected="false" tabindex="-1">Windows (WSL2)</button>
 </div>
 <div class="ways-panel" id="ways-panel" data-ways-panel>
-<p class="ways-wsl" data-ways-wsl hidden>{{ trans(key="way_wsl", lang=lang) | markdown(inline=true) | safe }}</p>
+<p class="ways-wsl" data-ways-wsl>{{ trans(key="way_wsl", lang=lang) | markdown(inline=true) | safe }}</p>
 <ol class="ways-list" data-ways-list>
 <li class="way" data-way="brew">
 <h3>{{ trans(key="way_brew", lang=lang) }}</h3>

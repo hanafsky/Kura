@@ -88,7 +88,8 @@ test("without JavaScript every way is there, in the order for macOS", () => {
   const order = [...ways.matchAll(/data-way="([a-z]+)"/g)].map((m) => m[1]);
   assert.deepEqual(order, WAYS);
   assert.match(ways, /data-ways-tabs hidden>/, "the tabs need the script");
-  assert.match(ways, /data-ways-wsl hidden>/);
+  // native Windows is not supported: said without JavaScript too
+  assert.match(ways, /data-ways-wsl>/);
   // the hero: Homebrew in the HTML, the script for Linux and WSL2
   assert.match(index, /<code id="hero-cmd" data-cmd-macos="brew install hanafsky\/tap\/kura" data-cmd-linux="curl -fsSL https:\/\/hanafsky\.com\/Kura\/install\.sh \| sh" data-cmd-windows="curl -fsSL https:\/\/hanafsky\.com\/Kura\/install\.sh \| sh">brew install hanafsky\/tap\/kura<\/code>/);
   assert.match(index, /data-copy="hero-cmd"/);
@@ -208,7 +209,7 @@ function page() {
   );
   const items = WAYS.map((w) => new El({ "data-way": w }));
   const list = new El({ "data-ways-list": "" }, items);
-  const wsl = new El({ "data-ways-wsl": "", hidden: "" });
+  const wsl = new El({ "data-ways-wsl": "" });
   const panel = new El({ id: "ways-panel", "data-ways-panel": "" }, [wsl, list]);
   const tablist = new El({ "data-ways-tabs": "", hidden: "" }, tabs);
   const ways = new El({ "data-ways": "" }, [tablist, panel]);
@@ -260,6 +261,7 @@ test("not known: the macOS order, and the hero keeps the HTML", () => {
   assert.deepEqual(p.order(), WAYS);
   assert.equal(p.hero.textContent, "brew install hanafsky/tap/kura");
   assert.equal(p.heroFor.textContent, "any");
+  assert.equal(p.wsl.hidden, true, "the macOS tab");
 });
 
 test("the tabs work with the mouse and the keyboard", () => {
