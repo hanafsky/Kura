@@ -61,6 +61,12 @@ test("the red-pen ring of the headline is switched by the page", () => {
   assert.match(read("static", "lp.css"), /\.shu\s*\{\s*color:\s*var\(--accent\)/);
 });
 
+test("the heading of the guard section breaks where the Japanese text says", () => {
+  assert.match(pages.ja, /^guard_title = "案はエージェント、\\n判はあなた。\\n押したあとでも戻せる。"$/m);
+  assert.match(index, /x\.guard_title \| split\(pat="\n"\) %\}<span class="h2-line">/);
+  assert.match(read("static", "lp.css"), /\.h2-line\s*\{\s*display:\s*block/);
+});
+
 test("no trademarked name for the red pen", () => {
   for (const f of [...files("content", [".md"]), ...files("templates", [".html"])]) {
     assert.doesNotMatch(read(f), /赤ペン先生/, f);

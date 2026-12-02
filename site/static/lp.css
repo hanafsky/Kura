@@ -18,17 +18,17 @@
  */
 
 :root {
-  --in-bg: #1d1b17;
-  --in-bg-2: #26231e;
+  --in-bg: #24211c;
+  --in-bg-2: #2e2a24;
   --in-ink: #ece6d8;
   --in-ink-2: #a9a192;
-  --in-line: #453f36;
-  --in-accent: #f0603f;
+  --in-line: #4d473d;
+  --in-accent: #f26a49;
   --t-default_fg: #e6e1d6;
   --t-default_bg: #16140f;
-  --frame-step: #453f36;
-  --door: #211e19;
-  --door-2: #322d27;
+  --frame-step: #4d473d;
+  --door: #28241f;
+  --door-2: #3a342d;
   --iron: #4a4640;
   --iron-hi: #9b9488;
   --tile: #2b2c2e;
@@ -70,6 +70,10 @@ html:lang(ja) .hero h1 { font-weight: 700; font-size: clamp(1.75rem, 5.1vw, 4.4r
 .landing h1, .landing h2 { text-wrap: balance; }
 /* Japanese headings break between phrases, not inside a word (where supported) */
 html:lang(ja) .landing h1, html:lang(ja) .landing h2 { word-break: auto-phrase; }
+/* a heading broken where its text says so ("\n" in the front matter); on a
+   narrow screen the lines run on */
+.h2-line { display: block; }
+@media (max-width: 560px) { .h2-line { display: inline; } }
 
 /* one word in vermilion, with no ring (Japanese: 朱) */
 .shu { color: var(--accent); }
@@ -96,7 +100,7 @@ html:lang(ja) .landing h1, html:lang(ja) .landing h2 { word-break: auto-phrase; 
   overflow-x: auto; white-space: pre; font-size: 0.95rem; line-height: 1.5;
 }
 .cmd code { font-size: inherit; }
-.cmd code::before { content: "$ "; color: #f0603f; }
+.cmd code::before { content: "$ "; color: #f26a49; }
 .copy {
   flex: none; font: 700 0.85rem/1 var(--mono); padding: 0 14px; min-height: 44px; cursor: pointer;
   background: var(--plaster-2); color: var(--ink); border: 1px solid var(--line); border-left: 0;
@@ -146,7 +150,7 @@ html:lang(ja) .landing h1, html:lang(ja) .landing h2 { word-break: auto-phrase; 
   position: absolute; z-index: 2; left: 50%; top: 50%; transform: translate(-50%, -50%);
   padding: 12px 18px; min-height: 44px; cursor: pointer; white-space: nowrap;
   font: 700 0.95rem/1 var(--mono); letter-spacing: 0.04em;
-  background: #f0603f; color: #1a0d08; border: 0;
+  background: #f26a49; color: #1a0d08; border: 0;
   box-shadow: 0 0 0 4px rgba(8, 7, 6, 0.7), 0 10px 30px rgba(0, 0, 0, 0.6);
 }
 .reel-play:hover { filter: brightness(1.1); }

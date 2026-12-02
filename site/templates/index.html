@@ -88,7 +88,8 @@
   <section class="act act-flip" id="guard" aria-labelledby="guard-title">
     <div class="act-text">
       <p class="act-num"><span aria-hidden="true">弐</span>{{ x.guard_label }}</p>
-      <h2 id="guard-title">{{ x.guard_title }}</h2>
+      <h2 id="guard-title">{% for line in x.guard_title | split(pat="
+") %}<span class="h2-line">{{ line }}</span>{% endfor %}</h2>
       {{ x.guard_md | markdown | safe }}
     </div>
     <div class="act-show">
