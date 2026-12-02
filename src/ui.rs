@@ -2548,7 +2548,7 @@ mod tests {
         let footer: String = (0..120).map(|x| buf[(x, 10)].symbol()).collect();
         assert_eq!(
             footer.trim_end(),
-            "j/k: next/prev   Enter/Esc/q: close preview   f: full screen   x: open in default app   a: red pen   [Kitty 12x32px]"
+            "j/k: next/prev   Enter/Esc/q: close preview   f: full screen   a: red pen   x: open in default app   [Kitty 12x32px]"
         );
     }
 
