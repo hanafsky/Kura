@@ -82,9 +82,9 @@ The mouse is off by default, so that a drag selects text in the terminal. `[gene
 | Click a file list | Make that pane the active one and put the cursor on the row |
 | Double-click a row | Same as `Enter`: open the entry; in a list, go there or run it. On the plan approval screen and the agent choice of `Y` it only chooses the row |
 | Click a row of a list | Choose it: `A`, `W`, `S`, `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice of `Y` and the steps of a plan |
-| Wheel over a file list | Move that pane's cursor 3 rows (the active pane stays) |
-| Wheel in the other lists, the text viewer and the diff | Move or scroll 3 rows |
-| Wheel in the preview (`Enter`) | Next / previous image, video or document; the pages of a PDF or Office document |
+| Wheel over a file list | Move that pane's cursor 1 row (the active pane stays; `[general] wheel_rows` changes how many) |
+| Wheel in the other lists, the text viewer and the diff | Move or scroll 1 row (`[general] wheel_rows`) |
+| Wheel in the preview (`Enter`) | Next / previous image, video or document; the pages of a PDF or Office document. Wheel events within 150 ms of each other are one step (here and over the `P` preview), so one flick of a trackpad does not skip many |
 | Wheel over the `P` preview | Next / previous entry of the file list |
 | Drag the border between the panes | Change their widths, also with the `P` preview and the `Enter` preview. Each pane keeps at least 12 columns, and the share is kept when the terminal is resized (while kura runs; `[startup] pane_ratio` sets the start). `{` / `}` / `_` do the same from the keyboard |
 

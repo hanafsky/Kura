@@ -105,6 +105,11 @@ fn kind_schema(kind: Kind) -> Value {
             "minimum": config::PERCENT_MIN,
             "maximum": config::PERCENT_MAX,
         }),
+        Kind::WheelRows => json!({
+            "type": "integer",
+            "minimum": config::WHEEL_ROWS_MIN,
+            "maximum": config::WHEEL_ROWS_MAX,
+        }),
     }
 }
 

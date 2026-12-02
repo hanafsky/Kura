@@ -47,11 +47,18 @@ pub enum Kind {
     List,
     /// A whole number of percent, from [`PERCENT_MIN`] to [`PERCENT_MAX`].
     Percent,
+    /// Rows the mouse wheel moves, from [`WHEEL_ROWS_MIN`] to
+    /// [`WHEEL_ROWS_MAX`].
+    WheelRows,
 }
 
 /// Range of [`Kind::Percent`].
 pub const PERCENT_MIN: i64 = 10;
 pub const PERCENT_MAX: i64 = 90;
+
+/// Range of [`Kind::WheelRows`].
+pub const WHEEL_ROWS_MIN: i64 = 1;
+pub const WHEEL_ROWS_MAX: i64 = 20;
 
 /// One setting of the config file: `[section] key = value`.
 #[derive(Debug)]
@@ -135,6 +142,13 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Bool,
         Some("KURA_MOUSE"),
         "Use the mouse: click, double-click, wheel and drag the border between the panes (default false: a drag selects text in the terminal); the variable takes on / true to turn it on",
+    ),
+    setting(
+        "general",
+        "wheel_rows",
+        Kind::WheelRows,
+        None,
+        "Rows one turn of the mouse wheel moves in a list, the text viewer and the diff, from 1 to 20 (default 1)",
     ),
     setting(
         "general",
@@ -364,6 +378,14 @@ impl Settings {
         self.text("startup", "pane_ratio")
             .and_then(|t| t.parse::<u16>().ok())
             .map_or(crate::mouse::EQUAL_RATIO, crate::mouse::ratio_from_percent)
+    }
+
+    /// `[general] wheel_rows`: rows one turn of the wheel moves (default
+    /// [`crate::mouse::WHEEL_ROWS`]).
+    pub fn wheel_rows(&self) -> usize {
+        self.text("general", "wheel_rows")
+            .and_then(|t| t.parse::<usize>().ok())
+            .unwrap_or(crate::mouse::WHEEL_ROWS)
     }
 
     /// `[ai] claude_settings` (default true).
@@ -615,6 +637,12 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
                 .map(|n| Value::Text(n.to_string()))
                 .ok_or_else(|| PERCENT_OUT_OF_RANGE.into()),
             (Kind::Percent, v) => Err(must_be(PERCENT_RANGE, v)),
+            (Kind::WheelRows, DeValue::Integer(i)) => i64::from_str_radix(i.as_str(), i.radix())
+                .ok()
+                .filter(|n| (WHEEL_ROWS_MIN..=WHEEL_ROWS_MAX).contains(n))
+                .map(|n| Value::Text(n.to_string()))
+                .ok_or_else(|| WHEEL_ROWS_OUT_OF_RANGE.into()),
+            (Kind::WheelRows, v) => Err(must_be(WHEEL_ROWS_RANGE, v)),
             // Kept as text, as it is read again by `parse_size`.
             (Kind::Size, DeValue::Integer(i)) => u64::from_str_radix(i.as_str(), i.radix())
                 .ok()
@@ -644,6 +672,10 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
 const PERCENT_RANGE: Tr = Tr::new("a whole number from 10 to 90", "10 から 90 までの整数");
 
 const PERCENT_OUT_OF_RANGE: Tr = Tr::new("must be from 10 to 90", "10 から 90 までにする");
+
+const WHEEL_ROWS_RANGE: Tr = Tr::new("a whole number from 1 to 20", "1 から 20 までの整数");
+
+const WHEEL_ROWS_OUT_OF_RANGE: Tr = Tr::new("must be from 1 to 20", "1 から 20 までにする");
 
 const SIZE_ABOVE_ZERO: Tr = Tr::new(
     "must be more than 0 bytes (there is no unlimited: give a large size such as \"100GiB\")",
@@ -2100,6 +2132,25 @@ run = "tar --files={files}"
             let errs = errors(&text);
             assert_eq!(errs[0].item, "startup.pane_ratio", "{bad}");
             assert_eq!(ratio(&text), 500);
+        }
+    }
+
+    #[test]
+    fn wheel_rows_is_from_1_to_20() {
+        let rows = |text: &str| parse(text).0.settings.wheel_rows();
+        // One row by default.
+        assert_eq!(rows(""), 1);
+        for n in [1, 5, 20] {
+            let text = format!("[general]\nwheel_rows = {n}\n");
+            assert_eq!(errors(&text), [], "{n}");
+            assert_eq!(rows(&text), n);
+        }
+        // A mistake is reported and keeps the default.
+        for bad in ["0", "21", "-3", "\"3\"", "1.5"] {
+            let text = format!("[general]\nwheel_rows = {bad}\n");
+            let errs = errors(&text);
+            assert_eq!(errs[0].item, "general.wheel_rows", "{bad}");
+            assert_eq!(rows(&text), 1, "{bad}");
         }
     }
 

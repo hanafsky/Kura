@@ -187,7 +187,7 @@ On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used
 The mouse is off by default, so that a drag selects text in the terminal as before. `[general] mouse = true` or `KURA_MOUSE=on` turns it on (`{` / `}` / `_` change the widths either way):
 
 - Click a file list to make that pane the active one and put the cursor on the row; double-click acts as `Enter`. In the lists (`A`, `W`, `S`, `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice of `Y`, the steps of a plan) a click chooses the row and a double click acts as `Enter`, except on the plan approval screen and the agent choice, where it only chooses.
-- The wheel moves the cursor of the file list under it (3 rows, the active pane stays), the other lists, and scrolls the text viewer and the diff. In the `Enter` preview it shows the next / previous file, or page of a PDF / Office document; over the `P` preview, the next / previous entry.
+- The wheel moves the cursor of the file list under it (1 row, the active pane stays; `[general] wheel_rows` changes it), the other lists, and scrolls the text viewer and the diff. In the `Enter` preview it shows the next / previous file, or page of a PDF / Office document; over the `P` preview, the next / previous entry. There, wheel events that follow each other within 150 ms are one step, so one flick of a trackpad does not skip many files.
 - Drag the border between the panes to change their widths (each keeps at least 12 columns).
 - Nothing happens while typing a name or in a dialog that asks a question.
 
@@ -253,6 +253,7 @@ columns = true
 | `[general] input_source` | macOS input source ID (default `"com.apple.keylayout.ABC"`), or `"off"` to not switch | — |
 | `[general] lang` | language of the screen: `"auto"` (default; Japanese when `LC_ALL` / `LC_MESSAGES` / `LANG` starts with `ja`) · `"en"` · `"ja"` | `KURA_LANG` |
 | `[general] mouse` | `false` (default: a drag selects text in the terminal) · `true`: click, wheel and drag in kura (the variable takes `on` / `off`) | `KURA_MOUSE` |
+| `[general] wheel_rows` | rows one turn of the wheel moves in a list, the text viewer and the diff, `1` to `20` (default `1`) | — |
 | `[general] zoxide_add` | `false` (default) · `true`: hand the directories you move to to `zoxide add` (the variable takes `true` / `false`) | `KURA_ZOXIDE_ADD` |
 | `[search] migemo` | `"auto"` (default; kana, and kanji with cmigemo) · `"kana"` · `"off"`: find Japanese names by romaji in `/` | `KURA_MIGEMO` |
 | `[search] migemo_dict` | cmigemo's dictionary (default: looked for where Homebrew and Linux packages put it) | `KURA_MIGEMO_DICT` |
