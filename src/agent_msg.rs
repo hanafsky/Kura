@@ -610,7 +610,19 @@ impl App {
         let mut given = Vec::new();
         let mut withheld = 0;
         for a in sent {
-            let file_ok = a.remote || self.guard.check_local(&a.file).is_ok();
+            // A file on an ssh host: only where `[ai] allow` lets AI go,
+            // and not denied there.
+            let file_ok = match (&a.host, a.remote) {
+                (Some(host), true) => self
+                    .guard
+                    .check(&Location::Remote {
+                        host: host.clone(),
+                        path: a.file.clone(),
+                    })
+                    .is_ok(),
+                (None, true) => false,
+                (_, false) => self.guard.check_local(&a.file).is_ok(),
+            };
             if a.denied || !file_ok || self.guard.check_local(&a.image).is_err() {
                 withheld += 1;
                 continue;

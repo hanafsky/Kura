@@ -241,13 +241,13 @@ The actions `kura msg do` accepts:
 | --- | --- |
 | `show(path, page?, fullscreen?)` | Puts the cursor on the file and previews it: images, videos and documents in the preview (`page` from 1 for a PDF; `fullscreen` as with `f`), other files in the pane preview. A folder is only revealed. Refused for places outside the folders AI may use or denied to AI. |
 | `ask_edit(path, message?, timeout_seconds?)` | Asks you to fill in the file in your editor (see below). Returns only `saved`, `cancelled` or `timeout`. |
-| `get_annotations()` | The requests you saved with the red pen (`a` in the preview, then `s`) since the agent last asked: the marked-up image (attached), the numbered notes, the file and page. Taken out once read. Those about a file denied to AI are left out (only counted as `withheld`). |
+| `get_annotations()` | The requests you saved with the red pen (`a` in the preview, then `s`) since the agent last asked: the marked-up image (attached), the numbered notes, the file and page. Taken out once read. Those about a file denied to AI, or on an ssh host `[ai] allow` does not name, are left out (only counted as `withheld`). |
 | `get_selection()` | Both panes' folders, the entry under the cursor and the marked entries — the same as `kura msg state`. |
 | `human_changes(since?, under?)` | What you did to files in kura, as `kura log --json` prints it. Needs no running kura. |
 
 ### `ask_edit`
 
-kura shows **"An AI asks you to fill in &lt;path&gt;"** with the agent's message. `y` opens the file in `$VISUAL` / `$EDITOR` / `vi`, in kura's terminal like `e`; any other key declines. When you close the editor, the agent is told `saved` (the file changed) or `cancelled` (declined, not changed, or the editor failed) — never what the file holds or how it changed. The file may be one denied to AI, such as `.env`: that is what this is for, and the answer is the same single word. The path must still lie in the folders AI may use; a file there that does not exist yet is created by the editor.
+kura shows **"An AI asks you to fill in &lt;path&gt;"** with the agent's message. `y` opens the file in `$VISUAL` / `$EDITOR` / `vi`, in kura's terminal like `e`; any other key declines. When you close the editor, the agent is told `saved` (the file changed) or `cancelled` (declined, not changed, or the editor failed) — never what the file holds or how it changed. The file may be one denied to AI, such as `.env`: that is what this is for, and the answer is the same single word. The path must still lie in the folders AI may use; a file there that does not exist yet is created by the editor. The file is checked again just before the editor opens (if it was replaced meanwhile by a link to somewhere else, the editor does not open and the agent gets `cancelled`).
 
 `timeout_seconds` (default 600) is how long kura waits for your `y` or `n`; after it the dialog closes and the agent gets `timeout`. Once the editor is open, kura waits until you close it. While a prompt or dialog is open, the question waits (the status line says so) and appears when it closes. One question at a time.
 

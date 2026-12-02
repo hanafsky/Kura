@@ -169,6 +169,41 @@ impl App {
         self.step_ask(Instant::now());
     }
 
+    /// Whether an AI may ask for `path`: where AI may work, denied places
+    /// included (filling in a secret is the point, and nothing of it goes
+    /// back to the AI).
+    fn may_ask(&self, path: &Path) -> Result<crate::guard::Resolved, Refusal> {
+        match self.guard.check_local(path) {
+            Err(Refusal::Denied(_)) => crate::guard::resolve(path),
+            other => other,
+        }
+    }
+
+    /// Just before the editor opens: check the file again (the AI may have
+    /// put a link to somewhere else in its place meanwhile). If it fails,
+    /// the AI is told `cancelled` and the editor does not open.
+    pub fn recheck_ask_edit(&mut self) -> bool {
+        let Some(path) = self.ask.as_ref().map(|a| a.path.clone()) else {
+            return false;
+        };
+        let result = self.may_ask(&path).and_then(|r| {
+            if r.real.is_dir() {
+                Err(Refusal::Unresolvable)
+            } else {
+                Ok(())
+            }
+        });
+        let Err(refusal) = result else {
+            return true;
+        };
+        let _ = self.log_agent("ask_edit", &path, &Err(refusal.clone()));
+        if let Some(mut ask) = self.ask.take() {
+            ask.answer(Answer::Cancelled);
+        }
+        self.notify_error(refusal.message("ask_edit"));
+        false
+    }
+
     /// The file to ask for, or why not (refused by the AI guard: outside
     /// the folders AI may use; a folder; another question waiting).
     fn check_ask_edit(&mut self, path: &Path) -> Result<PathBuf, Failure> {
@@ -185,12 +220,7 @@ impl App {
                 "busy",
             ));
         }
-        // Where AI may work, denied places included: filling in a secret
-        // is the point, and nothing of it goes back to the AI.
-        let checked = match self.guard.check_local(path) {
-            Err(Refusal::Denied(_)) => crate::guard::resolve(path),
-            other => other,
-        };
+        let checked = self.may_ask(path);
         let logged = self.log_agent(
             OP,
             path,
@@ -317,6 +347,9 @@ pub fn edit<B: ratatui::backend::Backend<Error = std::io::Error>>(
     let Some(path) = app.ask.as_ref().map(|a| a.path.clone()) else {
         return Ok(());
     };
+    if !app.recheck_ask_edit() {
+        return Ok(());
+    }
     let before = stamp(&path);
     let ok = match crate::editor::run(terminal, app, &path) {
         Ok(ok) => ok,
@@ -423,6 +456,26 @@ mod tests {
         assert!(s.app.ask.is_none());
         // A folder is not a file.
         assert_eq!(ask(&mut s.app, &s.proj, 60).unwrap_err().reason, "not_file");
+    }
+
+    #[test]
+    fn a_file_swapped_for_a_link_outside_is_not_opened() {
+        let mut s = setup();
+        let a = s.proj.join("a.txt");
+        let rx = ask(&mut s.app, &a, 60).unwrap();
+        // Meanwhile the AI puts a link to a file outside in its place.
+        fs::remove_file(&a).unwrap();
+        std::os::unix::fs::symlink(s.out.join("o.txt"), &a).unwrap();
+        let _ = s.app.apply(Command::ConfirmAskEdit);
+        assert!(s.app.pending_ask_edit);
+        assert!(!s.app.recheck_ask_edit());
+        assert_eq!(rx.recv().unwrap().unwrap(), Answer::Cancelled.outcome());
+        assert!(s.app.ask.is_none());
+        // Unchanged, a denied file passes.
+        let env = s.proj.join(".env");
+        let _rx = ask(&mut s.app, &env, 60).unwrap();
+        let _ = s.app.apply(Command::ConfirmAskEdit);
+        assert!(s.app.recheck_ask_edit());
     }
 
     #[test]

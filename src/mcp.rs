@@ -95,7 +95,13 @@ pub fn choose(candidates: &[Candidate], here: &Here) -> Option<usize> {
                 _ => true,
             }
     };
-    let holds_cwd = |c: &Candidate| text(c, "dir").is_some_and(|d| here.cwd.starts_with(d));
+    // Links resolved on both sides (a project reached through one).
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let cwd = real(&here.cwd);
+    let holds_cwd = |c: &Candidate| {
+        text(c, "dir")
+            .is_some_and(|d| here.cwd.starts_with(d) || cwd.starts_with(real(Path::new(d))))
+    };
     let last_used = |found: Vec<usize>| {
         found.into_iter().max_by_key(|&i| {
             field(&candidates[i], "last_input_ms")
@@ -881,6 +887,13 @@ mod tests {
         };
         app.keep_annotation(sent("a-1.png", "a.txt", false));
         app.keep_annotation(sent(".env-1.png", ".env", true));
+        // On an ssh host `[ai] allow` does not name: withheld too.
+        app.keep_annotation(SentAnnotation {
+            host: Some("web".into()),
+            remote: true,
+            file: PathBuf::from("/srv/secret.pdf"),
+            ..sent("a-1.png", "a.txt", false)
+        });
     }
 
     #[test]
@@ -891,7 +904,7 @@ mod tests {
         let r = call(&k.link, 1, "tools/call", json!({"name": "get_annotations"}));
         let content = r["result"]["content"].as_array().unwrap();
         let v: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(v["withheld"], 1);
+        assert_eq!(v["withheld"], 2);
         let list = v["annotations"].as_array().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["page"], 2);
