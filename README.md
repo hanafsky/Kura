@@ -28,13 +28,65 @@ A simple terminal-based two-pane file manager written in Rust using ratatui and 
 | Linux / WSL2 | x86_64 | `x86_64-unknown-linux-musl` |
 | Linux / WSL2 | aarch64 | `aarch64-unknown-linux-musl` |
 
-The Linux binaries are statically linked against musl, so they run on any distribution and under WSL2.
+The Linux binaries are statically linked against musl, so they run on any distribution, whatever its glibc, and under WSL2.
 
 Native Windows is **not supported**. On Windows, use kura inside WSL2.
 
 ## Installation
 
-### Prebuilt binaries (GitHub Releases)
+### Homebrew (macOS, Linux)
+
+```bash
+brew install hanafsky/tap/kura
+```
+
+On Linux this needs [Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux). `brew upgrade kura` updates it.
+
+### Install script (no sudo)
+
+```bash
+curl -fsSL https://hanafsky.com/Kura/install.sh | sh
+# or: wget -qO- https://hanafsky.com/Kura/install.sh | sh
+```
+
+[install.sh](install.sh) (POSIX `sh`) picks the archive for your OS and CPU, checks its SHA-256 and puts `kura` in `~/.local/bin`, without sudo. `KURA_VERSION=v1.5.0` pins a release, `KURA_INSTALL_DIR=DIR` picks the folder, `KURA_DOWNLOAD_URL` points at a mirror. curl and wget use your `https_proxy` / `http_proxy` (lowercase).
+
+### A server without internet
+
+On a PC with internet, download the archive for the server, its checksum and the script; copy them over; install from the file:
+
+```bash
+# on a PC with internet
+curl -LO https://github.com/hanafsky/Kura/releases/latest/download/kura-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/hanafsky/Kura/releases/latest/download/kura-x86_64-unknown-linux-musl.tar.gz.sha256
+curl -LO https://hanafsky.com/Kura/install.sh
+scp install.sh kura-x86_64-unknown-linux-musl.tar.gz* server:
+
+# on the server
+sh install.sh --file kura-x86_64-unknown-linux-musl.tar.gz
+```
+
+The Linux builds are static, so they run on old distributions whatever their glibc. For servers without sudo, behind a proxy or without internet, see [On a company server](https://hanafsky.com/Kura/docs/install/#company-servers).
+
+### cargo binstall
+
+```bash
+cargo binstall --git https://github.com/hanafsky/Kura kura
+```
+
+Fetches the release's prebuilt binary. The `--git` is needed: the `kura` crate on crates.io is a different project.
+
+### Build from source with Cargo
+
+With a Rust toolchain installed (e.g. via [rustup](https://rustup.rs/)):
+
+```bash
+cargo install --git https://github.com/hanafsky/Kura
+```
+
+This installs `kura` into `~/.cargo/bin`.
+
+### Prebuilt binaries by hand (GitHub Releases)
 
 Binaries are published on the [Releases page](https://github.com/hanafsky/Kura/releases). Each release has a `kura-<target>.tar.gz` archive and a matching `kura-<target>.tar.gz.sha256` checksum for every target in the table above.
 
@@ -72,16 +124,6 @@ xattr -d com.apple.quarantine ~/.local/bin/kura
 (If it prints `No such xattr`, the attribute was not set and you can ignore it.)
 
 If `xattr` is not allowed (e.g. on a managed Mac), open System Settings → Privacy & Security and press **Open Anyway** next to “kura” was blocked, then run it again.
-
-### Build from source with Cargo
-
-With a Rust toolchain installed (e.g. via [rustup](https://rustup.rs/)):
-
-```bash
-cargo install --git https://github.com/hanafsky/Kura
-```
-
-This installs `kura` into `~/.cargo/bin`.
 
 ### ffmpeg (optional)
 
@@ -473,7 +515,7 @@ See [AI and safety](https://hanafsky.com/Kura/docs/ai-safety/) for the rules.
 
 kura can be opened as a pane of [Herdr](https://herdr.dev/) (the TUI terminal workspace manager for coding agents), next to your agents, in the directory of the focused pane.
 
-Install the `kura` binary first ([Installation](#installation)). The plugin does not build kura; it runs `kura` from the `PATH` of the Herdr server (if you installed with Cargo, make sure `~/.cargo/bin` is on it). On macOS, run `kura --version` once in a terminal first: if the binary was downloaded with a browser, Gatekeeper blocks it, and from a plugin pane that only shows up as a pane that closes at once (see the macOS note under Installation). Then install the plugin (Herdr 0.9.5 or later):
+Install the `kura` binary first ([Installation](#installation)). The plugin does not build kura; it runs `kura` from the `PATH` of the Herdr server (make sure the folder kura is in is on it: `~/.local/bin` for the install script, `~/.cargo/bin` for Cargo; Homebrew's is usually there already). On macOS, run `kura --version` once in a terminal first: if the binary was downloaded with a browser, Gatekeeper blocks it, and from a plugin pane that only shows up as a pane that closes at once (see the macOS note under Installation). Then install the plugin (Herdr 0.9.5 or later):
 
 ```bash
 herdr plugin install hanafsky/Kura

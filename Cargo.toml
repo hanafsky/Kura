@@ -3,6 +3,23 @@ name = "kura"
 version = "1.5.0"
 edition = "2021"
 
+# cargo binstall: the archives of the GitHub release (release.yml). The
+# crate is not on crates.io (another crate has the name), so:
+#   cargo binstall --git https://github.com/hanafsky/Kura kura
+[package.metadata.binstall]
+pkg-url = "https://github.com/hanafsky/Kura/releases/download/v{ version }/kura-{ target }.tar.gz"
+bin-dir = "kura-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+# Linux has only the static musl builds; they run on glibc systems too.
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "https://github.com/hanafsky/Kura/releases/download/v{ version }/kura-x86_64-unknown-linux-musl.tar.gz"
+bin-dir = "kura-x86_64-unknown-linux-musl/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "https://github.com/hanafsky/Kura/releases/download/v{ version }/kura-aarch64-unknown-linux-musl.tar.gz"
+bin-dir = "kura-aarch64-unknown-linux-musl/{ bin }{ binary-ext }"
+
 [dependencies]
 crossterm = "0.29"
 ratatui = "0.30"

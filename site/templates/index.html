@@ -13,7 +13,8 @@
        clip, static/clip.js), the demo (static/player.js: real sessions
        recorded by site/tools/record.py, their chapters and keys written
        out here so they read without JavaScript).
-    3. Features, install, docs.
+    3. Features, install (the ways in the order for the reader's OS:
+       the `install_ways` component), docs.
 
     Every text is in content/_index.md and _index.ja.md (`extra`); both
     must have the same keys (site/tests/landing.test.mjs). -#}
@@ -31,8 +32,11 @@
 
       <div class="hero-copy">
         <p class="hero-lede"><strong>{{ x.tagline }}</strong> {{ x.lede }}</p>
+        {#- the first way for the reader's OS (static/install-os.mjs); the
+            HTML holds Homebrew, the first way for macOS and without JS #}
+        <p class="cmd-for" id="hero-for" data-for-macos="{{ x.hero_for_macos }}" data-for-linux="{{ x.hero_for_linux }}" data-for-windows="{{ x.hero_for_windows }}">{{ x.hero_for }}</p>
         <div class="cmdline">
-          <pre class="cmd"><code id="hero-cmd">cargo install --git https://github.com/hanafsky/Kura</code></pre>
+          <pre class="cmd"><code id="hero-cmd" data-cmd-macos="brew install hanafsky/tap/kura" data-cmd-linux="curl -fsSL https://hanafsky.com/Kura/install.sh | sh" data-cmd-windows="curl -fsSL https://hanafsky.com/Kura/install.sh | sh">brew install hanafsky/tap/kura</code></pre>
           <button type="button" class="copy" data-copy="hero-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
         </div>
         <p class="hero-cta">
@@ -152,28 +156,16 @@
   <section class="install" id="install" aria-labelledby="install-title">
     <p class="act-num"><span aria-hidden="true">伍</span>{{ x.install_label_num }}</p>
     <h2 id="install-title">{{ x.install_title }}</h2>
-    <div class="install-grid">
-      <div class="install-way">
-        <h3>{{ x.install_label }}</h3>
-        <div class="cmdline">
-          <pre class="cmd"><code id="install-cmd">cargo install --git https://github.com/hanafsky/Kura</code></pre>
-          <button type="button" class="copy" data-copy="install-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
-        </div>
-        <p class="cmd-alt">{{ x.install_cargo_note | markdown(inline=true) | safe }}</p>
+    {{ <install_ways lang={lang} /> }}
+    <div class="install-way install-plugin">
+      <h3>{{ x.install_plugin_label }}</h3>
+      <div class="cmdline">
+        <pre class="cmd"><code id="plugin-cmd">herdr plugin install hanafsky/Kura</code></pre>
+        <button type="button" class="copy" data-copy="plugin-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
       </div>
-      <div class="install-way">
-        <h3>{{ x.install_plugin_label }}</h3>
-        <div class="cmdline">
-          <pre class="cmd"><code id="plugin-cmd">herdr plugin install hanafsky/Kura</code></pre>
-          <button type="button" class="copy" data-copy="plugin-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button>
-        </div>
-        <p class="cmd-alt">{{ x.install_plugin_note | markdown(inline=true) | safe }}</p>
-      </div>
+      <p class="cmd-alt">{{ x.install_plugin_note | markdown(inline=true) | safe }}</p>
     </div>
-    <div class="install-more">
-      <h3>{{ x.install_bin_label }}</h3>
-      {{ x.install_md | markdown | safe }}
-    </div>
+    <p class="install-more">{{ x.install_more | markdown(inline=true) | safe }}</p>
   </section>
 
   <section class="docs-door" aria-labelledby="docs-title">
@@ -197,6 +189,7 @@
 {% endblock main %}
 {% block scripts %}
 <script src="{{ get_url(path='lp.js', cachebust=true) }}" defer></script>
+<script type="module" src="{{ get_url(path='install-os.mjs', cachebust=true) }}"></script>
 <script src="{{ get_url(path='player.js', cachebust=true) }}" defer></script>
 <script src="{{ get_url(path='clip.js', cachebust=true) }}" defer></script>
 {% endblock scripts %}

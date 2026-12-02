@@ -324,3 +324,43 @@ code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
   border: 2px solid var(--line); color: var(--ink);
 }
 .lost-btn:first-child { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+
+/* ── ways to install (components.html, install_ways; static/install-os.mjs) ── */
+
+.ways { margin: 8px 0 0; }
+.ways-tabs { display: flex; flex-wrap: wrap; gap: 0; border-bottom: 1px solid var(--line); }
+.ways-tabs[hidden] { display: none; }
+.ways-tabs [role="tab"] {
+  font: 700 0.9rem/1 var(--mono); padding: 12px 16px; min-height: 44px; cursor: pointer;
+  background: transparent; color: var(--ink-2); border: 1px solid transparent; border-bottom: 0; margin-bottom: -1px;
+}
+.ways-tabs [role="tab"]:hover { color: var(--accent); }
+.ways-tabs [role="tab"][aria-selected="true"] { color: var(--ink); background: var(--plaster-2); border-color: var(--line); }
+.ways-panel { padding: 4px 0 0; }
+.ways-panel:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.ways-wsl { margin: 16px 0 0; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--plaster-2); }
+.ways-list { list-style: none; counter-reset: way; margin: 0; padding: 0; }
+.way { counter-increment: way; margin: 20px 0 0; min-width: 0; }
+.way h3 { margin: 0 0 8px; font: 700 0.95rem/1.4 var(--mono); }
+.way h3::before { content: counter(way) ". "; color: var(--accent); }
+.way-note, .ways-company { margin: 8px 0 0; font-size: 0.95rem; color: var(--ink-2); }
+.ways-company { margin-top: 20px; }
+.way-steps {
+  margin: 0; padding: 12px 14px; background: var(--sumi); color: var(--sumi-ink); border: 1px solid var(--line);
+  overflow-x: auto; white-space: pre; font: 0.85rem/1.5 var(--mono);
+}
+.way-steps code { background: none; padding: 0; color: inherit; font-size: inherit; }
+/* the command lines, also on the docs (lp.css has them for the landing page) */
+.ways .cmdline { display: flex; align-items: stretch; max-width: none; }
+.ways .cmd {
+  flex: 1 1 auto; min-width: 0; margin: 0; padding: 12px 14px; background: var(--sumi); color: var(--sumi-ink);
+  border: 1px solid var(--line); overflow-x: auto; white-space: pre; font-size: 0.9rem; line-height: 1.5;
+}
+.ways .cmd code { font-size: inherit; background: none; padding: 0; color: inherit; }
+.ways .cmd code::before { content: "$ "; color: #f26a49; }
+.ways .copy {
+  flex: none; font: 700 0.85rem/1 var(--mono); padding: 0 14px; min-height: 44px; cursor: pointer;
+  background: var(--plaster-2); color: var(--ink); border: 1px solid var(--line); border-left: 0;
+}
+.ways .copy:hover { color: var(--accent); }
+.ways .copy[hidden] { display: none; }

@@ -59,6 +59,20 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
 
+      # The Linux builds must need no shared libraries (not even glibc), so
+      # they run on old distributions and on servers without a toolchain.
+      # Rust's musl binaries are "static-pie linked" (x86_64) or
+      # "statically linked" (aarch64).
+      - name: Check the Linux binary is statically linked
+        if: contains(matrix.target, 'musl')
+        run: |
+          info=$(file "target/${{ matrix.target }}/release/kura")
+          echo "$info"
+          if ! echo "$info" | grep -Eq 'statically linked|static-pie linked'; then
+            echo "::error::kura for ${{ matrix.target }} is not statically linked"
+            exit 1
+          fi
+
       - name: Package
         shell: bash
         run: |
@@ -96,3 +110,55 @@ jobs:
         with:
           files: artifacts/*
           generate_release_notes: true
+
+  # Point the Homebrew tap (hanafsky/homebrew-tap) at the new release:
+  # Formula/kura.rb is written by .github/scripts/homebrew-formula.sh from
+  # the version and the four .sha256 files. Needs the secret
+  # HOMEBREW_TAP_TOKEN (a fine-grained token for hanafsky/homebrew-tap only,
+  # Contents: read and write; see docs/RELEASING.md). Without it this job
+  # only says so and succeeds.
+  homebrew:
+    name: Update the Homebrew tap
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: No token
+        if: env.TAP_TOKEN == ''
+        run: echo "::notice::HOMEBREW_TAP_TOKEN is not set; the Homebrew tap was not updated"
+
+      - uses: actions/checkout@v7
+        if: env.TAP_TOKEN != ''
+        with:
+          path: kura
+
+      - uses: actions/download-artifact@v8
+        if: env.TAP_TOKEN != ''
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: actions/checkout@v7
+        if: env.TAP_TOKEN != ''
+        with:
+          repository: hanafsky/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Write Formula/kura.rb and push
+        if: env.TAP_TOKEN != ''
+        run: |
+          mkdir -p tap/Formula
+          sh kura/.github/scripts/homebrew-formula.sh "${GITHUB_REF_NAME}" artifacts > tap/Formula/kura.rb
+          cd tap
+          git add Formula/kura.rb
+          if git diff --cached --quiet; then
+            echo "Formula/kura.rb is already at ${GITHUB_REF_NAME}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "kura ${GITHUB_REF_NAME#v}"
+          git push origin HEAD:main

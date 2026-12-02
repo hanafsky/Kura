@@ -28,13 +28,65 @@ Rust製の、ターミナル上で動作するシンプルな2ペインファイ
 | Linux / WSL2 | x86_64 | `x86_64-unknown-linux-musl` |
 | Linux / WSL2 | aarch64 | `aarch64-unknown-linux-musl` |
 
-Linux 向けバイナリは musl で静的リンクしているため、ディストリビューションを問わず、WSL2 上でもそのまま動作します。
+Linux 向けバイナリは musl で静的リンクしているため、glibc の版やディストリビューションを問わず、WSL2 上でもそのまま動作します。
 
 Windows ネイティブは**対象外**です。Windows では WSL2 上で kura を使ってください。
 
 ## インストール
 
-### ビルド済みバイナリ（GitHub Releases）
+### Homebrew（macOS・Linux）
+
+```bash
+brew install hanafsky/tap/kura
+```
+
+Linux では [Linux 版の Homebrew](https://docs.brew.sh/Homebrew-on-Linux) で。`brew upgrade kura` で更新できます。
+
+### インストールスクリプト（sudo 不要）
+
+```bash
+curl -fsSL https://hanafsky.com/Kura/install.sh | sh
+# または: wget -qO- https://hanafsky.com/Kura/install.sh | sh
+```
+
+[install.sh](install.sh)（POSIX の `sh`）は OS と CPU に合うアーカイブを選び、SHA-256 を確かめてから `~/.local/bin` に `kura` を置きます。sudo は使いません。`KURA_VERSION=v1.5.0` で版を固定、`KURA_INSTALL_DIR=DIR` で置き場所を変更、`KURA_DOWNLOAD_URL` でミラーを指定できます。curl と wget は `https_proxy` / `http_proxy`（小文字）のプロキシを使います。
+
+### インターネットに出られないサーバー
+
+インターネットにつながる PC で、サーバー用のアーカイブとチェックサムとスクリプトを落とし、サーバーに運んでファイルから入れます。
+
+```bash
+# インターネットにつながる PC で
+curl -LO https://github.com/hanafsky/Kura/releases/latest/download/kura-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/hanafsky/Kura/releases/latest/download/kura-x86_64-unknown-linux-musl.tar.gz.sha256
+curl -LO https://hanafsky.com/Kura/install.sh
+scp install.sh kura-x86_64-unknown-linux-musl.tar.gz* server:
+
+# サーバーで
+sh install.sh --file kura-x86_64-unknown-linux-musl.tar.gz
+```
+
+Linux 版は静的リンクなので、古いディストリでも glibc の版を問わず動きます。sudo が無い・プロキシ越し・オフラインのサーバーについては [会社のサーバーで使う](https://hanafsky.com/Kura/ja/docs/install/#company-servers) を参照してください。
+
+### cargo binstall
+
+```bash
+cargo binstall --git https://github.com/hanafsky/Kura kura
+```
+
+リリースのビルド済みバイナリを取ってきます。`--git` が要ります（crates.io の `kura` は別のプロジェクトです）。
+
+### Cargo でソースからビルド
+
+Rust ツールチェーン（[rustup](https://rustup.rs/) など）が入っていれば、次のコマンドで導入できます。
+
+```bash
+cargo install --git https://github.com/hanafsky/Kura
+```
+
+`kura` は `~/.cargo/bin` にインストールされます。
+
+### ビルド済みバイナリを手で入れる（GitHub Releases）
 
 バイナリは [Releases ページ](https://github.com/hanafsky/Kura/releases) で公開されます。各リリースには、上表の target ごとに `kura-<target>.tar.gz`（アーカイブ）と `kura-<target>.tar.gz.sha256`（チェックサム）が添付されます。
 
@@ -72,16 +124,6 @@ xattr -d com.apple.quarantine ~/.local/bin/kura
 （`No such xattr` と表示された場合は属性が付いていないので、そのままで問題ありません。）
 
 `xattr` が使えない場合（会社の管理下の Mac など）は、システム設定 →「プライバシーとセキュリティ」で「“kura”はブロックされました」の横の「このまま開く」を押してから、もう一度実行してください。
-
-### Cargo でソースからビルド
-
-Rust ツールチェーン（[rustup](https://rustup.rs/) など）が入っていれば、次のコマンドで導入できます。
-
-```bash
-cargo install --git https://github.com/hanafsky/Kura
-```
-
-`kura` は `~/.cargo/bin` にインストールされます。
 
 ### ffmpeg（任意）
 
@@ -472,7 +514,7 @@ kura はあなたの権限で、エージェントのサンドボックスの外
 
 kura を [Herdr](https://herdr.dev/)（コーディングエージェント向けの TUI ターミナルワークスペース）のペインとして、エージェントの隣に、フォーカス中のペインのフォルダで開けます。
 
-先に `kura` 本体を入れてください（[インストール](#インストール)）。プラグインは kura をビルドせず、Herdr サーバの `PATH` にある `kura` を起動します（Cargo で入れた場合は `~/.cargo/bin` が `PATH` に入っていることを確認してください）。 macOS では、先にターミナルで一度 `kura --version` を実行してください。ブラウザで落とした kura は Gatekeeper に止められ、プラグインのペインからだと、ペインがすぐ閉じるだけに見えます（インストールの macOS の注意を参照）。そのうえでプラグインを入れます（Herdr 0.9.5 以降）。
+先に `kura` 本体を入れてください（[インストール](#インストール)）。プラグインは kura をビルドせず、Herdr サーバの `PATH` にある `kura` を起動します（kura のあるフォルダが `PATH` に入っていることを確認してください。インストールスクリプトなら `~/.local/bin`、Cargo なら `~/.cargo/bin`。Homebrew のものはたいてい入っています）。 macOS では、先にターミナルで一度 `kura --version` を実行してください。ブラウザで落とした kura は Gatekeeper に止められ、プラグインのペインからだと、ペインがすぐ閉じるだけに見えます（インストールの macOS の注意を参照）。そのうえでプラグインを入れます（Herdr 0.9.5 以降）。
 
 ```bash
 herdr plugin install hanafsky/Kura

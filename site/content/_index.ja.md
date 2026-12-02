@@ -11,7 +11,7 @@ h1_pen_ring = false
 h1_b_post = "を入れるのは、あなた。"
 tagline = "エージェントの仕事を、2 画面で見届ける。"
 lede = "kura（蔵）は、Claude Code などの隣のペインに置くファイラです。エージェントが変えたファイルを確かめ、画像や PDF のページに朱を入れて返す。計画は目を通してから実行し、あとから取り消すこともできます。"
-hero_binaries = "ビルド済みバイナリ"
+hero_binaries = "ほかの入れ方"
 stage_note = "赤ペンを使うところを、実機で録画しました。このページの画面は、どれも本物の kura です。"
 chip_pen = "赤ペン"
 chip_path = "@path で渡す"
@@ -47,30 +47,19 @@ demo_lede = "作りものではありません。kura を疑似端末で動か�
 features_label = "できること"
 features_title = "2 画面、Vim 風のキー、その場でプレビュー"
 install_label_num = "インストール"
-install_title = "バイナリひとつで、macOS・Linux・WSL2。"
-install_label = "Cargo で入れる"
-install_cargo_note = "Rust のツールチェーンで、ソースからビルドします。Windows ではネイティブに動かないため、WSL2 をお使いください。詳しくは [インストール](@/docs/install.ja.md)。"
+install_title = "バイナリひとつで、macOS・Linux・WSL2。sudo も要らない。"
+install_more = "アーカイブを手で入れる方法、チェックサム、macOS の Gatekeeper、あると使えるツール（ffmpeg・poppler）は [インストール](@/docs/install.ja.md) へ。"
+hero_for = "macOS・Linux · Homebrew"
+hero_for_macos = "macOS · Homebrew"
+hero_for_linux = "Linux · sudo なしで ~/.local/bin に"
+hero_for_windows = "Windows · WSL2 の中で"
 install_plugin_label = "herdr のペインとして"
 install_plugin_note = "kura 本体を入れてから、プラグインを入れます（herdr 0.9.5 以降）。エージェントの隣のペインで kura を開けるようになります。詳しくは [エージェント用ターミナルとの連携](@/docs/agents.ja.md) へ。"
-install_bin_label = "ビルド済みバイナリ"
 docs_title = "ドキュメント"
 docs_lede = "はじめかた、すべてのキー、プレビュー、エージェント用ターミナルとの連携、WSL2、困ったときの対処。"
 docs_cta = "ドキュメントを読む"
 adventure_lede = "Vim 風のキーは、遊びながら覚えられます。左右の棚が鏡合わせになった蔵を片付けるゲームです。忍びが見ています。"
 adventure_cta = "kura adventure で遊ぶ"
-install_md = '''
-macOS（Apple Silicon・Intel）と Linux / WSL2（x86_64・aarch64）向けのビルド済みバイナリを [GitHub Releases](https://github.com/hanafsky/Kura/releases) に置いています。どれも SHA-256 のチェックサム付きです。
-
-```sh
-TARGET=aarch64-apple-darwin   # または x86_64-apple-darwin,
-                              # x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
-curl -LO "https://github.com/hanafsky/Kura/releases/latest/download/kura-${TARGET}.tar.gz"
-curl -LO "https://github.com/hanafsky/Kura/releases/latest/download/kura-${TARGET}.tar.gz.sha256"
-shasum -a 256 -c "kura-${TARGET}.tar.gz.sha256"   # Linux: sha256sum -c
-tar -xzf "kura-${TARGET}.tar.gz"
-mv "kura-${TARGET}/kura" ~/.local/bin/
-```
-'''
 +++
 
 
