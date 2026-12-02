@@ -138,7 +138,7 @@ kura log --since 10m --under .    # the last 10 minutes, about this folder only
 kura log --since 2026-11-30T12:00:00Z --json   # one JSON object per line
 ```
 
-- `--since` takes `30s`, `10m`, `2h`, `3d` or a UTC time. `--under DIR` keeps the changes whose old or new path lies in `DIR` (`host:/path` for an ssh host): what happened in other projects stays out. To open a directory named `log`, write `kura ./log`.
+- `--since` takes `30s`, `10m`, `2h`, `3d` or a UTC time. The text shows times in local time; the file and `--json` keep UTC. `--under DIR` keeps the changes whose old or new path lies in `DIR` (`host:/path` for an ssh host): what happened in other projects stays out. To open a directory named `log`, write `kura ./log`.
 - Each line: `time` (UTC, milliseconds), `seq` (a number per kura), `op` (`copy`, `move`, `rename`, `bulk_rename`, `mkdir`, `trash`, `delete`, `undo`, `plan_move`, `plan_copy`, …), `from` / `to` (real paths, `host:/path` on an ssh host; `null` for a new folder or a removal), `result` (`ok`, `failed`, `undone`), `group` (the files one key moved), `undoes` (for an undo: the group it took back), `by` (`user`, or `agent` for what an AI asked through `kura msg`) and `instance` (which kura: pid, start time, start folder, herdr workspace / tab / pane or hc terminal). Only paths are written: never the contents.
 - In kura, `Tab` in the `A` list shows the same changes under the start folder, newest first: `Enter` goes to the file, `p` switches private mode, `Tab` goes back to the agent's changes.
 

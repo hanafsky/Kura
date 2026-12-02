@@ -138,7 +138,7 @@ kura log --since 10m --under .    # この 10 分の、このフォルダのこ�
 kura log --since 2026-11-30T12:00:00Z --json   # 1 行に 1 つの JSON
 ```
 
-- `--since` は `30s`、`10m`、`2h`、`3d` か UTC の時刻です。`--under DIR` は、元のパスか新しいパスが `DIR`（ssh の接続先は `host:/path`）の下にあるものだけを残します。ほかのプロジェクトの操作は出ません。`log` という名前のフォルダを開くときは `kura ./log` と書きます。
+- `--since` は `30s`、`10m`、`2h`、`3d` か UTC の時刻です。テキストの出力と kura の中の一覧はローカル時刻で出し、ファイルと `--json` は UTC のままです。`--under DIR` は、元のパスか新しいパスが `DIR`（ssh の接続先は `host:/path`）の下にあるものだけを残します。ほかのプロジェクトの操作は出ません。`log` という名前のフォルダを開くときは `kura ./log` と書きます。
 - 1 行の項目：`time`（UTC、ミリ秒まで）、`seq`（kura ごとの通し番号）、`op`（`copy`、`move`、`rename`、`bulk_rename`、`mkdir`、`trash`、`delete`、`undo`、`plan_move`、`plan_copy` など）、`from` / `to`（実パス。ssh の接続先では `host:/path`。新しいフォルダや削除では `null`）、`result`（`ok`・`failed`・`undone`）、`group`（1 回のキーで動いたファイルをまとめる ID）、`undoes`（取り消しのとき、取り消したグループ）、`by`（`user`、または AI が `kura msg` で頼んだものは `agent`）、`instance`（どの kura か：pid・起動時刻・起動フォルダ・herdr のワークスペース／タブ／ペインか hc の端末）。書くのはパスだけで、中身は書きません。
 - kura の中では、`A` の一覧で `Tab` を押すと、起動フォルダの下の同じ変更が新しい順に出ます。`Enter` でそのファイルへ、`p` でプライベートモードの切り替え、`Tab` でエージェントの変更に戻ります。
 

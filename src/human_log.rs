@@ -258,7 +258,8 @@ impl Hosts {
 /// is its undo).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
-    pub group: String,
+    /// `None` when nothing was written (all of it private).
+    pub group: Option<String>,
     pub hosts: Hosts,
     pub logged: bool,
 }
@@ -674,29 +675,35 @@ impl Journal {
     }
 
     /// A new group ID.
-    pub fn next_group(&mut self) -> String {
+    fn next_group(&mut self) -> String {
         self.groups += 1;
         format!("{}-{}", self.instance.id(), self.groups)
     }
 
     /// The lines to write for `changes` at `time` (private places taken
-    /// out), numbering them.
-    pub fn lines(
+    /// out), numbering them, and their group. A group is given only when
+    /// there is a line: its numbers never tell that something private
+    /// happened.
+    fn lines(
         &mut self,
         time: &str,
-        group: &str,
         undoes: Option<&str>,
         changes: &[Change],
-    ) -> String {
+    ) -> (String, Option<String>) {
+        let side = |p: &Option<Location>| {
+            p.as_ref()
+                .map(|p| (place_text(p), self.sensitive.is_private(p)))
+        };
+        let shown: Vec<(&Change, Option<String>, Option<String>)> = changes
+            .iter()
+            .filter_map(|c| redact(side(&c.from), side(&c.to)).map(|(f, t)| (c, f, t)))
+            .collect();
+        if shown.is_empty() {
+            return (String::new(), None);
+        }
+        let group = self.next_group();
         let mut out = String::new();
-        for c in changes {
-            let side = |p: &Option<Location>| {
-                p.as_ref()
-                    .map(|p| (place_text(p), self.sensitive.is_private(p)))
-            };
-            let Some((from, to)) = redact(side(&c.from), side(&c.to)) else {
-                continue;
-            };
+        for (c, from, to) in shown {
             self.seq += 1;
             let result = match (c.ok, undoes.is_some()) {
                 (false, _) => "failed",
@@ -710,7 +717,7 @@ impl Journal {
                 from,
                 to,
                 result: result.into(),
-                group: group.to_string(),
+                group: group.clone(),
                 undoes: undoes.map(str::to_string),
                 by: self.by.to_string(),
                 instance: self.instance.clone(),
@@ -720,33 +727,34 @@ impl Journal {
                 out.push('\n');
             }
         }
-        out
+        (out, Some(group))
     }
 
-    /// Write `changes` as the group `group` (taking back `undoes`).
-    /// Returns whether the kura is recording (nothing is written
-    /// otherwise). A failure is kept in [`Journal::error`].
-    pub fn write(&mut self, group: &str, undoes: Option<&str>, changes: &[Change]) -> bool {
+    /// Write `changes` (taking back the group `undoes`). Returns whether
+    /// the kura is recording (nothing is written otherwise) and the group
+    /// of the lines written, if any. A failure is kept in
+    /// [`Journal::error`].
+    pub fn write(&mut self, undoes: Option<&str>, changes: &[Change]) -> (bool, Option<String>) {
         if self.recording != Recording::On {
-            return false;
+            return (false, None);
         }
         let Some(path) = self.path.clone() else {
-            return false;
+            return (false, None);
         };
         let now = now_ms();
-        let lines = self.lines(&crate::guard::utc_timestamp_ms(now), group, undoes, changes);
+        let (lines, group) = self.lines(&crate::guard::utc_timestamp_ms(now), undoes, changes);
         let trim = self
             .writes
             .is_multiple_of(TRIM_EVERY)
             .then_some((now, self.keep));
         if lines.is_empty() && trim.is_none() {
-            return true;
+            return (true, group);
         }
         self.writes += 1;
         self.error = append(&path, &lines, trim)
             .err()
             .map(|e| crate::app::fs_error_message(&e, &path));
-        true
+        (true, group)
     }
 }
 
@@ -896,8 +904,42 @@ fn short<'a>(path: &'a str, under: &[Under]) -> &'a str {
         .unwrap_or(path)
 }
 
-/// One entry for people: `time  op  from -> to  [result] (where)`.
-pub fn format_entry(e: &Entry, under: &[Under]) -> String {
+/// How far local time is ahead of UTC (seconds) at `utc_ms`, from the
+/// system's time zone (`TZ`, `/etc/localtime`); 0 where it is not known.
+pub fn local_offset(utc_ms: u64) -> i64 {
+    #[cfg(unix)]
+    {
+        let t = (utc_ms / 1000) as libc::time_t;
+        // SAFETY: localtime_r writes only into `tm`, which we own.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i64
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = utc_ms;
+        0
+    }
+}
+
+/// The log's UTC `time` in local time (`offset`: seconds ahead of UTC
+/// at a moment): `2026-11-30 21:34:56.789`. As written if it cannot be
+/// read.
+pub fn local_time(time: &str, offset: &dyn Fn(u64) -> i64) -> String {
+    let Some(ms) = parse_time(time) else {
+        return time.to_string();
+    };
+    let local = (ms as i64 + offset(ms) * 1000).max(0) as u64;
+    crate::guard::utc_timestamp_ms(local)
+        .trim_end_matches('Z')
+        .replacen('T', " ", 1)
+}
+
+/// One entry for people: `time  op  from -> to  [result] (where)`, the
+/// time in local time ([`local_time`]).
+pub fn format_entry(e: &Entry, under: &[Under], offset: &dyn Fn(u64) -> i64) -> String {
     let side = |p: &Option<String>| p.as_deref().map(|p| short(p, under).to_string());
     let what = match (side(&e.from), side(&e.to)) {
         (Some(f), Some(t)) => format!("{f} -> {t}"),
@@ -917,21 +959,30 @@ pub fn format_entry(e: &Entry, under: &[Under]) -> String {
     };
     format!(
         "{}  {:<11} {what}{result}  ({}{by})",
-        e.time,
+        local_time(&e.time, offset),
         e.op,
         e.instance.label()
     )
 }
 
-/// One entry for the list in kura: the local time of day, the operation
-/// and the paths (relative to `under`).
-pub fn format_row(e: &Entry, under: &[Under]) -> String {
-    let full = format_entry(e, under);
-    // `2026-11-30T12:34:56.789Z  ...` → `12:34:56  ...` (UTC).
-    match (e.time.get(11..19), full.get(e.time.len()..)) {
-        (Some(hms), Some(rest)) => format!("{hms}{rest}"),
+/// One entry for the list in kura: the local time of day (with the date
+/// when it is not today), the operation and the paths (relative to
+/// `under`).
+pub fn format_row(e: &Entry, under: &[Under], today: &str, offset: &dyn Fn(u64) -> i64) -> String {
+    let full = format_entry(e, under, offset);
+    let time = local_time(&e.time, offset);
+    // `2026-11-30 21:34:56.789  ...` → `21:34:56  ...` today.
+    match (time.get(..10), time.get(11..19), full.get(time.len()..)) {
+        (Some(day), Some(hms), Some(rest)) if day == today => format!("{hms}{rest}"),
+        (Some(day), Some(hms), Some(rest)) => format!("{day} {hms}{rest}"),
         _ => full,
     }
+}
+
+/// Today's date in local time, `2026-11-30`, as [`format_row`] takes it.
+pub fn local_today(offset: &dyn Fn(u64) -> i64) -> String {
+    let now = crate::guard::utc_timestamp_ms(now_ms());
+    local_time(&now, offset).chars().take(10).collect()
 }
 
 /// `kura log`: the text to print and the exit status.
@@ -962,7 +1013,7 @@ pub fn run_cli(
         let line = if json {
             serde_json::to_string(e).unwrap_or_default()
         } else {
-            format_entry(e, &under)
+            format_entry(e, &under, &local_offset)
         };
         out.push_str(&line);
         out.push('\n');
@@ -1000,10 +1051,13 @@ impl crate::app::App {
         hosts: Hosts,
         extra: Vec<Change>,
     ) {
-        let group = self.journal.next_group();
         let mut changes = changes_of(op, &actions, &hosts);
         changes.extend(extra);
-        let logged = !changes.is_empty() && self.journal.write(&group, None, &changes);
+        let (logged, group) = if changes.is_empty() {
+            (false, None)
+        } else {
+            self.journal.write(None, &changes)
+        };
         let tag = Tag {
             group,
             hosts,
@@ -1018,10 +1072,13 @@ impl crate::app::App {
     pub fn undo_last(&mut self) -> Option<(bool, String)> {
         let (record, tag) = self.undo.pop_tagged()?;
         let (said, each) = record.undo_each(&*self.bin);
+        // An operation of which nothing was written (private mode, or
+        // only private places) is not written when taken back either.
         if let Some(tag) = tag.filter(|t| t.logged) {
-            let changes = undo_changes(&record.actions, &each, &tag.hosts);
-            let group = self.journal.next_group();
-            self.journal.write(&group, Some(&tag.group), &changes);
+            if let Some(group) = &tag.group {
+                let changes = undo_changes(&record.actions, &each, &tag.hosts);
+                self.journal.write(Some(group), &changes);
+            }
         }
         Some(said)
     }
@@ -1306,6 +1363,64 @@ mod tests {
     }
 
     #[test]
+    fn people_read_local_time_and_the_file_keeps_utc() {
+        let jst = |_: u64| 9 * 3600;
+        assert_eq!(
+            local_time("2026-11-30T20:34:56.789Z", &jst),
+            "2026-12-01 05:34:56.789"
+        );
+        assert_eq!(local_time("odd", &jst), "odd");
+        let mut e: Entry = serde_json::from_str(&line_at(0, 1)).unwrap();
+        e.time = "2026-11-30T20:34:56.789Z".into();
+        let row = format_row(&e, &[], "2026-12-01", &jst);
+        assert!(row.starts_with("05:34:56  move"), "{row}");
+        let row = format_row(&e, &[], "2026-12-02", &jst);
+        assert!(row.starts_with("2026-12-01 05:34:56  move"), "{row}");
+        assert!(format_entry(&e, &[], &jst).starts_with("2026-12-01 05:34:56.789  move"));
+        // `--json` keeps the time as written (UTC).
+        let w = world();
+        append(&w.log, &(serde_json::to_string(&e).unwrap() + "\n"), None).unwrap();
+        let (out, _) = run_cli(None, None, true, &w.proj, Some(&w.log));
+        assert!(
+            out.contains("\"time\":\"2026-11-30T20:34:56.789Z\""),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_group_is_numbered_only_when_something_is_written() {
+        let w = world();
+        let secret = w.home.join(".aws");
+        fs::create_dir_all(&secret).unwrap();
+        let mut j = journal_in(&w, &w.proj, &[], false);
+        let public = |n: &str| {
+            Change::new(
+                "move",
+                local(&w.proj.join(n)),
+                local(&w.proj.join(format!("{n}2"))),
+                true,
+            )
+        };
+        let hidden = Change::new(
+            "move",
+            local(&secret.join("a")),
+            local(&secret.join("b")),
+            true,
+        );
+        let (on, g1) = j.write(None, &[public("x")]);
+        assert!(on);
+        // Only private places: recording, but no group and no line.
+        assert_eq!(j.write(None, std::slice::from_ref(&hidden)), (true, None));
+        let (_, g2) = j.write(None, &[hidden, public("y")]);
+        let id = j.instance.id();
+        assert_eq!(g1, Some(format!("{id}-1")));
+        assert_eq!(g2, Some(format!("{id}-2")));
+        let got = entries(&w.log);
+        assert_eq!(got.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(got[1].group, format!("{id}-2"));
+    }
+
+    #[test]
     fn trimming_keeps_the_newest_lines_of_the_last_days() {
         let day = 86_400_000;
         let at = line_at;
@@ -1339,9 +1454,7 @@ mod tests {
         let other = w.home.join("other");
         fs::create_dir_all(&other).unwrap();
         let mut j = journal_in(&w, &w.proj, &[], false);
-        let g = j.next_group();
         j.write(
-            &g,
             None,
             &[
                 Change::new(
@@ -1464,7 +1577,6 @@ mod tests {
         let mut j = journal_in(&w, &w.proj, &["~/Documents/人事"], false);
         let ssh = w.home.join(".ssh");
         fs::create_dir_all(&ssh).unwrap();
-        let g = j.next_group();
         let changes = [
             // Inside only.
             Change::new(
@@ -1489,7 +1601,7 @@ mod tests {
                 true,
             ),
         ];
-        j.write(&g, None, &changes);
+        j.write(None, &changes);
         let text = raw(&w.log);
         for word in ["人事", "Documents", "給与", "評価", ".ssh", "keys", "old/"] {
             assert!(!text.contains(word), "{word} in {text}");
@@ -1510,10 +1622,8 @@ mod tests {
         fs::create_dir_all(&secret).unwrap();
         std::os::unix::fs::symlink(&secret, w.proj.join("link")).unwrap();
         let mut j = journal_in(&w, &w.proj, &["~/secret"], false);
-        let g = j.next_group();
         let via = w.proj.join("link");
         j.write(
-            &g,
             None,
             &[
                 Change::new(
@@ -1580,28 +1690,25 @@ mod tests {
         // `--private`.
         let mut j = journal_in(&w, &w.proj, &[], true);
         assert!(j.is_private());
-        let g = j.next_group();
-        assert!(!j.write(&g, None, &change));
+        assert!(!j.write(None, &change).0);
         // Started in a private place.
         let secret = w.home.join(".gnupg");
         fs::create_dir_all(&secret).unwrap();
         let mut j = journal_in(&w, &secret, &[], false);
         assert_eq!(j.recording, Recording::Private { auto: true });
-        let g = j.next_group();
-        assert!(!j.write(&g, None, &change));
+        assert!(!j.write(None, &change).0);
         assert!(!w.log.exists());
         assert!(!w.log.parent().unwrap().exists());
         // Logging again there still keeps the private side (and the start
         // folder) out.
         assert_eq!(j.toggle_private(), Some(false));
-        let g = j.next_group();
         let into = Change::new(
             "copy",
             local(&secret.join("pubring.kbx")),
             local(&w.proj.join("pubring.kbx")),
             true,
         );
-        assert!(j.write(&g, None, &[into]));
+        assert!(j.write(None, &[into]).0);
         let text = raw(&w.log);
         assert!(!text.contains(".gnupg"), "{text}");
         assert!(text.contains(PRIVATE));
@@ -1771,10 +1878,8 @@ mod tests {
         fs::write(w.proj.join("sub/a"), "a").unwrap();
         let mut app = app_in(&w, &[]);
         let mut j = journal_in(&w, &w.proj, &[], false);
-        let g = j.next_group();
         let from = w.proj.join("a");
         j.write(
-            &g,
             None,
             &[Change::new(
                 "move",
@@ -1783,9 +1888,7 @@ mod tests {
                 true,
             )],
         );
-        let g = j.next_group();
         j.write(
-            &g,
             None,
             &[Change::new(
                 "trash",

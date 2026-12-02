@@ -1269,7 +1269,7 @@ fn draw_my_changes(
             " 自分の操作: {dir} (🔒 プライベート: 記録しない) "
         )
     } else {
-        tf!(" My changes: {dir} (UTC) ", " 自分の操作: {dir} (時刻は UTC) ")
+        tf!(" My changes: {dir} ", " 自分の操作: {dir} ")
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1300,10 +1300,12 @@ fn draw_my_changes(
     let roots = [crate::human_log::Under::new(&crate::vfs::Location::Local(
         app.launch_dir.clone(),
     ))];
+    let offset = crate::human_log::local_offset;
+    let today = crate::human_log::local_today(&offset);
     let rows: Vec<ListItem> = items
         .iter()
         .map(|e| {
-            let text = crate::human_log::format_row(e, &roots);
+            let text = crate::human_log::format_row(e, &roots, &today, &offset);
             let style = if e.result == "failed" {
                 Style::default().fg(Color::Red)
             } else {
