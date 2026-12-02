@@ -63,6 +63,8 @@ touch "$(herdr plugin config-dir kura)/open-on-worktree-created"
 
 ファイルを消せば無効に戻ります。再起動はいりません。
 
+{{ <clip name="herdr" lang="ja" /> }}
+
 ## `Y`：エージェントに @path を送る
 
 `Y` はカーソル下のエントリ、またはマークしたすべてのエントリを、Claude Code などのコーディングエージェントが読む `@path` の形で書きます（`@src/main.rs @"docs/my notes.md"`）。パスは kura を起動したフォルダからの相対パスで（その外にあるものは絶対パス）、空白で区切ります。空白を含むパスは `@"..."` と引用符で囲みます。`KURA_AT_PATH=absolute` で常に絶対パスにします。

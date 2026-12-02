@@ -86,6 +86,8 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `zoxide_add` | `false` (default) · `true` | `KURA_ZOXIDE_ADD` | Hand the local folders you move to to `zoxide add`, so that zoxide (and `z` in kura) learns them. Only moves you make, not those asked for by `kura msg`. The variable takes `true` / `false` (also `1` / `0`). Applies at once, also after `Ctrl-r`. |
 | `mouse` | `false` (default) · `true` | `KURA_MOUSE` | Use the mouse: click a pane or a row, double-click to open, scroll with the wheel, drag the border between the panes (see [Mouse](@/docs/keys.md#mouse)). Off by default, so that a drag selects text in the terminal. The variable takes `on` / `true` / `1` / `yes` to turn it on, anything else turns it off. Read at startup. |
 
+{{ <clip name="language" lang="en" /> }}
+
 ### `[preview]`
 
 | Setting | Values | Variable | Effect |

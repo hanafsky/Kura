@@ -24,3 +24,57 @@
 </div>
 </section>
 {% endcomponent feature %}
+
+{#- A short clip of kura for the docs (content/docs/*.md):
+
+    {{ <clip name="copy-move" lang="en" /> }}
+
+    A video recorded on a real screen (site/tools/real-video.py writes
+    static/clips/real/<name>.json beside it) is shown when it is there.
+    Else the terminal recording of site/tools/clips.py
+    (static/clips/<name>.json), played by static/clip.js, with the list of
+    its keys (readable without JavaScript) and its MP4 / WebM. With neither,
+    nothing is shown: a page can name a clip before it is recorded. -#}
+{% component clip(name: string, lang: string = "en", caption: string = "") %}
+{%- set real = load_data(path="static/clips/real/" ~ name ~ ".json", required=false) %}
+{%- set c = load_data(path="static/clips/" ~ name ~ ".json", required=false) %}
+{%- if real %}
+<figure class="clip clip-real" id="clip-{{ name }}">
+<video controls playsinline muted preload="none" width="{{ real.width }}" height="{{ real.height }}"
+       poster="{{ get_url(path='clips/real/' ~ name ~ '.jpg', cachebust=true) }}" aria-label="{{ real.title[lang] }}">
+<source src="{{ get_url(path='clips/real/' ~ name ~ '.webm', cachebust=true) }}" type="video/webm">
+<source src="{{ get_url(path='clips/real/' ~ name ~ '.mp4', cachebust=true) }}" type="video/mp4">
+</video>
+<figcaption>{% if caption %}{{ caption }}{% else %}{{ real.title[lang] }}{% endif %} · <a href="{{ get_url(path='clips/real/' ~ name ~ '.mp4') }}" download>MP4</a></figcaption>
+</figure>
+{%- elif c %}
+<figure class="clip" id="clip-{{ name }}" data-clip data-lang="{{ lang }}"
+        data-src="{{ get_url(path='clips/' ~ name ~ '.json', cachebust=true) }}"
+        data-play="{{ trans(key='play', lang=lang) }}" data-pause="{{ trans(key='pause', lang=lang) }}">
+<div class="clip-stage" data-stage hidden>
+<div class="clip-screen" role="img" aria-label="{{ trans(key='clip_label', lang=lang) }}: {{ c.title[lang] }}" data-screen-box>
+<pre class="term" data-screen></pre>
+<kbd class="clip-cap" aria-hidden="true" data-cap></kbd>
+</div>
+<div class="clip-bar">
+<button type="button" class="clip-btn" data-act="prev" aria-label="{{ trans(key='prev_step', lang=lang) }}" title="{{ trans(key='prev_step', lang=lang) }}">◀▏</button>
+<button type="button" class="clip-btn clip-play" data-act="play" aria-label="{{ trans(key='play', lang=lang) }}">▶</button>
+<button type="button" class="clip-btn" data-act="next" aria-label="{{ trans(key='next_step', lang=lang) }}" title="{{ trans(key='next_step', lang=lang) }}">▕▶</button>
+<input type="range" class="clip-seek" min="0" max="{{ c.duration }}" step="50" value="0" aria-label="{{ trans(key='clip_seek', lang=lang) }}" data-seek>
+<span class="clip-time" data-time></span>
+</div>
+<p class="clip-what" aria-live="polite" data-what></p>
+</div>
+<figcaption>
+<p class="clip-title">{% if caption %}{{ caption }}{% else %}{{ c.title[lang] }}{% endif %}{% if c.video %} · <a href="{{ get_url(path='clips/' ~ name ~ '.mp4') }}" download>MP4</a> · <a href="{{ get_url(path='clips/' ~ name ~ '.webm') }}" download>WebM</a>{% endif %}</p>
+<details class="clip-keys"><summary>{{ trans(key="clip_keys", lang=lang) }}</summary>
+<ol>
+{%- for st in c.script %}
+<li>{% if st.key %}<kbd>{{ st.key }}</kbd>{% endif %}{% if st[lang] %} {{ st[lang] }}{% endif %}</li>
+{%- endfor %}
+</ol>
+</details>
+</figcaption>
+</figure>
+{%- endif %}
+{% endcomponent clip %}

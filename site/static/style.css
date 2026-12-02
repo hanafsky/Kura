@@ -152,6 +152,49 @@ code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
 .screen svg { display: block; width: 100%; height: auto; }
 .screen figcaption { color: var(--sumi-ink); font: 0.85rem/1.5 var(--mono); padding: 8px 2px 0; }
 
+/* a kura clip (site/tools/clips.py, static/clip.js): kura's screen on the
+   black wainscot, the key just typed in its corner, the controls under it */
+.clip { margin: 0 0 24px; background: var(--sumi); color: var(--sumi-ink); border: 2px solid var(--line); }
+.clip-screen { position: relative; padding: 10px; overflow: hidden; background: #16140f; cursor: pointer; }
+.clip .term {
+  margin: 0; font: 16px/20px var(--mono); white-space: pre; color: #e6e1d6; background: #16140f;
+  width: max-content; zoom: var(--fit, 1); font-variant-ligatures: none; font-kerning: none;
+}
+.clip .term > div { height: 20px; }
+.clip .term span { display: inline-block; height: 20px; vertical-align: top; }
+.clip .term .w, .clip .term .n { overflow: hidden; text-align: center; }
+.clip .term .w { width: 2ch; }
+.clip .term .n { width: 1ch; }
+.clip-cap {
+  position: absolute; right: 18px; bottom: 52px; min-width: 2.4em; padding: 0.4em 0.65em 0.35em;
+  font: 700 clamp(14px, 1.6vw, 20px)/1 var(--mono); text-align: center;
+  background: linear-gradient(180deg, #fbf7ee, #ddd5c5); color: #1b1915; border-radius: 7px;
+  box-shadow: 0 3px 0 #8f887a, 0 0 0 6px rgba(0, 0, 0, 0.45), 0 8px 18px rgba(0, 0, 0, 0.55);
+  opacity: 0; pointer-events: none;
+}
+.clip-cap.on { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .clip-cap { transition: opacity 300ms ease; }
+}
+.clip-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid #4a453b; }
+.clip-btn {
+  font: 700 0.95rem/1 var(--mono); min-width: 2.6em; padding: 6px 8px; cursor: pointer;
+  background: transparent; color: var(--sumi-ink); border: 1px solid #6e685c;
+}
+.clip-btn:hover { border-color: var(--sumi-ink); }
+.clip-play { min-width: 3.2em; }
+.clip-seek { flex: 1; min-width: 4rem; accent-color: #e3b85e; }
+.clip-time { font: 0.85rem/1 var(--mono); color: #b3ab9b; white-space: nowrap; }
+.clip-what { margin: 0; padding: 0 12px 8px; min-height: calc(1.5em + 8px); font: 0.9rem/1.5 var(--mono); }
+.clip figcaption { padding: 8px 12px 10px; border-top: 1px solid #4a453b; font: 0.85rem/1.5 var(--mono); }
+.clip figcaption p { margin: 0; }
+.clip figcaption a { color: inherit; }
+.clip-keys summary { cursor: pointer; color: #b3ab9b; margin-top: 4px; }
+.clip-keys ol { margin: 6px 0 0; padding-left: 2.4em; }
+.clip-keys kbd { font: 700 0.85rem/1 var(--mono); padding: 1px 5px; border: 1px solid #6e685c; border-radius: 4px; margin-right: 0.4em; }
+.clip-real video { display: block; width: 100%; height: auto; background: #000; }
+.clip :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
 /* ── docs ───────────────────────────────────────────────────────── */
 
 .split-docs { margin-top: 32px; grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr); }

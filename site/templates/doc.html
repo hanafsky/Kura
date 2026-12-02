@@ -19,3 +19,8 @@
   </nav>
 </article>
 {% endblock doc %}
+{% block scripts %}
+{%- if "data-clip" in page.content %}
+<script src="{{ get_url(path='clip.js', cachebust=true) }}" defer></script>
+{%- endif %}
+{% endblock scripts %}

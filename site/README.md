@@ -32,6 +32,35 @@ without writing anything; the chapters and their keys are the `CHAPTERS` list in
 the script. Each step's duration is fixed there, so a new recording only differs
 where kura's screen does.
 
+**Clips in the docs.** `site/tools/clips.py` records short clips of kura from
+scripts (the `CLIPS` list: keys, how long each screen stays, and steps the
+script does itself such as writing the config file or sending a plan with
+`kura msg`). kura runs as above, with every `XDG_*` folder in the temporary
+`HOME`; the sample folders are made by the script, so a new recording only
+differs where kura's screen does. It writes `static/clips/<id>.json`, and with
+`--video` also `<id>.mp4` / `<id>.webm` (frames drawn as SVG, turned into PNG
+by headless Chrome, joined by ffmpeg). Recordings are made by hand and
+committed; CI does not record.
+
+```sh
+.tools/venv/bin/python -I site/tools/clips.py --only search --dump   # try one, write nothing
+.tools/venv/bin/python -I site/tools/clips.py --video                # all, with MP4 / WebM
+```
+
+A page shows a clip with `{{ <clip name="search" lang="en" /> }}` (`lang="ja"`
+in the `.ja.md`), a component in `templates/components.html`.
+`static/clip.js` plays it: play / pause, seek, ← / → step by step, the key
+just typed in the corner; it plays while on screen and never by itself with
+`prefers-reduced-motion: reduce`. Without JavaScript the figure keeps the
+list of keys and the MP4 / WebM links. What a pseudo-terminal cannot show
+is recorded on a real screen and put in `static/clips/real/` by
+`tools/real-video.py`; a page naming such a clip shows nothing until it is
+there. Images, PDF pages and the red pen are recorded with one command,
+`python3 site/tools/real-record.py --all` (a script of keys played into kura
+in a Ghostty window; `--dry-run` tries a script without Ghostty); the mouse
+and herdr by hand. See `recording-real.md` (Japanese). `tests/clips.test.mjs` checks the recordings and the
+names the pages use.
+
 The landing page (`templates/index.html`, `static/lp.css`, `static/lp.js`, `static/player.js`):
 
 - **The gate.** Scrolling opens the doors of a kura and kura's screen comes forward.
