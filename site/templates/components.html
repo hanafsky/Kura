@@ -107,3 +107,62 @@
 <rect class="shinobi-body" x="74" y="38" width="13" height="8" rx="3.5"/>
 </svg>
 {% endcomponent shinobi %}
+
+{#- The ways to install kura, for the landing page (伍) and the docs
+    (content/docs/install.md):
+
+    {{ <install_ways lang="en" /> }}
+
+    Each way is written once, in the order for macOS, which is also the
+    order without JavaScript or when the system is not known: every way is
+    there. static/install-os.mjs (loaded by the pages that use this) finds
+    the reader's OS in the browser only (nothing is sent anywhere), shows
+    the tabs and puts the ways in the order for that OS; the reader can pick
+    another tab. Commands are here, not in the script. -#}
+{% component install_ways(lang: string = "en") %}
+{%- set install = get_url(path="@/docs/install.md", lang=lang) %}
+<div class="ways" data-ways>
+<div class="ways-tabs" role="tablist" aria-label="{{ trans(key='ways_tabs', lang=lang) }}" data-ways-tabs hidden>
+<button type="button" role="tab" id="ways-tab-macos" data-os="macos" aria-controls="ways-panel" aria-selected="true">macOS</button>
+<button type="button" role="tab" id="ways-tab-linux" data-os="linux" aria-controls="ways-panel" aria-selected="false" tabindex="-1">Linux</button>
+<button type="button" role="tab" id="ways-tab-windows" data-os="windows" aria-controls="ways-panel" aria-selected="false" tabindex="-1">Windows (WSL2)</button>
+</div>
+<div class="ways-panel" id="ways-panel" data-ways-panel>
+<p class="ways-wsl" data-ways-wsl hidden>{{ trans(key="way_wsl", lang=lang) | markdown(inline=true) | safe }}</p>
+<ol class="ways-list" data-ways-list>
+<li class="way" data-way="brew">
+<h3>{{ trans(key="way_brew", lang=lang) }}</h3>
+<div class="cmdline"><pre class="cmd"><code id="way-brew-cmd">brew install hanafsky/tap/kura</code></pre><button type="button" class="copy" data-copy="way-brew-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button></div>
+<p class="way-note">{{ trans(key="way_brew_note", lang=lang) | markdown(inline=true) | safe }}</p>
+</li>
+<li class="way" data-way="script">
+<h3>{{ trans(key="way_script", lang=lang) }}</h3>
+<div class="cmdline"><pre class="cmd"><code id="way-script-cmd">curl -fsSL https://hanafsky.com/Kura/install.sh | sh</code></pre><button type="button" class="copy" data-copy="way-script-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button></div>
+<p class="way-note">{{ trans(key="way_script_note", lang=lang) | markdown(inline=true) | safe }} <a href="{{ install }}#install-script">{{ trans(key="way_more", lang=lang) }}</a></p>
+</li>
+<li class="way" data-way="offline">
+<h3>{{ trans(key="way_offline", lang=lang) }}</h3>
+<pre class="way-steps"><code># {{ trans(key="way_offline_pc", lang=lang) }}
+curl -LO https://github.com/hanafsky/Kura/releases/latest/download/kura-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/hanafsky/Kura/releases/latest/download/kura-x86_64-unknown-linux-musl.tar.gz.sha256
+curl -LO https://hanafsky.com/Kura/install.sh
+scp install.sh kura-x86_64-unknown-linux-musl.tar.gz* server:
+# {{ trans(key="way_offline_server", lang=lang) }}
+sh install.sh --file kura-x86_64-unknown-linux-musl.tar.gz</code></pre>
+<p class="way-note">{{ trans(key="way_offline_note", lang=lang) | markdown(inline=true) | safe }} <a href="{{ install }}#company-servers">{{ trans(key="way_company", lang=lang) }}</a></p>
+</li>
+<li class="way" data-way="binstall">
+<h3>{{ trans(key="way_binstall", lang=lang) }}</h3>
+<div class="cmdline"><pre class="cmd"><code id="way-binstall-cmd">cargo binstall --git https://github.com/hanafsky/Kura kura</code></pre><button type="button" class="copy" data-copy="way-binstall-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button></div>
+<p class="way-note">{{ trans(key="way_binstall_note", lang=lang) | markdown(inline=true) | safe }}</p>
+</li>
+<li class="way" data-way="cargo">
+<h3>{{ trans(key="way_cargo", lang=lang) }}</h3>
+<div class="cmdline"><pre class="cmd"><code id="way-cargo-cmd">cargo install --git https://github.com/hanafsky/Kura</code></pre><button type="button" class="copy" data-copy="way-cargo-cmd" data-done="{{ trans(key='copied', lang=lang) }}" hidden>{{ trans(key="copy", lang=lang) }}</button></div>
+<p class="way-note">{{ trans(key="way_cargo_note", lang=lang) | markdown(inline=true) | safe }}</p>
+</li>
+</ol>
+<p class="ways-company" data-ways-company>{{ trans(key="way_company_lede", lang=lang) }} <a href="{{ install }}#company-servers">{{ trans(key="way_company", lang=lang) }}</a></p>
+</div>
+</div>
+{% endcomponent install_ways %}

@@ -11,7 +11,7 @@ h1_pen_ring = true
 h1_b_post = "."
 tagline = "Two panes for the files your agents touch."
 lede = "kura (蔵, a storehouse) sits in the pane next to Claude Code and its kind. See what they changed, circle what is wrong on an image or a PDF page and hand it back, check a plan before it runs — and undo it afterwards."
-hero_binaries = "Prebuilt binaries"
+hero_binaries = "Other ways to install"
 stage_note = "Recorded on a real screen: the red pen. Every screen on this page is kura itself."
 chip_pen = "red pen"
 chip_path = "@path to the agent"
@@ -47,30 +47,19 @@ demo_lede = "This is kura itself, not a mock-up: it ran in a pseudo-terminal and
 features_label = "What it does"
 features_title = "Two panes, Vim-like keys, a preview for most files"
 install_label_num = "Install"
-install_title = "One binary. macOS, Linux, WSL2."
-install_label = "With Cargo"
-install_cargo_note = "Builds from source with a Rust toolchain. Native Windows is not supported; use WSL2. Details in [Installation](@/docs/install.md)."
+install_title = "One binary. macOS, Linux, WSL2 — no sudo needed."
+install_more = "Prebuilt archives by hand, checksums, macOS Gatekeeper and the optional tools (ffmpeg, poppler): [Installation](@/docs/install.md)."
+hero_for = "macOS, Linux · Homebrew"
+hero_for_macos = "macOS · Homebrew"
+hero_for_linux = "Linux · no sudo, into ~/.local/bin"
+hero_for_windows = "Windows · inside WSL2"
 install_plugin_label = "As a herdr pane"
 install_plugin_note = "Install kura first, then the plugin (herdr 0.9.5 or later): it opens kura beside your agents. See [Agent terminals](@/docs/agents.md)."
-install_bin_label = "Prebuilt binaries"
 docs_title = "Read the docs"
 docs_lede = "Getting started, every key, the preview, agent terminals, WSL2 and what to do when something looks wrong."
 docs_cta = "Read the docs"
 adventure_lede = "New to Vim-like keys? Learn them in a game: tidy up a storehouse whose two shelves mirror each other. A shinobi is watching."
 adventure_cta = "Play kura adventure"
-install_md = '''
-Prebuilt binaries for macOS (Apple Silicon, Intel) and Linux / WSL2 (x86_64, aarch64) are on [GitHub Releases](https://github.com/hanafsky/Kura/releases), each with a SHA-256 checksum:
-
-```sh
-TARGET=aarch64-apple-darwin   # or x86_64-apple-darwin,
-                              # x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
-curl -LO "https://github.com/hanafsky/Kura/releases/latest/download/kura-${TARGET}.tar.gz"
-curl -LO "https://github.com/hanafsky/Kura/releases/latest/download/kura-${TARGET}.tar.gz.sha256"
-shasum -a 256 -c "kura-${TARGET}.tar.gz.sha256"   # Linux: sha256sum -c
-tar -xzf "kura-${TARGET}.tar.gz"
-mv "kura-${TARGET}/kura" ~/.local/bin/
-```
-'''
 +++
 
 

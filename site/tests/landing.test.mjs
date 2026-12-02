@@ -11,6 +11,7 @@
 //   doors of the hero are not drawn outside it.
 // - The site loads only its own files: no CDN, web font or analytics.
 // - Only ways to install that exist are shown, and the version is kura's.
+//   The ways and the OS tabs: install-os.test.mjs.
 // - The colours of both themes (night, day) have enough contrast (WCAG AA).
 //
 // No dependencies: node:test and node:assert only.
@@ -191,12 +192,32 @@ test("the site loads only its own files", () => {
 });
 
 test("only ways to install that exist are shown", () => {
-  const shown = index + pages.en + pages.ja;
-  assert.match(index, /cargo install --git https:\/\/github\.com\/hanafsky\/Kura/);
+  const shown = index + components + pages.en + pages.ja;
+  // the ways of components.html (install_ways), each once
+  for (const cmd of [
+    "brew install hanafsky/tap/kura",
+    "curl -fsSL https://hanafsky.com/Kura/install.sh | sh",
+    "sh install.sh --file kura-x86_64-unknown-linux-musl.tar.gz",
+    "cargo binstall --git https://github.com/hanafsky/Kura kura",
+    "cargo install --git https://github.com/hanafsky/Kura",
+  ]) {
+    assert.ok(components.includes(cmd), cmd);
+  }
   assert.match(index, /herdr plugin install hanafsky\/Kura/);
-  assert.match(pages.en, /releases\/latest\/download\/kura-\$\{TARGET\}\.tar\.gz/);
-  // no Homebrew tap, no package managers kura is not in
-  assert.doesNotMatch(shown, /\bbrew\b|\bapt(-get)? install\b|\bnpm i(nstall)?\b|\bpacman\b|\bwinget\b/i);
+  assert.match(index, /\{\{ <install_ways lang=\{lang\} \/> \}\}/);
+  // Homebrew only through the tap; binstall only from git (the crate
+  // named kura on crates.io is another project)
+  assert.doesNotMatch(shown, /brew install kura\b|cargo binstall kura\b|cargo install kura\b/);
+  // no package managers kura is not in
+  assert.doesNotMatch(shown, /\bapt(-get)? install\b|\bnpm i(nstall)?\b|\bpacman\b|\bwinget\b/i);
+});
+
+test("the site serves install.sh from the root of the repository", () => {
+  const pagesYml = readFileSync(join(site, "..", ".github", "workflows", "pages.yml"), "utf8");
+  assert.match(pagesYml, /cp install\.sh site\/static\/install\.sh/);
+  // a change of the script deploys the site
+  assert.equal([...pagesYml.matchAll(/^      - "install\.sh"$/gm)].length, 2);
+  assert.ok(statSync(join(site, "..", "install.sh")).size > 0);
 });
 
 test("the site shows kura's version", () => {

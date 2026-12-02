@@ -472,3 +472,7 @@ html:lang(ja) .install h2, html:lang(ja) .docs-door h2 { font-weight: 700; lette
 @media print {
   .doors, .demo-player, .reel-play, .hero-side { display: none; }
 }
+
+/* the herdr plugin under the ways to install; which way the hero shows */
+.install-plugin { margin-top: 32px; max-width: 52rem; }
+.cmd-for { margin: 0 0 6px; font: 0.82rem/1.5 var(--mono); letter-spacing: 0.04em; color: var(--ink-2); }

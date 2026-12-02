@@ -1,6 +1,7 @@
 name: Pages
 
-# The site in site/ (Zola), published at https://hanafsky.com/Kura/.
+# The site in site/ (Zola), published at https://hanafsky.com/Kura/, and
+# install.sh at https://hanafsky.com/Kura/install.sh.
 # Pull requests: test kura adventure, build and check links. main: the
 # same, then deploy.
 
@@ -8,6 +9,8 @@ on:
   pull_request:
     paths:
       - "site/**"
+      # served at /Kura/install.sh
+      - "install.sh"
       - ".github/workflows/pages.yml"
       # kura adventure's keys are checked against these (site/tests/).
       - "src/input.rs"
@@ -16,6 +19,8 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      # served at /Kura/install.sh
+      - "install.sh"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -55,6 +60,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/zola"
           tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/zola"
           echo "$RUNNER_TEMP/zola" >> "$GITHUB_PATH"
+
+      # The install script lives at the root of the repository (tested by
+      # tests/install_sh.rs); the site serves the same file.
+      - name: Serve install.sh
+        run: cp install.sh site/static/install.sh
 
       - name: Build
         working-directory: site

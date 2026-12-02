@@ -10,7 +10,7 @@ kura は問題を画面下のステータスラインで知らせます。よく
 
 **macOS が `kura` の実行を拒む。** ブラウザで落としたアーカイブに quarantine 属性が付いています。`xattr -d com.apple.quarantine ~/.local/bin/kura` を実行してください（[インストール](@/docs/install.ja.md#macos-burauzadeluo-tositaakaibu)）。
 
-**`kura: command not found`。** バイナリを置いたフォルダ（`~/.local/bin`、`cargo install` なら `~/.cargo/bin`）が `PATH` に入っていません。
+**`kura: command not found`。** バイナリを置いたフォルダ（インストールスクリプトなら `~/.local/bin`、`cargo install` なら `~/.cargo/bin`）が `PATH` に入っていません。
 
 **チェックサムが合わない。** 同じ Release から両方のファイルを落とし直してください。そのバイナリは使わないでください。
 

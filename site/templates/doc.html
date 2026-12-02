@@ -23,4 +23,9 @@
 {%- if "data-clip" in page.content %}
 <script src="{{ get_url(path='clip.js', cachebust=true) }}" defer></script>
 {%- endif %}
+{%- if "data-ways" in page.content %}
+{#- the ways to install (components.html): copy buttons, the OS tabs #}
+<script src="{{ get_url(path='lp.js', cachebust=true) }}" defer></script>
+<script type="module" src="{{ get_url(path='install-os.mjs', cachebust=true) }}"></script>
+{%- endif %}
 {% endblock scripts %}

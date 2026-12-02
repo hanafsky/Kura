@@ -2,3 +2,6 @@
 .DS_Store
 /.tools
 /site/public
+
+# copied from ../install.sh by .github/workflows/pages.yml
+/site/static/install.sh

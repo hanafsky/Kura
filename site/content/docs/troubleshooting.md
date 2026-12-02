@@ -10,7 +10,7 @@ kura reports problems in the status line at the bottom. Here is what the common 
 
 **macOS refuses to run `kura`.** The archive was downloaded with a browser and is quarantined. Run `xattr -d com.apple.quarantine ~/.local/bin/kura` ([Installation](@/docs/install.md#macos-archives-downloaded-with-a-browser)).
 
-**`kura: command not found`.** The directory you put the binary in (`~/.local/bin`, or `~/.cargo/bin` for `cargo install`) is not on your `PATH`.
+**`kura: command not found`.** The directory you put the binary in (`~/.local/bin` for the install script, or `~/.cargo/bin` for `cargo install`) is not on your `PATH`.
 
 **The checksum does not match.** Download both files again from the same release; do not use the binary.
 
