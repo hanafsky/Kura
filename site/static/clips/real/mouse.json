@@ -1,0 +1,10 @@
+{
+ "name": "mouse",
+ "title": {
+  "en": "Mouse: click, wheel and drag the border",
+  "ja": "マウス：クリック、ホイール、境目のドラッグ"
+ },
+ "width": 1100,
+ "height": 518,
+ "duration": 33.0
+}

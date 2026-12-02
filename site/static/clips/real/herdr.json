@@ -1,0 +1,10 @@
+{
+ "name": "herdr",
+ "title": {
+  "en": "kura in herdr: send @path to an agent",
+  "ja": "herdr の中の kura：エージェントに @path を送る"
+ },
+ "width": 1280,
+ "height": 712,
+ "duration": 27.3
+}
