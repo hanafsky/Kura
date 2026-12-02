@@ -96,6 +96,8 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `image_protocol` | `"auto"` (default) · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` | Graphics protocol for previews; `auto` detects it. |
 | `cell_size` | `"WIDTHxHEIGHT"` in pixels, e.g. `"12x32"` | `KURA_CELL_SIZE` | Cell size for image previews, for terminals that do not report it. |
 | `remote_max_size` | a size: `"64MiB"` (default), `"200MB"`, … (units `B`, `KB`, `MB`, `GB`, `KiB`, `MiB`, `GiB`; `MB` is 1000², `MiB` 1024²), or a number of bytes | — | Largest file on an ssh host that is fetched for an image / video / document preview (see [ssh hosts](@/docs/ssh.md#what-works-on-a-host)). It must be above 0; there is no "unlimited", give a large size instead. |
+| `fullscreen` | `false` (default) · `true` | — | Open the image / video / document preview over the whole screen. `f` switches it while kura runs, and the next preview opens the way the last one was left (see [Full screen](@/docs/preview.md#full-screen)). Read at startup. |
+| `herdr_zoom` | `true` (default) · `false` | — | Inside herdr, zoom kura's pane while the preview covers the screen, and unzoom it afterwards unless it was zoomed before. Nothing happens in Herdr.app or outside herdr. `Ctrl-r` applies a change. |
 
 ### `[agent]`
 
@@ -336,6 +338,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `sort_confirm` | Sort by the highlighted order | sort |
 | `sort_reverse` | Reverse the order | sort |
 | `annotate` | Red pen: mark up the image and send it to the agent (`a`) | preview |
+| `toggle_fullscreen` | Preview over the whole screen / in the other pane (`f`) | preview |
 | `narrow_pane` | Make this pane narrower (`{`) | filer, preview |
 | `widen_pane` | Make this pane wider (`}`) | filer, preview |
 | `equal_panes` | Make both panes equally wide (`_`) | filer, preview |

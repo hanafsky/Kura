@@ -23,7 +23,7 @@ Rules:
 
 {{SETTINGS}}
 
-`[startup]`, `[preview]`, `watch`, `input_source` and `send_confirm` are read when kura starts: after changing them, kura must be restarted (`Ctrl-r` does not apply them).
+`[startup]`, `[preview]` (but `herdr_zoom`), `watch`, `input_source` and `send_confirm` are read when kura starts: after changing them, kura must be restarted (`Ctrl-r` does not apply them).
 
 ## Keys
 

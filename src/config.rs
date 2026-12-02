@@ -179,6 +179,20 @@ pub const SETTINGS: &[Setting] = &[
         "Largest file on an ssh host fetched for an image / video / document preview, e.g. \"64MiB\" (default), \"200MB\" or a number of bytes",
     ),
     setting(
+        "preview",
+        "fullscreen",
+        Kind::Bool,
+        None,
+        "Open the image / video / document preview over the whole screen (default false); `f` switches it, and the next preview opens the way the last one was left",
+    ),
+    setting(
+        "preview",
+        "herdr_zoom",
+        Kind::Bool,
+        None,
+        "Inside herdr, also zoom kura's pane while the preview covers the screen, and unzoom it afterwards unless it was zoomed before (default true)",
+    ),
+    setting(
         "agent",
         "clipboard",
         Kind::OneOf(&["auto", "osc52", "native"]),
@@ -361,6 +375,16 @@ impl Settings {
         self.text("preview", "remote_max_size")
             .and_then(|t| parse_size(t).ok())
             .unwrap_or(crate::preview::REMOTE_PREVIEW_MAX)
+    }
+
+    /// `[preview] fullscreen` (default false).
+    pub fn preview_fullscreen(&self) -> bool {
+        self.flag("preview", "fullscreen").unwrap_or(false)
+    }
+
+    /// `[preview] herdr_zoom` (default true).
+    pub fn preview_herdr_zoom(&self) -> bool {
+        self.flag("preview", "herdr_zoom").unwrap_or(true)
     }
 
     /// `[agent] on_done` (default [`OnDone::Notify`]).

@@ -153,7 +153,7 @@ fn framed(mode: KeyMode, keymap: &Keymap, hints: &[&Hint]) -> String {
 
 /// The full-screen image / video / document preview; `pages` for a
 /// document with more than one page.
-pub fn preview(keymap: &Keymap, pages: bool) -> String {
+pub fn preview(keymap: &Keymap, pages: bool, fullscreen: bool) -> String {
     const MOVE: Hint = Hint {
         actions: &[("move_down", &[ch('j')]), ("move_up", &[ch('k')])],
         text: Text::Each(&[Tr::new("next", "次"), Tr::new("prev", "前")]),
@@ -174,10 +174,19 @@ pub fn preview(keymap: &Keymap, pages: bool) -> String {
         actions: &[("annotate", &[ch('a')])],
         text: Text::Shared(Tr::new("red pen", "赤ペン")),
     };
+    const FULL: Hint = Hint {
+        actions: &[("toggle_fullscreen", &[ch('f')])],
+        text: Text::Shared(Tr::new("full screen", "全画面")),
+    };
+    const HALF: Hint = Hint {
+        actions: &[("toggle_fullscreen", &[ch('f')])],
+        text: Text::Shared(Tr::new("half screen", "半分に戻す")),
+    };
+    let size = if fullscreen { &HALF } else { &FULL };
     let hints: Vec<&Hint> = if pages {
-        vec![&MOVE, &PAGE, &CLOSE, &OPEN, &PEN]
+        vec![&MOVE, &PAGE, &CLOSE, &OPEN, &PEN, size]
     } else {
-        vec![&MOVE, &CLOSE, &OPEN, &PEN]
+        vec![&MOVE, &CLOSE, &OPEN, &PEN, size]
     };
     line(KeyMode::Preview, keymap, &hints, "   ")
 }
@@ -285,13 +294,14 @@ mod tests {
     fn the_defaults_give_the_same_hints_as_before() {
         let km = Keymap::default();
         assert_eq!(
-            preview(&km, false),
-            "j/k: next/prev   Enter/Esc/q: close preview   o: open in default app   a: red pen"
+            preview(&km, false, false),
+            "j/k: next/prev   Enter/Esc/q: close preview   o: open in default app   a: red pen   f: full screen"
         );
         assert_eq!(
-            preview(&km, true),
-            "j/k: next/prev   ]/[: page   Enter/Esc/q: close preview   o: open in default app   a: red pen"
+            preview(&km, true, false),
+            "j/k: next/prev   ]/[: page   Enter/Esc/q: close preview   o: open in default app   a: red pen   f: full screen"
         );
+        assert!(preview(&km, false, true).ends_with("   f: half screen"));
         assert_eq!(pane_preview(&km), " P: close preview ");
         assert_eq!(
             changes(&km, true),
@@ -319,18 +329,18 @@ mod tests {
     fn an_unbound_action_drops_out() {
         let km = keymap(KeyMode::Preview, &[("o", "none")]);
         assert_eq!(
-            preview(&km, false),
-            "j/k: next/prev   Enter/Esc/q: close preview   a: red pen"
+            preview(&km, false, false),
+            "j/k: next/prev   Enter/Esc/q: close preview   a: red pen   f: full screen"
         );
         // One key of a hint goes, the others stay.
         let km = keymap(KeyMode::Preview, &[("q", "none")]);
         assert_eq!(
-            preview(&km, false),
-            "j/k: next/prev   Enter/Esc: close preview   o: open in default app   a: red pen"
+            preview(&km, false, false),
+            "j/k: next/prev   Enter/Esc: close preview   o: open in default app   a: red pen   f: full screen"
         );
         // An action with no key at all leaves its part of the hint.
         let km = keymap(KeyMode::Preview, &[("k", "none"), ("up", "none")]);
-        assert!(preview(&km, false).starts_with("j: next   Enter"));
+        assert!(preview(&km, false, false).starts_with("j: next   Enter"));
         // A key bound to another action is not this action's key any more.
         let km = keymap(KeyMode::Worktrees, &[("W", "refresh")]);
         assert_eq!(worktrees(&km), " Enter: open  R: reload  q/Esc: close ");
@@ -377,18 +387,18 @@ mod tests {
             ],
         );
         assert_eq!(
-            preview(&km, false),
-            "j/k: next/prev   x: close preview   o: open in default app   a: red pen"
+            preview(&km, false, false),
+            "j/k: next/prev   x: close preview   o: open in default app   a: red pen   f: full screen"
         );
         // `j` gone: the next key of `move_down` (down) is shown.
         let km = keymap(KeyMode::Preview, &[("j", "none")]);
-        assert!(preview(&km, false).starts_with("Down/k: next/prev"));
+        assert!(preview(&km, false, false).starts_with("Down/k: next/prev"));
         // ... unless it was moved: then its new key, before the defaults
         // the hint does not show.
         let km = keymap(KeyMode::Preview, &[("j", "none"), ("J", "move_down")]);
-        assert!(preview(&km, false).starts_with("J/k: next/prev"));
+        assert!(preview(&km, false, false).starts_with("J/k: next/prev"));
         let km = keymap(KeyMode::Preview, &[("]", "none"), ("n", "page_down")]);
-        assert!(preview(&km, true).contains("   n/[: page   "));
+        assert!(preview(&km, true, false).contains("   n/[: page   "));
         // A key added next to a shown one is not shown.
         let km = keymap(KeyMode::Hosts, &[("x", "toggle_hosts")]);
         assert_eq!(hosts(&km), " Enter: open  S/q/Esc: close ");

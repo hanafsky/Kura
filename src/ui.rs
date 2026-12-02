@@ -72,6 +72,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     if matches!(app.mode, Mode::Plan) {
         app.list_height = Some(content_area.height.saturating_sub(4));
         screen.list = draw_plan(f, content_area, app);
+    } else if app.preview_fullscreen && matches!(app.mode, Mode::Preview | Mode::Annotate { .. }) {
+        // The preview over the whole screen (`f`): no file list, so the
+        // mouse finds no list or border to act on.
+        if matches!(app.mode, Mode::Preview) {
+            app.preview.draw(f, content_area);
+            screen.preview = Some(content_area);
+        } else {
+            screen.annotate = draw_annotation(f, content_area, app);
+        }
     } else if let Mode::Viewer {
         doc,
         offset,
@@ -380,7 +389,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             Mode::Preview => {
                 // Page keys only for a document with more than one page.
                 let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
-                let keys = crate::hints::preview(&app.keymap, pages);
+                let keys = crate::hints::preview(&app.keymap, pages, app.preview_fullscreen);
                 // What to do about the missing cell size goes first, where a
                 // narrow pane does not cut it off.
                 let info = format!("[{}]", app.graphics_info);
@@ -2539,7 +2548,7 @@ mod tests {
         let footer: String = (0..120).map(|x| buf[(x, 10)].symbol()).collect();
         assert_eq!(
             footer.trim_end(),
-            "j/k: next/prev   Enter/Esc/q: close preview   x: open in default app   a: red pen   [Kitty 12x32px]"
+            "j/k: next/prev   Enter/Esc/q: close preview   x: open in default app   a: red pen   f: full screen   [Kitty 12x32px]"
         );
     }
 

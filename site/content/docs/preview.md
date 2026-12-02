@@ -54,6 +54,16 @@ The rendered view:
 - Loading happens in the background as in the `P` preview.
 - `o` opens the file with the default application; `Enter`, `Esc` or `q` returns to the file list.
 
+### Full screen {#full-screen}
+
+`f` in the preview shows it over the whole screen: the file lists are hidden, the header, the key hints and the status line stay. `f` again puts it back in the pane.
+
+- `j` / `k`, `]` / `[`, the red pen (`a`) and the mouse wheel work as in the pane; the red pen draws on the larger image and its marks land on the same pixels of the original.
+- The next preview opens the way the last one was left (over the whole screen or in the pane). `[preview] fullscreen = true` starts kura with full-screen previews (see [Configuration](@/docs/config.md#preview)).
+- Inside herdr, kura's own pane is zoomed too while the preview covers the screen (like herdr's pane zoom), and unzoomed when the preview goes back to the pane or is closed. A pane that was zoomed before stays zoomed. `[preview] herdr_zoom = false` turns this off.
+- Herdr.app cannot be asked to zoom a pane from outside: zoom kura's pane yourself (`Cmd-Shift-Enter`). Outside herdr nothing else happens.
+- `f` is `toggle_fullscreen` in `[keys.preview]`.
+
 {{ <clip name="image-preview" lang="en" /> }}
 
 ## Red pen {#red-pen}

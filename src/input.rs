@@ -280,6 +280,7 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
     (KeyCode::Char('a'), Command::Annotate),
+    (KeyCode::Char('f'), Command::ToggleFullscreen),
     (KeyCode::Char('{'), Command::NarrowPane),
     (KeyCode::Char('}'), Command::WidenPane),
     (KeyCode::Char('_'), Command::EqualPanes),
@@ -542,11 +543,13 @@ pub fn default_bindings(mode: KeyMode) -> Vec<(Key, Command)> {
 }
 
 /// Whether `Ctrl` + `code` does something other than `code` in `mode`
-/// (the `Ctrl` tables, and the viewer's page keys that the file list and
-/// the directory lists ignore).
+/// (the `Ctrl` tables, and the viewer's page keys that the file list, the
+/// directory lists and the preview ignore: `Ctrl-f` is no `f` there).
 fn ctrl_has_own_meaning(mode: &Mode, code: KeyCode) -> bool {
     match mode {
-        Mode::Viewer { .. } | Mode::Dirs { .. } => lookup(VIEWER_CTRL_KEYS, code).is_some(),
+        Mode::Viewer { .. } | Mode::Dirs { .. } | Mode::Preview => {
+            lookup(VIEWER_CTRL_KEYS, code).is_some()
+        }
         Mode::Filer => {
             lookup(FILER_CTRL_KEYS, code).is_some() || lookup(VIEWER_CTRL_KEYS, code).is_some()
         }
@@ -702,10 +705,11 @@ impl KeyState {
             self.last_key_g = false;
             return lookup(FILER_CTRL_KEYS, code).map(|cmd| cmd.with_count(count));
         }
-        // The viewer's page keys (`Ctrl-b` ...) do nothing in the file list
-        // and the directory lists, rather than acting as the plain letter
-        // (`b` bookmarks, `d` removes a bookmark).
-        if matches!(mode, Mode::Filer | Mode::Dirs { .. })
+        // The viewer's page keys (`Ctrl-b` ...) do nothing in the file list,
+        // the directory lists and the preview, rather than acting as the
+        // plain letter (`b` bookmarks, `d` removes a bookmark, `f` fills
+        // the screen with the preview).
+        if matches!(mode, Mode::Filer | Mode::Dirs { .. } | Mode::Preview)
             && ctrl
             && lookup(VIEWER_CTRL_KEYS, code).is_some()
         {
@@ -796,6 +800,8 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
                 ));
             }
         }
+        // Before drawing: herdr resizes the pane when it zooms it.
+        app.sync_pane_zoom();
         if dirty {
             terminal.draw(|f| crate::ui::ui(f, app))?;
             dirty = false;
@@ -934,8 +940,9 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
     if let Some(host) = app.pending_connect.take() {
         crate::remote::connect(terminal, app, &host)?;
     }
-    if app.progress.take_drawn() {
-        // The progress was written over the status line.
+    // The progress was written over the status line, or the preview
+    // changed its size (`f`).
+    if app.progress.take_drawn() | std::mem::take(&mut app.clear_screen) {
         terminal.clear()?;
     }
     Ok(ControlFlow::Continue(()))
@@ -2071,6 +2078,22 @@ mod tests {
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::from(KeyCode::Char(c))
+    }
+
+    #[test]
+    fn f_switches_the_preview_to_the_whole_screen() {
+        let p = Mode::Preview;
+        assert_eq!(run(&p, &[ch('f')]), [Command::ToggleFullscreen]);
+        // Not with Ctrl (the viewer's page down), not in the file list.
+        assert!(run_keys(&p, &[ctrl('f')]).is_empty());
+        assert_ne!(run(&Mode::Filer, &[ch('f')]), [Command::ToggleFullscreen]);
+        // `[keys.preview]` moves it.
+        let km = keymap(
+            KeyMode::Preview,
+            &[("f", "none"), ("z", "toggle_fullscreen")],
+        );
+        assert_eq!(run_with(&km, &p, &[key('z')]), [Command::ToggleFullscreen]);
+        assert!(run_with(&km, &p, &[key('f')]).is_empty());
     }
 
     #[test]

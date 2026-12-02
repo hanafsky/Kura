@@ -169,6 +169,9 @@ pub enum Command {
     /// Show or hide the text preview of the entry under the cursor in the
     /// opposite pane.
     ToggleTextPreview,
+    /// Show the image / document preview (`Enter`) over the whole screen,
+    /// hiding the file list, or back in the opposite pane.
+    ToggleFullscreen,
     /// Switch a Markdown file between the rendered and the source view, in
     /// the text viewer or in the text preview.
     ToggleMarkdown,
@@ -460,6 +463,9 @@ impl App {
                 }
             }
             Command::Annotate if matches!(self.mode, Mode::Preview) => self.start_annotation(),
+            Command::ToggleFullscreen if matches!(self.mode, Mode::Preview) => {
+                self.toggle_fullscreen()
+            }
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
                     if let Err(e) = (self.open_external)(&p) {
