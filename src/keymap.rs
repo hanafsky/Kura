@@ -615,6 +615,7 @@ impl KeyMode {
             | Mode::Annotate { .. }
             | Mode::ConfirmUndo { .. }
             | Mode::ConfirmBulkRename { .. }
+            | Mode::AskEdit
             | Mode::Search { .. }
             | Mode::Rename { .. }
             | Mode::MakeDir { .. }

@@ -317,6 +317,7 @@ impl MouseState {
                 | Mode::ConfirmReload { .. }
                 | Mode::ConfirmUndo { .. }
                 | Mode::ConfirmBulkRename { .. }
+                | Mode::AskEdit
         );
         if blocked {
             self.drag = None;
