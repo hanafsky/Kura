@@ -50,6 +50,8 @@ pub enum Kind {
     /// Rows the mouse wheel moves, from [`WHEEL_ROWS_MIN`] to
     /// [`WHEEL_ROWS_MAX`].
     WheelRows,
+    /// A whole number above 0.
+    Count,
 }
 
 /// Range of [`Kind::Percent`].
@@ -179,6 +181,20 @@ pub const SETTINGS: &[Setting] = &[
         "Largest file on an ssh host fetched for an image / video / document preview, e.g. \"64MiB\" (default), \"200MB\" or a number of bytes",
     ),
     setting(
+        "preview",
+        "fullscreen",
+        Kind::Bool,
+        None,
+        "Open the image / video / document preview over the whole screen (default false); `f` switches it, and the next preview opens the way the last one was left",
+    ),
+    setting(
+        "preview",
+        "herdr_zoom",
+        Kind::Bool,
+        None,
+        "Inside herdr, also zoom kura's pane while the preview covers the screen, and unzoom it afterwards unless it was zoomed before (default true)",
+    ),
+    setting(
         "agent",
         "clipboard",
         Kind::OneOf(&["auto", "osc52", "native"]),
@@ -290,6 +306,34 @@ pub const SETTINGS: &[Setting] = &[
         None,
         "Also deny what Claude Code's permissions.deny Read(...) rules deny (default true)",
     ),
+    setting(
+        "log",
+        "human_changes",
+        Kind::Bool,
+        None,
+        "Log what you do to files in kura (copy, move, rename, new folder, Trash, delete, undo, plans) for AI to read with `kura log` (default true)",
+    ),
+    setting(
+        "log",
+        "private",
+        Kind::List,
+        None,
+        "More places never written in that log (besides [ai] deny, Claude Code's Read(...) rules and ~/.ssh, ~/.aws, ...), written like [ai] deny",
+    ),
+    setting(
+        "log",
+        "keep_days",
+        Kind::Count,
+        None,
+        "Days the log keeps a line (default 7)",
+    ),
+    setting(
+        "log",
+        "keep_lines",
+        Kind::Count,
+        None,
+        "Lines the log keeps at most (default 10000)",
+    ),
 ];
 
 /// The setting `section.key`.
@@ -363,6 +407,16 @@ impl Settings {
             .unwrap_or(crate::preview::REMOTE_PREVIEW_MAX)
     }
 
+    /// `[preview] fullscreen` (default false).
+    pub fn preview_fullscreen(&self) -> bool {
+        self.flag("preview", "fullscreen").unwrap_or(false)
+    }
+
+    /// `[preview] herdr_zoom` (default true).
+    pub fn preview_herdr_zoom(&self) -> bool {
+        self.flag("preview", "herdr_zoom").unwrap_or(true)
+    }
+
     /// `[agent] on_done` (default [`OnDone::Notify`]).
     pub fn agent_on_done(&self) -> OnDone {
         match self.text("agent", "on_done") {
@@ -386,6 +440,21 @@ impl Settings {
         self.text("general", "wheel_rows")
             .and_then(|t| t.parse::<usize>().ok())
             .unwrap_or(crate::mouse::WHEEL_ROWS)
+    }
+
+    /// `[log] human_changes` (default true).
+    pub fn log_human_changes(&self) -> bool {
+        self.flag("log", "human_changes").unwrap_or(true)
+    }
+
+    /// `[log] keep_days` and `[log] keep_lines`.
+    pub fn log_keep(&self) -> crate::human_log::Keep {
+        let count = |key| self.text("log", key).and_then(|t| t.parse::<u64>().ok());
+        let d = crate::human_log::Keep::default();
+        crate::human_log::Keep {
+            days: count("keep_days").unwrap_or(d.days),
+            lines: count("keep_lines").map_or(d.lines, |n| n as usize),
+        }
     }
 
     /// `[ai] claude_settings` (default true).
@@ -643,6 +712,12 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
                 .map(|n| Value::Text(n.to_string()))
                 .ok_or_else(|| WHEEL_ROWS_OUT_OF_RANGE.into()),
             (Kind::WheelRows, v) => Err(must_be(WHEEL_ROWS_RANGE, v)),
+            (Kind::Count, DeValue::Integer(i)) => u64::from_str_radix(i.as_str(), i.radix())
+                .ok()
+                .filter(|&n| n > 0)
+                .map(|n| Value::Text(n.to_string()))
+                .ok_or_else(|| COUNT_ABOVE_ZERO.into()),
+            (Kind::Count, v) => Err(must_be(COUNT, v)),
             // Kept as text, as it is read again by `parse_size`.
             (Kind::Size, DeValue::Integer(i)) => u64::from_str_radix(i.as_str(), i.radix())
                 .ok()
@@ -676,6 +751,10 @@ const PERCENT_OUT_OF_RANGE: Tr = Tr::new("must be from 10 to 90", "10 から 90 
 const WHEEL_ROWS_RANGE: Tr = Tr::new("a whole number from 1 to 20", "1 から 20 までの整数");
 
 const WHEEL_ROWS_OUT_OF_RANGE: Tr = Tr::new("must be from 1 to 20", "1 から 20 までにする");
+
+const COUNT: Tr = Tr::new("a whole number above 0", "0 より大きい整数");
+
+const COUNT_ABOVE_ZERO: Tr = Tr::new("must be more than 0", "0 より大きくする");
 
 const SIZE_ABOVE_ZERO: Tr = Tr::new(
     "must be more than 0 bytes (there is no unlimited: give a large size such as \"100GiB\")",
@@ -1240,6 +1319,7 @@ pub fn settings() -> &'static Settings {
 /// What reading the config file again would change that widens what can
 /// run or what an AI may touch, one line each, for the confirmation:
 /// `[ai]` (allow and deny entries added or removed, `claude_settings`),
+/// `[log]` (`private` entries removed, `human_changes` turned on),
 /// `[general] opener` (the program `o` runs) and the `[[commands]]` added
 /// or changed (name and run). Empty when
 /// only other settings or keys change, or commands are only removed.
@@ -1262,6 +1342,16 @@ pub fn guarded_changes(
     let (before, after) = (old.ai_claude_settings(), new.ai_claude_settings());
     if before != after {
         lines.push(format!("[ai] claude_settings: {before} -> {after}"));
+    }
+    // What the log for AI may write ([`crate::human_log`]): places that
+    // stop being private, and the log turned on.
+    let (before, after) = (old.list("log", "private"), new.list("log", "private"));
+    for removed in before.iter().filter(|e| !after.contains(e)) {
+        lines.push(format!("[log] private - \"{removed}\""));
+    }
+    let (before, after) = (old.log_human_changes(), new.log_human_changes());
+    if !before && after {
+        lines.push("[log] human_changes: false -> true".to_string());
     }
     // `o` runs it, like an external command.
     let (before, after) = (old.text("general", "opener"), new.text("general", "opener"));
@@ -1723,6 +1813,31 @@ remote = "refuse"
             &old.commands,
         );
         assert_eq!(lines, ["changed command \"A\": true"]);
+    }
+
+    #[test]
+    fn places_that_stop_being_private_in_the_log_ask_first() {
+        let (old, _) = parse("[log]\nprivate = [\"~/hr\", \"*.key\"]\nhuman_changes = false\n");
+        let (new, _) = parse("[log]\nprivate = [\"*.key\", \"~/tax\"]\nkeep_days = 3\n");
+        let lines = guarded_changes(&old.settings, &[], &new.settings, &[]);
+        assert_eq!(
+            lines,
+            [
+                "[log] private - \"~/hr\"",
+                "[log] human_changes: false -> true"
+            ]
+        );
+        // A private place added, or the log turned off: nothing to ask.
+        assert_eq!(
+            guarded_changes(&new.settings, &[], &old.settings, &[]),
+            ["[log] private - \"~/tax\""]
+        );
+        assert_eq!(new.settings.log_keep().days, 3);
+        assert_eq!(new.settings.log_keep().lines, crate::human_log::KEEP_LINES);
+        assert!(errors("[log]\nkeep_lines = 0\n")[0]
+            .reason
+            .en
+            .contains("more than 0"));
     }
 
     #[test]

@@ -22,7 +22,7 @@ The file is read when kura starts. After editing it, press `Ctrl-r` in the file 
 
 - A file with a mistake is **not used at all**: the status line shows the first mistake and the current config stays. Fix it (`kura config check` lists them all) and press `Ctrl-r` again.
 - Keys and settings change at once. `[startup]`, `[preview]`, `watch`, `input_source` and `send_confirm` are read when kura starts: restart kura for them.
-- When `[ai]` changes (an `allow` or `deny` entry added or removed, `claude_settings`) an external command is added or changed (its `name` and `run`) or `opener` (the program `o` runs) changes, kura lists the change first: `y` uses the new file, any other key keeps the current config. An AI that edits the file cannot widen what it may touch or slip in a command unseen. The AI guard (with Claude Code's settings) is read again only then.
+- When `[ai]` changes (an `allow` or `deny` entry added or removed, `claude_settings`), a `[log] private` entry is removed or `[log] human_changes` is turned on, an external command is added or changed (its `name` and `run`) or `opener` (the program `o` runs) changes, kura lists the change first: `y` uses the new file, any other key keeps the current config. An AI that edits the file cannot widen what it may touch or slip in a command unseen. The AI guard (with Claude Code's settings) is read again only then.
 - Only your key reads it again: requests from an AI (`kura msg`) cannot.
 
 ## Mistakes
@@ -96,6 +96,8 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `image_protocol` | `"auto"` (default) · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` | Graphics protocol for previews; `auto` detects it. |
 | `cell_size` | `"WIDTHxHEIGHT"` in pixels, e.g. `"12x32"` | `KURA_CELL_SIZE` | Cell size for image previews, for terminals that do not report it. |
 | `remote_max_size` | a size: `"64MiB"` (default), `"200MB"`, … (units `B`, `KB`, `MB`, `GB`, `KiB`, `MiB`, `GiB`; `MB` is 1000², `MiB` 1024²), or a number of bytes | — | Largest file on an ssh host that is fetched for an image / video / document preview (see [ssh hosts](@/docs/ssh.md#what-works-on-a-host)). It must be above 0; there is no "unlimited", give a large size instead. |
+| `fullscreen` | `false` (default) · `true` | — | Open the image / video / document preview over the whole screen. `f` switches it while kura runs, and the next preview opens the way the last one was left (see [Full screen](@/docs/preview.md#full-screen)). Read at startup. |
+| `herdr_zoom` | `true` (default) · `false` | — | Inside herdr, zoom kura's pane while the preview covers the screen, and unzoom it afterwards unless it was zoomed before. Nothing happens in Herdr.app or outside herdr. `Ctrl-r` applies a change. |
 
 ### `[agent]`
 
@@ -127,6 +129,17 @@ What requests from an AI (`kura msg`) may touch; see [AI and safety](@/docs/ai-s
 | `allow` | a list of folders: absolute, `~/…`, relative to the start folder, or `"host:/path"` for an ssh host (no patterns) | Folders an AI may use besides the start folder and its git worktrees. |
 | `deny` | a list of patterns, e.g. `["~/.ssh", "*.pem", ".env"]`; `"host:/path"` for an ssh host | Places an AI may never touch, even inside the allowed folders. |
 | `claude_settings` | `true` (default) · `false` | Also deny what the `Read(...)` rules of Claude Code's `permissions.deny` deny. |
+
+### `[log]`
+
+The log of what you do to files, for AI (`kura log`); see [Agent terminals](@/docs/agents.md#what-you-did-kura-log).
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| `human_changes` | `true` (default) · `false` | Log what you do to files in kura (copies, moves, renames, new folders, the Trash, deleting, undo, approved plans). |
+| `private` | a list of places, written like `[ai] deny` (`"~/Documents/hr"`, `"*.key"`, `"host:/path"`) | Places never written in the log, besides `[ai] deny`, Claude Code's `Read(...)` rules and `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, … |
+| `keep_days` | a whole number above 0 (default `7`) | Lines older than this many days are dropped. |
+| `keep_lines` | a whole number above 0 (default `10000`) | At most this many lines are kept. |
 
 ### `[startup]`
 
@@ -237,6 +250,7 @@ Press `?` to list the keys of the current mode, with the changes of the config f
 | `diff` | Diff viewer (`D`) |
 | `preview` | Full-screen preview of an image, video or document (`Enter`) |
 | `changes` | Files changed by the agent (`A`) |
+| `my_changes` | What you did to files (`Tab` in the `A` list) |
 | `worktrees` | Worktree list (`W`) |
 | `hosts` | ssh host list (`S`) |
 | `history` | Folder history (`H`) |
@@ -274,15 +288,15 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `quit` | Quit kura | all |
 | `move_down` | Move down | all |
 | `move_up` | Move up | all |
-| `page_down` | Page down | filer, viewer, diff, preview, changes |
-| `page_up` | Page up | filer, viewer, diff, preview, changes |
+| `page_down` | Page down | filer, viewer, diff, preview, changes, my_changes |
+| `page_up` | Page up | filer, viewer, diff, preview, changes, my_changes |
 | `half_page_down` | Half page down | viewer, diff |
 | `half_page_up` | Half page up | viewer, diff |
 | `go_top` | Go to the top | all but visual, sort |
 | `go_bottom` | Go to the bottom | all but visual, sort |
 | `move_left` | Left pane / parent directory | filer |
 | `move_right` | Right pane / parent directory | filer |
-| `open` | Open (in the command menu: run; in the compare menu: compare) | filer, changes, worktrees, hosts, history, bookmarks, commands, compare |
+| `open` | Open (in the command menu: run; in the compare menu: compare) | filer, changes, my_changes, worktrees, hosts, history, bookmarks, commands, compare |
 | `open_external` | Open with the default app | filer, preview |
 | `open_editor` | Open in the editor | filer, changes |
 | `toggle_mark` | Mark / unmark | filer |
@@ -318,8 +332,10 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `diff` | Diff | filer |
 | `toggle_text_preview` | Preview in the other pane | filer |
 | `toggle_markdown` | Markdown: rendered / source | filer, viewer |
-| `refresh` | Reload | filer, changes, worktrees |
-| `toggle_agent_changes` | Files the agent changed | filer, changes |
+| `refresh` | Reload | filer, changes, my_changes, worktrees |
+| `toggle_agent_changes` | Files the agent changed | filer, changes, my_changes |
+| `toggle_my_changes` | What you did to files (the log for AI) | changes, my_changes |
+| `toggle_private` | Private mode: stop / start logging what you do | my_changes |
 | `toggle_worktrees` | Git worktrees | filer, worktrees |
 | `toggle_hosts` | ssh hosts | filer, hosts |
 | `history_back` | Back in the folder history | filer |
@@ -336,6 +352,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `sort_confirm` | Sort by the highlighted order | sort |
 | `sort_reverse` | Reverse the order | sort |
 | `annotate` | Red pen: mark up the image and send it to the agent (`a`) | preview |
+| `toggle_fullscreen` | Preview over the whole screen / in the other pane (`f`) | preview |
 | `narrow_pane` | Make this pane narrower (`{`) | filer, preview |
 | `widen_pane` | Make this pane wider (`}`) | filer, preview |
 | `equal_panes` | Make both panes equally wide (`_`) | filer, preview |

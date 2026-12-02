@@ -305,6 +305,13 @@ impl App {
         let Some(path) = self.selected_change().map(Path::to_path_buf) else {
             return;
         };
+        self.jump_to_path(&path);
+    }
+
+    /// Close the list and show the local `path` in its directory (or the
+    /// directory it was in, if it is gone).
+    pub fn jump_to_path(&mut self, path: &Path) {
+        let path = path.to_path_buf();
         let dir_exists = path.parent().is_some_and(Path::is_dir);
         let (dir, name) = match plan_jump(&path, path.exists(), dir_exists) {
             Jump::Entry { dir, name } => (dir, Some(name)),

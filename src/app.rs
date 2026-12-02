@@ -617,6 +617,9 @@ pub struct App {
     pub config_file: crate::config::InUse,
     /// What kura did to files, for `u` ([`crate::undo`]).
     pub undo: crate::undo::UndoLog,
+    /// The log of what the user did, for AI ([`crate::human_log`]); off
+    /// until `main` starts it (and in tests, which set their own).
+    pub journal: crate::human_log::Journal,
     /// The OS trash (replaced in tests).
     pub bin: std::sync::Arc<dyn crate::undo::Bin>,
     /// The plan from an AI waiting for the user, or being carried out
@@ -635,6 +638,28 @@ pub struct App {
     /// Where the last draw put the panes and lists, for the mouse
     /// ([`crate::mouse`]).
     pub screen: crate::mouse::ScreenMap,
+    /// The `Enter` preview covers the whole screen (`f`); kept for the
+    /// next preview ([`crate::fullscreen`]).
+    pub preview_fullscreen: bool,
+    /// kura's pane zoom in herdr for the full-screen preview.
+    pub pane_zoom: crate::fullscreen::PaneZoom,
+    /// Clear the screen before the next draw (an image drawn at another
+    /// size must not stay behind).
+    pub clear_screen: bool,
+    /// The file an AI asks the user to fill in ([`crate::ask_edit`]).
+    pub ask: Option<Box<crate::ask_edit::Ask>>,
+    /// The user said yes to [`App::ask`]: the event loop opens the editor
+    /// (it owns the terminal, like [`App::pending_edit`]).
+    pub pending_ask_edit: bool,
+    /// The red pen's requests saved since an AI last asked for them
+    /// (`kura mcp` `get_annotations`), oldest first.
+    pub annotations_sent: Vec<crate::agent_msg::SentAnnotation>,
+    /// The page (0-based) of the shown document to turn to once its pages
+    /// are known (`kura mcp` `show`).
+    pub wanted_page: Option<(PathBuf, usize)>,
+    /// What [`App::preview_fullscreen`] was before `show` turned it on,
+    /// given back when that preview closes.
+    pub fullscreen_after_preview: Option<bool>,
 }
 
 impl App {
@@ -700,13 +725,22 @@ impl App {
             jobs: crate::external::Jobs::default(),
             config_file: crate::config::InUse::default(),
             undo: crate::undo::UndoLog::default(),
+            journal: crate::human_log::Journal::off(),
             bin: std::sync::Arc::new(crate::undo::OsBin),
             plan: None,
             zoxide: crate::zoxide::Zoxide::default(),
             migemo: crate::migemo::Migemo::default(),
             agent_watch: None,
             pane_ratio: crate::mouse::EQUAL_RATIO,
+            preview_fullscreen: false,
+            pane_zoom: crate::fullscreen::PaneZoom::default(),
+            clear_screen: false,
             screen: crate::mouse::ScreenMap::default(),
+            ask: None,
+            pending_ask_edit: false,
+            annotations_sent: Vec::new(),
+            wanted_page: None,
+            fullscreen_after_preview: None,
         })
     }
 
@@ -1184,6 +1218,13 @@ impl App {
             self.preview.close();
         }
         self.mode = Mode::Filer;
+        // `show` of `kura mcp` asked for the full screen for this preview only.
+        if let Some(before) = self.fullscreen_after_preview.take() {
+            if self.preview_fullscreen != before {
+                self.preview_fullscreen = before;
+                self.clear_screen = true;
+            }
+        }
     }
 
     pub fn on_enter(&mut self) {

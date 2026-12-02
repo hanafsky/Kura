@@ -72,6 +72,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     if matches!(app.mode, Mode::Plan) {
         app.list_height = Some(content_area.height.saturating_sub(4));
         screen.list = draw_plan(f, content_area, app);
+    } else if app.preview_fullscreen && matches!(app.mode, Mode::Preview | Mode::Annotate { .. }) {
+        // The preview over the whole screen (`f`): no file list, so the
+        // mouse finds no list or border to act on.
+        if matches!(app.mode, Mode::Preview) {
+            app.preview.draw(f, content_area);
+            screen.preview = Some(content_area);
+        } else {
+            screen.annotate = draw_annotation(f, content_area, app);
+        }
     } else if let Mode::Viewer {
         doc,
         offset,
@@ -147,6 +156,20 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 };
                 let other = if left_active { &app.right } else { &app.left };
                 let offset = draw_changes(f, list_area, app, items, *selected);
+                screen.list = mode_list(list_area, offset, items.len());
+                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
+            }
+            // What the user did (`Tab` in the agent changes) replaces the
+            // active pane too.
+            Mode::MyChanges { items, selected } => {
+                let (list_area, pane_area) = if left_active {
+                    (panes[0], panes[1])
+                } else {
+                    (panes[1], panes[0])
+                };
+                let other = if left_active { &app.right } else { &app.left };
+                let offset = draw_my_changes(f, list_area, app, items, *selected);
                 screen.list = mode_list(list_area, offset, items.len());
                 let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
@@ -298,6 +321,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         draw_confirm_undo(f, question);
     }
 
+    if let (Mode::AskEdit, Some(ask)) = (&app.mode, app.ask.as_deref()) {
+        draw_ask_edit(f, ask, app);
+    }
+
     if let Mode::ConfirmBulkRename { renames, .. } = &app.mode {
         draw_confirm_bulk_rename(f, renames, app.current_pane().location.host());
     }
@@ -380,7 +407,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             Mode::Preview => {
                 // Page keys only for a document with more than one page.
                 let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
-                let keys = crate::hints::preview(&app.keymap, pages);
+                let keys = crate::hints::preview(&app.keymap, pages, app.preview_fullscreen);
                 // What to do about the missing cell size goes first, where a
                 // narrow pane does not cut it off.
                 let info = format!("[{}]", app.graphics_info);
@@ -547,6 +574,50 @@ fn draw_confirm_undo(f: &mut Frame, question: &str) {
     let popup = centered_rect(70, 30, f.area());
     let block = Block::default()
         .title(Tr::new(" Undo? ", " 取り消す? ").get())
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let paragraph = Paragraph::new(lines)
+        .block(block)
+        .alignment(Alignment::Center)
+        .wrap(ratatui::widgets::Wrap { trim: false });
+    f.render_widget(Clear, popup);
+    f.render_widget(paragraph, popup);
+}
+
+/// An AI asks the user to fill in a file (`kura mcp` `ask_edit`).
+fn draw_ask_edit(f: &mut Frame, ask: &crate::ask_edit::Ask, app: &App) {
+    let path = plan_path(Some(&ask.path), app);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            tf!(
+                "An AI asks you to fill in {path}",
+                "AI が {path} の記入を頼んでいます"
+            ),
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+    if !ask.message.is_empty() {
+        lines.push(Line::from(format!("\u{201c}{}\u{201d}", ask.message)));
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(
+        Tr::new(
+            "y: open it in the editor   other keys: decline",
+            "y: エディタで開く   他のキー: 断る",
+        )
+        .get(),
+    ));
+    lines.push(Line::from(
+        Tr::new(
+            "The AI is told only saved / cancelled / timeout, never what you write.",
+            "AI に伝えるのは saved / cancelled / timeout だけ。書いた中身は伝えない。",
+        )
+        .get(),
+    ));
+    let popup = centered_rect(70, 40, f.area());
+    let block = Block::default()
+        .title(Tr::new(" Fill in a file? ", " 記入する? ").get())
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
@@ -916,6 +987,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
     let pane = app.current_pane();
     let (selected, len) = match &app.mode {
         Mode::Changes { items, selected } => (*selected, items.len()),
+        Mode::MyChanges { items, selected } => (*selected, items.len()),
         Mode::Worktrees { items, selected } => (*selected, items.len()),
         Mode::Hosts { items, selected } => (*selected, items.len() + 1),
         Mode::Dirs {
@@ -935,6 +1007,12 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
     } else {
         format!("{}/{}", selected + 1, len)
     };
+    // Whether what the user does is being logged for AI.
+    if app.journal.is_private() {
+        info = tf!("🔒 private  {info}", "🔒 記録しない  {info}");
+    } else if app.journal.error.is_some() {
+        info = tf!("log failed  {info}", "記録に失敗  {info}");
+    }
     let marked = pane.marked_count();
     if marked > 0 {
         info = tf!("{marked} selected  {info}", "{marked} 件選択  {info}");
@@ -1210,6 +1288,78 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
                 ]),
             };
             ListItem::new(line)
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(selected));
+    let list = List::new(rows)
+        .block(block)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(">> ");
+    f.render_stateful_widget(list, area, &mut state);
+    state.offset()
+}
+
+/// What the user did under the start folder (`Tab` in the agent changes),
+/// newest first: the time, the operation and the paths, as `kura log`
+/// prints them for AI. The title says when nothing is being logged.
+fn draw_my_changes(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    items: &[crate::human_log::Entry],
+    selected: usize,
+) -> usize {
+    let dir = crate::home::tilde_path(&app.launch_dir, &app.homes);
+    let title = if app.journal.is_private() {
+        tf!(
+            " My changes: {dir} (🔒 private: not logging) ",
+            " 自分の操作: {dir} (🔒 プライベート: 記録しない) "
+        )
+    } else {
+        tf!(" My changes: {dir} ", " 自分の操作: {dir} ")
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(hint_footer(&crate::hints::my_changes(&app.keymap), area));
+    if items.is_empty() {
+        let text = Span::styled(
+            Tr::new(
+                "Nothing logged here yet (what you copy, move, rename or delete in kura shows up here and in `kura log`)",
+                "まだ記録がない (kura でコピー・移動・名前変更・削除したものがここと `kura log` に出る)",
+            )
+            .get(),
+            Style::default().fg(Color::Gray),
+        );
+        f.render_widget(
+            Paragraph::new(text)
+                .block(block)
+                .wrap(ratatui::widgets::Wrap { trim: false }),
+            area,
+        );
+        return 0;
+    }
+    let roots = [crate::human_log::Under::new(&crate::vfs::Location::Local(
+        app.launch_dir.clone(),
+    ))];
+    let offset = crate::human_log::local_offset;
+    let today = crate::human_log::local_today(&offset);
+    let rows: Vec<ListItem> = items
+        .iter()
+        .map(|e| {
+            let text = crate::human_log::format_row(e, &roots, &today, &offset);
+            let style = if e.result == "failed" {
+                Style::default().fg(Color::Red)
+            } else {
+                Style::default()
+            };
+            ListItem::new(Line::from(Span::styled(text, style)))
         })
         .collect();
     let mut state = ListState::default();
@@ -2539,7 +2689,7 @@ mod tests {
         let footer: String = (0..120).map(|x| buf[(x, 10)].symbol()).collect();
         assert_eq!(
             footer.trim_end(),
-            "j/k: next/prev   Enter/Esc/q: close preview   x: open in default app   a: red pen   [Kitty 12x32px]"
+            "j/k: next/prev   Enter/Esc/q: close preview   f: full screen   a: red pen   x: open in default app   [Kitty 12x32px]"
         );
     }
 

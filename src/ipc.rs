@@ -23,7 +23,9 @@
 //! `info` (who this kura is, for picking one) is answered by the
 //! background thread itself. A `plan` is answered when the user has
 //! approved or rejected it (the event loop keeps its [`Responder`]), so
-//! its sender waits without a time limit.
+//! its sender waits without a time limit; so is an `ask-edit` of
+//! `kura mcp` ([`crate::mcp`], [`crate::ask_edit`]), which gives up by
+//! itself. `show` and `annotations` are the other requests of `kura mcp`.
 
 use std::{
     ffi::OsStr,
@@ -35,7 +37,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
         mpsc::{self, Sender},
         Arc,
     },
@@ -99,6 +101,28 @@ pub enum Request {
     },
     /// Who this kura is ([`Info`]); answered without the event loop.
     Info,
+    /// `kura mcp` `show`: reveal `path` and preview it (page `page` of a
+    /// document, counted from 1; over the whole screen with `fullscreen`).
+    Show {
+        path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<usize>,
+        #[serde(default)]
+        fullscreen: bool,
+    },
+    /// `kura mcp` `ask_edit`: ask the user to fill in `path` in the editor.
+    /// Answered once the user has decided and closed the editor, with only
+    /// `"result": "saved" | "cancelled" | "timeout"` ([`crate::ask_edit`]).
+    AskEdit {
+        path: PathBuf,
+        #[serde(default)]
+        message: String,
+        /// Seconds the question waits for the user.
+        timeout: u64,
+    },
+    /// `kura mcp` `get_annotations`: the red pen's requests saved since the
+    /// last time they were asked for.
+    Annotations,
 }
 
 fn one() -> usize {
@@ -107,6 +131,9 @@ fn one() -> usize {
 
 /// The largest count of `do`.
 pub const MAX_COUNT: usize = 10_000;
+
+/// The longest an `ask_edit` question waits for the user, in seconds.
+pub const MAX_ASK_TIMEOUT: u64 = 24 * 60 * 60;
 
 impl Request {
     /// The command that carries out a `reveal` or `cd`.
@@ -120,7 +147,10 @@ impl Request {
 
     fn path(&self) -> Option<&Path> {
         match self {
-            Request::Reveal { path } | Request::Cd { path } => Some(path),
+            Request::Reveal { path }
+            | Request::Cd { path }
+            | Request::Show { path, .. }
+            | Request::AskEdit { path, .. } => Some(path),
             _ => None,
         }
     }
@@ -312,6 +342,11 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Err(format!("count must be 1 to {MAX_COUNT}"));
         }
     }
+    if let Request::AskEdit { timeout, .. } = &request {
+        if !(1..=MAX_ASK_TIMEOUT).contains(timeout) {
+            return Err(format!("timeout must be 1 to {MAX_ASK_TIMEOUT} seconds"));
+        }
+    }
     Ok(request)
 }
 
@@ -388,8 +423,15 @@ pub struct Info {
     pub pid: u32,
     pub herdr_pane: Option<String>,
     pub herdr_workspace: Option<String>,
+    pub herdr_tab: Option<String>,
     pub hc_terminal: Option<String>,
     pub dir: std::sync::Mutex<Option<PathBuf>>,
+    /// Private mode is on ([`crate::human_log`]): `kura mcp` sends nothing
+    /// to it. Set by the event loop.
+    pub private: AtomicBool,
+    /// When the user last pressed a key or used the mouse (ms since the
+    /// epoch), for `kura mcp` to pick the kura last used.
+    pub last_input_ms: AtomicU64,
 }
 
 impl Info {
@@ -407,9 +449,23 @@ impl Info {
             pid,
             herdr_pane: set(&vars.herdr_pane_id).filter(|_| in_herdr),
             herdr_workspace: set(&vars.herdr_workspace_id).filter(|_| in_herdr),
+            herdr_tab: set(&vars.herdr_tab_id).filter(|_| in_herdr),
             hc_terminal: set(&vars.hc_terminal_id),
             dir: Default::default(),
+            private: AtomicBool::new(false),
+            last_input_ms: AtomicU64::new(crate::human_log::now_ms()),
         }
+    }
+
+    /// Whether private mode is on.
+    pub fn set_private(&self, on: bool) {
+        self.private.store(on, Ordering::Relaxed);
+    }
+
+    /// The user pressed a key or used the mouse just now.
+    pub fn touched(&self) {
+        self.last_input_ms
+            .store(crate::human_log::now_ms(), Ordering::Relaxed);
     }
 
     /// Show `dir` as the start folder, or nothing (`None`).
@@ -428,9 +484,18 @@ impl Info {
         };
         put("herdr_pane", self.herdr_pane.clone());
         put("herdr_workspace", self.herdr_workspace.clone());
+        put("herdr_tab", self.herdr_tab.clone());
         put("hc_terminal", self.hc_terminal.clone());
         let dir = self.dir.lock().ok().and_then(|d| d.clone());
         put("dir", dir.map(|d| d.to_string_lossy().into_owned()));
+        m.insert(
+            "private".into(),
+            self.private.load(Ordering::Relaxed).into(),
+        );
+        m.insert(
+            "last_input_ms".into(),
+            self.last_input_ms.load(Ordering::Relaxed).into(),
+        );
         m
     }
 }
@@ -885,8 +950,12 @@ fn send_in(dir: &Path, target: &Target, request: &Request) -> Result<Reply, Unre
 /// Send one request on `stream` and read the answer.
 fn exchange(stream: &mut UnixStream, request: &Request) -> Result<Reply, String> {
     let io_err = |e: io::Error| format!("cannot talk to kura: {e}");
-    // A plan is answered once the user has decided.
-    let waits = matches!(request, Request::Plan { wait: true, .. });
+    // A plan and a question are answered once the user has decided (a
+    // question gives up by itself: [`crate::ask_edit`]).
+    let waits = matches!(
+        request,
+        Request::Plan { wait: true, .. } | Request::AskEdit { .. }
+    );
     let timeout = (!waits).then_some(REPLY_TIMEOUT + IO_TIMEOUT);
     stream.set_read_timeout(timeout).map_err(io_err)?;
     stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(io_err)?;
@@ -957,6 +1026,23 @@ fn candidates(dir: &Path) -> Vec<Candidate> {
 /// `kura msg list`: every running kura of this user, newest first.
 pub fn list() -> Vec<Candidate> {
     candidates(&default_socket_dir())
+}
+
+/// Every kura in `dir` that answers (`kura mcp`, whose tests use a
+/// directory of their own); `None` for the default directory.
+pub fn candidates_in(dir: Option<&Path>) -> Vec<Candidate> {
+    match dir {
+        Some(dir) => candidates(dir),
+        None => list(),
+    }
+}
+
+/// Send `request` to the kura listening on `socket` and wait for its
+/// answer.
+pub fn send_socket(socket: &Path, request: &Request) -> Result<Reply, String> {
+    let mut stream = UnixStream::connect(socket)
+        .map_err(|e| format!("cannot connect to {}: {e}", socket.display()))?;
+    exchange(&mut stream, request)
 }
 
 /// Connect to the most recently started kura in `dir` that still answers.
@@ -1205,7 +1291,7 @@ mod tests {
             herdr_pane: pane.map(String::from),
             herdr_workspace: ws.map(String::from),
             hc_terminal: term.map(String::from),
-            dir: Default::default(),
+            ..Info::default()
         };
         Candidate {
             socket: PathBuf::from(format!("/s/kura-{n}.sock")),

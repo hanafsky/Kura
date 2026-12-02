@@ -23,7 +23,7 @@ Rules:
 
 {{SETTINGS}}
 
-`[startup]`, `[preview]`, `watch`, `input_source` and `send_confirm` are read when kura starts: after changing them, kura must be restarted (`Ctrl-r` does not apply them).
+`[startup]`, `[preview]` (but `herdr_zoom`), `watch`, `input_source` and `send_confirm` are read when kura starts: after changing them, kura must be restarted (`Ctrl-r` does not apply them).
 
 ## Keys
 
@@ -120,6 +120,10 @@ The actions AI may use (`kura msg do <action>`); every other action (deleting, r
 {{AI_ACTIONS}}
 
 Folders a pane would move to (`move_left` / `move_right` to the parent, `sync_*`, `history_*`) and, for `copy_to_other`, every entry copied (with what is inside it) and where it goes are checked by the AI guard first. While the preview (`toggle_text_preview`) is on, the entry it would show must be one AI may use too; otherwise the preview is closed and the request refused.
+
+## What the user did (`kura log`)
+
+The user moves, renames, copies and deletes files in kura while you work. Before you start, and whenever a path you use is gone, run `kura log --since 10m --under .`: it lists those changes under the folder (oldest first; `--json` for one JSON object per line), so that you go on with the new paths. Private places never appear in it (a side shown as `<private>` is one you may not know), and nothing is logged while the user's kura is in private mode.
 
 ## Plans: file operations the user approves (`kura msg plan`)
 

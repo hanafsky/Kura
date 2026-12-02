@@ -117,6 +117,27 @@ const CHANGES_KEYS: Bindings = &[
     (KeyCode::Char('Y'), Command::CopyAtPaths),
     (KeyCode::Char('R'), Command::Refresh),
     (KeyCode::Char('A'), Command::ToggleAgentChanges),
+    (KeyCode::Tab, Command::ToggleMyChanges),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+    (KeyCode::Char('?'), Command::Help),
+];
+
+/// What the user did (`Tab` in the agent changes list).
+const MY_CHANGES_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Home, Command::GoTop),
+    (KeyCode::End, Command::GoBottom),
+    (KeyCode::PageDown, Command::PageDown(1)),
+    (KeyCode::PageUp, Command::PageUp(1)),
+    (KeyCode::Enter, Command::Open),
+    (KeyCode::Char('R'), Command::Refresh),
+    (KeyCode::Char('p'), Command::TogglePrivate),
+    (KeyCode::Tab, Command::ToggleMyChanges),
+    (KeyCode::Char('A'), Command::ToggleAgentChanges),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('?'), Command::Help),
@@ -280,6 +301,7 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
     (KeyCode::Char('a'), Command::Annotate),
+    (KeyCode::Char('f'), Command::ToggleFullscreen),
     (KeyCode::Char('{'), Command::NarrowPane),
     (KeyCode::Char('}'), Command::WidenPane),
     (KeyCode::Char('_'), Command::EqualPanes),
@@ -384,6 +406,7 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         Mode::Viewer { .. } => lookup(VIEWER_KEYS, code),
         Mode::Preview => lookup(PREVIEW_KEYS, code),
         Mode::Changes { .. } => lookup(CHANGES_KEYS, code),
+        Mode::MyChanges { .. } => lookup(MY_CHANGES_KEYS, code),
         Mode::Worktrees { .. } => lookup(WORKTREE_KEYS, code),
         Mode::Hosts { .. } => lookup(HOSTS_KEYS, code),
         Mode::Dirs {
@@ -463,6 +486,11 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             KeyCode::Char('y' | 'Y') => Command::ConfirmBulkRename,
             _ => Command::Back,
         }),
+        // Only `y` opens the editor; any other key declines.
+        Mode::AskEdit => Some(match code {
+            KeyCode::Char('y' | 'Y') => Command::ConfirmAskEdit,
+            _ => Command::Back,
+        }),
         Mode::Plan => lookup(PLAN_KEYS, code),
         Mode::Annotate { step } => match step {
             AnnotateStep::Draw => lookup(ANNOTATE_KEYS, code),
@@ -524,6 +552,7 @@ pub fn default_bindings(mode: KeyMode) -> Vec<(Key, Command)> {
         KeyMode::Diff => [keys(DIFF_KEYS, false), keys(VIEWER_CTRL_KEYS, true)].concat(),
         KeyMode::Preview => keys(PREVIEW_KEYS, false),
         KeyMode::Changes => keys(CHANGES_KEYS, false),
+        KeyMode::MyChanges => keys(MY_CHANGES_KEYS, false),
         KeyMode::Worktrees => keys(WORKTREE_KEYS, false),
         KeyMode::Hosts => keys(HOSTS_KEYS, false),
         KeyMode::History => [keys(HISTORY_KEYS, false), keys(DIRS_KEYS, false)].concat(),
@@ -542,11 +571,13 @@ pub fn default_bindings(mode: KeyMode) -> Vec<(Key, Command)> {
 }
 
 /// Whether `Ctrl` + `code` does something other than `code` in `mode`
-/// (the `Ctrl` tables, and the viewer's page keys that the file list and
-/// the directory lists ignore).
+/// (the `Ctrl` tables, and the viewer's page keys that the file list, the
+/// directory lists and the preview ignore: `Ctrl-f` is no `f` there).
 fn ctrl_has_own_meaning(mode: &Mode, code: KeyCode) -> bool {
     match mode {
-        Mode::Viewer { .. } | Mode::Dirs { .. } => lookup(VIEWER_CTRL_KEYS, code).is_some(),
+        Mode::Viewer { .. } | Mode::Dirs { .. } | Mode::Preview => {
+            lookup(VIEWER_CTRL_KEYS, code).is_some()
+        }
         Mode::Filer => {
             lookup(FILER_CTRL_KEYS, code).is_some() || lookup(VIEWER_CTRL_KEYS, code).is_some()
         }
@@ -652,6 +683,7 @@ impl KeyState {
                 | Mode::Plan
                 | Mode::ConfirmUndo { .. }
                 | Mode::ConfirmBulkRename { .. }
+                | Mode::AskEdit
                 | Mode::Annotate { .. }
         );
         // In the full-screen views (text / diff viewer, preview) and the
@@ -662,6 +694,7 @@ impl KeyState {
             Mode::Viewer { .. }
                 | Mode::Preview
                 | Mode::Changes { .. }
+                | Mode::MyChanges { .. }
                 | Mode::Worktrees { .. }
                 | Mode::Hosts { .. }
                 | Mode::Dirs { .. }
@@ -680,6 +713,7 @@ impl KeyState {
                     | Mode::Viewer { .. }
                     | Mode::Preview
                     | Mode::Changes { .. }
+                    | Mode::MyChanges { .. }
                     | Mode::Worktrees { .. }
                     | Mode::Dirs { .. }
             ) && c.is_ascii_digit()
@@ -702,10 +736,11 @@ impl KeyState {
             self.last_key_g = false;
             return lookup(FILER_CTRL_KEYS, code).map(|cmd| cmd.with_count(count));
         }
-        // The viewer's page keys (`Ctrl-b` ...) do nothing in the file list
-        // and the directory lists, rather than acting as the plain letter
-        // (`b` bookmarks, `d` removes a bookmark).
-        if matches!(mode, Mode::Filer | Mode::Dirs { .. })
+        // The viewer's page keys (`Ctrl-b` ...) do nothing in the file list,
+        // the directory lists and the preview, rather than acting as the
+        // plain letter (`b` bookmarks, `d` removes a bookmark, `f` fills
+        // the screen with the preview).
+        if matches!(mode, Mode::Filer | Mode::Dirs { .. } | Mode::Preview)
             && ctrl
             && lookup(VIEWER_CTRL_KEYS, code).is_some()
         {
@@ -796,6 +831,8 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
                 ));
             }
         }
+        // Before drawing: herdr resizes the pane when it zooms it.
+        app.sync_pane_zoom();
         if dirty {
             terminal.draw(|f| crate::ui::ui(f, app))?;
             dirty = false;
@@ -838,6 +875,10 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         if app.step_plan() {
             dirty = true;
         }
+        if app.step_ask(Instant::now()) {
+            dirty = true;
+        }
+        app.publish_private();
         if app.collect_external() {
             dirty = true;
         }
@@ -849,6 +890,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.preview.poll() {
+            dirty = true;
+        }
+        if app.turn_to_wanted_page() {
             dirty = true;
         }
         if expiry.is_some_and(|d| started.elapsed() >= d) {
@@ -866,6 +910,7 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
 ) -> io::Result<ControlFlow<()>> {
     // A status message stays until the next key press.
     app.message = None;
+    app.touched();
     if let Some(cmd) = keys.translate(&app.mode, key) {
         return run_command(terminal, app, keys, cmd);
     }
@@ -897,6 +942,7 @@ fn handle_mouse<B: Backend<Error = io::Error> + Write>(
         return Ok(ControlFlow::Continue(false));
     };
     app.message = None;
+    app.touched();
     for cmd in action.commands {
         if run_command(terminal, app, keys, cmd)?.is_break() {
             return Ok(ControlFlow::Break(()));
@@ -928,14 +974,18 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
     if let Some(req) = app.pending_bulk_rename.take() {
         crate::bulk_rename::edit(terminal, app, req)?;
     }
+    if std::mem::take(&mut app.pending_ask_edit) {
+        crate::ask_edit::edit(terminal, app)?;
+    }
     if let Some(run) = app.pending_run.take() {
         crate::external::run_in_terminal(terminal, app, &run)?;
     }
     if let Some(host) = app.pending_connect.take() {
         crate::remote::connect(terminal, app, &host)?;
     }
-    if app.progress.take_drawn() {
-        // The progress was written over the status line.
+    // The progress was written over the status line, or the preview
+    // changed its size (`f`).
+    if app.progress.take_drawn() | std::mem::take(&mut app.clear_screen) {
         terminal.clear()?;
     }
     Ok(ControlFlow::Continue(()))
@@ -1477,6 +1527,17 @@ mod tests {
     }
 
     #[test]
+    fn an_ai_request_to_fill_in_a_file_opens_only_with_y() {
+        let m = Mode::AskEdit;
+        assert_eq!(run(&m, &[ch('y')]), [Command::ConfirmAskEdit]);
+        assert_eq!(run(&m, &[ch('Y')]), [Command::ConfirmAskEdit]);
+        // Every other key declines; `q` does not quit.
+        for k in [ch('n'), ch('q'), ch('e'), KeyCode::Enter, KeyCode::Esc] {
+            assert_eq!(run(&m, &[k]), [Command::Back]);
+        }
+    }
+
+    #[test]
     fn the_ai_guard_warning_goes_on_only_with_y() {
         let m = Mode::ConfirmTransfer {
             pending: crate::paste::PendingPaste {
@@ -1488,6 +1549,7 @@ mod tests {
                 ssh: false,
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
+                hosts: Default::default(),
             },
             reason: "secret is denied".into(),
         };
@@ -1585,6 +1647,7 @@ mod tests {
                 ssh: false,
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
+                hosts: Default::default(),
             },
         };
         assert_eq!(run(&p, &[ch('q')]), []);
@@ -1715,6 +1778,32 @@ mod tests {
             anchor: PathBuf::from("/x"),
         };
         assert!(run(&visual, &[ch('<'), ch('>')]).is_empty());
+    }
+
+    #[test]
+    fn my_changes_keys() {
+        let changes = Mode::Changes {
+            items: vec![],
+            selected: 0,
+        };
+        let mine = Mode::MyChanges {
+            items: vec![],
+            selected: 0,
+        };
+        assert_eq!(run(&changes, &[KeyCode::Tab]), [Command::ToggleMyChanges]);
+        assert_eq!(run(&mine, &[KeyCode::Tab]), [Command::ToggleMyChanges]);
+        assert_eq!(run(&mine, &[ch('p')]), [Command::TogglePrivate]);
+        assert_eq!(run(&mine, &[ch('A')]), [Command::ToggleAgentChanges]);
+        assert_eq!(run(&mine, &[KeyCode::Enter]), [Command::Open]);
+        assert_eq!(run(&mine, &[ch('R')]), [Command::Refresh]);
+        assert_eq!(run(&mine, &[ch('2'), ch('j')]), [Command::MoveDown(2)]);
+        assert_eq!(run(&mine, &[ch('k')]), [Command::MoveUp(1)]);
+        assert_eq!(run(&mine, &[ch('q')]), [Command::Back]);
+        assert_eq!(run(&mine, &[KeyCode::Esc]), [Command::Back]);
+        // Not a file list: its keys do nothing here.
+        assert_eq!(run(&mine, &[ch('x'), ch('Y')]), []);
+        // The file list keeps `p` and Tab.
+        assert_eq!(run(&Mode::Filer, &[ch('p')]), [Command::Paste]);
     }
 
     #[test]
@@ -2038,6 +2127,10 @@ mod tests {
                 items: Vec::new(),
                 selected: 0,
             },
+            KeyMode::MyChanges => Mode::MyChanges {
+                items: Vec::new(),
+                selected: 0,
+            },
             KeyMode::Worktrees => Mode::Worktrees {
                 items: Vec::new(),
                 selected: 0,
@@ -2071,6 +2164,22 @@ mod tests {
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::from(KeyCode::Char(c))
+    }
+
+    #[test]
+    fn f_switches_the_preview_to_the_whole_screen() {
+        let p = Mode::Preview;
+        assert_eq!(run(&p, &[ch('f')]), [Command::ToggleFullscreen]);
+        // Not with Ctrl (the viewer's page down), not in the file list.
+        assert!(run_keys(&p, &[ctrl('f')]).is_empty());
+        assert_ne!(run(&Mode::Filer, &[ch('f')]), [Command::ToggleFullscreen]);
+        // `[keys.preview]` moves it.
+        let km = keymap(
+            KeyMode::Preview,
+            &[("f", "none"), ("z", "toggle_fullscreen")],
+        );
+        assert_eq!(run_with(&km, &p, &[key('z')]), [Command::ToggleFullscreen]);
+        assert!(run_with(&km, &p, &[key('f')]).is_empty());
     }
 
     #[test]

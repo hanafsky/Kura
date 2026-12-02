@@ -1,6 +1,6 @@
 +++
 title = "Agent terminals"
-description = "The herdr plugin, Y (@path to an agent), A (files the agent changed), W (worktrees) and kura msg."
+description = "The herdr plugin, Y (@path to an agent), A (files the agent changed), W (worktrees), kura msg and kura mcp."
 weight = 7
 +++
 
@@ -111,7 +111,7 @@ Add the hook to `~/.claude/settings.json` (all projects) or to a project's `.cla
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
 - Only edits made with the file tools are logged. Files changed by shell commands the agent runs (`mv`, `rm`, `sed -i`, formatters, …) are not.
 
-In the list: `j` / `k`, `gg` / `G` move, `Enter` goes to the file (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application), `Y` copies or sends it as `@path`, `R` re-reads the log, and `A`, `q` or `Esc` closes the list.
+In the list: `j` / `k`, `gg` / `G` move, `Enter` goes to the file (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application), `Y` copies or sends it as `@path`, `R` re-reads the log, `Tab` shows what you did instead ([`kura log`](#what-you-did-kura-log)), and `A`, `q` or `Esc` closes the list.
 
 ### When an agent finishes {#when-an-agent-finishes}
 
@@ -122,6 +122,42 @@ Inside herdr and Herdr.app, kura follows the status of the agents and notices wh
 - `"off"`: nothing.
 
 Which agents: in herdr, those in kura's workspace (other than kura's own pane), through herdr's `events.subscribe`. In Herdr.app, which has no workspaces, the terminals working in the directory kura was started in or below it, through `hc events`; a terminal in a directory above it (the home, …) is not followed. When the connection is lost (herdr restarted, …), kura connects again by itself after a pause. Outside both, nothing runs.
+
+## What you did: `kura log` {#what-you-did-kura-log}
+
+The other way round from `A`: kura logs what **you** do to files, so that an agent learns that a file it works on was moved, renamed or thrown away, instead of carrying on with the old path. Tell your agent to read it, e.g. in the project's `CLAUDE.md`:
+
+```markdown
+Before you start, and when a path you use is gone, run `kura log --since 10m --under .`:
+it lists the files the user moved, renamed, copied or deleted in kura.
+```
+
+```sh
+kura log                          # everything, oldest first
+kura log --since 10m --under .    # the last 10 minutes, about this folder only
+kura log --since 2026-11-30T12:00:00Z --json   # one JSON object per line
+```
+
+- `--since` takes `30s`, `10m`, `2h`, `3d` or a UTC time. The text shows times in local time; the file and `--json` keep UTC. `--under DIR` keeps the changes whose old or new path lies in `DIR` (`host:/path` for an ssh host): what happened in other projects stays out. To open a directory named `log`, write `kura ./log`.
+- Each line: `time` (UTC, milliseconds), `seq` (a number per kura), `op` (`copy`, `move`, `rename`, `bulk_rename`, `mkdir`, `trash`, `delete`, `undo`, `plan_move`, `plan_copy`, …), `from` / `to` (real paths, `host:/path` on an ssh host; `null` for a new folder or a removal), `result` (`ok`, `failed`, `undone`), `group` (the files one key moved), `undoes` (for an undo: the group it took back), `by` (`user`, or `agent` for what an AI asked through `kura msg`) and `instance` (which kura: pid, start time, start folder, herdr workspace / tab / pane or hc terminal). Only paths are written: never the contents.
+- In kura, `Tab` in the `A` list shows the same changes under the start folder, newest first: `Enter` goes to the file, `p` switches private mode, `Tab` goes back to the agent's changes.
+
+### Several kura
+
+All kura write to one log, `$XDG_STATE_HOME/kura/human-changes.log` (by default `~/.local/state/kura/human-changes.log`; folder `0700`, file `0600`). A file moved in the kura of one herdr tab reaches the agent of another tab: readers choose lines by place (`--under`), not by kura. Each write opens the file, takes a lock, writes and closes, so lines never mix; the kura that trims old lines (older than `[log] keep_days`, beyond `[log] keep_lines`) writes a new file and renames it, under the same lock, so no other kura's line is lost. Lines are sorted by time, and by `seq` within one kura. Undo stays inside the kura that did the operation.
+
+### Private places and private mode
+
+The paths of private places are never written to the file, not even hashed: an agent can read the file itself, so hiding them later would not do. Private are the places of `[ai] deny`, the `Read(...)` rules of Claude Code's `permissions.deny` (the user's, and those of the project each path is in, found by walking up from the path, whichever kura it was), `[log] private`, and `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh` and other places of keys. Paths are checked as written and as their real path (links and `..` resolved). A settings file kura cannot read makes its project private.
+
+| Operation | Logged |
+| --- | --- |
+| Inside private places only | nothing |
+| Out of a private place | `to` only; `from` is `"<private>"` |
+| Into a private place | `from` only; `to` is `"<private>"` |
+| Deleting a private file | nothing |
+
+**Private mode**: started with `kura --private` or `KURA_LOG=off`, or in a private folder, a kura logs nothing at all and the status line shows `🔒 private`. `p` in the list turns it off for that kura only (and on again); even then, private places stay out. Moving into a private folder later does not turn it on: the table above applies.
 
 ## `W`: worktrees
 
@@ -196,3 +232,62 @@ The actions `kura msg do` accepts:
 - `kura msg` counts as a request from an AI: it may only touch the start folder, its worktrees and `[ai] allow`, and never the places that `[ai] deny` or Claude Code's `Read(...)` deny rules deny. The folders a pane would move to and, for `copy_to_other`, every entry copied (with what is inside it) and where it goes are checked first. The screen can be read by an agent in the same terminal, so while the preview is on, the entry it would show is checked too (if it is refused, the preview is closed before it is drawn). Every request is written to the AI log. See [AI and safety](@/docs/ai-safety.md).
 - A command kura cannot take within 3 seconds (for example while the editor started with `e` is open) is dropped and reported as timed out.
 - The protocol is one JSON object per line, `{"cmd":"reveal","path":"/abs/path"}`, `{"cmd":"do","action":"move_down","count":3}`, `{"cmd":"run","name":"..."}`, `{"cmd":"state"}`, answered with one line as above.
+
+## `kura mcp`: let the agent ask you {#kura-mcp}
+
+`kura mcp` is an [MCP](https://modelcontextprotocol.io/) server (stdio) through which a coding agent asks **you**, at the running kura, for something: to look at what it made, to fill in a secret it must not see, for your red-pen notes. It has no tool that changes files — the agent has its own — and every request goes through the AI guard like `kura msg`.
+
+| Tool | What it does |
+| --- | --- |
+| `show(path, page?, fullscreen?)` | Puts the cursor on the file and previews it: images, videos and documents in the preview (`page` from 1 for a PDF; `fullscreen` as with `f`, for that preview only: closing it gives your setting back), other files in the pane preview. A folder is only revealed. Refused for places outside the folders AI may use or denied to AI. |
+| `ask_edit(path, message?, timeout_seconds?)` | Asks you to fill in the file in your editor (see below). Returns only `saved`, `cancelled` or `timeout`. |
+| `get_annotations()` | The requests you saved with the red pen (`a` in the preview, then `s`) since the agent last asked: the marked-up image (attached), the numbered notes, the file and page. Taken out once read. Those about a file denied to AI, or on an ssh host `[ai] allow` does not name, are left out (only counted as `withheld`). |
+| `get_selection()` | Both panes' folders, the entry under the cursor and the marked entries — the same as `kura msg state`. |
+| `human_changes(since?, under?)` | What you did to files in kura, as `kura log --json` prints it. Needs no running kura. |
+
+### `ask_edit`
+
+kura shows **"An AI asks you to fill in &lt;path&gt;"** with the agent's message. `y` opens the file in `$VISUAL` / `$EDITOR` / `vi`, in kura's terminal like `e`; any other key declines. When you close the editor, the agent is told `saved` (the file changed) or `cancelled` (declined, not changed, or the editor failed) — never what the file holds or how it changed. The file may be one denied to AI, such as `.env`: that is what this is for, and the answer is the same single word. The path must still lie in the folders AI may use; a file there that does not exist yet is created by the editor. The file is checked again just before the editor opens (if it was replaced meanwhile by a link to somewhere else, the editor does not open and the agent gets `cancelled`).
+
+`timeout_seconds` (default 600) is how long kura waits for your `y` or `n`; after it the dialog closes and the agent gets `timeout`. Once the editor is open, kura waits until you close it. While a prompt or dialog is open, the question waits (the status line says so) and appears when it closes. One question at a time.
+
+### Which kura
+
+Each tool call picks the kura again:
+
+1. `$KURA_SOCKET`, when the agent was started from kura's own shell;
+2. else the kura in the agent's herdr workspace and tab;
+3. else the kura whose start folder holds the agent's working folder;
+4. of several, the one you used (pressed a key or clicked in) last.
+
+A kura in private mode (`🔒 private`) is never chosen and refuses these requests. When no kura is found the tool answers that kura is not open, so the agent can ask you to start one. `kura msg list` shows what each kura says about itself (`herdr_tab`, `private`, `last_input_ms`, …).
+
+### Registering it
+
+Claude Code (for you in this project; `--scope user` for all your projects):
+
+```sh
+claude mcp add kura -- kura mcp
+claude mcp add --scope user kura -- kura mcp
+```
+
+Codex (`codex mcp add kura -- kura mcp`, or in `~/.codex/config.toml`):
+
+```toml
+[mcp_servers.kura]
+command = "kura"
+args = ["mcp"]
+```
+
+To have the agent offer it, add something like this to the project's `CLAUDE.md` (or `AGENTS.md`):
+
+```markdown
+## kura
+- When you finish a file meant for me to look at (a PDF, an image, a page), ask me
+  whether to show it in kura; if I say yes, call the kura `show` tool
+  (`fullscreen: true` for a PDF or an image).
+- After I say I marked it up, read my notes with `get_annotations` and fix what they say.
+- Never ask me to paste secrets into the chat: use `ask_edit` (for example on `.env`)
+  and go on when it says `saved`.
+- Before working on files I may have moved, read `human_changes` (since: "1h").
+```

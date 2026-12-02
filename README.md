@@ -131,6 +131,7 @@ On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used
   The text viewer highlights source code; the language is detected from the file name / extension or the first line (shebang such as `#!/usr/bin/env python3`) and shown at the bottom left of the frame. Only the first 2000 lines are highlighted (the rest is shown plain) so large files open without a pause. Files that are not valid UTF-8 cannot be opened in the viewer, and text containing NUL bytes is shown without highlighting.
   In the preview, `j` / `k` or `↓` / `↑` (with a count, e.g. `3j`) show the next / previous image or video in the list, and `gg` / `G` or `Home` / `End` the first / last one, skipping folders and other files; the cursor moves along, and the status line tells you when there is no more. Images load in the background ("Loading…" meanwhile), so keys never wait for a large image or a video thumbnail; the previous and next ones are loaded ahead, and up to 5 previews (about 128 MB) are kept until the preview is closed.
   PDF and Office documents (see [PDF and Office documents (optional)](#pdf-and-office-documents-optional)) are converted in the background ("Converting…" meanwhile; stopped after 60 seconds) and step along with images and videos. `]` / `[` or `PageDown` / `PageUp` (with a count, e.g. `3]`) show the next / previous page; the title shows the page, e.g. `3/12`. Converted pages are kept in a temporary directory per file path and modification time, so opening a file again does not convert it again; it is removed when kura exits. Office documents are converted only when shown, never ahead; LibreOffice runs with its own profile in that directory. Without the commands, `Enter` says what to install.
+  `f` in the preview shows it over the whole screen (the file lists are hidden; the header, key hints and status line stay), and `f` again puts it back in the pane. `j` / `k`, `]` / `[`, the red pen `a` and the mouse wheel work the same. The next preview opens the way the last one was left; `[preview] fullscreen = true` starts kura with full-screen previews. Inside herdr, kura's pane is zoomed too while the preview covers the screen, and unzoomed afterwards unless it was zoomed before (`[preview] herdr_zoom = false` turns this off). In Herdr.app, zoom the pane yourself with `Cmd-Shift-Enter`.
 - `m` in the text viewer, `T` in the file list for the preview (`P`): Switch a Markdown file (`.md`, `.markdown`) between the rendered view and its highlighted source. (In the file list this used to be `m`, which now moves to the other pane.) Markdown opens rendered; the frame's bottom left shows which view is on. In the preview the choice is kept as the cursor moves to other files, and the status line shows `No Markdown shown` when there is nothing to switch.
   The rendered view keeps the `#` marks of headings (levels 1–3 are coloured), shows list items with `•` / `◦` / `▪` or their number and indents nested lists, prefixes quotes with `│`, draws tables with box lines and columns aligned by display width (a table wider than the pane wraps), shows links as underlined text followed by the URL (images as `[image: alt]`), and highlights fenced code blocks by their language. Long lines wrap between words (Japanese between characters, without starting a row with `、` / `。`) and keep the list indent or quote bar.
 - `P`: Toggle a preview of the entry under the cursor in the opposite pane. It follows the cursor as you move (`j` / `k`, search, …) while all file-list keys keep working; press `P` again to close it. Text files are shown with syntax highlighting (only the first 256 KiB is read); directories and binary files show a short note instead. Images and videos are shown in place too (a video shows its thumbnail and info). They load in the background like the `Enter` preview ("Loading…" meanwhile), so moving the cursor quickly never blocks keys; the images / videos before and after the cursor are loaded ahead, and up to 5 previews (about 128 MB, shared with the `Enter` preview) are kept until `P` is closed. `Enter` on an image switches to the `Enter` preview, which steps through images and videos only with `j` / `k`; closing it returns to the `P` preview. While the preview is open, `D` only shows `Close the preview first` in the status line, since the other pane's cursor is hidden.
@@ -160,7 +161,7 @@ On WSL, install the Linux packages inside WSL (a Windows LibreOffice is not used
 - `/`: Enter search mode. Type a query to jump to matching entries (case-insensitive substring). The whole list is searched from the cursor, wrapping around at the end; press Enter or Esc to exit search. Romaji also finds Japanese names (migemo): `kaigi` finds `かいぎ.txt` and `カイギ.md`, and `会議資料.pptx` too when [cmigemo](https://github.com/koron/cmigemo) is installed; see `[search] migemo` below.
 - `n` / `N`: Jump to the next / previous match of the last search (wrapping around).
 - `R`: Reload both panes from disk (cursor and marks stay on the same files). Useful with `KURA_WATCH=off` or when a change was missed.
-- `A`: List the files the coding agent (Claude Code) changed in the current pane, newest first (see [Files changed by the agent](#files-changed-by-the-agent)). In the list, `j` / `k` or `↓` / `↑` (with numeric prefixes), `gg` / `G` or `Home` / `End`, and `PageDown` / `PageUp` move, `Enter` goes to the file in its directory (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application, like `e` in the file list), `Y` copies it as an `@path` like `Y` in the file list, `R` re-reads the log, and `A`, `q` or `Esc` returns to the file list.
+- `A`: List the files the coding agent (Claude Code) changed in the current pane, newest first (see [Files changed by the agent](#files-changed-by-the-agent)). In the list, `j` / `k` or `↓` / `↑` (with numeric prefixes), `gg` / `G` or `Home` / `End`, and `PageDown` / `PageUp` move, `Enter` goes to the file in its directory (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application, like `e` in the file list), `Y` copies it as an `@path` like `Y` in the file list, `R` re-reads the log, `Tab` switches to what you did (see [What you did, for AI](#what-you-did-for-ai-kura-log)), and `A`, `q` or `Esc` returns to the file list.
 - `W`: List the git worktrees of the current pane's repository (`git worktree list --porcelain`) in the current pane. Each row shows the branch (or `(detached …)`), the path and, inside Herdr or Herdr.app (`hc`), the agents whose working directory is in that worktree; `*` marks the worktree the pane is in. In Herdr.app, `hc ls` reports the directory an agent was started in, so an agent that changed directory after starting is shown under that start directory's worktree (or not at all). In the list, `j` / `k` or `↓` / `↑` (with numeric prefixes), `gg` / `G` move, `Enter` opens the worktree in the current pane (closing the list), `R` reads the list again, and `W`, `q` or `Esc` returns to the file list. Outside a git repository the status line says so.
 - `Ctrl-r`: Read the config file again (see [Configuration file](#configuration-file)).
 - `Ctrl-o` / `Ctrl-i` (or `Tab`): Go back / forward through the directories the current pane showed, like a web browser (`Ctrl-i` and `Tab` are the same key in a terminal). Each pane has its own history of up to 100 directories, local or on an ssh host, kept until kura exits. Moving somewhere new after going back drops the directories ahead. Local directories that no longer exist are skipped. A count goes that many steps (e.g. `3` then `Ctrl-o`); at either end the status line says `No older directory` / `No newer directory`.
@@ -260,6 +261,8 @@ columns = true
 | `[preview] image_protocol` | `"auto"` (default) · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` |
 | `[preview] cell_size` | `"12x32"` (pixels) | `KURA_CELL_SIZE` |
 | `[preview] remote_max_size` | largest file fetched from an ssh host for a preview: `"64MiB"` (default), `"200MB"` or a number of bytes (above 0) | — |
+| `[preview] fullscreen` | `false` (default) · `true`: open the image / video / document preview over the whole screen (`f` switches it) | — |
+| `[preview] herdr_zoom` | `true` (default) · `false`: inside herdr, do not zoom kura's pane with the full-screen preview | — |
 | `[agent] clipboard` | `"auto"` (default) · `"osc52"` · `"native"` | `KURA_CLIPBOARD` |
 | `[agent] at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` |
 | `[agent] send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` |
@@ -267,6 +270,9 @@ columns = true
 | `[agent] on_done` | when an agent in herdr / Herdr.app finishes: `"notify"` (default) · `"open_changes"` (also open the `A` list) · `"off"` | — |
 | `[ai] allow` / `deny` | lists of folders / patterns (`"host:/path"` for ssh); see [AI and safety](#ai-and-safety) | — |
 | `[ai] claude_settings` | `true` (default) · `false`: also deny Claude Code's `Read(...)` deny rules | — |
+| `[log] human_changes` | `true` (default) · `false`: log what you do to files for AI (`kura log`); see [What you did, for AI](#what-you-did-for-ai-kura-log) | — |
+| `[log] private` | a list of places never written in that log (written like `[ai] deny`) | — |
+| `[log] keep_days` / `keep_lines` | how long the log keeps lines: `7` days / `10000` lines (defaults) | — |
 | `[startup] sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"` (unset: name, byte order) | — |
 | `[startup] reverse` / `dirs_first` / `hidden` / `columns` | `true` / `false` (defaults `false` / `true` / `true` / `false`) | — |
 | `[startup] pane_ratio` | width of the left pane in percent, `10` to `90` (default `50`) | — |
@@ -281,8 +287,9 @@ An environment variable that is set (and not empty) wins over the file.
 | `visual` (`V`) | `quit` `move_down` `move_up` `back` `help` |
 | `viewer` (text viewer) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `toggle_markdown` `back` `help` |
 | `diff` (`D`) | `quit` `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` `back` `help` |
-| `preview` (`Enter` on media) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `annotate` `narrow_pane` `widen_pane` `equal_panes` `back` `help` |
-| `changes` (`A`) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `open_editor` `copy_at_paths` `refresh` `toggle_agent_changes` `back` `help` |
+| `preview` (`Enter` on media) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open_external` `annotate` `toggle_fullscreen` `narrow_pane` `widen_pane` `equal_panes` `back` `help` |
+| `changes` (`A`) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `open_editor` `copy_at_paths` `refresh` `toggle_agent_changes` `toggle_my_changes` `back` `help` |
+| `my_changes` (`Tab` in `A`) | `quit` `move_down` `move_up` `page_down` `page_up` `go_top` `go_bottom` `open` `refresh` `toggle_agent_changes` `toggle_my_changes` `toggle_private` `back` `help` |
 | `worktrees` (`W`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `refresh` `toggle_worktrees` `back` `help` |
 | `hosts` (`S`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_hosts` `back` `help` |
 | `history` (`H`) | `quit` `move_down` `move_up` `go_top` `go_bottom` `open` `toggle_history` `back` `help` |
@@ -320,6 +327,7 @@ kura [OPTIONS] [LEFT] [RIGHT]
 
 - `LEFT` / `RIGHT`: Directories for the left / right pane. With one path, it is used for the left pane; omitted panes start in the current directory.
 - `--last-dir-path <FILE>`: On exit, write the active pane's directory to `FILE` (see below).
+- `--private`: Private mode: log nothing of what you do (see [What you did, for AI](#what-you-did-for-ai-kura-log)); `KURA_LOG=off` does the same.
 - `-h`, `--help` / `-V`, `--version`
 
 ### cd on exit
@@ -389,6 +397,22 @@ The directories shown in the two panes are watched, and the listing updates by i
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
 - Only edits made with the file tools are logged. Files changed by shell commands the agent runs (`mv`, `rm`, `sed -i`, formatters, …) are not.
 - Inside herdr and Herdr.app, when an agent of kura's workspace (in Herdr.app: working in the start directory or below it) goes from `working` to `idle` / `done`, kura re-reads the panes and the list and says `<agent> finished its work (A: see the changes)`. `[agent] on_done = "open_changes"` also opens the list (only from the file list), `"off"` turns this off. See the [docs](https://hanafsky.com/Kura/docs/agents/#when-an-agent-finishes).
+
+### What you did, for AI (`kura log`)
+
+The other way round from `A`: kura logs what **you** do to files, so that an agent learns that a file it works on was moved or renamed instead of carrying on with the old path. Agents read it with `kura log`; add to your project's `CLAUDE.md`:
+
+```markdown
+Before you start, and when a path you use is gone, run `kura log --since 10m --under .`:
+it lists the files the user moved, renamed, copied or deleted in kura.
+```
+
+- `kura log [--since 10m|2h|3d|2026-11-30T12:00:00Z] [--under DIR] [--json]` prints the changes oldest first: time (local time; UTC with `--json`), operation, old path -> new path, and which kura did it (`herdr w1 t2 p3`, `hc …` or the pid). `--under` keeps the changes whose old or new path lies in `DIR` (`.` for here, `host:/path` for an ssh host), so other projects stay out; `--json` prints one JSON object per line. To open a directory named `log`, write `kura ./log`.
+- In kura, `Tab` in the `A` list shows the same changes under the start folder, newest first (`Enter` goes to the file, `p` switches private mode, `Tab` goes back).
+- Logged: copies and moves (`c`, `m`, `p`), renames (`r`, `E`), new folders (`F`), the Trash (`x`), deleting for good (`X`), undo (`u`, with the group it took back) and the plans from AI you approved. One line per file, with the time, a number per kura, the result (`ok`, `failed`, `undone`), a group for the files one key moved, and who asked (`user`, or `agent` for `kura msg`). Only paths: no contents and nothing of what the status line said. Paths are real paths (links resolved), `host:/path` on an ssh host.
+- Not logged: private places, never, not even hashed. They are the places of `[ai] deny`, the `Read(...)` rules of Claude Code's `permissions.deny` (yours, and those of the project each path is in, found by walking up from it), `[log] private`, and `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh` and other places of keys. An operation inside them is not logged; one out of them logs only where the file went (`from` is `<private>`), one into them only where it came from (`to` is `<private>`); deleting a private file is not logged. A settings file kura cannot read makes its project private.
+- **Private mode**: started with `kura --private` or `KURA_LOG=off`, or in a private folder, kura logs nothing and the status line shows `🔒 private`. `p` in the list turns it off for that kura only (or on again); the private places stay out even then.
+- One log for every kura: `$XDG_STATE_HOME/kura/human-changes.log` (by default `~/.local/state/kura/human-changes.log`, folder `0700`, file `0600`), JSON Lines. Each write takes a lock, so the lines of several kura never mix. Lines older than `[log] keep_days` (7) or beyond `[log] keep_lines` (10000) are dropped. `[log] human_changes = false` turns the log off. Undo stays inside the kura that did the operation, as before.
 
 ### ssh hosts
 

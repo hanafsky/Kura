@@ -52,6 +52,10 @@ pub enum RuleSource {
     /// `permissions.deny` of a Claude Code settings file (shown as given,
     /// e.g. `~/.claude/settings.json`).
     Claude(String),
+    /// `[log] private` of kura's config file, or a place kura keeps out of
+    /// its log by default (`~/.ssh`, ...): only for the log of what the
+    /// user did ([`crate::human_log`]).
+    Private,
 }
 
 impl RuleSource {
@@ -60,12 +64,14 @@ impl RuleSource {
         match self {
             RuleSource::Config => "kura config [ai] deny",
             RuleSource::Claude(file) => file,
+            RuleSource::Private => "kura config [log] private",
         }
     }
 
     fn describe(&self) -> Text {
         match self {
             RuleSource::Config => "[ai] deny".into(),
+            RuleSource::Private => "[log] private".into(),
             RuleSource::Claude(file) => tt!(
                 "a Claude Code Read rule ({file})",
                 "Claude Code の Read の規則 ({file})"
@@ -419,6 +425,40 @@ fn lexical(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
+/// Rules for entries written like `[ai] deny`: `~/x`, `/abs`, a pattern
+/// at any depth, or `host:/path` for an ssh host (the second list, with
+/// the host).
+pub fn place_rules(
+    entries: &[String],
+    home: Option<&Path>,
+    source: RuleSource,
+) -> (Vec<Rule>, Vec<(String, Rule)>) {
+    let (mut local, mut remote) = (Vec::new(), Vec::new());
+    for entry in entries {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if let Some((host, path)) = split_remote(entry) {
+            let rule = Rule::new(entry, source.clone(), Pattern::parse(path, false));
+            remote.push((host.to_string(), rule));
+            continue;
+        }
+        let pattern = if let Some(rest) = entry.strip_prefix("~/") {
+            match home {
+                Some(h) => Pattern::under(h, rest),
+                None => Pattern::everything(),
+            }
+        } else if entry.starts_with('/') {
+            Pattern::parse(entry, false)
+        } else {
+            Pattern::parse(entry.trim_start_matches("./"), true)
+        };
+        local.push(Rule::new(entry, source.clone(), pattern));
+    }
+    (local, remote)
+}
+
 /// What [`Policy::build`] reads.
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
@@ -723,30 +763,9 @@ impl Policy {
                 )),
             }
         }
-        for entry in &src.deny {
-            let entry = entry.trim();
-            if entry.is_empty() {
-                continue;
-            }
-            if let Some((host, path)) = split_remote(entry) {
-                let rule = Rule::new(entry, RuleSource::Config, Pattern::parse(path, false));
-                policy.deny_remote.push((host.to_string(), rule));
-                continue;
-            }
-            let pattern = if let Some(rest) = entry.strip_prefix("~/") {
-                match home {
-                    Some(h) => Pattern::under(h, rest),
-                    None => Pattern::everything(),
-                }
-            } else if entry.starts_with('/') {
-                Pattern::parse(entry, false)
-            } else {
-                Pattern::parse(entry.trim_start_matches("./"), true)
-            };
-            policy
-                .deny
-                .push(Rule::new(entry, RuleSource::Config, pattern));
-        }
+        let (deny, deny_remote) = place_rules(&src.deny, home, RuleSource::Config);
+        policy.deny.extend(deny);
+        policy.deny_remote.extend(deny_remote);
         if src.claude_settings {
             for file in &src.claude_files {
                 let text = match std::fs::read_to_string(&file.path) {
@@ -911,15 +930,194 @@ impl Policy {
     }
 }
 
+impl Policy {
+    /// Whether a rule source could not be read (see [`Refusal::Broken`]).
+    pub fn is_broken(&self) -> bool {
+        self.broken.is_some()
+    }
+
+    /// The `[ai] deny` rule `path` on `host` falls under (`..` removed by
+    /// its text; a path that cannot be read that way counts as denied).
+    pub fn denied_remote(&self, host: &str, path: &Path) -> bool {
+        match lexical(path) {
+            Some(p) => self
+                .deny_remote
+                .iter()
+                .any(|(h, rule)| h == host && rule.matches(&p)),
+            None => true,
+        }
+    }
+}
+
+/// Places kura never writes in the log of what the user did, besides
+/// `[ai] deny`, Claude Code's `Read(...)` rules and `[log] private`:
+/// where keys and credentials usually live (under the home folder).
+pub const DEFAULT_PRIVATE: &[&str] = &[
+    "~/.ssh",
+    "~/.gnupg",
+    "~/.aws",
+    "~/.azure",
+    "~/.kube",
+    "~/.docker",
+    "~/.netrc",
+    "~/.password-store",
+    "~/.config/gh",
+    "~/.config/gcloud",
+    "~/.local/share/keyrings",
+    "~/Library/Keychains",
+];
+
+/// The Claude Code settings files of the projects `path` (absolute) lies
+/// in: `.claude/settings.json` and `.claude/settings.local.json` of it
+/// and each folder above it, nearest first, with that folder as their base.
+pub fn project_claude_files(path: &Path) -> Vec<ClaudeFile> {
+    let mut files = Vec::new();
+    for dir in path.ancestors() {
+        for name in ["settings.json", "settings.local.json"] {
+            let file = dir.join(".claude").join(name);
+            if file.symlink_metadata().is_ok() {
+                files.push(ClaudeFile {
+                    label: file.display().to_string(),
+                    path: file,
+                    base: dir.to_path_buf(),
+                });
+            }
+        }
+    }
+    files
+}
+
+/// What must never be written in the log of what the user did
+/// ([`crate::human_log`]): the places denied to AI (`[ai] deny`, Claude
+/// Code's `Read(...)` rules of the user's settings and of the project
+/// each path lies in), `[log] private` and [`DEFAULT_PRIVATE`].
+///
+/// Like the guard, a path is checked as given and as its real target. A
+/// settings file that cannot be read makes the folder it belongs to
+/// private, and a policy whose rules could not be read makes everything
+/// private: on doubt, nothing is written.
+#[derive(Clone, Debug, Default)]
+pub struct Sensitive {
+    policy: Policy,
+    private: Vec<Rule>,
+    private_remote: Vec<(String, Rule)>,
+    home: Option<PathBuf>,
+    /// Read the projects' Claude Code settings (`[ai] claude_settings`).
+    claude_settings: bool,
+}
+
+impl Sensitive {
+    /// `policy` (the guard's) and `private` (`[log] private`, written like
+    /// `[ai] deny`), with [`DEFAULT_PRIVATE`] under `home`.
+    pub fn new(
+        policy: &Policy,
+        private: &[String],
+        home: Option<&Path>,
+        claude_settings: bool,
+    ) -> Sensitive {
+        let mut entries: Vec<String> = DEFAULT_PRIVATE.iter().map(|s| s.to_string()).collect();
+        if home.is_none() {
+            // `~/x` without a home folder would cover everything.
+            entries.clear();
+        }
+        entries.extend(private.iter().cloned());
+        let (private, private_remote) = place_rules(&entries, home, RuleSource::Private);
+        Sensitive {
+            policy: policy.clone(),
+            private,
+            private_remote,
+            home: home.map(Path::to_path_buf),
+            claude_settings,
+        }
+    }
+
+    /// Whether `place` must be kept out of the log.
+    pub fn is_private(&self, place: &crate::vfs::Location) -> bool {
+        match place {
+            crate::vfs::Location::Local(p) => self.is_private_local(p),
+            crate::vfs::Location::Remote { host, path } => self.is_private_remote(host, path),
+        }
+    }
+
+    /// Whether `path` (absolute, local) must be kept out of the log.
+    pub fn is_private_local(&self, path: &Path) -> bool {
+        if self.policy.is_broken() {
+            return true;
+        }
+        let Ok(r) = resolve(path) else {
+            return true;
+        };
+        if self.policy.denied_resolved(&r).is_some() {
+            return true;
+        }
+        let hit = |p: &Path| self.private.iter().any(|rule| rule.matches(p));
+        if hit(&r.apparent) || hit(&r.real) {
+            return true;
+        }
+        if !self.claude_settings {
+            return false;
+        }
+        let mut seen = Vec::new();
+        for p in [&r.apparent, &r.real, &path.to_path_buf()] {
+            for file in project_claude_files(p) {
+                if seen.contains(&file.path) {
+                    continue;
+                }
+                seen.push(file.path.clone());
+                let deny = match std::fs::read_to_string(&file.path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| parse_claude_settings(&t))
+                {
+                    Ok(deny) => deny,
+                    // Unreadable: everything of that project is private.
+                    Err(_) => return true,
+                };
+                let rules = claude_read_patterns(&deny, &file.base, self.home.as_deref());
+                if rules
+                    .iter()
+                    .any(|(_, pat)| pat.matches(&r.apparent) || pat.matches(&r.real))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether `path` on `host` must be kept out of the log: the `[ai]
+    /// deny` and `[log] private` rules written as `host:/path`.
+    pub fn is_private_remote(&self, host: &str, path: &Path) -> bool {
+        if self.policy.is_broken() || self.policy.denied_remote(host, path) {
+            return true;
+        }
+        let Some(p) = lexical(path) else {
+            return true;
+        };
+        self.private_remote
+            .iter()
+            .any(|(h, rule)| h == host && rule.matches(&p))
+    }
+}
+
 /// `$XDG_STATE_HOME/kura/ai-actions.log`, else
 /// `~/.local/state/kura/ai-actions.log`. Empty values count as unset.
 pub fn log_path(
     xdg_state_home: Option<&std::ffi::OsStr>,
     home: Option<&std::ffi::OsStr>,
 ) -> Option<PathBuf> {
+    state_file(xdg_state_home, home, "ai-actions.log")
+}
+
+/// `$XDG_STATE_HOME/kura/<name>`, else `~/.local/state/kura/<name>`.
+/// Empty values count as unset.
+pub fn state_file(
+    xdg_state_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+    name: &str,
+) -> Option<PathBuf> {
     let set = |v: Option<&std::ffi::OsStr>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = set(xdg_state_home).or_else(|| set(home).map(|h| h.join(".local/state")))?;
-    Some(base.join("kura").join("ai-actions.log"))
+    Some(base.join("kura").join(name))
 }
 
 /// The log path for this environment.
@@ -951,6 +1149,13 @@ pub fn utc_timestamp(secs: u64) -> String {
         rem % 3600 / 60,
         rem % 60
     )
+}
+
+/// `2026-11-30T12:34:56.789Z` for `ms` milliseconds since the epoch
+/// (always this long, so that the text sorts like the time).
+pub fn utc_timestamp_ms(ms: u64) -> String {
+    let secs = utc_timestamp(ms / 1000);
+    format!("{}.{:03}Z", secs.trim_end_matches('Z'), ms % 1000)
 }
 
 /// One line of the AI log (JSON, so that any path fits on one line).

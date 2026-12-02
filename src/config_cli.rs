@@ -110,6 +110,7 @@ fn kind_schema(kind: Kind) -> Value {
             "minimum": config::WHEEL_ROWS_MIN,
             "maximum": config::WHEEL_ROWS_MAX,
         }),
+        Kind::Count => json!({"type": "integer", "minimum": 1}),
     }
 }
 

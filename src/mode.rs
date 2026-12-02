@@ -86,6 +86,12 @@ pub enum Mode {
         items: Vec<PathBuf>,
         selected: usize,
     },
+    /// What the user did to files (`Tab` in the agent changes list),
+    /// newest first; see [`crate::human_log`].
+    MyChanges {
+        items: Vec<crate::human_log::Entry>,
+        selected: usize,
+    },
     /// Git worktrees of the active pane's repository (`W`), listed in the
     /// active pane; see [`crate::worktrees`].
     Worktrees {
@@ -144,6 +150,10 @@ pub enum Mode {
     /// A plan from an AI waiting for the user's approval, or running; the
     /// plan is [`crate::app::App::plan`]. See [`crate::plan`].
     Plan,
+    /// An AI asks the user to fill in a file (`kura mcp` `ask_edit`): `y`
+    /// opens the editor, any other key declines. The question is
+    /// [`crate::app::App::ask`]; see [`crate::ask_edit`].
+    AskEdit,
     /// `u`: undo the last operation? `y` undoes it, any other key keeps it.
     ConfirmUndo {
         /// What would be undone, as the question shown.

@@ -913,6 +913,17 @@ impl App {
         );
         match saved {
             Ok(path) => {
+                let sent = crate::agent_msg::SentAnnotation {
+                    image: path.clone(),
+                    file: session.path.clone(),
+                    host: self.current_pane().location.host().map(str::to_string),
+                    remote: session.remote,
+                    page: session.page,
+                    notes: notes.clone(),
+                    denied,
+                    time: crate::guard::utc_timestamp_ms(crate::human_log::now_ms()),
+                };
+                self.keep_annotation(sent);
                 self.end_annotation();
                 crate::ade::send_request(self, path, notes, denied);
             }

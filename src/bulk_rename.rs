@@ -495,7 +495,19 @@ impl App {
                 .iter()
                 .map(|(from, to)| Action::moved(from, to, &fs, &fs, true))
                 .collect();
-            self.undo.push(what, actions);
+            // The pane the names were edited in (the active one first).
+            let host = [self.current_pane(), &self.left, &self.right]
+                .into_iter()
+                .find(|p| p.current_dir() == dir)
+                .and_then(|p| p.location.host());
+            let hosts = crate::human_log::Hosts::same(host);
+            self.record_done(
+                crate::human_log::Op::BulkRename,
+                what,
+                actions,
+                hosts,
+                Vec::new(),
+            );
         }
         // The marks name the old paths.
         for pane in [&mut self.left, &mut self.right] {

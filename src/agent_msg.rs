@@ -13,6 +13,10 @@
 //!   it may not use are left out.
 //! - `plan`: file operations for the user to approve ([`crate::plan`]);
 //!   every step is checked and logged, and checked again when it runs.
+//! - `show`, `annotations` and `ask-edit` of `kura mcp` ([`crate::mcp`]):
+//!   `show` is checked like `reveal` (and the preview like `state`);
+//!   `ask-edit` is [`crate::ask_edit`]. A kura in private mode refuses
+//!   them.
 //!
 //! While a prompt or dialog holds the user's input, `do` and `run` are
 //! refused, so that an AI never answers a question meant for the user.
@@ -58,6 +62,36 @@ impl Touch {
     }
 }
 
+/// A request the red pen saved (`s`), kept for `kura mcp`
+/// `get_annotations`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SentAnnotation {
+    /// The marked-up image (always local).
+    pub image: PathBuf,
+    /// The file marked up (on `host`, if any).
+    pub file: PathBuf,
+    pub host: Option<String>,
+    pub remote: bool,
+    /// The page of a document, from 0.
+    pub page: Option<usize>,
+    /// The numbered notes.
+    pub notes: Vec<String>,
+    /// The file is denied to AI: never given.
+    pub denied: bool,
+    /// When it was saved (UTC).
+    pub time: String,
+}
+
+/// How many saved requests are kept for `get_annotations`.
+pub const KEEP_ANNOTATIONS: usize = 20;
+
+fn private_failure() -> Failure {
+    Failure::new(
+        "kura is in private mode; it takes no requests from AI",
+        "private",
+    )
+}
+
 /// Name of `mode` in the answer to `state`: the name of its keys in the
 /// config file ([`KeyMode::name`]), or of the prompt or dialog.
 pub fn mode_name(mode: &Mode) -> &'static str {
@@ -79,6 +113,7 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         Mode::Plan => "plan",
         Mode::Annotate { .. } => "annotate",
         Mode::ConfirmUndo { .. } => "confirm_undo",
+        Mode::AskEdit => "ask_edit",
         Mode::ConfirmBulkRename { .. } => "confirm_bulk_rename",
         Mode::Dirs {
             kind: crate::history::DirListKind::Zoxide,
@@ -90,6 +125,7 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         | Mode::Viewer { .. }
         | Mode::Preview
         | Mode::Changes { .. }
+        | Mode::MyChanges { .. }
         | Mode::Worktrees { .. }
         | Mode::Hosts { .. }
         | Mode::Dirs { .. }
@@ -103,6 +139,16 @@ impl App {
     /// A request taken from the socket: answered now, or for a `plan`
     /// that waits, once the user has decided.
     pub fn handle_incoming(&mut self, request: Request, responder: Responder) {
+        if let Request::AskEdit {
+            path,
+            message,
+            timeout,
+        } = request
+        {
+            let timeout = std::time::Duration::from_secs(timeout);
+            self.start_ask_edit(&path, &message, timeout, responder);
+            return;
+        }
         let waits = matches!(request, Request::Plan { wait: true, .. });
         let outcome = self.handle_request(request);
         if waits && outcome.is_ok() {
@@ -127,6 +173,16 @@ impl App {
         self.message = None;
         self.last_refusal = None;
         match request {
+            Request::Annotations => return self.agent_annotations(),
+            Request::Show {
+                path,
+                page,
+                fullscreen,
+            } => self.agent_show(&path, page, fullscreen)?,
+            Request::AskEdit { .. } => {
+                // Needs the way back: see `handle_incoming`.
+                return Err(Failure::new("ask_edit must wait for its answer", "invalid"));
+            }
             Request::Do { action, count } => self.agent_do(&action, count)?,
             Request::Run { name } => self.agent_run(&name)?,
             Request::Plan { plan, sender, .. } => {
@@ -188,6 +244,7 @@ impl App {
                 | Mode::Annotate { .. }
                 | Mode::ConfirmUndo { .. }
                 | Mode::ConfirmBulkRename { .. }
+                | Mode::AskEdit
         )
     }
 
@@ -470,6 +527,147 @@ impl App {
         })
     }
 
+    /// `kura mcp` `show`: reveal `path` and preview it — an image, a video
+    /// or a document in the preview (`page`, from 1, of a document; over
+    /// the whole screen with `fullscreen`), anything else in the pane
+    /// preview. A folder is only revealed. Like `reveal`, refused for a
+    /// place denied to AI (the screen can be read by an agent).
+    fn agent_show(
+        &mut self,
+        path: &Path,
+        page: Option<usize>,
+        fullscreen: bool,
+    ) -> Result<(), Failure> {
+        const OP: &str = "show";
+        if self.journal.is_private() {
+            return Err(private_failure());
+        }
+        self.no_prompt(OP)?;
+        if self
+            .apply_external(Command::Reveal(path.to_path_buf()))
+            .is_err()
+        {
+            let text = self.message.as_ref().map(|m| m.en.clone());
+            return Err(Failure::new(
+                text.unwrap_or_default(),
+                self.last_refusal.unwrap_or("error"),
+            ));
+        }
+        let Some(shown) = self.selected_path() else {
+            return Ok(());
+        };
+        let pane = self.current_pane();
+        if pane.local_dir().is_none() || pane.fs.is_dir(&shown) {
+            return Ok(());
+        }
+        if self.open_preview(&shown) {
+            self.wanted_page = page.filter(|&p| p > 1).map(|p| (shown, p - 1));
+            // For this preview only: closing it gives the user's back.
+            if fullscreen && !self.preview_fullscreen {
+                self.fullscreen_after_preview = Some(false);
+                self.toggle_fullscreen();
+            }
+            return Ok(());
+        }
+        if self.text_preview.is_none() {
+            self.toggle_text_preview();
+        }
+        self.check_shown(OP)
+    }
+
+    /// Turn the shown document to the page `show` asked for, once its
+    /// pages are known. Returns whether it turned.
+    pub fn turn_to_wanted_page(&mut self) -> bool {
+        let Some((path, want)) = &self.wanted_page else {
+            return false;
+        };
+        if !matches!(self.mode, Mode::Preview) || self.preview.current() != Some(path.as_path()) {
+            self.wanted_page = None;
+            return false;
+        }
+        let Some((page, total)) = self.preview.page() else {
+            return false;
+        };
+        let want = (*want).min(total.saturating_sub(1));
+        self.wanted_page = None;
+        if want == page {
+            return false;
+        }
+        let forward = want > page;
+        self.preview
+            .step_page(want.abs_diff(page), forward)
+            .is_some_and(|n| n > 0)
+    }
+
+    /// `kura mcp` `get_annotations`: the red pen's requests saved since
+    /// the last time, taken out. Those about a place denied to AI, or
+    /// saved where AI may not look, are left out (only counted).
+    fn agent_annotations(&mut self) -> Outcome {
+        if self.journal.is_private() {
+            return Err(private_failure());
+        }
+        let logged = self.log_agent("get_annotations", Path::new(""), &Ok(()));
+        self.logged_or_refuse("get_annotations", logged)?;
+        let sent = std::mem::take(&mut self.annotations_sent);
+        let mut given = Vec::new();
+        let mut withheld = 0;
+        for a in sent {
+            // A file on an ssh host: only where `[ai] allow` lets AI go,
+            // and not denied there.
+            let file_ok = match (&a.host, a.remote) {
+                (Some(host), true) => self
+                    .guard
+                    .check(&Location::Remote {
+                        host: host.clone(),
+                        path: a.file.clone(),
+                    })
+                    .is_ok(),
+                (None, true) => false,
+                (_, false) => self.guard.check_local(&a.file).is_ok(),
+            };
+            if a.denied || !file_ok || self.guard.check_local(&a.image).is_err() {
+                withheld += 1;
+                continue;
+            }
+            given.push(json!({
+                "image": a.image.to_string_lossy(),
+                "file": a.file.to_string_lossy(),
+                "host": a.host,
+                "page": a.page.map(|p| p + 1),
+                "notes": a.notes,
+                "time": a.time,
+            }));
+        }
+        let mut data = Map::new();
+        data.insert("annotations".into(), Value::Array(given));
+        data.insert("withheld".into(), withheld.into());
+        Ok(data)
+    }
+
+    /// Keep a request the red pen saved for `get_annotations` (the
+    /// newest [`KEEP_ANNOTATIONS`]).
+    pub fn keep_annotation(&mut self, sent: SentAnnotation) {
+        self.annotations_sent.push(sent);
+        let over = self.annotations_sent.len().saturating_sub(KEEP_ANNOTATIONS);
+        self.annotations_sent.drain(..over);
+    }
+
+    /// The user pressed a key or used the mouse (`kura mcp` picks the
+    /// kura last used).
+    pub fn touched(&self) {
+        if let Some(info) = &self.ipc_info {
+            info.touched();
+        }
+    }
+
+    /// Tell `kura mcp` whether private mode is on (it may change at any
+    /// key; called once per turn of the event loop).
+    pub fn publish_private(&self) {
+        if let Some(info) = &self.ipc_info {
+            info.set_private(self.journal.is_private());
+        }
+    }
+
     /// Tell `kura msg list` the start folder when the AI guard allows it.
     pub fn publish_dir(&self) {
         if let Some(info) = &self.ipc_info {
@@ -565,6 +763,95 @@ mod tests {
             .iter()
             .position(|e| e.file_name() == name)
             .unwrap_or_else(|| panic!("{name}"));
+    }
+
+    fn show(app: &mut App, path: &Path, page: Option<usize>, fullscreen: bool) -> Outcome {
+        app.handle_request(Request::Show {
+            path: path.to_path_buf(),
+            page,
+            fullscreen,
+        })
+    }
+
+    #[test]
+    fn show_previews_an_image_on_its_page_and_over_the_screen() {
+        let mut s = setup();
+        // An image (a PDF needs a converter, which CI may not have); the
+        // page waits for the pages to be known.
+        let pdf = s.proj.join("sub/pic.png");
+        fs::write(&pdf, "not really").unwrap();
+        assert!(show(&mut s.app, &pdf, Some(3), true).is_ok());
+        assert!(matches!(s.app.mode, Mode::Preview));
+        assert_eq!(s.app.wanted_page, Some((pdf.clone(), 2)));
+        assert!(s.app.preview_fullscreen);
+        // Closed by the user: the full screen goes back to what it was.
+        let _ = s.app.apply(Command::Back);
+        assert!(matches!(s.app.mode, Mode::Filer));
+        assert!(!s.app.preview_fullscreen);
+        // Shown again over the full screen, then without asking for it.
+        assert!(show(&mut s.app, &pdf, None, true).is_ok());
+        assert!(s.app.preview_fullscreen);
+        assert_eq!(s.app.wanted_page, None);
+        assert!(show(&mut s.app, &pdf, None, false).is_ok());
+        assert!(!s.app.preview_fullscreen);
+        let _ = s.app.apply(Command::Back);
+        // The user's own full screen is kept.
+        s.app.toggle_fullscreen();
+        assert!(show(&mut s.app, &pdf, None, true).is_ok());
+        let _ = s.app.apply(Command::Back);
+        assert!(s.app.preview_fullscreen);
+        s.app.toggle_fullscreen();
+        assert!(show(&mut s.app, &pdf, None, false).is_ok());
+        // Another file closes the preview and moves the cursor.
+        assert!(show(&mut s.app, &s.proj.join("a.txt"), None, false).is_ok());
+        assert!(matches!(s.app.mode, Mode::Filer));
+        assert!(s.app.text_preview.is_some());
+        assert!(!s.app.turn_to_wanted_page());
+        // A folder is only revealed.
+        s.app.toggle_text_preview();
+        assert!(show(&mut s.app, &s.proj.join("sub"), None, false).is_ok());
+        assert!(s.app.text_preview.is_none());
+        // Logged as the AI's.
+        let ops: Vec<String> = log_lines(&s.log)
+            .iter()
+            .map(|l| l["op"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(ops.iter().all(|o| o == "reveal"), "{ops:?}");
+    }
+
+    #[test]
+    fn show_refuses_denied_and_outside_places_and_works_from_a_host() {
+        let mut s = setup();
+        assert_eq!(
+            reason(show(&mut s.app, &s.proj.join(".env"), None, false)),
+            "denied"
+        );
+        assert_eq!(
+            reason(show(&mut s.app, &s.out.join("o.txt"), None, false)),
+            "outside"
+        );
+        assert!(matches!(s.app.mode, Mode::Filer));
+        // The active pane on an ssh host: the local file is shown.
+        let fs = crate::vfs::mem::MemFs::with(&["/r"], &[("/r/x", "x")]);
+        s.app.left = Pane::with_fs(
+            fs,
+            Location::Remote {
+                host: "web".into(),
+                path: "/r".into(),
+            },
+        )
+        .unwrap();
+        assert!(show(&mut s.app, &s.proj.join("b.txt"), None, false).is_ok());
+        assert_eq!(s.app.current_pane().local_dir(), Some(s.proj.as_path()));
+        assert!(s.app.text_preview.is_some());
+        // Refused while a prompt is open.
+        s.app.mode = Mode::MakeDir {
+            buffer: String::new(),
+        };
+        assert_eq!(
+            reason(show(&mut s.app, &s.proj.join("a.txt"), None, false)),
+            "prompt"
+        );
     }
 
     #[test]

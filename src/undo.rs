@@ -186,6 +186,9 @@ pub enum Action {
         stamp: Stamp,
         /// `path` replaced an entry that was there (it is gone).
         replaced: bool,
+        /// What it is a copy of (on the filesystem it came from), for the
+        /// log of what the user did ([`crate::human_log`]).
+        source: Option<PathBuf>,
     },
     /// `path` (local) was moved to the Trash at `at` (taken just before).
     Trashed { path: PathBuf, at: SystemTime },
@@ -219,7 +222,16 @@ impl Action {
             local,
             stamp: stamp(&**fs, path).ok()?,
             replaced: false,
+            source: None,
         })
+    }
+
+    /// Mark that this action made a copy of `src`.
+    pub fn copied_from(mut self, src: &Path) -> Action {
+        if let Action::Created { source, .. } = &mut self {
+            *source = Some(src.to_path_buf());
+        }
+        self
     }
 
     /// Mark that this action replaced an existing entry.
@@ -340,15 +352,30 @@ impl Record {
 
     /// Take back every action, newest first. Returns the status line:
     /// `(success, text)`.
+    #[cfg(test)]
     pub fn undo(&self, bin: &dyn Bin) -> (bool, String) {
+        self.undo_each(bin).0
+    }
+
+    /// [`Record::undo`], also telling which actions were taken back (in
+    /// the order of [`Record::actions`]).
+    pub fn undo_each(&self, bin: &dyn Bin) -> ((bool, String), Vec<bool>) {
         let mut done = 0;
         let mut errors = Vec::new();
-        for action in self.actions.iter().rev() {
+        let mut each = vec![false; self.actions.len()];
+        for (i, action) in self.actions.iter().enumerate().rev() {
             match action.undo(bin) {
-                Ok(()) => done += 1,
+                Ok(()) => {
+                    done += 1;
+                    each[i] = true;
+                }
                 Err(e) => errors.push(e),
             }
         }
+        (self.summary(done, &errors), each)
+    }
+
+    fn summary(&self, done: usize, errors: &[String]) -> (bool, String) {
         match errors.first() {
             None => (true, tf!("Undone: {}", "取り消した: {}", self.what)),
             Some(first) if errors.len() == 1 && done == 0 => {
@@ -366,23 +393,36 @@ impl Record {
     }
 }
 
-/// The records, oldest first.
+/// The records, oldest first, each with what the log of what the user
+/// did knows of it ([`crate::human_log::Tag`]).
 #[derive(Default)]
 pub struct UndoLog {
-    records: VecDeque<Record>,
+    records: VecDeque<(Record, Option<crate::human_log::Tag>)>,
 }
 
 impl UndoLog {
     /// Remember `record` (nothing when it did nothing), dropping the
     /// oldest beyond [`LIMIT`].
+    #[cfg(test)]
     pub fn push(&mut self, what: impl Into<String>, actions: Vec<Action>) {
+        self.push_tagged(what, actions, None);
+    }
+
+    /// [`UndoLog::push`] with the record's [`crate::human_log::Tag`].
+    pub fn push_tagged(
+        &mut self,
+        what: impl Into<String>,
+        actions: Vec<Action>,
+        tag: Option<crate::human_log::Tag>,
+    ) {
         if actions.is_empty() {
             return;
         }
-        self.records.push_back(Record {
+        let record = Record {
             what: what.into(),
             actions,
-        });
+        };
+        self.records.push_back((record, tag));
         while self.records.len() > LIMIT {
             self.records.pop_front();
         }
@@ -390,11 +430,17 @@ impl UndoLog {
 
     /// The newest record.
     pub fn last(&self) -> Option<&Record> {
-        self.records.back()
+        self.records.back().map(|(r, _)| r)
     }
 
     /// Take the newest record out.
+    #[cfg(test)]
     pub fn pop(&mut self) -> Option<Record> {
+        self.pop_tagged().map(|(r, _)| r)
+    }
+
+    /// Take the newest record out, with its tag.
+    pub fn pop_tagged(&mut self) -> Option<(Record, Option<crate::human_log::Tag>)> {
         self.records.pop_back()
     }
 

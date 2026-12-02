@@ -22,7 +22,7 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 
 - 誤りのあるファイルは**まったく使いません**。最初の誤りをステータスラインに出し、今の設定のままにします。直して（`kura config check` で全部の誤りを出せます）もう一度 `Ctrl-r` を押してください。
 - キーと設定はすぐ変わります。`[startup]`・`[preview]`・`watch`・`input_source`・`send_confirm` は起動時に読むので、kura の再起動が要ります。
-- `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
+- `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、`[log] private` の項目が消える・`[log] human_changes` が有効になるか、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
 - 読み直せるのはあなたのキーだけです。AI から届いた操作（`kura msg`）では読み直せません。
 
 ## 誤りの扱い
@@ -96,6 +96,8 @@ columns = true
 | `image_protocol` | `"auto"`（既定） · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` | プレビューの画像プロトコル。`auto` は判定します。 |
 | `cell_size` | ピクセル単位の `"幅x高さ"`（例 `"12x32"`） | `KURA_CELL_SIZE` | 画像のプレビューに使う文字のセルの大きさ。端末が教えてくれないときに指定します。 |
 | `remote_max_size` | 大きさ：`"64MiB"`（既定）、`"200MB"` など（単位は `B`・`KB`・`MB`・`GB`・`KiB`・`MiB`・`GiB`。`MB` は 1000²、`MiB` は 1024²）、またはバイト数の整数 | — | 画像・動画・文書のプレビューのために ssh の接続先から取ってくるファイルの上限（[ssh の接続先](@/docs/ssh.ja.md) を参照）。0 より大きい値にします。「無制限」の書き方はないので、大きな値を書いてください。 |
+| `fullscreen` | `false`（既定） · `true` | — | 画像・動画・文書のプレビューを全画面で開く。kura の実行中は `f` で切り替えられ、次のプレビューは前回の状態で開きます（[全画面](@/docs/preview.ja.md#full-screen) を参照）。起動時に読みます。 |
+| `herdr_zoom` | `true`（既定） · `false` | — | herdr の中で、全画面のプレビューの間は kura のペインを拡大し、終わったら元に戻す（もともと拡大していたらそのまま）。Herdr.app や herdr の外では何もしません。`Ctrl-r` で反映します。 |
 
 ### `[agent]`
 
@@ -127,6 +129,17 @@ AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と
 | `allow` | フォルダのリスト：絶対パス、`~/…`、起動フォルダからの相対パス、ssh の接続先は `"host:/path"`（パターンは不可） | 起動フォルダとその git worktree のほかに、AI が使ってよいフォルダ。 |
 | `deny` | パターンのリスト（例：`["~/.ssh", "*.pem", ".env"]`）、ssh の接続先は `"host:/path"` | 許可するフォルダの中でも、AI が触れてはいけない場所。 |
 | `claude_settings` | `true`（既定） · `false` | Claude Code の `permissions.deny` の `Read(...)` で禁止された場所も禁止にする。 |
+
+### `[log]`
+
+ファイルへの自分の操作を AI 向けに残す記録（`kura log`）です。[エージェント](@/docs/agents.ja.md#what-you-did-kura-log)を参照してください。
+
+| 設定 | 値 | 効果 |
+| --- | --- | --- |
+| `human_changes` | `true`（既定） · `false` | kura でファイルにしたこと（コピー・移動・名前変更・新しいフォルダ・ゴミ箱・削除・取り消し・承認した計画）を記録する。 |
+| `private` | 場所のリスト。`[ai] deny` と同じ書き方（`"~/Documents/人事"`、`"*.key"`、`"host:/path"`） | 記録に書かない場所。`[ai] deny`、Claude Code の `Read(...)`、`~/.ssh`・`~/.gnupg`・`~/.aws`・`~/.config/gh` などに加えて。 |
+| `keep_days` | 0 より大きい整数（既定 `7`） | これより古い行は捨てる。 |
+| `keep_lines` | 0 より大きい整数（既定 `10000`） | 残す行の上限。 |
 
 ### `[startup]`
 
@@ -237,6 +250,7 @@ mode = "background"
 | `diff` | 差分ビューア（`D`） |
 | `preview` | 画像・動画・文書の全画面のプレビュー（`Enter`） |
 | `changes` | エージェントが変更したファイル（`A`） |
+| `my_changes` | 自分がファイルにしたこと（`A` の一覧で `Tab`） |
 | `worktrees` | worktree の一覧（`W`） |
 | `hosts` | ssh の接続先の一覧（`S`） |
 | `history` | フォルダの履歴（`H`） |
@@ -274,15 +288,15 @@ mode = "background"
 | `quit` | kura を終了 | すべて |
 | `move_down` | 下へ | すべて |
 | `move_up` | 上へ | すべて |
-| `page_down` | 1 画面下へ | filer, viewer, diff, preview, changes |
-| `page_up` | 1 画面上へ | filer, viewer, diff, preview, changes |
+| `page_down` | 1 画面下へ | filer, viewer, diff, preview, changes, my_changes |
+| `page_up` | 1 画面上へ | filer, viewer, diff, preview, changes, my_changes |
 | `half_page_down` | 半画面下へ | viewer, diff |
 | `half_page_up` | 半画面上へ | viewer, diff |
 | `go_top` | 先頭へ | visual, sort 以外 |
 | `go_bottom` | 末尾へ | visual, sort 以外 |
 | `move_left` | 左ペイン／親フォルダ | filer |
 | `move_right` | 右ペイン／親フォルダ | filer |
-| `open` | 開く（コマンドのメニューでは実行、比較のメニューでは比べる） | filer, changes, worktrees, hosts, history, bookmarks, commands, compare |
+| `open` | 開く（コマンドのメニューでは実行、比較のメニューでは比べる） | filer, changes, my_changes, worktrees, hosts, history, bookmarks, commands, compare |
 | `open_external` | 既定のアプリで開く | filer, preview |
 | `open_editor` | エディタで開く | filer, changes |
 | `toggle_mark` | マーク／解除 | filer |
@@ -318,8 +332,10 @@ mode = "background"
 | `diff` | 差分 | filer |
 | `toggle_text_preview` | 反対のペインにプレビュー | filer |
 | `toggle_markdown` | Markdown の整形表示／ソース | filer, viewer |
-| `refresh` | 読み直す | filer, changes, worktrees |
-| `toggle_agent_changes` | エージェントが変更したファイル | filer, changes |
+| `refresh` | 読み直す | filer, changes, my_changes, worktrees |
+| `toggle_agent_changes` | エージェントが変更したファイル | filer, changes, my_changes |
+| `toggle_my_changes` | 自分がファイルにしたこと（AI 向けの記録） | changes, my_changes |
+| `toggle_private` | プライベートモード：操作の記録を止める／戻す | my_changes |
 | `toggle_worktrees` | git の worktree | filer, worktrees |
 | `toggle_hosts` | ssh の接続先 | filer, hosts |
 | `history_back` | フォルダの履歴を戻る | filer |
@@ -336,6 +352,7 @@ mode = "background"
 | `sort_confirm` | 選んだ順で並べ替え | sort |
 | `sort_reverse` | 逆順にする | sort |
 | `annotate` | 赤ペン: 画像に書き込んでエージェントに送る（`a`） | preview |
+| `toggle_fullscreen` | プレビューを全画面／反対のペインで見る（`f`） | preview |
 | `narrow_pane` | このペインを狭める（`{`） | filer, preview |
 | `widen_pane` | このペインを広げる（`}`） | filer, preview |
 | `equal_panes` | 左右のペインを同じ幅に戻す（`_`） | filer, preview |
