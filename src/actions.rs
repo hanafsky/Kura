@@ -8,7 +8,7 @@ use crate::fs_utils::Copier;
 use crate::i18n::{tf, tt, Text, Tr};
 use crate::mode::{Mode, PaneType};
 use crate::paste::{execute, prepare, ConflictChoice, PendingPaste, Planner, Step, Transfer};
-use crate::progress::{Progress, Silent};
+use crate::progress::Progress;
 use crate::undo::Action;
 use crate::vfs::{Fs, Location};
 
@@ -499,24 +499,6 @@ pub struct PasteDone {
     hosts: crate::human_log::Hosts,
 }
 
-impl PasteDone {
-    /// The ssh host the entries go to (`None`: this machine).
-    pub fn dst_host(&self) -> Option<&str> {
-        self.hosts.dst.as_deref()
-    }
-}
-
-#[cfg(test)]
-impl PasteDone {
-    /// A local paste (for tests of [`crate::task`]).
-    pub fn for_tests() -> Self {
-        PasteDone {
-            transfer: Transfer::Paste,
-            hosts: crate::human_log::Hosts::same(None),
-        }
-    }
-}
-
 /// Plan until the next collision (then show the dialog), or queue the
 /// copy as a task ([`crate::task`]): it runs in the background, shows its
 /// progress in the status line and can be cancelled (`Esc`). `c` / `m`
@@ -575,6 +557,11 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
     let (same_fs, local, dst_local) = (pending.same_fs, !pending.ssh, pending.dst_local);
     let failures = pending.failures;
     let left_host = pending.hosts.dst.clone();
+    let dst_host = pending.hosts.dst.clone();
+    let done = PasteDone {
+        transfer: pending.transfer,
+        hosts: pending.hosts,
+    };
     let work: crate::task::Work = Box::new(move |progress| {
         let mut copier = Copier {
             progress: Some(progress),
@@ -585,18 +572,16 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         report.left_host = left_host;
         // For undo, what each entry is like now, before anyone changes it.
         let actions = paste_actions(&report, moving, &src_fs, &dst_fs, same_fs, dst_local);
-        crate::task::Outcome::Paste(report, actions)
+        crate::task::Outcome::Done(Box::new(move |app| {
+            finish_paste(app, done, report, actions)
+        }))
     });
-    let done = PasteDone {
-        transfer: pending.transfer,
-        hosts: pending.hosts,
-    };
     let job = match moving {
         true => crate::progress::Job::Move,
         false => crate::progress::Job::Copy,
     };
-    let after = crate::task::After::Paste(done);
-    let task = app.tasks.task(job, items, touches, after, work);
+    let mut task = app.tasks.task(job, items, touches, work);
+    task.dst_host = dst_host;
     // Refused when too many wait: the marks stay for another try.
     if app.queue_task(task) && clear_marks {
         clear_sent_marks(app);
@@ -634,7 +619,7 @@ pub fn finish_paste(
     done: PasteDone,
     report: crate::paste::PasteReport,
     actions: Vec<Action>,
-) {
+) -> crate::task::Ended {
     let moving = done.transfer.is_move();
     let what = match report.message_for(&done.transfer) {
         (true, text) => text,
@@ -658,6 +643,12 @@ pub fn finish_paste(
         (true, text) => app.notify_info(text),
         (false, text) => app.notify_error(text),
     }
+    crate::task::Ended::new(
+        report.cancelled,
+        report.pasted,
+        report.failures.len(),
+        report.skipped,
+    )
 }
 
 /// Refuse (with a message) when one of `paths` (in the active pane) is in
@@ -690,8 +681,8 @@ pub fn refuse_inside_writes_at(app: &mut App, place: &Location) -> bool {
 fn refuse_inside(app: &mut App, path: &Path) {
     let name = display_name(path);
     app.notify_error(tt!(
-        "Busy: {name} is being copied or moved",
-        "使用中: {name} はコピー・移動の途中"
+        "Busy: {name} is being copied, moved or deleted",
+        "使用中: {name} はコピー・移動・削除の途中"
     ));
 }
 
@@ -706,8 +697,8 @@ fn refuse_busy_at(app: &mut App, location: &Location, paths: &[PathBuf], writing
     };
     let name = display_name(path);
     app.notify_error(tt!(
-        "Busy: {name} is being copied or moved",
-        "使用中: {name} はコピー・移動の途中"
+        "Busy: {name} is being copied, moved or deleted",
+        "使用中: {name} はコピー・移動・削除の途中"
     ));
     true
 }
@@ -719,48 +710,103 @@ fn refuse_busy_at(app: &mut App, location: &Location, paths: &[PathBuf], writing
 /// and the item is left in place; it never falls back to permanent deletion.
 /// [`DeleteKind::Permanent`] removes the items from disk.
 pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
-    if kind == DeleteKind::Permanent && app.current_pane().location.host().is_some() {
-        delete_on_host(app, items);
-        return;
-    }
-    let mut done = 0;
-    let mut failed = 0;
-    let mut first_err: Option<String> = None;
+    let pane = app.current_pane();
+    let location = pane.location.clone();
+    let fs = pane.fs.clone();
     let bin = app.bin.clone();
-    let fs = app.current_pane().fs.clone();
-    let hosts = crate::human_log::Hosts::same(app.current_pane().location.host());
-    let op = match kind {
-        DeleteKind::Normal => crate::human_log::Op::Trash,
-        DeleteKind::Permanent => crate::human_log::Op::Delete,
+    let hosts = crate::human_log::Hosts::same(location.host());
+    let touches = crate::task::Touches {
+        reads: Vec::new(),
+        writes: items
+            .iter()
+            .map(|p| location.with_path(p.to_path_buf()))
+            .collect(),
     };
-    // What undo does not know of: deleting for good, and what failed.
-    let mut other = Vec::new();
-    let mut trashed = Vec::new();
-    for path in items {
-        let at = std::time::SystemTime::now();
-        let res = match kind {
-            DeleteKind::Normal => bin.trash(path),
-            DeleteKind::Permanent => {
-                remove_from_disk(&*fs, path).map_err(|e| fs_error_message(&e, path))
-            }
+    let paths = items.to_vec();
+    // An ssh host has no Trash (`x` asks like `X` there).
+    let trash = kind == DeleteKind::Normal && location.host().is_none();
+    let (job, work): (crate::progress::Job, crate::task::Work) = match trash {
+        true => (
+            crate::progress::Job::Trash,
+            Box::new(move |progress| {
+                let trashed = trash_all(&*bin, &paths, progress);
+                crate::task::Outcome::Done(Box::new(move |app| finish_trash(app, trashed, hosts)))
+            }),
+        ),
+        false => (
+            crate::progress::Job::Delete,
+            Box::new(move |progress| {
+                let removal = remove_all(&*fs, &paths, progress);
+                crate::task::Outcome::Done(Box::new(move |app| finish_removal(app, removal, hosts)))
+            }),
+        ),
+    };
+    let mut task = app.tasks.task(job, items.len(), touches, work);
+    task.dst_host = location.host().map(str::to_string);
+    app.queue_task(task);
+}
+
+/// What moving entries to the Trash did ([`trash_all`]).
+struct Trashed {
+    /// Each item reached: when it went (taken just before) or why not.
+    each: Vec<(PathBuf, std::time::SystemTime, Result<(), String>)>,
+    /// Cancelled (`Esc`); the items after the last of `each` are left.
+    cancelled: bool,
+}
+
+/// `x`: move `items` to the Trash one by one, reporting before each;
+/// cancelling stops before the next.
+fn trash_all(
+    bin: &dyn crate::undo::Bin,
+    items: &[PathBuf],
+    progress: &mut dyn Progress,
+) -> Trashed {
+    let mut out = Trashed {
+        each: Vec::new(),
+        cancelled: false,
+    };
+    for (i, path) in items.iter().enumerate() {
+        let name = display_name(path);
+        let status = crate::progress::Status {
+            item: i + 1,
+            items: items.len(),
+            name: &name,
+            done: 0,
+            total: 0,
+            sized: false,
+            job: crate::progress::Job::Trash,
         };
-        match res {
+        if !progress.update(&status) {
+            out.cancelled = true;
+            break;
+        }
+        let at = std::time::SystemTime::now();
+        out.each.push((path.clone(), at, bin.trash(path)));
+    }
+    out
+}
+
+/// A move to the Trash is done: what went is recorded (undo puts it
+/// back), the pane re-read and how it went told.
+fn finish_trash(
+    app: &mut App,
+    trashed: Trashed,
+    hosts: crate::human_log::Hosts,
+) -> crate::task::Ended {
+    let op = crate::human_log::Op::Trash;
+    let (mut done, mut failed, mut first_err) = (0, 0, None);
+    let mut actions = Vec::new();
+    let mut other = Vec::new();
+    for (path, at, result) in trashed.each {
+        match result {
             Ok(()) => {
                 done += 1;
-                if kind == DeleteKind::Normal {
-                    trashed.push(Action::Trashed {
-                        path: path.clone(),
-                        at,
-                    });
-                } else {
-                    let from = Some(pane_place(&hosts, path));
-                    other.push(crate::human_log::Change::new(op.name(), from, None, true));
-                }
+                actions.push(Action::Trashed { path, at });
             }
             Err(msg) => {
                 failed += 1;
                 first_err.get_or_insert(msg);
-                let from = Some(pane_place(&hosts, path));
+                let from = Some(pane_place(&hosts, &path));
                 other.push(crate::human_log::Change::new(op.name(), from, None, false));
             }
         }
@@ -768,14 +814,26 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
     let what = tf!(
         "Moved {} item(s) to Trash",
         "{} 件をゴミ箱へ移動",
-        trashed.len()
+        actions.len()
     );
-    app.record_done(op, what, trashed, hosts, other);
-    let _ = app.current_pane_mut().refresh();
-    match removal_message(kind, done, failed, first_err) {
-        (true, text) => app.notify_info(text),
-        (false, text) => app.notify_error(text),
+    app.record_done(op, what, actions, hosts, other);
+    let _ = app.left.refresh();
+    let _ = app.right.refresh();
+    let (ok, text) = match trashed.cancelled {
+        true => (
+            false,
+            tf!(
+                "Move to Trash cancelled (moved {done}, failed {failed})",
+                "ゴミ箱への移動をやめた（移動 {done}・失敗 {failed}）"
+            ),
+        ),
+        false => removal_message(DeleteKind::Normal, done, failed, first_err),
+    };
+    match ok {
+        true => app.notify_info(text),
+        false => app.notify_error(text),
     }
+    crate::task::Ended::new(trashed.cancelled, done, failed, 0)
 }
 
 /// How deleting one entry for good on an ssh host went ([`remove_all`]).
@@ -847,22 +905,14 @@ fn remove_all(fs: &dyn Fs, items: &[PathBuf], progress: &mut dyn Progress) -> Re
     out
 }
 
-/// `X` (and `x`, there being no Trash) on an ssh host: delete for good
-/// entry by entry, with the progress in the status line
-/// (`Deleting 120/3400 …  Esc: cancel`). `Esc` stops it, also while the
-/// host does not answer (as for a copy, [`crate::progress::watch_keys`]).
-fn delete_on_host(app: &mut App, items: &[PathBuf]) {
-    let fs = app.current_pane().fs.clone();
-    let hosts = crate::human_log::Hosts::same(app.current_pane().location.host());
+/// Deleting for good (`X`, and `x` on an ssh host) is done: the log is
+/// told (it cannot be undone), the panes re-read and how it went told.
+fn finish_removal(
+    app: &mut App,
+    removal: Removal,
+    hosts: crate::human_log::Hosts,
+) -> crate::task::Ended {
     let op = crate::human_log::Op::Delete;
-    let mut progress = std::mem::replace(&mut app.progress, Box::new(Silent));
-    let removal = {
-        // A wait on a stuck host also looks for Esc.
-        let _keys = crate::progress::watch_keys();
-        remove_all(&*fs, items, &mut *progress)
-    };
-    app.progress = progress;
-    // Deleting for good cannot be undone: only the log is told.
     let mut changes = Vec::new();
     let mut done = 0;
     let mut failed = 0;
@@ -886,7 +936,8 @@ fn delete_on_host(app: &mut App, items: &[PathBuf]) {
     }
     let what = tf!("Deleted {done} item(s)", "{done} 件を削除");
     app.record_done(op, what, Vec::new(), hosts, changes);
-    let _ = app.current_pane_mut().refresh();
+    let _ = app.left.refresh();
+    let _ = app.right.refresh();
     let (ok, text) = if removal.cancelled {
         (false, host_cancel_message(&removal, done, failed))
     } else {
@@ -896,9 +947,10 @@ fn delete_on_host(app: &mut App, items: &[PathBuf]) {
         true => app.notify_info(text),
         false => app.notify_error(text),
     }
+    crate::task::Ended::new(removal.cancelled, done, failed, 0)
 }
 
-/// Status line text for a deletion on an ssh host stopped with `Esc`:
+/// Status line text for a deletion for good stopped with `Esc`:
 /// `Delete cancelled (deleted 1 item(s), removed 120/3400 entries)`.
 fn host_cancel_message(removal: &Removal, done: usize, failed: usize) -> String {
     if removal.removed == 0 && done == 0 {
@@ -919,14 +971,6 @@ fn host_cancel_message(removal: &Removal, done: usize, failed: usize) -> String 
         "Delete cancelled (deleted {done} item(s){failed}, removed {removed}/{total} entries)",
         "削除をやめた（{done} 件を削除{failed}・{removed}/{total} 個を消した）"
     )
-}
-
-fn remove_from_disk(fs: &dyn Fs, path: &Path) -> std::io::Result<()> {
-    if fs.is_dir(path) {
-        fs.remove_dir_all(path)
-    } else {
-        fs.remove_file(path)
-    }
 }
 
 /// Trash context used by `x`.
@@ -1001,7 +1045,7 @@ fn short_reason(description: &str) -> String {
     tail.lines().next().unwrap_or("").trim().to_string()
 }
 
-fn display_name(path: &Path) -> String {
+pub fn display_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
@@ -1100,20 +1144,6 @@ mod tests {
             removal_message(DeleteKind::Permanent, 0, 1, Some("boom: b".into())),
             (false, "boom: b (deleted 0, failed 1)".to_string())
         );
-    }
-
-    #[test]
-    fn remove_from_disk_handles_files_and_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let f = tmp.path().join("f.txt");
-        fs::write(&f, "x").unwrap();
-        let d = tmp.path().join("d");
-        fs::create_dir(&d).unwrap();
-        fs::write(d.join("inner"), "y").unwrap();
-        remove_from_disk(&LocalFs, &f).unwrap();
-        remove_from_disk(&LocalFs, &d).unwrap();
-        assert!(!f.exists());
-        assert!(!d.exists());
     }
 
     /// Paste a single entry the way `paste` does when there is no collision.
