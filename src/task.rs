@@ -22,7 +22,7 @@
 //! that started it returns.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -638,19 +638,47 @@ impl App {
         // part file is left under its own name, never the real one.
         let running = self.tasks.running.as_ref()?;
         let partial = running.now.lock().ok().and_then(|s| s.partial.clone());
-        let host = running.task.touches.writes.first().and_then(Location::host);
-        let mut text =
-            "kura: a copy did not stop in time; what it did is not in the log of what you did"
-                .to_string();
-        if let Some(part) = partial {
-            let at = match host {
-                Some(host) => format!("{host}:{}", part.display()),
-                None => part.display().to_string(),
-            };
-            text += &format!("; the file it was writing is left unfinished as {at} (delete it)");
-        }
-        Some(text)
+        let dst_host = match &running.task.after {
+            Some(After::Paste(done)) => done.dst_host(),
+            None => None,
+        };
+        Some(left_over(
+            &running.task.touches,
+            dst_host,
+            partial.as_deref(),
+        ))
     }
+}
+
+/// What kura says after quitting when a copy did not stop in time:
+/// `partial`, the part file being written, and the entry it is part of
+/// (one of `touches.writes`), which is then only partly copied.
+fn left_over(touches: &Touches, dst_host: Option<&str>, partial: Option<&Path>) -> String {
+    let mut text =
+        "kura: a copy did not stop in time; what it did is not in the log of what you did"
+            .to_string();
+    let Some(part) = partial else {
+        return text;
+    };
+    let at = |host: Option<&str>, path: &Path| match host {
+        Some(host) => format!("{host}:{}", path.display()),
+        None => path.display().to_string(),
+    };
+    // A move writes its sources too: the entry is the one holding the
+    // part file (an overwrite writes it next to the entry instead).
+    let item = touches
+        .writes
+        .iter()
+        .find(|w| part.starts_with(w.path()) && part != w.path());
+    let host = item.map_or(dst_host, Location::host);
+    text += &format!(
+        "; the file it was writing is left unfinished as {} (delete it)",
+        at(host, part)
+    );
+    if let Some(item) = item {
+        text += &format!("; {} was copied only in part", at(item.host(), item.path()));
+    }
+    text
 }
 
 /// A local filesystem whose file copies wait for a gate, so that tests can
@@ -909,6 +937,35 @@ mod tests {
         remote_copy.task.touches.reads.push(remote("web", "/r/a"));
         assert!(tasks.uses_host("web"));
         assert!(!tasks.uses_host("db"));
+    }
+
+    #[test]
+    fn what_is_left_after_quitting_is_named_on_its_host() {
+        // A move from here to `web`: the source is written (removed) too.
+        let touches = Touches {
+            reads: vec![],
+            writes: vec![local("/src/d"), remote("web", "/r/dst/d")],
+        };
+        let part = Path::new("/r/dst/d/.f.kura-part-1-0");
+        let text = left_over(&touches, Some("web"), Some(part));
+        assert!(
+            text.ends_with(
+                "left unfinished as web:/r/dst/d/.f.kura-part-1-0 (delete it); web:/r/dst/d was copied only in part"
+            ),
+            "{text}"
+        );
+        // A file copied here from `web`: its part file sits next to it.
+        let touches = Touches {
+            reads: vec![remote("web", "/r/f")],
+            writes: vec![local("/dst/f")],
+        };
+        let part = Path::new("/dst/.f.kura-part-1-0");
+        let text = left_over(&touches, None, Some(part));
+        assert!(
+            text.ends_with("left unfinished as /dst/.f.kura-part-1-0 (delete it)"),
+            "{text}"
+        );
+        assert!(!left_over(&touches, None, None).contains("unfinished"));
     }
 
     #[test]

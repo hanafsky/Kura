@@ -661,3 +661,21 @@ fn off_a_task_thread_a_connection_in_use_is_busy_instead_of_waited_for() {
     let err = task.join().unwrap().unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
 }
+
+#[test]
+fn off_a_task_thread_a_connection_in_use_by_another_is_waited_for() {
+    let (fs, _) = fake(handshake, REPLY_TIMEOUT).unwrap();
+    // The preview's thread, say, in a slow request.
+    let holder = fs.clone();
+    let (held_tx, held) = mpsc::channel();
+    let t = std::thread::spawn(move || {
+        let _s = holder.inner.lock().unwrap();
+        held_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+    });
+    held.recv().unwrap();
+    let start = Instant::now();
+    assert!(fs.inner.lock().is_ok(), "not busy: no task holds it");
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    t.join().unwrap();
+}

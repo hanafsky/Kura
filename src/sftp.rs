@@ -17,6 +17,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -585,27 +586,75 @@ fn closed() -> io::Error {
 
 struct Inner {
     session: Mutex<Session>,
+    /// A task's thread holds [`Inner::session`] ([`Held`]).
+    task_holds: AtomicBool,
+}
+
+/// The connection, held for a request; says when a task's thread lets go.
+struct Held<'a> {
+    session: MutexGuard<'a, Session>,
+    task_holds: Option<&'a AtomicBool>,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(flag) = self.task_holds {
+            flag.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 impl Inner {
     /// The connection, for a request. A task's thread waits as long as it
-    /// takes; any other (the event loop) waits [`BUSY_AFTER`] at most and
-    /// then gives up with [`BUSY`]: a task's request to a host that stopped
-    /// answering holds the connection until it gives up itself.
-    fn lock(&self) -> io::Result<MutexGuard<'_, Session>> {
+    /// takes. Any other (the event loop, the preview's) waits for another
+    /// of them as before, but for a task [`BUSY_AFTER`] at most, then gives
+    /// up with [`BUSY`]: a task's request to a host that stopped answering
+    /// holds the connection until it gives up itself.
+    fn lock(&self) -> io::Result<Held<'_>> {
         if crate::progress::on_task_thread() {
-            return Ok(self.lock_waiting());
+            let session = self.lock_waiting();
+            self.task_holds.store(true, Ordering::SeqCst);
+            return Ok(Held {
+                session,
+                task_holds: Some(&self.task_holds),
+            });
         }
-        let start = Instant::now();
+        let mut task_since = None;
         loop {
             match self.session.try_lock() {
-                Ok(s) => return Ok(s),
-                Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
-                Err(TryLockError::WouldBlock) if start.elapsed() >= BUSY_AFTER => {
-                    return Err(io::Error::new(io::ErrorKind::WouldBlock, BUSY.en));
+                Ok(session) => {
+                    return Ok(Held {
+                        session,
+                        task_holds: None,
+                    })
                 }
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+                Err(TryLockError::Poisoned(e)) => {
+                    return Ok(Held {
+                        session: e.into_inner(),
+                        task_holds: None,
+                    })
+                }
+                Err(TryLockError::WouldBlock) => {}
             }
+            if !self.task_holds.load(Ordering::SeqCst) {
+                task_since = None;
+            } else if task_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_AFTER {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, BUSY.en));
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -674,12 +723,13 @@ impl SftpFs {
         let fs = SftpFs {
             inner: Arc::new(Inner {
                 session: Mutex::new(session),
+                task_holds: AtomicBool::new(false),
             }),
         };
         Ok((fs, home))
     }
 
-    fn lock(&self) -> io::Result<MutexGuard<'_, Session>> {
+    fn lock(&self) -> io::Result<Held<'_>> {
         self.inner.lock()
     }
 

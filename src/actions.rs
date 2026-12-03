@@ -471,6 +471,13 @@ pub struct PasteDone {
     hosts: crate::human_log::Hosts,
 }
 
+impl PasteDone {
+    /// The ssh host the entries go to (`None`: this machine).
+    pub fn dst_host(&self) -> Option<&str> {
+        self.hosts.dst.as_deref()
+    }
+}
+
 #[cfg(test)]
 impl PasteDone {
     /// A local paste (for tests of [`crate::task`]).
