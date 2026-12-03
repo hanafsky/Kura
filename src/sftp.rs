@@ -784,6 +784,10 @@ impl Fs for SftpFs {
         self.path_ok(fxp::REMOVE, path)
     }
 
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        self.path_ok(fxp::RMDIR, path)
+    }
+
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         let attrs = self.stat_with(fxp::LSTAT, path)?;
         self.remove_tree(path, &attrs)

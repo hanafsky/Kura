@@ -7,7 +7,7 @@ use crate::fs_utils::Copier;
 use crate::i18n::{tf, tt, Text, Tr};
 use crate::mode::{Mode, PaneType};
 use crate::paste::{execute, prepare, ConflictChoice, PendingPaste, Planner, Transfer};
-use crate::progress::Silent;
+use crate::progress::{Progress, Silent};
 use crate::undo::Action;
 use crate::vfs::{Fs, Location};
 
@@ -433,6 +433,10 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
 /// and the item is left in place; it never falls back to permanent deletion.
 /// [`DeleteKind::Permanent`] removes the items from disk.
 pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
+    if kind == DeleteKind::Permanent && app.current_pane().location.host().is_some() {
+        delete_on_host(app, items);
+        return;
+    }
     let mut done = 0;
     let mut failed = 0;
     let mut first_err: Option<String> = None;
@@ -486,6 +490,149 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
         (true, text) => app.notify_info(text),
         (false, text) => app.notify_error(text),
     }
+}
+
+/// How deleting one entry for good on an ssh host went ([`remove_all`]).
+#[derive(Debug)]
+enum Removed {
+    /// It and everything in it are gone.
+    Gone,
+    /// It could not be listed or removed whole (some of what is in it
+    /// may be gone).
+    Failed(std::io::Error),
+    /// Cancelled while it was being removed; `partly`: some of what is in
+    /// it was removed before.
+    Stopped { partly: bool },
+}
+
+/// What deleting entries for good on an ssh host did.
+#[derive(Debug, Default)]
+struct Removal {
+    /// The entries that were reached, in order.
+    each: Vec<(PathBuf, Removed)>,
+    /// Cancelled (`Esc`); the entries after the last of `each` are left.
+    cancelled: bool,
+    /// Entries (files, links, folders) removed, of every one counted.
+    removed: usize,
+    total: usize,
+}
+
+/// Delete `items` for good on `fs`, one entry at a time with the
+/// progress: every item is counted first, then removed (see
+/// [`crate::fs_utils::Remover`]). An item that fails is reported and the
+/// others go on; cancelling stops everything, and what was removed stays
+/// removed.
+fn remove_all(fs: &dyn Fs, items: &[PathBuf], progress: &mut dyn Progress) -> Removal {
+    use crate::fs_utils::{RemoveStop, Remover};
+    let mut out = Removal::default();
+    let mut remover = Remover::new(fs, progress);
+    let mut counted = Vec::new();
+    for path in items {
+        match remover.count(path) {
+            Ok(doomed) => counted.push((path, doomed)),
+            Err(RemoveStop::Failed(err)) => {
+                out.each.push((path.clone(), Removed::Failed(err)));
+            }
+            Err(RemoveStop::Cancelled) => {
+                out.cancelled = true;
+                return out;
+            }
+        }
+    }
+    for (path, doomed) in counted {
+        let before = remover.removed;
+        let result = remover.remove(&doomed);
+        let partly = remover.removed > before;
+        let removed = match result {
+            Ok(()) => Removed::Gone,
+            Err(RemoveStop::Failed(err)) => Removed::Failed(err),
+            Err(RemoveStop::Cancelled) => {
+                out.cancelled = true;
+                Removed::Stopped { partly }
+            }
+        };
+        out.each.push((path.clone(), removed));
+        if out.cancelled {
+            break;
+        }
+    }
+    out.removed = remover.removed;
+    out.total = remover.total;
+    out
+}
+
+/// `X` (and `x`, there being no Trash) on an ssh host: delete for good
+/// entry by entry, with the progress in the status line
+/// (`Deleting 120/3400 …  Esc: cancel`). `Esc` stops it, also while the
+/// host does not answer (as for a copy, [`crate::progress::watch_keys`]).
+fn delete_on_host(app: &mut App, items: &[PathBuf]) {
+    let fs = app.current_pane().fs.clone();
+    let hosts = crate::human_log::Hosts::same(app.current_pane().location.host());
+    let op = crate::human_log::Op::Delete;
+    let mut progress = std::mem::replace(&mut app.progress, Box::new(Silent));
+    let removal = {
+        // A wait on a stuck host also looks for Esc.
+        let _keys = crate::progress::watch_keys();
+        remove_all(&*fs, items, &mut *progress)
+    };
+    app.progress = progress;
+    // Deleting for good cannot be undone: only the log is told.
+    let mut changes = Vec::new();
+    let mut done = 0;
+    let mut failed = 0;
+    let mut first_err = None;
+    for (path, removed) in &removal.each {
+        let ok = match removed {
+            Removed::Gone => {
+                done += 1;
+                true
+            }
+            Removed::Failed(err) => {
+                failed += 1;
+                first_err.get_or_insert_with(|| fs_error_message(err, path));
+                false
+            }
+            Removed::Stopped { partly: true } => false,
+            Removed::Stopped { partly: false } => continue,
+        };
+        let from = Some(pane_place(&hosts, path));
+        changes.push(crate::human_log::Change::new(op.name(), from, None, ok));
+    }
+    let what = tf!("Deleted {done} item(s)", "{done} 件を削除");
+    app.record_done(op, what, Vec::new(), hosts, changes);
+    let _ = app.current_pane_mut().refresh();
+    let (ok, text) = if removal.cancelled {
+        (false, host_cancel_message(&removal, done, failed))
+    } else {
+        removal_message(DeleteKind::Permanent, done, failed, first_err)
+    };
+    match ok {
+        true => app.notify_info(text),
+        false => app.notify_error(text),
+    }
+}
+
+/// Status line text for a deletion on an ssh host stopped with `Esc`:
+/// `Delete cancelled (deleted 1 item(s), removed 120/3400 entries)`.
+fn host_cancel_message(removal: &Removal, done: usize, failed: usize) -> String {
+    if removal.removed == 0 && done == 0 {
+        return Tr::new(
+            "Delete cancelled; nothing was deleted",
+            "削除をやめた（何も消していない）",
+        )
+        .get()
+        .to_string();
+    }
+    let (removed, total) = (removal.removed, removal.total);
+    let failed = if failed > 0 {
+        tf!(", failed {failed}", "・失敗 {failed}")
+    } else {
+        String::new()
+    };
+    tf!(
+        "Delete cancelled (deleted {done} item(s){failed}, removed {removed}/{total} entries)",
+        "削除をやめた（{done} 件を削除{failed}・{removed}/{total} 個を消した）"
+    )
 }
 
 fn remove_from_disk(fs: &dyn Fs, path: &Path) -> std::io::Result<()> {

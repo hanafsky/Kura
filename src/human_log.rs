@@ -1794,6 +1794,61 @@ mod tests {
     }
 
     #[test]
+    fn a_deletion_on_a_host_stopped_midway_logs_what_happened_to_each_entry() {
+        /// Stops at the `stop_at`-th report.
+        struct StopAt(usize);
+        impl crate::progress::Progress for StopAt {
+            fn update(&mut self, _: &crate::progress::Status) -> bool {
+                self.0 -= 1;
+                self.0 > 0
+            }
+        }
+        let w = world();
+        let mut app = app_in(&w, &[]);
+        let mem = crate::vfs::mem::MemFs::with(
+            &["/r/d1", "/r/d2"],
+            &[
+                ("/r/d1/a", "a"),
+                ("/r/d2/b", "b"),
+                ("/r/d2/c", "c"),
+                ("/r/f", "f"),
+            ],
+        );
+        app.left = crate::app::Pane::with_fs(
+            mem.clone(),
+            Location::Remote {
+                host: "web".into(),
+                path: "/r".into(),
+            },
+        )
+        .unwrap();
+        // Count d1 (2), d2 (3), f (1); remove d1 (2) and one entry of d2.
+        app.progress = Box::new(StopAt(6 + 3 + 1));
+        for _ in 0..3 {
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::MoveDown(1));
+        }
+        let _ = app.apply(Command::Delete(
+            crate::delete_confirm::DeleteKind::Permanent,
+        ));
+        let _ = app.apply(Command::ConfirmDelete);
+        assert!(!mem.exists("/r/d1") && !mem.exists("/r/d2/b"));
+        assert!(mem.exists("/r/d2/c") && mem.exists("/r/f"));
+        let got: Vec<(String, Option<String>, String)> = entries(&w.log)
+            .into_iter()
+            .map(|e| (e.op, e.from, e.result))
+            .collect();
+        // d1 went whole; d2 only partly (not a success); f was not reached.
+        assert_eq!(
+            got,
+            [
+                ("delete".into(), Some("web:/r/d1".into()), "ok".into()),
+                ("delete".into(), Some("web:/r/d2".into()), "failed".into()),
+            ]
+        );
+    }
+
+    #[test]
     fn a_bulk_rename_is_logged_without_its_temporary_names() {
         let w = world();
         for name in ["a", "b", "c"] {
