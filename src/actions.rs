@@ -358,6 +358,8 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
     }
     let moving = pending.transfer.is_move();
     let mut progress = std::mem::replace(&mut app.progress, Box::new(Silent));
+    // A wait on a stuck host also looks for Esc.
+    let _keys = pending.ssh.then(crate::progress::watch_keys);
     let mut copier = Copier {
         src: &*pending.src_fs,
         dst: &*fs,

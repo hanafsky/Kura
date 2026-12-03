@@ -4,7 +4,13 @@
 //! background thread and nothing else happens meanwhile. Every few hundred
 //! KiB it reports a [`Status`]; the terminal implementation shows it in the
 //! status line and checks whether `Esc` was pressed.
+//!
+//! Between two reports the copy may wait on a stuck ssh host for up to
+//! [`crate::sftp::REPLY_TIMEOUT`]. While [`watch_keys`] is in effect, such
+//! a wait also looks for `Esc` ([`cancel_while_waiting`]); giving it up
+//! closes the connection, and the copy stops at its next report.
 
+use std::cell::Cell;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -125,6 +131,61 @@ fn fit(line: &str, width: usize) -> String {
         .collect()
 }
 
+thread_local! {
+    /// Whether waits on this thread look for `Esc` ([`watch_keys`]).
+    static WATCHING: Cell<bool> = const { Cell::new(false) };
+    /// `Esc` was taken by a wait; the copy stops at its next report.
+    static PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While the returned guard lives, waits on an ssh host on this thread
+/// look for `Esc` / `Ctrl-C` in the terminal ([`cancel_while_waiting`]).
+/// For a copy with a [`TerminalProgress`], on the event loop's thread
+/// (other threads must not take its keys).
+pub fn watch_keys() -> KeyWatch {
+    KeyWatch {
+        before: WATCHING.with(|w| w.replace(true)),
+    }
+}
+
+/// See [`watch_keys`].
+pub struct KeyWatch {
+    before: bool,
+}
+
+impl Drop for KeyWatch {
+    fn drop(&mut self) {
+        WATCHING.with(|w| w.set(self.before));
+        PENDING.with(|p| p.set(false));
+    }
+}
+
+/// Called by a long wait on an ssh host: whether `Esc` or `Ctrl-C` was
+/// pressed (only under [`watch_keys`]). If so, the next
+/// [`Progress::update`] of a [`TerminalProgress`] cancels the copy.
+pub fn cancel_while_waiting() -> bool {
+    if !WATCHING.with(Cell::get) || !esc_pressed() {
+        return false;
+    }
+    PENDING.with(|p| p.set(true));
+    true
+}
+
+/// Whether `Esc` or `Ctrl-C` is among the keys pressed (the others are
+/// dropped).
+fn esc_pressed() -> bool {
+    while event::poll(Duration::ZERO).unwrap_or(false) {
+        if let Ok(Event::Key(k)) = event::read() {
+            let ctrl_c =
+                k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
+            if k.kind == KeyEventKind::Press && (k.code == KeyCode::Esc || ctrl_c) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// How often the status line is redrawn.
 const REDRAW: Duration = Duration::from_millis(100);
 
@@ -139,14 +200,8 @@ pub struct TerminalProgress {
 
 impl Progress for TerminalProgress {
     fn update(&mut self, status: &Status) -> bool {
-        while event::poll(Duration::ZERO).unwrap_or(false) {
-            if let Ok(Event::Key(k)) = event::read() {
-                let ctrl_c =
-                    k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
-                if k.kind == KeyEventKind::Press && (k.code == KeyCode::Esc || ctrl_c) {
-                    return false;
-                }
-            }
+        if PENDING.with(|p| p.replace(false)) || esc_pressed() {
+            return false;
         }
         if self.last_draw.is_some_and(|t| t.elapsed() < REDRAW) {
             return true;
@@ -221,6 +276,29 @@ mod tests {
         assert_eq!(fit("コピー中 1/1", 8), "コピー中");
         assert_eq!(fit("コピー中 1/1", 7), "コピー");
         assert_eq!(fit("移動中 写真.jpg", 11), "移動中 写真");
+    }
+
+    #[test]
+    fn waits_look_for_esc_only_under_watch_keys() {
+        // Outside a copy, a wait never takes the terminal's keys.
+        assert!(!cancel_while_waiting());
+        let watch = watch_keys();
+        assert!(WATCHING.with(Cell::get));
+        PENDING.with(|p| p.set(true));
+        // The pending cancel stops the copy at its next report.
+        assert!(!TerminalProgress::default().update(&Status {
+            item: 1,
+            items: 1,
+            name: "a",
+            done: 0,
+            total: 1,
+            job: Job::Copy,
+        }));
+        assert!(!PENDING.with(Cell::get));
+        PENDING.with(|p| p.set(true));
+        drop(watch);
+        assert!(!WATCHING.with(Cell::get));
+        assert!(!PENDING.with(Cell::get));
     }
 
     #[test]

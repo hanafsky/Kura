@@ -328,6 +328,107 @@ fn a_silent_server_times_out_and_the_session_stays_broken() {
     assert!(started.elapsed() < Duration::from_millis(100));
 }
 
+fn handle_reply(id: u32, handle: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_u32(&mut b, id);
+    put_bytes(&mut b, handle);
+    packet(fxp::HANDLE, &b)
+}
+
+/// More than the socket or pipe holds, so that writing it blocks when the
+/// server does not read.
+const MORE_THAN_A_PIPE: usize = 4 * CHUNK * PIPELINE;
+
+#[test]
+fn a_server_that_stops_reading_times_out_the_send_and_the_session_stays_broken() {
+    let (hang_up, hung_up) = mpsc::channel::<()>();
+    let (fs, _) = fake(
+        move |s| {
+            handshake(s);
+            let (ty, id) = request(s).unwrap();
+            assert_eq!(ty, fxp::OPEN);
+            s.write_all(&handle_reply(id, b"h")).unwrap();
+            // Stop reading, but keep the connection open.
+            let _ = hung_up.recv();
+        },
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    let started = Instant::now();
+    let mut w = fs.open_write(Path::new("/big")).unwrap();
+    let err = w.write_all(&vec![7; MORE_THAN_A_PIPE]).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(err.to_string(), STALLED.en);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!fs.is_alive());
+    // Later requests fail at once, without writing.
+    let started = Instant::now();
+    drop(w);
+    let err = fs.metadata(Path::new("/x")).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_millis(200));
+    // The blocked write ends once the server goes away.
+    drop(hang_up);
+}
+
+/// A fake `ssh` that answers the handshake and one OPEN (all written at
+/// once), then never reads its input again.
+fn deaf_ssh() -> Child {
+    let script = concat!(
+        // VERSION 3
+        r"printf '\000\000\000\005\002\000\000\000\003';",
+        // NAME for request 1 (REALPATH): `/`
+        r"printf '\000\000\000\027\150\000\000\000\001\000\000\000\001",
+        r"\000\000\000\001/\000\000\000\001/\000\000\000\000';",
+        // HANDLE `h` for request 2 (OPEN)
+        r"printf '\000\000\000\012\146\000\000\000\002\000\000\000\001h';",
+        "exec sleep 60",
+    );
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn an_ssh_that_stops_reading_is_killed_and_kura_gets_control_back() {
+    let mut child = deaf_ssh();
+    let pid = child.id() as libc::pid_t;
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (fs, home) =
+        SftpFs::start_with_timeout(stdout, stdin, Some(child), Duration::from_millis(200)).unwrap();
+    assert_eq!(home, Path::new("/"));
+    let started = Instant::now();
+    let mut w = fs.open_write(Path::new("/big")).unwrap();
+    let err = w.write_all(&vec![7; MORE_THAN_A_PIPE]).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    drop(w);
+    assert!(!fs.is_alive());
+    drop(fs);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // ssh was killed and waited for: its process is gone.
+    // SAFETY: signal 0 only checks that the process exists.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+}
+
+#[test]
+fn the_stalled_messages_are_in_the_language_of_the_screen() {
+    assert_eq!(localized(STALLED.en), Some(STALLED.en));
+    assert_eq!(localized("No such file"), None);
+    let _ja = crate::i18n::use_lang(crate::i18n::Lang::Ja);
+    assert_eq!(localized(STALLED.en), Some(STALLED.ja));
+    assert_eq!(localized(CANCELLED.en), Some(CANCELLED.ja));
+    let msg = crate::app::fs_error_message(&stalled(), Path::new("/a/big.iso"));
+    assert_eq!(msg, format!("{}: big.iso", STALLED.ja));
+    let msg = crate::ssh::failure_message("web", &[], &stalled());
+    assert_eq!(msg, format!("web に接続できない: {}", STALLED.ja));
+}
+
 #[test]
 fn attributes_without_permissions_are_files() {
     let a = Attrs {
