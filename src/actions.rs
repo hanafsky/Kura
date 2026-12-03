@@ -993,6 +993,8 @@ pub(crate) fn trash_context() -> trash::TrashContext {
 pub(crate) fn move_to_trash(ctx: &trash::TrashContext, path: &Path) -> Result<(), String> {
     // Report a missing / inaccessible entry the same way `X` does.
     std::fs::symlink_metadata(path).map_err(|e| fs_error_message(&e, path))?;
+    #[cfg(test)]
+    crate::undo::not_in_tests();
     ctx.delete(path).map_err(|e| trash_error_message(&e, path))
 }
 

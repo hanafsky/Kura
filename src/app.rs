@@ -738,7 +738,7 @@ impl App {
             config_file: crate::config::InUse::default(),
             undo: crate::undo::UndoLog::default(),
             journal: crate::human_log::Journal::off(),
-            bin: std::sync::Arc::new(crate::undo::OsBin),
+            bin: crate::undo::default_bin(),
             plan: None,
             zoxide: crate::zoxide::Zoxide::default(),
             migemo: crate::migemo::Migemo::default(),

@@ -101,7 +101,32 @@ pub trait Bin: Send + Sync {
     fn restore(&self, path: &Path, at: SystemTime) -> Result<(), String>;
 }
 
+/// The Trash an [`App`](crate::app::App) starts with: the OS's, but in
+/// tests a folder of their own ([`tests::FakeBin`]), never the user's
+/// (macOS puts things in the real `~/.Trash` whatever `HOME` is).
+pub fn default_bin() -> std::sync::Arc<dyn Bin> {
+    #[cfg(not(test))]
+    return std::sync::Arc::new(OsBin);
+    #[cfg(test)]
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("kura-test-bin-{}", std::process::id()))
+            .join(n.to_string());
+        std::sync::Arc::new(tests::FakeBin::new(&dir))
+    }
+}
+
+/// Stops a test that would reach the OS's Trash (the user's own).
+#[cfg(test)]
+pub(crate) fn not_in_tests() {
+    panic!("a test reached the OS Trash; use a FakeBin (App::bin)");
+}
+
 /// The trash of the OS ([`trash`] crate).
+#[cfg_attr(test, allow(dead_code))]
 pub struct OsBin;
 
 impl Bin for OsBin {
@@ -119,6 +144,8 @@ impl Bin for OsBin {
         )
     ))]
     fn restore(&self, path: &Path, at: SystemTime) -> Result<(), String> {
+        #[cfg(test)]
+        not_in_tests();
         let name = display_name(path);
         let since = at
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -453,6 +480,33 @@ fn display_name(path: &Path) -> String {
 
 #[cfg(test)]
 pub mod tests {
+    #[test]
+    fn tests_never_reach_the_os_trash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = crate::app::App::with_panes(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().into(),
+            tmp.path().into(),
+            tmp.path().into(),
+        )
+        .unwrap();
+        let f = tmp.path().join("f");
+        fs::write(&f, "").unwrap();
+        app.bin.trash(&f).unwrap();
+        assert!(!f.exists());
+        let bin = std::env::temp_dir().join(format!("kura-test-bin-{}", std::process::id()));
+        let found = fs::read_dir(&bin)
+            .unwrap()
+            .flatten()
+            .any(|d| fs::read_dir(d.path()).is_ok_and(|mut e| e.next().is_some()));
+        assert!(found, "it went to the test's own Trash");
+        // And the OS one refuses in a test, before touching anything.
+        fs::write(&f, "").unwrap();
+        let outcome = std::panic::catch_unwind(|| OsBin.trash(&f));
+        assert!(outcome.is_err());
+        assert!(f.exists());
+    }
+
     use super::*;
     use crate::vfs::mem::MemFs;
     use crate::vfs::LocalFs;
