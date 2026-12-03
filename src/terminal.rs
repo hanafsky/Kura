@@ -5,6 +5,7 @@
 
 use crossterm::{
     cursor::Show,
+    event::{DisableBracketedPaste, EnableBracketedPaste},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -23,10 +24,12 @@ const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 
 /// Switch to raw mode and the alternate screen (and the mouse, if kura
-/// takes it).
+/// takes it). Pasted text comes as one event (bracketed paste), so that
+/// files dropped on the terminal are told from typed keys
+/// ([`crate::drop`]).
 pub fn enter() -> io::Result<()> {
     enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
     if MOUSE.load(Ordering::Relaxed) {
         write_now(MOUSE_ON)?;
     }
@@ -56,6 +59,7 @@ pub fn restore() {
     if MOUSE.load(Ordering::Relaxed) {
         let _ = write_now(MOUSE_OFF);
     }
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     let _ = disable_raw_mode();
     let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
 }

@@ -293,6 +293,19 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     &app.homes,
                 );
                 screen.right = Some(pane_list(&app.right, panes[1], offset));
+                // An entry dragged with the mouse would be dropped here, or
+                // the files dropped from outside go here.
+                let outside_to = match &app.mode {
+                    Mode::Drop { offer, .. } if offer.from == crate::drop::DropFrom::Outside => {
+                        Some(offer.to)
+                    }
+                    _ => None,
+                };
+                match app.drag_hover.or(outside_to) {
+                    Some(PaneType::Left) => highlight_border(f, panes[0]),
+                    Some(PaneType::Right) => highlight_border(f, panes[1]),
+                    None => {}
+                }
             }
         }
     }
@@ -376,6 +389,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         });
     }
 
+    if let Mode::Drop { offer, selected } = &app.mode {
+        let to = match offer.to {
+            PaneType::Left => &app.left,
+            PaneType::Right => &app.right,
+        };
+        let to = to.location.display(&app.homes);
+        screen.list = Some(draw_drop_menu(f, offer, *selected, &to));
+    }
+
     if let Mode::SendTarget {
         targets, selected, ..
     } = &app.mode
@@ -435,6 +457,77 @@ fn pattern_prompt(kind: PatternKind, buffer: &str) -> String {
             "mask (empty: show all): {buffer}",
             "絞り込み (空で解除): {buffer}"
         ),
+    }
+}
+
+/// Colour the border lines of the pane in `area` (not its titles), where
+/// an entry dragged with the mouse would be dropped.
+fn highlight_border(f: &mut Frame, area: Rect) {
+    let buf = f.buffer_mut();
+    let area = area.intersection(buf.area);
+    if area.width < 2 || area.height < 2 {
+        return;
+    }
+    let (right, bottom) = (area.right() - 1, area.bottom() - 1);
+    for y in area.top()..=bottom {
+        for x in area.left()..=right {
+            let edge = y == area.top() || y == bottom || x == area.left() || x == right;
+            if !edge {
+                continue;
+            }
+            let cell = &mut buf[(x, y)];
+            if matches!(cell.symbol(), "─" | "│" | "┌" | "┐" | "└" | "┘") {
+                cell.set_fg(Color::Cyan);
+            }
+        }
+    }
+}
+
+/// The drop menu ([`Mode::Drop`]): what was dropped, where to, and
+/// Copy / Move / Cancel. Returns where the list is, for the mouse.
+fn draw_drop_menu(
+    f: &mut Frame,
+    offer: &crate::drop::DropOffer,
+    selected: usize,
+    to: &str,
+) -> ListArea {
+    use crate::drop::DropChoice;
+    let area = f.area();
+    let mut popup = centered_rect(50, 20, area);
+    popup.height = (DropChoice::ALL.len() as u16 + 2).min(area.height);
+    popup.y = area.y + (area.height - popup.height) / 2;
+    let n = offer.paths.len();
+    let what = match offer.paths.as_slice() {
+        [one] => one.file_name().map_or_else(
+            || one.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        ),
+        _ => tf!("{n} items", "{n} 件"),
+    };
+    let title = tf!(" Drop {what} into {to} ", " {what} を {to} へ ");
+    let mut block = Block::default().title(title).borders(Borders::ALL);
+    if offer.from == crate::drop::DropFrom::Outside {
+        block = block.title_bottom(Tr::new(" h/l: choose the pane ", " h/l: ペインを選ぶ ").get());
+    }
+    let rows: Vec<ListItem> = DropChoice::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, choice)| {
+            let style = if i == selected {
+                Style::default().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default()
+            };
+            let text = format!("{:<4}{}", choice.key(), choice.label().get());
+            ListItem::new(Line::from(Span::styled(text, style)))
+        })
+        .collect();
+    f.render_widget(Clear, popup);
+    f.render_widget(List::new(rows).block(block), popup);
+    ListArea {
+        area: popup,
+        offset: 0,
+        len: DropChoice::ALL.len(),
     }
 }
 
@@ -2845,6 +2938,62 @@ mod tests {
                 rows.join("\n")
             );
             rows
+        }
+
+        #[test]
+        fn the_drop_menu_is_in_japanese_and_a_drag_lights_the_pane() {
+            let _ja = use_lang(Lang::Ja);
+            let (_tmp, mut app) = app_with_files();
+            let paths: Vec<PathBuf> = app
+                .left
+                .items
+                .iter()
+                .map(|e| e.path().to_path_buf())
+                .collect();
+            let _ = app.apply(Command::OfferDrop(paths[..2].to_vec()));
+            let rows = check(&mut app, "drop menu");
+            assert!(
+                rows.iter().any(|r| r.contains("2 件 を")),
+                "{}",
+                rows.join("\n")
+            );
+            assert!(rows.iter().any(|r| r.contains("c   ここへコピー")));
+            assert!(rows.iter().any(|r| r.contains("m   ここへ移動")));
+            assert!(rows.iter().any(|r| r.contains("やめる")));
+            assert!(rows.iter().any(|r| r.contains("h/l: ペインを選ぶ")));
+            let list = app.screen.list.expect("the menu is clickable");
+            assert_eq!(list.len, 3);
+            // The pane they go into is lit; `l` makes it the right one,
+            // named in the title.
+            let (left, right) = crate::mouse::split_panes(Rect::new(0, 1, 80, 22), app.pane_ratio);
+            let lit = |app: &mut App, r: Rect| {
+                let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+                term.draw(|f| ui(f, app)).unwrap();
+                term.backend().buffer()[(r.x, r.y)].fg == Color::Cyan
+            };
+            assert!(lit(&mut app, left) && !lit(&mut app, right));
+            let _ = app.apply(Command::DropInto(PaneType::Right));
+            assert!(!lit(&mut app, left) && lit(&mut app, right));
+            let rows = check(&mut app, "drop menu, right pane");
+            assert!(
+                rows.iter()
+                    .any(|r| r.contains("2 件 を") && r.contains("sub へ")),
+                "{}",
+                rows.join("\n")
+            );
+            let _ = app.apply(Command::Back);
+
+            // While an entry is dragged over the right pane, its border
+            // lines are coloured, not its title.
+            let _ = app.apply(Command::DragHover(Some(PaneType::Right)));
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| ui(f, &mut app)).unwrap();
+            let buf = term.backend().buffer();
+            let (_, right) = crate::mouse::split_panes(Rect::new(0, 1, 80, 22), app.pane_ratio);
+            let corner = &buf[(right.x, right.y)];
+            assert_eq!(corner.symbol(), "┌");
+            assert_eq!(corner.fg, Color::Cyan);
+            assert_ne!(buf[(right.x - 1, right.y)].fg, Color::Cyan);
         }
 
         #[test]

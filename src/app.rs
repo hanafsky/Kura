@@ -638,6 +638,9 @@ pub struct App {
     /// Share of the width the left pane takes, in thousandths (`{`, `}`,
     /// `_`, dragging the border); kept while kura runs.
     pub pane_ratio: u16,
+    /// The pane an entry dragged with the mouse would be dropped on, shown
+    /// with a highlighted border ([`crate::command::Command::DragHover`]).
+    pub drag_hover: Option<PaneType>,
     /// Where the last draw put the panes and lists, for the mouse
     /// ([`crate::mouse`]).
     pub screen: crate::mouse::ScreenMap,
@@ -735,6 +738,7 @@ impl App {
             migemo: crate::migemo::Migemo::default(),
             agent_watch: None,
             pane_ratio: crate::mouse::EQUAL_RATIO,
+            drag_hover: None,
             preview_fullscreen: false,
             pane_zoom: crate::fullscreen::PaneZoom::default(),
             clear_screen: false,

@@ -17,6 +17,7 @@ use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 
 use crate::command::Command;
+use crate::drop::{DropFrom, DropOffer};
 use crate::mode::{AnnotateStep, Mode, PaneType};
 
 /// `KURA_MOUSE` / `[general] mouse`.
@@ -52,6 +53,9 @@ pub const WHEEL_ROWS: usize = 1;
 pub const WHEEL_GESTURE: Duration = Duration::from_millis(150);
 /// Longest time between the two clicks of a double click.
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+/// Cells (across plus down) an entry has to be dragged before it can be
+/// dropped on the other pane: a shorter move stays a click.
+pub const DRAG_CELLS: u16 = 3;
 
 /// `ratio` within [`MIN_RATIO`]..=[`MAX_RATIO`].
 pub fn clamp_ratio(ratio: u16) -> u16 {
@@ -227,6 +231,24 @@ pub struct ScreenMap {
     pub annotate: Option<Rect>,
 }
 
+/// The pane an entry dragged as `item` would be dropped on at `(x, y)`:
+/// the file list of the other pane, once the mouse has moved at least
+/// [`DRAG_CELLS`]. Only in the file list (two panes side by side).
+fn drop_target(map: &ScreenMap, mode: &Mode, item: ItemDrag, x: u16, y: u16) -> Option<PaneType> {
+    if !matches!(mode, Mode::Filer) {
+        return None;
+    }
+    let moved = x.abs_diff(item.start.0) + y.abs_diff(item.start.1);
+    if moved < DRAG_CELLS {
+        return None;
+    }
+    let (to, list) = match item.from {
+        PaneType::Left => (PaneType::Right, map.right),
+        PaneType::Right => (PaneType::Left, map.left),
+    };
+    list.filter(|l| contains(l.area, x, y)).map(|_| to)
+}
+
 /// What a mouse event does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MouseAction {
@@ -251,6 +273,17 @@ enum Target {
     Row(usize),
 }
 
+/// An entry being dragged from a file list (to drop it on the other pane).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ItemDrag {
+    /// The pane it was taken from.
+    from: PaneType,
+    /// Where the button went down.
+    start: (u16, u16),
+    /// The pane it would be dropped on now, as last shown.
+    over: Option<PaneType>,
+}
+
 /// Mouse state between events: the last click (for double clicks), the
 /// pane border being dragged and the last wheel event.
 #[derive(Debug)]
@@ -260,6 +293,8 @@ pub struct MouseState {
     drag: Option<u16>,
     /// The red pen is drawing a line (the button went down on the image).
     pen: bool,
+    /// An entry of a file list is being dragged.
+    item: Option<ItemDrag>,
     /// Rows the wheel moves in a list, the text viewer and the diff.
     wheel_rows: usize,
     /// The last wheel event where the wheel steps through files or pages:
@@ -273,6 +308,7 @@ impl Default for MouseState {
             last_click: None,
             drag: None,
             pen: false,
+            item: None,
             wheel_rows: WHEEL_ROWS,
             last_step: None,
         }
@@ -321,7 +357,9 @@ impl MouseState {
         );
         if blocked {
             self.drag = None;
-            return None;
+            // A question opened during a drag: the pane is no longer lit.
+            let lit = self.item.take().is_some_and(|i| i.over.is_some());
+            return lit.then(|| MouseAction::of(Command::DragHover(None)))?;
         }
         match ev.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -336,7 +374,20 @@ impl MouseState {
                         return None;
                     }
                 }
-                self.click(map, mode, x, y, now)
+                let action = self.click(map, mode, x, y, now);
+                // An entry of a file list may be dragged from here.
+                self.item = match action.as_ref().map(|a| a.commands.as_slice()) {
+                    Some([Command::ClickPane { pane, row: Some(_) }]) => Some(ItemDrag {
+                        from: *pane,
+                        start: (x, y),
+                        over: None,
+                    }),
+                    _ => None,
+                };
+                action
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.item.is_some() => {
+                self.drag_item(map, mode, x, y)
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 let (grab, split) = (self.drag?, map.split?);
@@ -345,12 +396,31 @@ impl MouseState {
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 self.drag = None;
-                None
+                let item = self.item.take()?;
+                match drop_target(map, mode, item, x, y) {
+                    Some(_) => MouseAction::of(Command::DragToPane { from: item.from }),
+                    None if item.over.is_some() => MouseAction::of(Command::DragHover(None)),
+                    None => None,
+                }
             }
             MouseEventKind::ScrollDown => self.wheel(map, mode, pages, (x, y), true, now),
             MouseEventKind::ScrollUp => self.wheel(map, mode, pages, (x, y), false, now),
             _ => None,
         }
+    }
+
+    /// An entry dragged from a file list moved to `(x, y)`: show the pane
+    /// it would be dropped on when that changes.
+    fn drag_item(&mut self, map: &ScreenMap, mode: &Mode, x: u16, y: u16) -> Option<MouseAction> {
+        let item = self.item.as_mut()?;
+        let over = drop_target(map, mode, *item, x, y);
+        if over == item.over {
+            return None;
+        }
+        item.over = over;
+        // Letting go after a drag is no second click.
+        self.last_click = None;
+        MouseAction::of(Command::DragHover(over))
     }
 
     /// The red pen: a left drag that starts on the image draws a line.
@@ -389,6 +459,21 @@ impl MouseState {
     ) -> Option<MouseAction> {
         let (target, cmd) = if let Some(row) = map.list.and_then(|l| l.row_at(x, y)) {
             (Some(Target::Row(row)), Command::SelectRow(row))
+        } else if let Mode::Drop {
+            offer:
+                DropOffer {
+                    from: DropFrom::Outside,
+                    ..
+                },
+            ..
+        } = mode
+        {
+            // Files dropped from outside: a click on a pane puts them there.
+            self.last_click = None;
+            let pane = [(PaneType::Left, map.left), (PaneType::Right, map.right)]
+                .into_iter()
+                .find_map(|(p, l)| l.filter(|l| contains(l.area, x, y)).map(|_| p))?;
+            return MouseAction::of(Command::DropInto(pane));
         } else if matches!(mode, Mode::Filer) {
             let (pane, list) = [(PaneType::Left, map.left), (PaneType::Right, map.right)]
                 .into_iter()
@@ -570,6 +655,146 @@ mod tests {
             }),
             ..ScreenMap::default()
         }
+    }
+
+    fn drag(x: u16, y: u16) -> MouseEvent {
+        ev(MouseEventKind::Drag(MouseButton::Left), x, y)
+    }
+
+    fn up(x: u16, y: u16) -> MouseEvent {
+        ev(MouseEventKind::Up(MouseButton::Left), x, y)
+    }
+
+    fn cmds(a: Option<MouseAction>) -> Vec<Command> {
+        a.map(|a| a.commands).unwrap_or_default()
+    }
+
+    #[test]
+    fn dragging_an_entry_onto_the_other_pane_drops_it_there() {
+        let (t, map, filer) = (Instant::now(), two_panes(), Mode::Filer);
+        let mut m = MouseState::default();
+        // Press on the second row of the left pane: a click as before.
+        assert_eq!(
+            cmds(m.translate(&map, &filer, 500, false, down(5, 3), t)),
+            [Command::ClickPane {
+                pane: PaneType::Left,
+                row: Some(1)
+            }]
+        );
+        // Within the left pane: nothing.
+        assert!(m
+            .translate(&map, &filer, 500, false, drag(20, 5), t)
+            .is_none());
+        // Over the right pane: shown once.
+        assert_eq!(
+            cmds(m.translate(&map, &filer, 500, false, drag(50, 5), t)),
+            [Command::DragHover(Some(PaneType::Right))]
+        );
+        assert!(m
+            .translate(&map, &filer, 500, false, drag(55, 6), t)
+            .is_none());
+        // Back over the left pane, and over the right one again.
+        assert_eq!(
+            cmds(m.translate(&map, &filer, 500, false, drag(10, 5), t)),
+            [Command::DragHover(None)]
+        );
+        let _ = m.translate(&map, &filer, 500, false, drag(50, 5), t);
+        assert_eq!(
+            cmds(m.translate(&map, &filer, 500, false, up(50, 5), t)),
+            [Command::DragToPane {
+                from: PaneType::Left
+            }]
+        );
+        // The next click on the same row is no double click.
+        let a = m
+            .translate(&map, &filer, 500, false, down(5, 3), t)
+            .unwrap();
+        assert!(!a.enter);
+
+        // From the right pane to the left one.
+        let mut m = MouseState::default();
+        let _ = m.translate(&map, &filer, 500, false, down(50, 3), t);
+        let _ = m.translate(&map, &filer, 500, false, drag(10, 3), t);
+        assert_eq!(
+            cmds(m.translate(&map, &filer, 500, false, up(10, 3), t)),
+            [Command::DragToPane {
+                from: PaneType::Right
+            }]
+        );
+    }
+
+    #[test]
+    fn a_short_move_or_letting_go_elsewhere_stays_a_click() {
+        let (t, map, filer) = (Instant::now(), two_panes(), Mode::Filer);
+        let mut m = MouseState::default();
+        // Pressed near the border: two cells into the right pane is not
+        // enough.
+        let _ = m.translate(&map, &filer, 500, false, down(38, 3), t);
+        assert!(m
+            .translate(&map, &filer, 500, false, drag(40, 3), t)
+            .is_none());
+        assert!(m
+            .translate(&map, &filer, 500, false, up(40, 3), t)
+            .is_none());
+        // Let go on the same pane, or off the lists: no drop.
+        let _ = m.translate(&map, &filer, 500, false, down(5, 3), t);
+        let _ = m.translate(&map, &filer, 500, false, drag(50, 3), t);
+        assert_eq!(
+            cmds(m.translate(&map, &filer, 500, false, up(50, 0), t)),
+            [Command::DragHover(None)]
+        );
+        let _ = m.translate(&map, &filer, 500, false, down(5, 3), t);
+        assert!(m.translate(&map, &filer, 500, false, up(6, 4), t).is_none());
+        // Pressed below the last row (no entry): nothing to drag.
+        let _ = m.translate(&map, &filer, 500, false, down(5, 10), t);
+        assert!(m
+            .translate(&map, &filer, 500, false, drag(50, 3), t)
+            .is_none());
+        assert!(m
+            .translate(&map, &filer, 500, false, up(50, 3), t)
+            .is_none());
+    }
+
+    #[test]
+    fn the_border_still_drags_and_other_modes_do_not_drop() {
+        let (t, map, filer) = (Instant::now(), two_panes(), Mode::Filer);
+        let mut m = MouseState::default();
+        let _ = m.translate(&map, &filer, 500, false, down(40, 3), t);
+        assert_eq!(
+            cmds(m.translate(&map, &filer, 500, false, drag(50, 3), t)),
+            [Command::SetPaneRatio(ratio_at(map.split.unwrap(), 50, 0))]
+        );
+        assert!(m
+            .translate(&map, &filer, 500, false, up(50, 3), t)
+            .is_none());
+        // A menu opened by the press: the drag does not drop.
+        let menu = Mode::Sort { selected: 0 };
+        let _ = m.translate(&map, &filer, 500, false, down(5, 3), t);
+        assert!(m
+            .translate(&map, &menu, 500, false, drag(50, 3), t)
+            .is_none());
+        assert!(m.translate(&map, &menu, 500, false, up(50, 3), t).is_none());
+        // A question opened meanwhile forgets the drag.
+        let ask = Mode::ConfirmUndo {
+            question: String::new(),
+        };
+        let _ = m.translate(&map, &filer, 500, false, down(5, 3), t);
+        assert!(m
+            .translate(&map, &ask, 500, false, drag(50, 3), t)
+            .is_none());
+        assert!(m
+            .translate(&map, &filer, 500, false, up(50, 3), t)
+            .is_none());
+        // ... and puts out the pane it lit.
+        let _ = m.translate(&map, &filer, 500, false, down(5, 3), t);
+        let _ = m.translate(&map, &filer, 500, false, drag(50, 3), t);
+        assert_eq!(
+            cmds(m.translate(&map, &ask, 500, false, drag(51, 3), t)),
+            [Command::DragHover(None)]
+        );
+        assert!(m
+            .translate(&map, &ask, 500, false, drag(52, 3), t)
+            .is_none());
     }
 
     #[test]
@@ -759,6 +984,51 @@ mod tests {
             )
             .unwrap();
         assert!(!other.enter);
+    }
+
+    #[test]
+    fn a_click_on_a_pane_chooses_where_dropped_files_go() {
+        let menu = ListArea {
+            area: Rect::new(20, 5, 40, 5),
+            offset: 0,
+            len: 3,
+        };
+        let map = ScreenMap {
+            list: Some(menu),
+            ..two_panes()
+        };
+        let offer = |from| Mode::Drop {
+            offer: DropOffer {
+                paths: vec![],
+                from,
+                to: PaneType::Left,
+            },
+            selected: 0,
+        };
+        let outside = offer(DropFrom::Outside);
+        let t = Instant::now();
+        let mut m = MouseState::default();
+        let click = |m: &mut MouseState, mode: &Mode, x, y| {
+            m.translate(&map, mode, EQUAL_RATIO, false, down(x, y), t)
+                .map(|a| a.commands)
+        };
+        assert_eq!(
+            click(&mut m, &outside, 75, 3),
+            Some(vec![Command::DropInto(PaneType::Right)])
+        );
+        assert_eq!(
+            click(&mut m, &outside, 2, 3),
+            Some(vec![Command::DropInto(PaneType::Left)])
+        );
+        // The menu's rows still choose; a drag's menu keeps its pane.
+        assert_eq!(
+            click(&mut m, &outside, 25, 7),
+            Some(vec![Command::SelectRow(1)])
+        );
+        assert_eq!(
+            click(&mut m, &offer(DropFrom::Pane(PaneType::Left)), 75, 3),
+            None
+        );
     }
 
     #[test]

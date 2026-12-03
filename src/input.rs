@@ -17,6 +17,7 @@ use crate::app::App;
 use crate::command::Command;
 use crate::compare::CompareBy;
 use crate::delete_confirm::{confirm_key, ConfirmAction, DeleteKind};
+use crate::drop::{route_paste, DropChoice, PasteUse};
 use crate::history::DirListKind;
 use crate::ipc;
 use crate::keymap::{Key, KeyMode, Keymap};
@@ -344,6 +345,35 @@ const SORT_KEYS: Bindings = &[
     (KeyCode::Char('?'), Command::Help),
 ];
 
+/// The drop menu ([`Mode::Drop`]). Its keys cannot be changed.
+const DROP_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Enter, Command::Open),
+    (KeyCode::Char('c'), Command::DropChoose(DropChoice::Copy)),
+    (KeyCode::Char('m'), Command::DropChoose(DropChoice::Move)),
+    (
+        KeyCode::Char('h'),
+        Command::DropInto(crate::mode::PaneType::Left),
+    ),
+    (
+        KeyCode::Left,
+        Command::DropInto(crate::mode::PaneType::Left),
+    ),
+    (
+        KeyCode::Char('l'),
+        Command::DropInto(crate::mode::PaneType::Right),
+    ),
+    (
+        KeyCode::Right,
+        Command::DropInto(crate::mode::PaneType::Right),
+    ),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+];
+
 /// Key help (`?`). Its keys cannot be changed.
 const HELP_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
@@ -426,6 +456,7 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         Mode::Commands { .. } => lookup(COMMANDS_KEYS, code),
         Mode::Compare { .. } => lookup(COMPARE_KEYS, code),
         Mode::SendTarget { .. } => lookup(SEND_TARGET_KEYS, code),
+        Mode::Drop { .. } => lookup(DROP_KEYS, code),
         Mode::Help { .. } => lookup(HELP_KEYS, code),
         Mode::Search { .. } => Some(match code {
             KeyCode::Char(c) => Command::InsertChar(c),
@@ -677,6 +708,7 @@ impl KeyState {
             Mode::ConfirmDelete { .. }
                 | Mode::PasteConflict { .. }
                 | Mode::ConfirmTransfer { .. }
+                | Mode::Drop { .. }
                 | Mode::ConfirmQuit { .. }
                 | Mode::ConfirmReload { .. }
                 | Mode::SendTarget { .. }
@@ -862,6 +894,12 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
                     app.on_resize();
                     dirty = true;
                 }
+                Event::Paste(text) => {
+                    dirty = true;
+                    if handle_paste(terminal, app, &mut keys, &text)?.is_break() {
+                        return Ok(());
+                    }
+                }
                 _ => {}
             }
         }
@@ -913,6 +951,40 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
     app.touched();
     if let Some(cmd) = keys.translate(&app.mode, key) {
         return run_command(terminal, app, keys, cmd);
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+/// Handle pasted text ([`route_paste`]): typed into the prompt, offered
+/// as dropped files on the file list, or ignored. `Break` when the app
+/// should quit.
+fn handle_paste<B: Backend<Error = io::Error> + Write>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    keys: &mut KeyState,
+    text: &str,
+) -> io::Result<ControlFlow<()>> {
+    app.message = None;
+    app.touched();
+    // Files dropped on the terminal are on this machine, also when the
+    // pane shows an ssh host.
+    let exists = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok();
+    match route_paste(&app.mode, text, &exists) {
+        PasteUse::Type(chars) => {
+            for c in chars.chars() {
+                if run_command(terminal, app, keys, Command::InsertChar(c))?.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+        }
+        PasteUse::Drop(paths) => {
+            return run_command(terminal, app, keys, Command::OfferDrop(paths))
+        }
+        PasteUse::NotFiles => app.notify_info(crate::i18n::Tr::new(
+            "Pasted text is not a list of existing files",
+            "貼り付けられた文字は、実在するファイルの一覧ではない",
+        )),
+        PasteUse::Ignore => {}
     }
     Ok(ControlFlow::Continue(()))
 }
@@ -1506,6 +1578,34 @@ mod tests {
     }
 
     #[test]
+    fn drop_menu_keys() {
+        let d = Mode::Drop {
+            offer: crate::drop::DropOffer {
+                paths: vec![],
+                from: crate::drop::DropFrom::Outside,
+                to: crate::mode::PaneType::Left,
+            },
+            selected: 0,
+        };
+        assert_eq!(run(&d, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&d, &[KeyCode::Down]), [Command::MoveDown(1)]);
+        assert_eq!(run(&d, &[ch('k')]), [Command::MoveUp(1)]);
+        assert_eq!(run(&d, &[KeyCode::Up]), [Command::MoveUp(1)]);
+        assert_eq!(run(&d, &[KeyCode::Enter]), [Command::Open]);
+        assert_eq!(run(&d, &[ch('c')]), [Command::DropChoose(DropChoice::Copy)]);
+        assert_eq!(run(&d, &[ch('m')]), [Command::DropChoose(DropChoice::Move)]);
+        use crate::mode::PaneType::{Left, Right};
+        assert_eq!(run(&d, &[ch('h')]), [Command::DropInto(Left)]);
+        assert_eq!(run(&d, &[KeyCode::Left]), [Command::DropInto(Left)]);
+        assert_eq!(run(&d, &[ch('l')]), [Command::DropInto(Right)]);
+        assert_eq!(run(&d, &[KeyCode::Right]), [Command::DropInto(Right)]);
+        // `q` cancels, never quits; other keys do nothing.
+        assert_eq!(run(&d, &[KeyCode::Esc]), [Command::Back]);
+        assert_eq!(run(&d, &[ch('q')]), [Command::Back]);
+        assert!(run(&d, &[ch('x'), ch('y'), ch('d')]).is_empty());
+    }
+
+    #[test]
     fn send_target_keys() {
         let t = Mode::SendTarget {
             targets: vec![],
@@ -1549,6 +1649,7 @@ mod tests {
                 ssh: false,
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
+                clear_marks: true,
                 hosts: Default::default(),
             },
             reason: "secret is denied".into(),
@@ -1647,6 +1748,7 @@ mod tests {
                 ssh: false,
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
+                clear_marks: true,
                 hosts: Default::default(),
             },
         };

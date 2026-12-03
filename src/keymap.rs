@@ -608,6 +608,7 @@ impl KeyMode {
             Mode::ConfirmDelete { .. }
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
+            | Mode::Drop { .. }
             | Mode::ConfirmQuit { .. }
             | Mode::ConfirmReload { .. }
             | Mode::SendTarget { .. }

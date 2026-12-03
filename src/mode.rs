@@ -73,6 +73,13 @@ pub enum Mode {
     PasteConflict {
         pending: crate::paste::PendingPaste,
     },
+    /// Files dropped on a pane (from outside, or dragged from the other
+    /// pane): copy or move them into its folder, or not; see
+    /// [`crate::drop`].
+    Drop {
+        offer: crate::drop::DropOffer,
+        selected: usize,
+    },
     /// `c` / `m` / `p` would bring a place denied to AI into a folder AI
     /// may use ([`crate::guard`]): `y` goes on, any other key cancels.
     ConfirmTransfer {
