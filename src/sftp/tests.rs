@@ -425,6 +425,8 @@ fn the_stalled_messages_are_in_the_language_of_the_screen() {
     assert_eq!(localized(CANCELLED.en), Some(CANCELLED.ja));
     let msg = crate::app::fs_error_message(&stalled(), Path::new("/a/big.iso"));
     assert_eq!(msg, format!("{}: big.iso", STALLED.ja));
+    let msg = crate::ssh::failure_message("web", &[], &stalled());
+    assert_eq!(msg, format!("web に接続できない: {}", STALLED.ja));
 }
 
 #[test]

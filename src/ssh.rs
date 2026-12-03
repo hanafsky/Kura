@@ -170,7 +170,11 @@ pub fn failure_message(host: &str, stderr: &[String], err: &io::Error) -> String
         .find(|l| !l.starts_with("Connection closed") && !l.starts_with("Warning:"));
     match line {
         Some(l) => format!("{prefix}: {}", shorten(l)),
-        None => format!("{prefix}: {err}"),
+        None => {
+            let err = err.to_string();
+            let reason = crate::sftp::localized(&err).unwrap_or(&err);
+            format!("{prefix}: {reason}")
+        }
     }
 }
 
