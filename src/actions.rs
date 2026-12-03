@@ -598,6 +598,14 @@ fn paste_actions(
     same_fs: bool,
     dst_local: bool,
 ) -> Vec<Action> {
+    let partly = report.partly.iter().map(|(src, dst, replaced)| {
+        let a = Action::moved(src, dst, src_fs, dst_fs, same_fs).partly();
+        if *replaced {
+            a.replacing()
+        } else {
+            a
+        }
+    });
     report
         .done
         .iter()
@@ -609,6 +617,7 @@ fn paste_actions(
             };
             action.map(|a| if *replaced { a.replacing() } else { a })
         })
+        .chain(partly)
         .collect()
 }
 

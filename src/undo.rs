@@ -125,6 +125,55 @@ pub(crate) fn not_in_tests() {
     panic!("a test reached the OS Trash; use a FakeBin (App::bin)");
 }
 
+/// Undo a move done in part: move what is at `to` (on `copier.src`) back
+/// into `from` (on `copier.dst`), where entries that stayed behind still
+/// are. Folders are merged; an entry that is at both places (edited
+/// meanwhile: the one at `from` is newer) stays at both, and is named.
+fn put_back(copier: &mut Copier, to: &Path, from: &Path) -> std::io::Result<()> {
+    let mut both = Vec::new();
+    merge_back(copier, to, from, &mut both)?;
+    let Some(first) = both.first() else {
+        return Ok(());
+    };
+    let (name, more) = (display_name(first), both.len() - 1);
+    Err(std::io::Error::other(if more == 0 {
+        tf!(
+            "put back, but {name} is at both places (edited meanwhile): the one moved is still there",
+            "戻したが {name} は両方にある（その間に編集された）。移した方も残した"
+        )
+    } else {
+        tf!(
+            "put back, but {name} and {more} more are at both places (edited meanwhile): the ones moved are still there",
+            "戻したが {name} ほか {more} 件は両方にある（その間に編集された）。移した方も残した"
+        )
+    }))
+}
+
+fn merge_back(
+    copier: &mut Copier,
+    to: &Path,
+    from: &Path,
+    both: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    if !copier.dst.try_exists_no_follow(from)? {
+        return crate::paste::move_to_free(copier, to, from);
+    }
+    let dirs = copier.src.symlink_metadata(to)?.is_dir() && copier.dst.is_dir(from);
+    if !dirs {
+        both.push(to.to_path_buf());
+        return Ok(());
+    }
+    for entry in copier.src.read_dir_all(to)? {
+        let entry = entry?;
+        let name = entry.file_name().to_os_string();
+        merge_back(copier, &to.join(&name), &from.join(&name), both)?;
+    }
+    if copier.src.read_dir_all(to)?.is_empty() {
+        copier.src.remove_dir(to)?;
+    }
+    Ok(())
+}
+
 /// The trash of the OS ([`trash`] crate).
 #[cfg_attr(test, allow(dead_code))]
 pub struct OsBin;
@@ -203,6 +252,9 @@ pub enum Action {
         same_fs: bool,
         /// `to` replaced an entry that was there (it is gone).
         replaced: bool,
+        /// Moved in part: entries new or edited meanwhile stayed at
+        /// `from` ([`crate::paste`]); undo puts the rest back beside them.
+        partly: bool,
     },
     /// `path` was made: a copy or a new folder.
     Created {
@@ -237,7 +289,16 @@ impl Action {
             dst: dst.clone(),
             same_fs,
             replaced: false,
+            partly: false,
         }
+    }
+
+    /// Mark a move as done in part (see [`Action::Moved`]).
+    pub fn partly(mut self) -> Action {
+        if let Action::Moved { partly, .. } = &mut self {
+            *partly = true;
+        }
+        self
     }
 
     /// A copy or new folder at `path`, recorded right after it was made.
@@ -286,6 +347,7 @@ impl Action {
                 src,
                 dst,
                 same_fs,
+                partly,
                 ..
             } => {
                 if !src.is_alive() || !dst.is_alive() {
@@ -294,6 +356,13 @@ impl Action {
                         "もう接続していない: {}",
                         display_name(to)
                     ));
+                }
+                if *partly {
+                    let mut copier = Copier {
+                        moving: true,
+                        ..Copier::new(&**dst, &**src, *same_fs, false)
+                    };
+                    return put_back(&mut copier, to, from).map_err(|e| fs_error_message(&e, to));
                 }
                 if src.exists_no_follow(from) {
                     return Err(tf!(
@@ -591,6 +660,38 @@ pub mod tests {
         assert_eq!(text, "Cannot undo: Already exists: a");
         assert_eq!(fs::read_to_string(&a).unwrap(), "new");
         assert!(b.exists());
+    }
+
+    #[test]
+    fn a_move_done_in_part_is_put_back_beside_what_stayed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("d"), tmp.path().join("out/d"));
+        // After the move: `new.txt` appeared and `e` was edited meanwhile,
+        // so both stayed; the rest went.
+        fs::create_dir_all(from.join("sub")).unwrap();
+        fs::create_dir_all(to.join("sub")).unwrap();
+        fs::write(from.join("new.txt"), "new").unwrap();
+        fs::write(from.join("e"), "edited").unwrap();
+        fs::write(to.join("e"), "old").unwrap();
+        fs::write(to.join("f"), "f").unwrap();
+        fs::write(to.join("sub/g"), "g").unwrap();
+        let bin = FakeBin::new(&tmp.path().join(".bin"));
+        let mv = Action::moved(&from, &to, &local(), &local(), false).partly();
+        let err = mv.undo(&bin).unwrap_err();
+        assert!(err.contains("e is at both places"), "{err}");
+        assert_eq!(fs::read_to_string(from.join("f")).unwrap(), "f");
+        assert_eq!(fs::read_to_string(from.join("sub/g")).unwrap(), "g");
+        assert_eq!(fs::read_to_string(from.join("new.txt")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(from.join("e")).unwrap(), "edited");
+        // Only the one at both places is left where it went.
+        assert_eq!(fs::read_to_string(to.join("e")).unwrap(), "old");
+        assert!(!to.join("f").exists() && !to.join("sub").exists());
+        // Without that, nothing is left there.
+        fs::remove_file(to.join("e")).unwrap();
+        fs::write(to.join("h"), "h").unwrap();
+        mv.undo(&bin).unwrap();
+        assert!(!to.exists());
+        assert_eq!(fs::read_to_string(from.join("h")).unwrap(), "h");
     }
 
     #[test]
