@@ -93,6 +93,7 @@ const FILER_KEYS: Bindings = &[
     // `Ctrl-i` arrives as `Tab` in a terminal.
     (KeyCode::Tab, Command::HistoryForward(1)),
     (KeyCode::Char('?'), Command::Help),
+    (KeyCode::Esc, Command::CancelTask),
 ];
 
 /// `Ctrl` + key in the file list. Other keys with `Ctrl` act as typed
@@ -873,6 +874,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         let started = Instant::now();
         let wait = if app.plan_running() {
             Duration::ZERO
+        } else if app.tasks.active() {
+            // Its progress is redrawn; an AI waiting for it is answered.
+            poll_timeout(expiry, app.preview.busy()).min(crate::task::TICK)
         } else {
             poll_timeout(expiry, app.preview.busy())
         };
@@ -918,6 +922,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         }
         app.publish_private();
         if app.collect_external() {
+            dirty = true;
+        }
+        if app.collect_tasks() {
             dirty = true;
         }
         if app.poll_agent_done() {
@@ -1481,6 +1488,19 @@ mod tests {
         assert_eq!(run(&r, &[KeyCode::Enter]), [Command::RenameCommit]);
         assert_eq!(run(&r, &[KeyCode::Esc]), [Command::Back]);
         assert_eq!(run(&r, &[KeyCode::Left]), []);
+    }
+
+    #[test]
+    fn esc_in_the_file_list_cancels_the_copy_running_and_closes_elsewhere() {
+        assert_eq!(run(&Mode::Filer, &[KeyCode::Esc]), [Command::CancelTask]);
+        assert_eq!(run(&Mode::Preview, &[KeyCode::Esc]), [Command::Back]);
+        let help = Mode::Help {
+            of: KeyMode::Filer,
+            rows: Vec::new(),
+            selected: 0,
+            back: Box::new(Mode::Filer),
+        };
+        assert_eq!(run(&help, &[KeyCode::Esc]), [Command::Back]);
     }
 
     #[test]
@@ -2288,6 +2308,7 @@ mod tests {
     fn only_y_quits_from_the_quit_dialog() {
         let m = Mode::ConfirmQuit {
             running: 1,
+            tasks: 0,
             back: Box::new(Mode::Filer),
         };
         assert_eq!(run(&m, &[ch('y')]), [Command::ConfirmQuit]);

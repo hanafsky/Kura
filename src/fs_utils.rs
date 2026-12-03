@@ -349,27 +349,56 @@ pub struct Copier<'a> {
     pub items: usize,
     /// The copy is part of a move (the progress says `Moving`).
     pub moving: bool,
+    /// Both sides are the local filesystem: with a [`Copier::progress`],
+    /// each file is still copied whole by [`Fs::copy_file`] (`fs::copy`,
+    /// which clones on APFS) and reported once, before it is copied. A
+    /// copy can then be cancelled between two files, not inside one.
+    pub local: bool,
+    /// What this copy made at the destination (`true`: a folder), in the
+    /// order made: removed again, last first, when the copy fails
+    /// ([`crate::paste`]), so that nothing else is touched.
+    pub made: Vec<(PathBuf, bool)>,
+    /// What was copied from the source (`true`: a folder), folders before
+    /// what is in them: a move removes exactly these, last first.
+    pub copied: Vec<(PathBuf, bool)>,
+    /// What a failed copy could not remove again (the connection went):
+    /// unfinished, to be named in the message.
+    pub left: Vec<PathBuf>,
+    /// Where the entry being copied goes: the only name a file is renamed
+    /// to that someone else might take meanwhile (below it, the folders
+    /// are this copy's own).
+    pub item_dst: PathBuf,
 }
 
 impl<'a> Copier<'a> {
-    /// Copies within `fs`, without progress.
-    #[cfg(test)]
-    pub fn within(fs: &'a dyn Fs) -> Self {
+    pub fn new(src: &'a dyn Fs, dst: &'a dyn Fs, same_fs: bool, local: bool) -> Self {
         Copier {
-            src: fs,
-            dst: fs,
-            same_fs: true,
+            src,
+            dst,
+            same_fs,
             progress: None,
             item: 0,
             items: 0,
             moving: false,
+            local,
+            made: Vec::new(),
+            copied: Vec::new(),
+            left: Vec::new(),
+            item_dst: PathBuf::new(),
         }
+    }
+
+    /// Copies within `fs`, without progress.
+    #[cfg(test)]
+    pub fn within(fs: &'a dyn Fs) -> Self {
+        Copier::new(fs, fs, true, true)
     }
 
     /// Copy the entry `src` (on [`Copier::src`]) to `dst` (on
     /// [`Copier::dst`]); symlinks are recreated, never followed. A file
     /// left half-written (an error, or the copy was cancelled) is removed.
     pub fn copy(&mut self, src: &Path, dst: &Path) -> io::Result<()> {
+        self.item_dst = dst.to_path_buf();
         if self.same_fs && self.progress.is_none() {
             return copy_entry(self.dst, src, dst);
         }
@@ -403,17 +432,26 @@ impl<'a> Copier<'a> {
 
     fn copy_tree(&mut self, src: &Path, dst: &Path, meta: &Metadata) -> io::Result<()> {
         match meta.kind {
-            FileKind::Symlink => self.dst.symlink(&self.src.read_link(src)?, dst),
-            FileKind::File => self.copy_file(src, dst, meta),
+            FileKind::Symlink | FileKind::File => {
+                match meta.kind {
+                    FileKind::Symlink => self.dst.symlink(&self.src.read_link(src)?, dst)?,
+                    _ => self.copy_file(src, dst, meta)?,
+                }
+                self.made.push((dst.to_path_buf(), false));
+                self.copied.push((src.to_path_buf(), false));
+                Ok(())
+            }
             FileKind::Dir => {
                 match self.dst.create_dir(dst) {
+                    Ok(()) => self.made.push((dst.to_path_buf(), true)),
                     Err(e)
                         if !(e.kind() == io::ErrorKind::AlreadyExists && self.dst.is_dir(dst)) =>
                     {
                         return Err(e)
                     }
-                    _ => {}
+                    Err(_) => {}
                 }
+                self.copied.push((src.to_path_buf(), true));
                 // An entry that cannot be read stops the copy.
                 for entry in self.src.read_dir_all(src)? {
                     let entry = entry?;
@@ -428,25 +466,62 @@ impl<'a> Copier<'a> {
         }
     }
 
+    /// Copy a file into a part file next to `dst` ([`part_name`]),
+    /// renamed to `dst` once complete: a copy cut short (kura quit before
+    /// it stopped) never leaves a file that looks whole.
     fn copy_file(&mut self, src: &Path, dst: &Path, meta: &Metadata) -> io::Result<()> {
         let name = src.file_name().unwrap_or_default().to_string_lossy();
-        let result = self.stream(src, dst, &name, meta.len);
+        let part = part_name(dst);
+        let local = self.local && self.same_fs;
+        if local {
+            self.report(&name, 0, 0, false)?;
+        }
+        if let Some(progress) = self.progress.as_mut() {
+            progress.writing(Some(&part));
+        }
+        let result = match local {
+            true => self.dst.copy_file(src, &part),
+            false => self.stream(src, &part, &name, meta.len).map(|()| {
+                if let Some(mode) = meta.mode {
+                    // Best effort, like the permissions `cp` keeps.
+                    let _ = self.dst.set_mode(&part, mode);
+                }
+            }),
+        };
+        let result = result.and_then(|()| match dst == self.item_dst {
+            true => self.dst.rename(&part, dst),
+            false => self.dst.rename_in_own(&part, dst),
+        });
+        if let Some(progress) = self.progress.as_mut() {
+            progress.writing(None);
+        }
         if result.is_err() {
-            // Nothing was at `dst` before: pastes copy to a free name.
-            let _ = self.dst.remove_file(dst);
-            return result;
+            self.remove_made(&part, false);
         }
-        if let Some(mode) = meta.mode {
-            // Best effort, like the permissions `cp` keeps.
-            let _ = self.dst.set_mode(dst, mode);
+        result
+    }
+
+    /// Remove what this copy made, after it failed; what cannot be
+    /// removed (the connection went) is [`Copier::left`].
+    pub fn remove_made(&mut self, path: &Path, dir: bool) {
+        let removed = match dir {
+            true => self.dst.remove_dir(path),
+            false => self.dst.remove_file(path),
+        };
+        let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+        // A folder with something else in it stays, rightly.
+        let full = || dir && self.dst.read_dir_all(path).is_ok_and(|l| !l.is_empty());
+        if let Err(e) = removed {
+            if !gone(&e) && !full() {
+                self.left.push(path.to_path_buf());
+            }
         }
-        Ok(())
     }
 
     fn stream(&mut self, src: &Path, dst: &Path, name: &str, total: u64) -> io::Result<()> {
-        self.report(name, 0, total)?;
+        self.report(name, 0, total, true)?;
         let mut reader = self.src.open_read(src)?;
-        let mut writer = self.dst.open_write(dst)?;
+        let mut writer = self.dst.create_write(dst)?;
         let mut buf = vec![0; STREAM_BUF];
         let mut done = 0;
         loop {
@@ -458,12 +533,12 @@ impl<'a> Copier<'a> {
             };
             writer.write_all(&buf[..n])?;
             done += n as u64;
-            self.report(name, done, total.max(done))?;
+            self.report(name, done, total.max(done), true)?;
         }
         writer.flush()
     }
 
-    fn report(&mut self, name: &str, done: u64, total: u64) -> io::Result<()> {
+    fn report(&mut self, name: &str, done: u64, total: u64, sized: bool) -> io::Result<()> {
         let Some(progress) = self.progress.as_mut() else {
             return Ok(());
         };
@@ -473,6 +548,7 @@ impl<'a> Copier<'a> {
             name,
             done,
             total,
+            sized,
             job: if self.moving {
                 crate::progress::Job::Move
             } else {
@@ -484,6 +560,36 @@ impl<'a> Copier<'a> {
             false => Err(cancelled()),
         }
     }
+}
+
+/// Bytes of an entry's name kept in a temporary name for it: with the
+/// rest (about 40 bytes) far below the 255 bytes a name may have.
+const NAME_KEPT: usize = 64;
+
+/// The temporary numbers handed out by this kura ([`temp_name`]).
+static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A name next to `dst` for something not complete yet,
+/// `.<name>.kura-<tag>-<pid>-<n>`: the name cut to [`NAME_KEPT`] bytes
+/// (at a character), so that the temporary name is never too long where
+/// `dst`'s is not; unique in this kura, and as long as no other kura with
+/// the same process id writes there, everywhere.
+pub fn temp_name(dst: &Path, tag: &str) -> PathBuf {
+    let name = dst.file_name().unwrap_or_default().to_string_lossy();
+    let mut end = name.len().min(NAME_KEPT);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let n = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    dst.with_file_name(format!(".{}.kura-{tag}-{pid}-{n}", &name[..end]))
+}
+
+/// Where a file is written before it is complete ([`temp_name`]); made
+/// with [`Fs::create_write`], which refuses a taken name, so it is not
+/// looked up first.
+pub fn part_name(dst: &Path) -> PathBuf {
+    temp_name(dst, "part")
 }
 
 /// Why deleting an entry for good stopped ([`Remover`]).
@@ -600,6 +706,7 @@ impl<'a> Remover<'a> {
             name: &name,
             done: 0,
             total: 0,
+            sized: false,
             job,
         };
         match self.progress.update(&status) {

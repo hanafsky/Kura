@@ -531,3 +531,322 @@ fn real_server_deletes_entry_by_entry_with_progress_and_keeps_link_targets() {
     assert_eq!(left, 1);
     assert!(root.join("x/y").exists());
 }
+
+#[test]
+fn a_wait_gives_up_once_the_task_is_cancelled_and_not_before() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let (_tx, rx) = mpsc::channel::<()>();
+    let never = Some(Duration::from_millis(300));
+    // No task on this thread (e.g. the preview's): only the limit ends it.
+    assert!(matches!(
+        wait_cancelling_after(&rx, never, Duration::ZERO),
+        Err(Waited::TimedOut)
+    ));
+    // A task on this thread that is not cancelled waits on.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let watch = crate::progress::watch_flag(cancel.clone());
+    assert!(matches!(
+        wait_cancelling_after(&rx, never, Duration::ZERO),
+        Err(Waited::TimedOut)
+    ));
+    // Cancelled (`Esc` on the event loop): given up without the terminal.
+    cancel.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    assert!(matches!(
+        wait_cancelling_after(&rx, None, Duration::ZERO),
+        Err(Waited::Cancelled)
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    drop(watch);
+    assert!(matches!(
+        wait_cancelling_after(&rx, never, Duration::ZERO),
+        Err(Waited::TimedOut)
+    ));
+}
+
+#[test]
+fn real_server_takes_a_copy_on_the_task_thread_and_stays_usable_after_esc() {
+    use crate::app::{App, Pane};
+    use crate::command::Command;
+    use crate::vfs::Location;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (src, dst) = (root.join("src"), root.join("dst"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&dst).unwrap();
+    // Several chunks, so that the copy reports after its first one.
+    std::fs::write(src.join("big"), vec![7u8; 3 << 20]).unwrap();
+    std::fs::write(dst.join("there"), "t").unwrap();
+    let Some((sftp, _)) = real_server(&root) else {
+        return;
+    };
+    let gate = root.join("go");
+    let picker = ratatui_image::picker::Picker::halfblocks();
+    let mut app = App::with_panes(picker, src.clone(), src.clone(), root.clone()).unwrap();
+    let gated: Arc<dyn Fs> = Arc::new(crate::task::gate::Gated {
+        open: gate.clone(),
+        busy: None,
+    });
+    app.left = Pane::with_fs(gated, Location::Local(src.clone())).unwrap();
+    let web = Location::Remote {
+        host: "web".into(),
+        path: dst.clone(),
+    };
+    app.right = Pane::with_fs(Arc::new(sftp), web).unwrap();
+    app.tasks.threaded = true;
+    let _ = app.apply(Command::CopyToOther);
+    // Held before reading `big`: the host is the copy's meanwhile.
+    assert!(app.tasks.uses_host("web"));
+    let (responder, answer) = crate::ipc::Responder::channel();
+    app.handle_incoming(crate::ipc::Request::State, responder);
+    let state = answer.try_recv().unwrap().unwrap();
+    assert_eq!(state["state"]["tasks"][0]["state"], "running");
+    let _ = app.apply(Command::CancelTask);
+    std::fs::write(&gate, "").unwrap();
+    let start = Instant::now();
+    while app.tasks.active() {
+        assert!(start.elapsed() < Duration::from_secs(10), "still copying");
+        app.collect_tasks();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let text = app.message.as_ref().map(|m| m.text.clone()).unwrap();
+    assert_eq!(text, "Copy cancelled (copied 0)");
+    // The half-written file is gone; the session still lists the host.
+    assert!(!dst.join("big").exists());
+    let names: Vec<String> = app
+        .right
+        .items
+        .iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["there"]);
+    assert!(app.right.refresh().is_ok());
+}
+
+#[test]
+fn off_a_task_thread_a_connection_in_use_is_busy_instead_of_waited_for() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            // Never answer: the task's request holds the connection.
+            while request(s).is_some() {}
+        },
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    let task_fs = fs.clone();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    let task = std::thread::spawn(move || {
+        let _flag = crate::progress::watch_flag(flag);
+        task_fs.metadata(Path::new("/x"))
+    });
+    let start = Instant::now();
+    while fs.inner.session.try_lock().is_ok() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the task never asked"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // The event loop: refused after BUSY_AFTER, not after the task's
+    // time-out.
+    let start = Instant::now();
+    let err = fs.read_dir_all(Path::new("/y")).unwrap_err();
+    assert!(start.elapsed() < BUSY_AFTER + Duration::from_secs(1));
+    assert_eq!(err.to_string(), BUSY.en);
+    // Busy is not "no such entry".
+    assert!(is_busy(
+        &fs.try_exists_no_follow(Path::new("/y")).unwrap_err()
+    ));
+    assert!(is_busy(
+        &fs.rename(Path::new("/a"), Path::new("/b")).unwrap_err()
+    ));
+    assert_eq!(localized(&err.to_string()), Some(BUSY.get()));
+    assert!(fs.is_alive(), "in use is not gone");
+    // The task waited all along, until it is cancelled (`Esc`).
+    assert!(!task.is_finished());
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(task.join().unwrap().is_err());
+}
+
+#[test]
+fn off_a_task_thread_a_connection_in_use_by_another_is_waited_for() {
+    let (fs, _) = fake(handshake, REPLY_TIMEOUT).unwrap();
+    // The preview's thread, say, in a slow request.
+    let holder = fs.clone();
+    let (held_tx, held) = mpsc::channel();
+    let t = std::thread::spawn(move || {
+        let _s = holder.inner.lock().unwrap();
+        held_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+    });
+    held.recv().unwrap();
+    let start = Instant::now();
+    assert!(fs.inner.lock().is_ok(), "not busy: no task holds it");
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    t.join().unwrap();
+}
+
+/// A progress that never cancels.
+struct Going;
+
+impl crate::progress::Progress for Going {
+    fn update(&mut self, _: &crate::progress::Status) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_folder_is_copied_to_a_host_without_looking_up_each_file() {
+    let (log_tx, log) = mpsc::channel();
+    let (fs, _) = fake(
+        move |s| {
+            handshake(s);
+            let seen = log_tx;
+            while let Some(p) = read_packet(s).ok().flatten() {
+                let mut c = Cursor { buf: &p };
+                let (ty, id) = (c.u8().unwrap(), c.u32().unwrap());
+                let reply = match ty {
+                    fxp::LSTAT | fxp::STAT => status_reply(id, status::NO_SUCH_FILE, "no"),
+                    fxp::OPEN => {
+                        let path = c.string().unwrap().to_vec();
+                        let flags = c.u32().unwrap();
+                        let _ = seen.send((ty, String::from_utf8(path).unwrap(), flags));
+                        s.write_all(&handle_reply(id, b"h")).unwrap();
+                        continue;
+                    }
+                    _ => status_reply(id, status::OK, ""),
+                };
+                let path = match ty {
+                    fxp::WRITE | fxp::CLOSE => String::new(),
+                    _ => String::from_utf8(c.string().unwrap_or_default().to_vec()).unwrap(),
+                };
+                let _ = seen.send((ty, path, 0));
+                s.write_all(&reply).unwrap();
+            }
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("d");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("f"), "hi").unwrap();
+    let mut going = Going;
+    let mut copier = crate::fs_utils::Copier {
+        progress: Some(&mut going),
+        ..crate::fs_utils::Copier::new(&crate::vfs::LocalFs, &fs, false, false)
+    };
+    let steps = vec![crate::paste::Step::Copy {
+        src: src.clone(),
+        dst: PathBuf::from("/r/d"),
+    }];
+    let report = crate::paste::execute(&mut copier, steps, Vec::new(), false);
+    assert_eq!(report.pasted, 1, "{:?}", report.failures);
+    let seen: Vec<_> = log.try_iter().collect();
+    let types: Vec<u8> = seen.iter().map(|(t, _, _)| *t).collect();
+    // Is `/r/d` free; make it; the file under a part name, made only if
+    // new (EXCL); renamed into place without looking first.
+    assert_eq!(
+        types,
+        [
+            fxp::LSTAT,
+            fxp::MKDIR,
+            fxp::OPEN,
+            fxp::WRITE,
+            fxp::CLOSE,
+            fxp::SETSTAT,
+            fxp::RENAME
+        ],
+        "{seen:?}"
+    );
+    let (_, part, flags) = &seen[2];
+    assert!(part.starts_with("/r/d/.f.kura-part-"), "{part}");
+    assert_eq!(flags & open::EXCL, open::EXCL);
+}
+
+#[test]
+fn a_copy_cut_off_by_the_connection_names_the_part_file_it_left() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            while let Some(p) = read_packet(s).ok().flatten() {
+                let mut c = Cursor { buf: &p };
+                let (ty, id) = (c.u8().unwrap(), c.u32().unwrap());
+                match ty {
+                    fxp::LSTAT => s.write_all(&status_reply(id, status::NO_SUCH_FILE, "no")),
+                    fxp::OPEN => s.write_all(&handle_reply(id, b"h")),
+                    // The connection goes in the middle of the file.
+                    fxp::WRITE => return,
+                    _ => s.write_all(&status_reply(id, status::OK, "")),
+                }
+                .unwrap();
+            }
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("f");
+    std::fs::write(&src, "hi").unwrap();
+    let mut going = Going;
+    let mut copier = crate::fs_utils::Copier {
+        progress: Some(&mut going),
+        ..crate::fs_utils::Copier::new(&crate::vfs::LocalFs, &fs, false, false)
+    };
+    let steps = vec![crate::paste::Step::Copy {
+        src,
+        dst: PathBuf::from("/r/f"),
+    }];
+    let mut report = crate::paste::execute(&mut copier, steps, Vec::new(), false);
+    report.left_host = Some("web".into());
+    assert_eq!(report.left.len(), 1);
+    assert!(report.left[0]
+        .to_string_lossy()
+        .starts_with("/r/.f.kura-part-"));
+    let transfer = crate::paste::Transfer::Copy {
+        to: "web:/r".into(),
+    };
+    let (ok, text) = report.message_for(&transfer);
+    assert!(!ok);
+    assert!(
+        text.contains("; left unfinished: web:/r/.f.kura-part-"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_task_closing_a_file_on_a_stuck_host_does_not_hold_others_up() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            while request(s).is_some() {}
+        },
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, task_fs) = (Arc::clone(&cancel), fs.clone());
+    let task = std::thread::spawn(move || {
+        let _flag = crate::progress::watch_flag(flag);
+        // What dropping a writer does at the end of each file.
+        task_fs.inner.lock_closing().close_handle(b"h")
+    });
+    let start = Instant::now();
+    while !fs.inner.task_holds() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never closed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let start = Instant::now();
+    assert!(fs.is_alive());
+    assert!(
+        start.elapsed() < Duration::from_millis(100),
+        "is_alive waits not"
+    );
+    assert!(is_busy(&fs.inner.lock().err().unwrap()));
+    assert!(start.elapsed() < BUSY_AFTER + Duration::from_secs(1));
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(task.join().unwrap().is_err());
+}

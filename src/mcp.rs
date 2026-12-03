@@ -761,11 +761,13 @@ mod tests {
             seed(&mut app, &thread_proj);
             while !thread_stop.load(Ordering::SeqCst) {
                 let Ok(incoming) = rx.recv_timeout(Duration::from_millis(20)) else {
+                    app.collect_tasks();
                     continue;
                 };
                 if let Some((request, responder)) = incoming.take() {
                     app.handle_incoming(request, responder);
                 }
+                app.collect_tasks();
                 if matches!(app.mode, Mode::AskEdit) {
                     match user {
                         Some(text) => {
@@ -802,6 +804,79 @@ mod tests {
     }
 
     fn no_seed(_: &mut App, _: &Path) {}
+
+    /// The user copies `b.txt` into `sub` (in the start folder) on a
+    /// thread, held at the gate `go` next to the start folder; the cursor
+    /// is then on `a.txt`.
+    fn copying(app: &mut App, proj: &Path) {
+        use crate::vfs::Location;
+        fs::write(proj.join("b.txt"), "b").unwrap();
+        fs::create_dir(proj.join("sub")).unwrap();
+        let gate = proj.parent().unwrap().join("go");
+        let gated: Arc<dyn crate::vfs::Fs> = Arc::new(crate::task::gate::Gated {
+            open: gate,
+            busy: None,
+        });
+        let local = |p: PathBuf| Location::Local(p);
+        app.left = crate::app::Pane::with_fs(gated.clone(), local(proj.to_path_buf())).unwrap();
+        app.right = crate::app::Pane::with_fs(gated, local(proj.join("sub"))).unwrap();
+        app.tasks.threaded = true;
+        let select = |app: &mut App, name: &str| {
+            let pane = app.current_pane_mut();
+            pane.selected = pane
+                .items
+                .iter()
+                .position(|e| e.file_name() == name)
+                .unwrap();
+        };
+        select(app, "b.txt");
+        let _ = app.apply(Command::CopyToOther);
+        select(app, "a.txt");
+    }
+
+    #[test]
+    fn kura_msg_and_mcp_are_answered_while_a_copy_runs() {
+        let Some(k) = fake_kura(false, None, copying) else {
+            return;
+        };
+        let socket = k._sockets.path().join(ipc::socket_name(4242));
+        let target = ipc::Target::Socket(socket);
+        // `kura msg state`: at once, with the copy held at the gate.
+        let start = std::time::Instant::now();
+        let reply = ipc::send(&target, &ipc::Request::State).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(reply.ok, "{:?}", reply.error);
+        let tasks = &reply.data["state"]["tasks"];
+        assert_eq!(tasks[0]["state"], "running", "{tasks}");
+        assert_eq!(tasks[0]["job"], "copy");
+        // `kura mcp`: a tool that asks kura is answered too.
+        let start = std::time::Instant::now();
+        let (err, text) = tool(&k.link, "get_selection", json!({}));
+        assert!(!err, "{text}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // An AI's copy waits behind the user's: it is answered within the
+        // time the sender waits, with its task.
+        let copy = ipc::Request::Do {
+            action: "copy_to_other".into(),
+            count: 1,
+        };
+        let reply = ipc::send(&target, &copy).unwrap();
+        assert!(reply.ok, "{:?}", reply.error);
+        assert_eq!(reply.data["task"]["state"], "queued");
+        // Open the gate: both copies finish.
+        fs::write(k.proj.parent().unwrap().join("go"), "").unwrap();
+        let start = std::time::Instant::now();
+        loop {
+            let reply = ipc::send(&target, &ipc::Request::State).unwrap();
+            if reply.data["state"]["tasks"] == json!([]) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "still copying");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(k.proj.join("sub/b.txt").exists());
+        assert!(k.proj.join("sub/a.txt").exists());
+    }
 
     #[test]
     fn ask_edit_returns_only_the_word_even_for_a_secret() {

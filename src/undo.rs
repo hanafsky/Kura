@@ -277,13 +277,8 @@ impl Action {
                 }
                 // Moved back: from the filesystem it went to.
                 let mut copier = Copier {
-                    src: &**dst,
-                    dst: &**src,
-                    same_fs: *same_fs,
-                    progress: None,
-                    item: 0,
-                    items: 0,
                     moving: true,
+                    ..Copier::new(&**dst, &**src, *same_fs, false)
                 };
                 crate::paste::move_to_free(&mut copier, to, from)
                     .map_err(|e| fs_error_message(&e, to))

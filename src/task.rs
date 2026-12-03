@@ -1,0 +1,1386 @@
+//! Long file operations run in the background (#27): copies and moves
+//! (`c`, `m`, `p`, dropped files), on the local disk or to and from an ssh
+//! host.
+//!
+//! Once the dialogs are answered on the event loop (name collisions, the
+//! AI guard), the work itself is queued as a [`Task`]. One task runs at a
+//! time, on a thread of its own; the others wait in line. The worker only
+//! touches files: it reports where it is to a shared [`Snapshot`] (drawn
+//! in the status line by the event loop) and stops once its cancel flag is
+//! set (`Esc`, [`crate::command::Command::CancelTask`]). It never reads
+//! the terminal and makes no text: when it is done, the event loop
+//! ([`crate::app::App::collect_tasks`]) records what was done (undo, the
+//! log of what the user did), re-reads the panes and says how it went.
+//!
+//! Meanwhile kura keeps working, `kura msg` / `kura mcp` included. What a
+//! task reads or writes is busy ([`Tasks::busy`]): deleting, renaming or
+//! moving it is refused until the task is done, and so are undo and
+//! carrying out a plan.
+//!
+//! Tests run tasks on the spot instead ([`Tasks::threaded`] off), with
+//! [`crate::app::App::progress`], so that a copy is done when the command
+//! that started it returns.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+
+use crate::app::{App, MessageLevel};
+use crate::i18n::{tf, Tr};
+use crate::ipc::Responder;
+use crate::paste::PasteReport;
+use crate::progress::{Job, Progress, Status};
+use crate::vfs::Location;
+
+/// Tasks that may wait in line behind the running one.
+pub const MAX_QUEUED: usize = 16;
+
+/// Finished tasks `kura msg state` tells of.
+const MAX_FINISHED: usize = 8;
+
+/// How long the answer to an AI that started a copy waits for it to end
+/// (shorter than the time the sender waits for any answer).
+pub const REPLY_AFTER: Duration = Duration::from_secs(2);
+
+/// How long quitting waits for a cancelled task to stop. A wait on a
+/// stuck ssh host gives up after [`crate::sftp`]'s `CANCEL_AFTER`.
+const QUIT_WAIT: Duration = Duration::from_secs(6);
+
+/// The event loop wakes at least this often while a task runs, to redraw
+/// its progress and answer on time.
+pub const TICK: Duration = Duration::from_millis(100);
+
+/// Refused while a task runs or waits: undo, carrying out a plan.
+pub const WAIT_FOR_TASKS: Tr = Tr::new(
+    "Wait until the copy or move finishes",
+    "コピー・移動が終わるまで待つ",
+);
+
+/// Where a running task is, as its worker last reported.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// `None` until the first report.
+    pub job: Option<Job>,
+    pub item: usize,
+    pub items: usize,
+    pub name: String,
+    pub done: u64,
+    pub total: u64,
+    pub sized: bool,
+    /// The part file being written ([`Progress::writing`]).
+    pub partial: Option<PathBuf>,
+}
+
+impl Snapshot {
+    fn status(&self) -> Option<Status<'_>> {
+        Some(Status {
+            item: self.item,
+            items: self.items,
+            name: &self.name,
+            done: self.done,
+            total: self.total,
+            sized: self.sized,
+            job: self.job?,
+        })
+    }
+}
+
+/// The [`Progress`] of a worker: writes each report to the [`Snapshot`]
+/// and stops once the cancel flag is set.
+pub struct SharedProgress {
+    now: Arc<Mutex<Snapshot>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Progress for SharedProgress {
+    fn update(&mut self, s: &Status) -> bool {
+        if let Ok(mut now) = self.now.lock() {
+            now.job = Some(s.job);
+            now.item = s.item;
+            now.items = s.items;
+            now.done = s.done;
+            now.total = s.total;
+            now.sized = s.sized;
+            if now.name != s.name {
+                now.name = s.name.to_string();
+            }
+        }
+        !self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn writing(&mut self, part: Option<&std::path::Path>) {
+        if let Ok(mut now) = self.now.lock() {
+            now.partial = part.map(std::path::Path::to_path_buf);
+        }
+    }
+}
+
+/// What a worker gives back.
+pub enum Outcome {
+    /// What was pasted, and what undo needs of it (taken by the worker
+    /// right after the copy).
+    Paste(PasteReport, Vec<crate::undo::Action>),
+    /// The worker panicked: nothing is known of what it did.
+    Panicked,
+}
+
+/// The work of a task, run on its thread with the progress to report to.
+pub type Work = Box<dyn FnOnce(&mut dyn Progress) -> Outcome + Send>;
+
+/// What the event loop does once a task is done (made when it is queued).
+pub enum After {
+    Paste(crate::actions::PasteDone),
+}
+
+/// The places a task reads and writes.
+#[derive(Clone, Debug, Default)]
+pub struct Touches {
+    /// Read only (what is copied).
+    pub reads: Vec<Location>,
+    /// Written or removed (where copies go, what is moved).
+    pub writes: Vec<Location>,
+}
+
+/// Whether one place is the other or contains it (on the same host).
+pub fn overlaps(a: &Location, b: &Location) -> bool {
+    a.host() == b.host() && (a.path().starts_with(b.path()) || b.path().starts_with(a.path()))
+}
+
+/// A copy or move, queued or running.
+pub struct Task {
+    pub id: u64,
+    /// [`Job::Copy`] or [`Job::Move`].
+    pub job: Job,
+    /// The entries to copy or move.
+    pub items: usize,
+    pub touches: Touches,
+    after: Option<After>,
+    work: Option<Work>,
+    /// An AI waiting for the result: answered when the task is done, or
+    /// by a timer thread after [`Tasks::reply_after`], whichever is first.
+    reply: Option<Arc<Mutex<Option<Responder>>>>,
+    /// Set once the task runs (for the timer's answer).
+    started: Arc<AtomicBool>,
+}
+
+struct Running {
+    task: Task,
+    now: Arc<Mutex<Snapshot>>,
+    cancel: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+/// The running task and those waiting ([`App::tasks`]).
+pub struct Tasks {
+    queue: VecDeque<Task>,
+    running: Option<Running>,
+    next_id: u64,
+    /// Run each task on a thread of its own (off in tests unless they turn
+    /// it on: a task then runs on the spot).
+    pub threaded: bool,
+    tx: Sender<(u64, Outcome)>,
+    rx: Receiver<(u64, Outcome)>,
+    /// How the last task went, shown after the progress while more run
+    /// (the message itself is hidden by it).
+    last_done: Option<String>,
+    /// How the last tasks ended, newest last, for `kura msg state`.
+    finished: VecDeque<Value>,
+    /// How long an AI that started a copy waits for its result
+    /// ([`REPLY_AFTER`]; shorter in tests).
+    pub reply_after: Duration,
+}
+
+impl Default for Tasks {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Tasks {
+            queue: VecDeque::new(),
+            running: None,
+            next_id: 0,
+            threaded: !cfg!(test),
+            tx,
+            rx,
+            last_done: None,
+            finished: VecDeque::new(),
+            reply_after: REPLY_AFTER,
+        }
+    }
+}
+
+impl Tasks {
+    /// A task to queue with [`App::queue_task`].
+    pub fn task(
+        &mut self,
+        job: Job,
+        items: usize,
+        touches: Touches,
+        after: After,
+        work: Work,
+    ) -> Task {
+        self.next_id += 1;
+        Task {
+            id: self.next_id,
+            job,
+            items,
+            touches,
+            after: Some(after),
+            work: Some(work),
+            reply: None,
+            started: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Make a task wait that never starts (tests of what is refused
+    /// meanwhile).
+    #[cfg(test)]
+    pub fn hold_for_tests(&mut self, writes: Vec<Location>) {
+        let done = crate::actions::PasteDone::for_tests();
+        let task = self.task(
+            Job::Copy,
+            1,
+            Touches {
+                reads: Vec::new(),
+                writes,
+            },
+            After::Paste(done),
+            Box::new(|_| Outcome::Panicked),
+        );
+        self.queue.push_back(task);
+    }
+
+    /// The id the next task gets is above this one.
+    pub fn last_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Tasks running or waiting.
+    pub fn count(&self) -> usize {
+        self.queue.len() + usize::from(self.running.is_some())
+    }
+
+    /// Whether a task runs or waits.
+    pub fn active(&self) -> bool {
+        self.count() > 0
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Task> {
+        self.running.iter().map(|r| &r.task).chain(&self.queue)
+    }
+
+    /// Whether `place` is in use by a task: written by one (with
+    /// `writing`, also read by one), or the other way round, a folder
+    /// holding such a place.
+    pub fn busy(&self, place: &Location, writing: bool) -> bool {
+        self.all().any(|t| {
+            let reads = t.touches.reads.iter().filter(|_| writing);
+            t.touches
+                .writes
+                .iter()
+                .chain(reads)
+                .any(|p| overlaps(p, place))
+        })
+    }
+
+    /// Whether `place` is inside what a task writes (a folder being copied
+    /// or moved, or that place itself): what is put there could go with
+    /// that task's clean-up.
+    pub fn inside_writes(&self, place: &Location) -> bool {
+        self.all().any(|t| {
+            t.touches
+                .writes
+                .iter()
+                .any(|w| w.host() == place.host() && place.path().starts_with(w.path()))
+        })
+    }
+
+    /// Whether the running task uses the ssh host `host` (its only
+    /// connection, which the event loop then leaves alone where it can).
+    pub fn uses_host(&self, host: &str) -> bool {
+        self.running.as_ref().is_some_and(|r| {
+            let t = &r.task.touches;
+            t.reads
+                .iter()
+                .chain(&t.writes)
+                .any(|p| p.host() == Some(host))
+        })
+    }
+
+    /// Whether a task is to write exactly `place` (a name that is taken,
+    /// for planning another copy into the same folder).
+    pub fn writes(&self, place: &Location) -> bool {
+        self.all().any(|t| t.touches.writes.contains(place))
+    }
+
+    /// Set the running task's cancel flag; whether one runs.
+    pub fn cancel(&self) -> bool {
+        match &self.running {
+            Some(r) => {
+                r.cancel.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The status line while a task runs: its progress (`Copying 3/10
+    /// big.iso 12.3/80.0 MiB  Esc: cancel`), the tasks waiting and how
+    /// the last one went.
+    pub fn line(&self) -> Option<String> {
+        let running = self.running.as_ref()?;
+        let task = &running.task;
+        let moving = task.job == Job::Move;
+        let mut line = if running.cancel.load(Ordering::SeqCst) {
+            match moving {
+                true => Tr::new("Cancelling the move…", "移動を止めている…")
+                    .get()
+                    .to_string(),
+                false => Tr::new("Cancelling the copy…", "コピーを止めている…")
+                    .get()
+                    .to_string(),
+            }
+        } else {
+            let now = running.now.lock().map(|s| s.clone()).unwrap_or_default();
+            match now.status() {
+                Some(status) => crate::progress::text(&status),
+                None => {
+                    let n = task.items;
+                    match moving {
+                        true => tf!(
+                            "Moving {n} item(s)…  Esc: cancel",
+                            "{n} 件を移動中…  Esc: 止める"
+                        ),
+                        false => tf!(
+                            "Copying {n} item(s)…  Esc: cancel",
+                            "{n} 件をコピー中…  Esc: 止める"
+                        ),
+                    }
+                }
+            }
+        };
+        let queued = self.queue.len();
+        if queued > 0 {
+            line += &tf!("  (+{queued} queued)", "（ほか {queued} 件待ち）");
+        }
+        if let Some(last) = &self.last_done {
+            line += &tf!("  · done: {last}", "・済: {last}");
+        }
+        Some(line)
+    }
+
+    /// `tasks` of `kura msg state`: each running or waiting task. The
+    /// name of the file being copied is left out unless every place of
+    /// the task is `visible` to AI.
+    pub fn state(&self, visible: &dyn Fn(&Location) -> bool) -> Value {
+        let mut list = Vec::new();
+        let running = self.running.as_ref().map(|r| (&r.task, Some(&r.now)));
+        let queued = self.queue.iter().map(|t| (t, None));
+        for (task, now) in running.into_iter().chain(queued) {
+            let job = match task.job {
+                Job::Move => "move",
+                _ => "copy",
+            };
+            let mut entry = Map::new();
+            entry.insert("id".into(), json!(task.id));
+            entry.insert("job".into(), json!(job));
+            entry.insert("items".into(), json!(task.items));
+            let Some(now) = now else {
+                entry.insert("state".into(), json!("queued"));
+                list.push(Value::Object(entry));
+                continue;
+            };
+            entry.insert("state".into(), json!("running"));
+            let now = now.lock().map(|s| s.clone()).unwrap_or_default();
+            entry.insert("item".into(), json!(now.item));
+            if now.sized {
+                entry.insert("done".into(), json!(now.done));
+                entry.insert("total".into(), json!(now.total));
+            }
+            let t = &task.touches;
+            let shown = t.reads.iter().chain(&t.writes).all(visible);
+            if shown && !now.name.is_empty() {
+                entry.insert("name".into(), json!(now.name));
+            }
+            list.push(Value::Object(entry));
+        }
+        Value::Array(list)
+    }
+
+    /// `finished_tasks` of `kura msg state`: how the last tasks ended
+    /// (`ok`, `failed` or `cancelled`), newest last.
+    pub fn finished(&self) -> Value {
+        Value::Array(self.finished.iter().cloned().collect())
+    }
+
+    fn remember(&mut self, entry: Value) {
+        if self.finished.len() >= MAX_FINISHED {
+            self.finished.pop_front();
+        }
+        self.finished.push_back(entry);
+    }
+
+    /// Keep `responder` with the first task queued after `since` (by the
+    /// request being answered), to answer once it is done or after
+    /// [`Tasks::reply_after`] (by a thread of its own, also while the
+    /// event loop is held up); given back when there is none.
+    pub fn hold_reply(&mut self, since: u64, responder: Responder) -> Option<Responder> {
+        let after = self.reply_after;
+        let task = match &mut self.running {
+            Some(r) if r.task.id > since => Some(&mut r.task),
+            _ => None,
+        };
+        let Some(task) = task.or_else(|| self.queue.iter_mut().find(|t| t.id > since)) else {
+            return Some(responder);
+        };
+        let slot = Arc::new(Mutex::new(Some(responder)));
+        task.reply = Some(Arc::clone(&slot));
+        let (id, items, job, started) = (task.id, task.items, task.job, Arc::clone(&task.started));
+        let _ = std::thread::Builder::new()
+            .name(format!("kura-task-reply-{id}"))
+            .spawn(move || {
+                std::thread::sleep(after);
+                let Some(responder) = slot.lock().ok().and_then(|mut s| s.take()) else {
+                    return;
+                };
+                let state = match started.load(Ordering::SeqCst) {
+                    true => "running",
+                    false => "queued",
+                };
+                let verb = match job {
+                    Job::Move => "Moving",
+                    _ => "Copying",
+                };
+                let mut data = Map::new();
+                data.insert("task".into(), json!({ "id": id, "state": state }));
+                let text = format!(
+                    "{verb} {items} item(s) in the background (task {id}); `kura msg state` lists it under tasks, then under finished_tasks with how it ended"
+                );
+                data.insert("message".into(), Value::String(text));
+                responder.send(Ok(data));
+            });
+        None
+    }
+}
+
+impl App {
+    /// Queue `task` and start it if none runs. Refused (with a message)
+    /// when too many wait; whether it was queued.
+    pub fn queue_task(&mut self, task: Task) -> bool {
+        if self.tasks.queue.len() >= MAX_QUEUED {
+            self.notify_error(Tr::new(
+                "Too many copies waiting; try again when some are done",
+                "待っているコピーが多すぎる。いくつか終わってからもう一度",
+            ));
+            return false;
+        }
+        self.tasks.queue.push_back(task);
+        self.start_tasks();
+        true
+    }
+
+    /// Start the next waiting task while none runs. Without threads (tests)
+    /// each runs to its end at once.
+    fn start_tasks(&mut self) {
+        while self.tasks.running.is_none() {
+            let Some(mut task) = self.tasks.queue.pop_front() else {
+                return;
+            };
+            let Some(work) = task.work.take() else {
+                continue;
+            };
+            task.started.store(true, Ordering::SeqCst);
+            if !self.tasks.threaded {
+                let outcome = work(&mut *self.progress);
+                self.finish_task(task, outcome);
+                continue;
+            }
+            let now = Arc::new(Mutex::new(Snapshot::default()));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut progress = SharedProgress {
+                now: Arc::clone(&now),
+                cancel: Arc::clone(&cancel),
+            };
+            let (tx, id, flag) = (self.tasks.tx.clone(), task.id, Arc::clone(&cancel));
+            let spawned = std::thread::Builder::new()
+                .name(format!("kura-task-{id}"))
+                .spawn(move || {
+                    // A wait on a stuck ssh host gives up on the flag.
+                    let _flag = crate::progress::watch_flag(flag);
+                    let run = std::panic::AssertUnwindSafe(|| work(&mut progress));
+                    let outcome = std::panic::catch_unwind(run).unwrap_or(Outcome::Panicked);
+                    let _ = tx.send((id, outcome));
+                });
+            match spawned {
+                Ok(handle) => {
+                    self.tasks.running = Some(Running {
+                        task,
+                        now,
+                        cancel,
+                        handle: Some(handle),
+                    });
+                }
+                Err(e) => {
+                    // The work went with the closure that could not start.
+                    let text = tf!("Cannot start the copy: {e}", "コピーを始められない: {e}");
+                    self.notify_error(crate::i18n::Text::from(text));
+                }
+            }
+        }
+    }
+
+    /// Finish the tasks that are done and start the next; answer the AIs
+    /// whose time is up. Whether the screen needs drawing (always while a
+    /// task runs: its progress).
+    pub fn collect_tasks(&mut self) -> bool {
+        let mut changed = self.tasks.running.is_some();
+        while let Ok((id, outcome)) = self.tasks.rx.try_recv() {
+            self.end_running(id, outcome);
+            changed = true;
+        }
+        changed
+    }
+
+    /// The running task `id` gave `outcome`: finish it, start the next.
+    fn end_running(&mut self, id: u64, outcome: Outcome) {
+        let running = match self.tasks.running.take() {
+            Some(r) if r.task.id == id => r,
+            other => {
+                self.tasks.running = other;
+                return;
+            }
+        };
+        if let Some(handle) = running.handle {
+            let _ = handle.join();
+        }
+        self.finish_task(running.task, outcome);
+        self.start_tasks();
+    }
+
+    /// Record and report a task that is done, and answer the AI that
+    /// started it.
+    fn finish_task(&mut self, mut task: Task, outcome: Outcome) {
+        let job = match task.job {
+            Job::Move => "move",
+            _ => "copy",
+        };
+        let mut entry = json!({ "id": task.id, "job": job, "items": task.items });
+        match (task.after.take(), outcome) {
+            (Some(After::Paste(done)), Outcome::Paste(report, actions)) => {
+                entry["result"] = json!(match () {
+                    _ if report.cancelled => "cancelled",
+                    _ if !report.failures.is_empty() => "failed",
+                    _ => "ok",
+                });
+                entry["done"] = json!(report.pasted);
+                entry["failed"] = json!(report.failures.len());
+                entry["skipped"] = json!(report.skipped);
+                crate::actions::finish_paste(self, done, report, actions)
+            }
+            _ => {
+                entry["result"] = json!("failed");
+                self.notify_error(Tr::new(
+                    "The copy stopped unexpectedly; re-read the folders (R) to see what was done",
+                    "コピーが予期せず止まった。何が済んだかはフォルダを読み直して（R）確かめる",
+                ))
+            }
+        }
+        self.tasks.remember(entry);
+        let responder = task
+            .reply
+            .take()
+            .and_then(|slot| slot.lock().ok().and_then(|mut s| s.take()));
+        if let Some(responder) = responder {
+            // A refusal of another request meanwhile is not this one's.
+            self.last_refusal = None;
+            responder.send(self.message_outcome());
+        }
+        // A preview held while the copy used its host.
+        self.sync_text_preview();
+        // Hidden by the progress of the next task, so shown after it.
+        let more = !self.tasks.queue.is_empty();
+        self.tasks.last_done = self
+            .message
+            .as_ref()
+            .filter(|m| more && m.level == MessageLevel::Info)
+            .map(|m| m.text.clone());
+    }
+
+    /// `Esc` in the file list: cancel the running task. What was copied
+    /// stays (and is recorded); the tasks waiting go on.
+    pub fn cancel_task(&mut self) {
+        self.tasks.cancel();
+    }
+
+    /// kura quits: drop the tasks waiting, cancel the running one and
+    /// wait a little for it to stop, so that what it did is recorded.
+    /// `None` when it stopped (or none ran); else what to tell the user.
+    pub fn shutdown_tasks(&mut self) -> Option<String> {
+        self.shutdown_within(QUIT_WAIT)
+    }
+
+    fn shutdown_within(&mut self, wait: Duration) -> Option<String> {
+        self.tasks.queue.clear();
+        let running = self.tasks.running.as_ref()?;
+        running.cancel.store(true, Ordering::SeqCst);
+        let id = running.task.id;
+        if let Ok((done, outcome)) = self.tasks.rx.recv_timeout(wait) {
+            if done == id {
+                self.end_running(id, outcome);
+                return None;
+            }
+        }
+        // Still in a file (a large local one cannot be cut short): its
+        // part file is left under its own name, never the real one.
+        let running = self.tasks.running.as_ref()?;
+        let partial = running.now.lock().ok().and_then(|s| s.partial.clone());
+        let dst_host = match &running.task.after {
+            Some(After::Paste(done)) => done.dst_host(),
+            None => None,
+        };
+        Some(left_over(
+            &running.task.touches,
+            dst_host,
+            partial.as_deref(),
+        ))
+    }
+}
+
+/// What kura says after quitting when a copy did not stop in time:
+/// `partial`, the part file being written, and the entry it is part of
+/// (one of `touches.writes`), which is then only partly copied.
+fn left_over(touches: &Touches, dst_host: Option<&str>, partial: Option<&Path>) -> String {
+    let mut text =
+        "kura: a copy did not stop in time; what it did is not in the log of what you did"
+            .to_string();
+    let Some(part) = partial else {
+        return text;
+    };
+    let at = |host: Option<&str>, path: &Path| match host {
+        Some(host) => format!("{host}:{}", path.display()),
+        None => path.display().to_string(),
+    };
+    // A move writes its sources too: the entry is the one holding the
+    // part file (an overwrite writes it next to the entry instead).
+    let item = touches
+        .writes
+        .iter()
+        .find(|w| part.starts_with(w.path()) && part != w.path());
+    let host = item.map_or(dst_host, Location::host);
+    text += &format!(
+        "; the file it was writing is left unfinished as {} (delete it)",
+        at(host, part)
+    );
+    if let Some(item) = item {
+        text += &format!("; {} was copied only in part", at(item.host(), item.path()));
+    }
+    text
+}
+
+/// A local filesystem whose file copies wait for a gate, so that tests can
+/// hold a task in the middle of its work.
+#[cfg(test)]
+pub mod gate {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use crate::vfs::{Entry, Fs, LocalFs, Metadata};
+
+    /// [`LocalFs`], but [`Fs::copy_file`] and [`Fs::open_read`] wait
+    /// until the file `open` exists (at most 20 s).
+    pub struct Gated {
+        pub open: PathBuf,
+        /// Below it, looking an entry up is [`crate::sftp::BUSY`] (a host
+        /// in use by a copy).
+        pub busy: Option<PathBuf>,
+    }
+
+    impl Gated {
+        fn wait(&self) -> io::Result<()> {
+            let start = Instant::now();
+            while !self.open.exists() {
+                if start.elapsed() > Duration::from_secs(20) {
+                    return Err(io::Error::other("the gate never opened"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        }
+    }
+
+    impl Fs for Gated {
+        fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {
+            LocalFs.read_dir_all(dir)
+        }
+        fn metadata(&self, p: &Path) -> io::Result<Metadata> {
+            LocalFs.metadata(p)
+        }
+        fn symlink_metadata(&self, p: &Path) -> io::Result<Metadata> {
+            if self.busy.as_ref().is_some_and(|b| p.starts_with(b)) {
+                return Err(crate::sftp::busy());
+            }
+            LocalFs.symlink_metadata(p)
+        }
+        fn canonicalize(&self, p: &Path) -> io::Result<PathBuf> {
+            LocalFs.canonicalize(p)
+        }
+        fn read_link(&self, p: &Path) -> io::Result<PathBuf> {
+            LocalFs.read_link(p)
+        }
+        fn symlink(&self, t: &Path, l: &Path) -> io::Result<()> {
+            LocalFs.symlink(t, l)
+        }
+        fn create_dir(&self, p: &Path) -> io::Result<()> {
+            LocalFs.create_dir(p)
+        }
+        fn remove_file(&self, p: &Path) -> io::Result<()> {
+            LocalFs.remove_file(p)
+        }
+        fn remove_dir(&self, p: &Path) -> io::Result<()> {
+            LocalFs.remove_dir(p)
+        }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
+            LocalFs.remove_dir_all(p)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            LocalFs.rename(from, to)
+        }
+        fn open_read(&self, p: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+            self.wait()?;
+            LocalFs.open_read(p)
+        }
+        fn open_write(&self, p: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+            LocalFs.open_write(p)
+        }
+        fn copy_file(&self, src: &Path, dst: &Path) -> io::Result<()> {
+            self.wait()?;
+            LocalFs.copy_file(src, dst)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn local(p: &str) -> Location {
+        Location::Local(PathBuf::from(p))
+    }
+
+    fn remote(host: &str, p: &str) -> Location {
+        Location::Remote {
+            host: host.into(),
+            path: PathBuf::from(p),
+        }
+    }
+
+    fn queued(tasks: &mut Tasks, job: Job, reads: Vec<Location>, writes: Vec<Location>) {
+        let touches = Touches { reads, writes };
+        let done = crate::actions::PasteDone::for_tests();
+        let task = tasks.task(
+            job,
+            1,
+            touches,
+            After::Paste(done),
+            Box::new(|_| Outcome::Panicked),
+        );
+        tasks.queue.push_back(task);
+    }
+
+    #[test]
+    fn places_overlap_when_one_holds_the_other_on_the_same_host() {
+        assert!(overlaps(&local("/a/b"), &local("/a/b")));
+        assert!(overlaps(&local("/a"), &local("/a/b/c")));
+        assert!(overlaps(&local("/a/b/c"), &local("/a")));
+        assert!(!overlaps(&local("/a/b"), &local("/a/bc")));
+        assert!(!overlaps(&local("/a/b"), &local("/a/c")));
+        assert!(!overlaps(&local("/a"), &remote("web", "/a")));
+        assert!(!overlaps(&remote("db", "/a"), &remote("web", "/a/b")));
+        assert!(overlaps(&remote("web", "/a"), &remote("web", "/a/b")));
+    }
+
+    #[test]
+    fn what_a_task_writes_is_busy_and_what_it_reads_only_for_writing() {
+        let mut tasks = Tasks::default();
+        assert!(!tasks.active());
+        queued(
+            &mut tasks,
+            Job::Copy,
+            vec![local("/src/photos")],
+            vec![local("/dst/photos")],
+        );
+        assert!(tasks.active());
+        assert_eq!(tasks.count(), 1);
+        // Copying from what is being copied is fine; deleting it is not.
+        assert!(!tasks.busy(&local("/src/photos"), false));
+        assert!(tasks.busy(&local("/src/photos"), true));
+        assert!(tasks.busy(&local("/src/photos/a.jpg"), true));
+        // Where the copy goes is busy either way, and so are its folders.
+        assert!(tasks.busy(&local("/dst/photos/a.jpg"), false));
+        assert!(tasks.busy(&local("/dst"), false));
+        assert!(!tasks.busy(&local("/dst/other"), true));
+        assert!(!tasks.busy(&remote("web", "/dst/photos"), true));
+        // A name taken by the copy, for planning another into `/dst`.
+        assert!(tasks.writes(&local("/dst/photos")));
+        assert!(!tasks.writes(&local("/dst")));
+    }
+
+    #[test]
+    fn the_status_line_shows_the_progress_the_tasks_waiting_and_the_last_result() {
+        let mut tasks = Tasks::default();
+        queued(&mut tasks, Job::Copy, vec![], vec![]);
+        assert_eq!(tasks.line(), None, "nothing runs yet");
+        let mut task = tasks.queue.pop_front().unwrap();
+        task.items = 5;
+        let now = Arc::new(Mutex::new(Snapshot::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        tasks.running = Some(Running {
+            task,
+            now: Arc::clone(&now),
+            cancel: Arc::clone(&cancel),
+            handle: None,
+        });
+        assert_eq!(
+            tasks.line().unwrap(),
+            "Copying 5 item(s)…  Esc: cancel",
+            "before the first report"
+        );
+        let mut progress = SharedProgress {
+            now: Arc::clone(&now),
+            cancel: Arc::clone(&cancel),
+        };
+        // A local copy: whole files, no sizes.
+        assert!(progress.update(&Status {
+            item: 2,
+            items: 5,
+            name: "IMG_0123.jpg",
+            done: 0,
+            total: 0,
+            sized: false,
+            job: Job::Copy,
+        }));
+        assert_eq!(
+            tasks.line().unwrap(),
+            "Copying 2/5 IMG_0123.jpg  Esc: cancel"
+        );
+        queued(&mut tasks, Job::Move, vec![], vec![]);
+        queued(&mut tasks, Job::Copy, vec![], vec![]);
+        tasks.last_done = Some("Copied 3 item(s) to ~/b".into());
+        assert_eq!(
+            tasks.line().unwrap(),
+            "Copying 2/5 IMG_0123.jpg  Esc: cancel  (+2 queued)  · done: Copied 3 item(s) to ~/b"
+        );
+        {
+            let _ja = crate::i18n::use_lang(crate::i18n::Lang::Ja);
+            tasks.last_done = Some("2 件を ~/b へコピー".into());
+            assert_eq!(
+                tasks.line().unwrap(),
+                "コピー中 2/5 IMG_0123.jpg  Esc: 止める（ほか 2 件待ち）・済: 2 件を ~/b へコピー"
+            );
+        }
+        // Cancelled: the next report stops the worker.
+        assert!(tasks.cancel());
+        assert!(!progress.update(&Status {
+            item: 3,
+            items: 5,
+            name: "IMG_0124.jpg",
+            done: 0,
+            total: 0,
+            sized: false,
+            job: Job::Copy,
+        }));
+        assert!(tasks.line().unwrap().starts_with("Cancelling the copy…"));
+    }
+
+    #[test]
+    fn state_lists_the_tasks_and_hides_names_in_places_ai_may_not_see() {
+        let mut tasks = Tasks::default();
+        queued(
+            &mut tasks,
+            Job::Copy,
+            vec![local("/src/secret")],
+            vec![local("/dst/secret")],
+        );
+        queued(&mut tasks, Job::Move, vec![], vec![local("/x")]);
+        let task = tasks.queue.pop_front().unwrap();
+        let now = Arc::new(Mutex::new(Snapshot {
+            job: Some(Job::Copy),
+            item: 1,
+            items: 1,
+            name: "key.pem".into(),
+            done: 10,
+            total: 20,
+            sized: true,
+            partial: None,
+        }));
+        tasks.running = Some(Running {
+            task,
+            now,
+            cancel: Arc::new(AtomicBool::new(false)),
+            handle: None,
+        });
+        let all = tasks.state(&|_| true);
+        assert_eq!(
+            all,
+            json!([
+                {"id": 1, "job": "copy", "items": 1, "state": "running",
+                 "item": 1, "done": 10, "total": 20, "name": "key.pem"},
+                {"id": 2, "job": "move", "items": 1, "state": "queued"},
+            ])
+        );
+        let hidden = tasks.state(&|p| !p.path().starts_with("/src"));
+        assert_eq!(hidden[0].get("name"), None);
+        assert_eq!(hidden[0]["done"], 10);
+        // Only the running task holds a host's connection.
+        assert!(!tasks.uses_host("web"));
+        let remote_copy = tasks.running.as_mut().unwrap();
+        remote_copy.task.touches.reads.push(remote("web", "/r/a"));
+        assert!(tasks.uses_host("web"));
+        assert!(!tasks.uses_host("db"));
+    }
+
+    #[test]
+    fn what_is_left_after_quitting_is_named_on_its_host() {
+        // A move from here to `web`: the source is written (removed) too.
+        let touches = Touches {
+            reads: vec![],
+            writes: vec![local("/src/d"), remote("web", "/r/dst/d")],
+        };
+        let part = Path::new("/r/dst/d/.f.kura-part-1-0");
+        let text = left_over(&touches, Some("web"), Some(part));
+        assert!(
+            text.ends_with(
+                "left unfinished as web:/r/dst/d/.f.kura-part-1-0 (delete it); web:/r/dst/d was copied only in part"
+            ),
+            "{text}"
+        );
+        // A file copied here from `web`: its part file sits next to it.
+        let touches = Touches {
+            reads: vec![remote("web", "/r/f")],
+            writes: vec![local("/dst/f")],
+        };
+        let part = Path::new("/dst/.f.kura-part-1-0");
+        let text = left_over(&touches, None, Some(part));
+        assert!(
+            text.ends_with("left unfinished as /dst/.f.kura-part-1-0 (delete it)"),
+            "{text}"
+        );
+        assert!(!left_over(&touches, None, None).contains("unfinished"));
+    }
+
+    #[test]
+    fn an_ai_is_answered_when_its_time_is_up_without_the_event_loop() {
+        let mut tasks = Tasks {
+            reply_after: Duration::from_millis(200),
+            ..Tasks::default()
+        };
+        let before = tasks.last_id();
+        let (responder, answer) = Responder::channel();
+        // No task was queued by the request: the responder comes back.
+        let responder = tasks.hold_reply(before, responder).unwrap();
+        queued(&mut tasks, Job::Copy, vec![], vec![]);
+        assert!(tasks.hold_reply(before, responder).is_none());
+        assert!(answer.try_recv().is_err(), "not yet");
+        // Nothing here runs the event loop: the timer answers.
+        let data = answer
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(data["task"], json!({"id": 1, "state": "queued"}));
+        assert!(data["message"].as_str().unwrap().contains("kura msg state"));
+    }
+}
+
+/// Tasks on their threads, held in the middle of a copy by a
+/// [`gate::Gated`] filesystem.
+#[cfg(test)]
+mod threaded {
+    use super::*;
+    use crate::app::Pane;
+    use crate::command::Command;
+    use crate::ipc::Request;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    struct World {
+        _tmp: tempfile::TempDir,
+        src: PathBuf,
+        dst: PathBuf,
+        gate: PathBuf,
+        app: App,
+    }
+
+    /// `src` with `a`, `b`, `c` and an empty `dst`, both panes on a gated
+    /// filesystem; the AI may use them; tasks run on threads.
+    fn world() -> World {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(src.join(name), name).unwrap();
+        }
+        let gate = root.join("go");
+        let fs: Arc<dyn crate::vfs::Fs> = Arc::new(gate::Gated {
+            open: gate.clone(),
+            busy: None,
+        });
+        let picker = ratatui_image::picker::Picker::halfblocks();
+        let mut app = App::with_panes(picker, src.clone(), dst.clone(), root.clone()).unwrap();
+        app.left = Pane::with_fs(fs.clone(), Location::Local(src.clone())).unwrap();
+        app.right = Pane::with_fs(fs, Location::Local(dst.clone())).unwrap();
+        app.tasks.threaded = true;
+        World {
+            _tmp: tmp,
+            src,
+            dst,
+            gate,
+            app,
+        }
+    }
+
+    fn select(app: &mut App, name: &str) {
+        let pane = app.current_pane_mut();
+        pane.selected = pane
+            .items
+            .iter()
+            .position(|e| e.file_name() == name)
+            .unwrap();
+    }
+
+    fn text(app: &App) -> &str {
+        app.message.as_ref().map_or("", |m| m.text.as_str())
+    }
+
+    /// Collect until no task runs or waits (at most 10 s).
+    fn finish(app: &mut App) {
+        let start = Instant::now();
+        while app.tasks.active() {
+            assert!(start.elapsed() < Duration::from_secs(10), "still running");
+            app.collect_tasks();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Wait until the worker reported (and is held at the gate).
+    fn reported(app: &App) {
+        let start = Instant::now();
+        loop {
+            let now = app
+                .tasks
+                .running
+                .as_ref()
+                .unwrap()
+                .now
+                .lock()
+                .unwrap()
+                .clone();
+            if now.job.is_some() {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "no report");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_copy_runs_in_the_background_and_esc_keeps_what_was_copied() {
+        let mut w = world();
+        let app = &mut w.app;
+        for name in ["a", "b"] {
+            select(app, name);
+            let _ = app.apply(Command::ToggleMark);
+        }
+        let _ = app.apply(Command::CopyToOther);
+        // Queued: the marks are gone at once, the copy is held at `a`.
+        assert!(app.left.marked.is_empty());
+        assert!(app.tasks.active());
+        reported(app);
+        assert_eq!(app.tasks.line().unwrap(), "Copying 1/2 a  Esc: cancel");
+
+        // kura answers meanwhile.
+        let (responder, answer) = Responder::channel();
+        app.handle_incoming(Request::State, responder);
+        let data = answer.try_recv().unwrap().unwrap();
+        let tasks = &data["state"]["tasks"];
+        assert_eq!(tasks[0]["state"], "running");
+        assert_eq!(tasks[0]["items"], 2);
+        assert_eq!(tasks[0]["name"], "a");
+
+        // What the copy uses is busy; undo waits.
+        select(app, "a");
+        let _ = app.apply(Command::Delete(crate::delete_confirm::DeleteKind::Normal));
+        assert!(matches!(app.mode, crate::mode::Mode::Filer));
+        assert_eq!(text(app), "Busy: a is being copied or moved");
+        let _ = app.apply(Command::MoveToOther);
+        assert_eq!(text(app), "Busy: a is being copied or moved");
+        let _ = app.apply(Command::RenameStart);
+        assert!(matches!(app.mode, crate::mode::Mode::Filer));
+        let _ = app.apply(Command::Undo);
+        assert_eq!(text(app), "Wait until the copy or move finishes");
+        // `c` is untouched, and copying from what is read is fine: queued.
+        select(app, "c");
+        let _ = app.apply(Command::CopyToOther);
+        assert_eq!(app.tasks.count(), 2);
+        assert!(app.tasks.line().unwrap().ends_with("(+1 queued)"));
+
+        // `Esc` in the file list cancels the running copy at its next
+        // file; `a` is done by then, `b` is not copied. The one waiting
+        // goes on.
+        let mut keys = crate::input::KeyState::new(app.keymap.clone());
+        let esc = crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Esc);
+        let cmd = keys.translate(&app.mode, esc).unwrap();
+        assert_eq!(cmd, Command::CancelTask);
+        let _ = app.apply(cmd);
+        assert!(app
+            .tasks
+            .line()
+            .unwrap()
+            .starts_with("Cancelling the copy…"));
+        fs::write(&w.gate, "").unwrap();
+        finish(app);
+        assert!(w.dst.join("a").exists());
+        assert!(!w.dst.join("b").exists());
+        assert!(w.dst.join("c").exists());
+        assert!(w.src.join("b").exists());
+        assert!(
+            text(app).starts_with("Copied 1 item(s) to "),
+            "{}",
+            text(app)
+        );
+        // Both are recorded for undo: what the cancelled copy did, then `c`.
+        assert_eq!(app.undo.len(), 2);
+        assert!(app.right.items.iter().any(|e| e.file_name() == "c"));
+    }
+
+    #[test]
+    fn an_ai_that_starts_a_copy_is_answered_with_its_task_when_it_takes_long() {
+        let mut w = world();
+        let app = &mut w.app;
+        select(app, "a");
+        let (responder, answer) = Responder::channel();
+        let request = Request::Do {
+            action: "copy_to_other".into(),
+            count: 1,
+        };
+        app.tasks.reply_after = Duration::from_millis(100);
+        app.handle_incoming(request.clone(), responder);
+        // Answered by the timer although the event loop does not run.
+        let data = answer
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(data["task"], json!({"id": 1, "state": "running"}));
+        assert!(data["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Copying 1 item(s) in the background"));
+        fs::write(&w.gate, "").unwrap();
+        finish(app);
+        assert!(w.dst.join("a").exists());
+        // How it ended is in the state afterwards.
+        assert_eq!(
+            app.tasks.finished(),
+            json!([{"id": 1, "job": "copy", "items": 1, "result": "ok",
+                    "done": 1, "failed": 0, "skipped": 0}])
+        );
+
+        // Done within the time: the answer is the result, as before.
+        app.tasks.reply_after = Duration::from_secs(60);
+        select(app, "b");
+        let (responder, answer) = Responder::channel();
+        app.handle_incoming(request, responder);
+        finish(app);
+        let data = answer.try_recv().unwrap().unwrap();
+        assert!(data["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Copied 1 item(s) to "));
+        assert_eq!(data.get("task"), None);
+    }
+
+    #[test]
+    fn quitting_asks_and_cancels_the_copies() {
+        let mut w = world();
+        let app = &mut w.app;
+        select(app, "a");
+        let _ = app.apply(Command::CopyToOther);
+        select(app, "b");
+        let _ = app.apply(Command::CopyToOther);
+        reported(app);
+        assert!(app.apply(Command::Quit).is_continue());
+        assert!(matches!(
+            app.mode,
+            crate::mode::Mode::ConfirmQuit {
+                running: 0,
+                tasks: 2,
+                ..
+            }
+        ));
+        assert!(app.apply(Command::ConfirmQuit).is_break());
+        // The gate opens once quitting cancelled the copy: `a` finishes
+        // (one file is not cut short) and is recorded; `b` never starts.
+        let gate = w.gate.clone();
+        let opener = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            fs::write(gate, "").unwrap();
+        });
+        assert_eq!(app.shutdown_tasks(), None);
+        opener.join().unwrap();
+        assert!(!app.tasks.active());
+        assert!(w.dst.join("a").exists());
+        assert!(!w.dst.join("b").exists());
+        assert_eq!(app.undo.len(), 1);
+    }
+
+    #[test]
+    fn a_copy_that_does_not_stop_in_time_leaves_only_a_part_file_and_says_so() {
+        let mut w = world();
+        let app = &mut w.app;
+        select(app, "a");
+        let _ = app.apply(Command::CopyToOther);
+        // Stuck inside one file (as `fs::copy` of a large file on a slow
+        // disk): it is written under a part name, never as `a`.
+        let start = Instant::now();
+        let partial = loop {
+            let now = app.tasks.running.as_ref().unwrap().now.clone();
+            if let Some(p) = now.lock().unwrap().partial.clone() {
+                break p;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(partial.parent(), Some(w.dst.as_path()));
+        assert!(partial
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".a.kura-part-"));
+        let text = app.shutdown_within(Duration::from_millis(100)).unwrap();
+        assert!(text.contains("did not stop in time"), "{text}");
+        assert!(text.contains(&partial.display().to_string()), "{text}");
+        assert!(!w.dst.join("a").exists());
+        // Let the thread end before the folders go.
+        fs::write(&w.gate, "").unwrap();
+        let _ = app.tasks.rx.recv_timeout(Duration::from_secs(10));
+    }
+
+    #[test]
+    fn files_dropped_on_kura_are_copied_in_the_background() {
+        let mut w = world();
+        let app = &mut w.app;
+        app.switch_pane();
+        let _ = app.apply(Command::OfferDrop(vec![w.src.join("a")]));
+        let _ = app.apply(Command::DropChoose(crate::drop::DropChoice::Copy));
+        assert!(app.tasks.active());
+        reported(app);
+        assert_eq!(app.tasks.line().unwrap(), "Copying 1/1 a  Esc: cancel");
+        fs::write(&w.gate, "").unwrap();
+        finish(app);
+        assert!(w.dst.join("a").exists());
+        assert!(
+            text(app).starts_with("Copied 1 item(s) to "),
+            "{}",
+            text(app)
+        );
+    }
+
+    #[test]
+    fn nothing_is_made_or_edited_where_a_copy_writes() {
+        let mut w = world();
+        let app = &mut w.app;
+        // A move of `src` to elsewhere: what is put in it could go with
+        // the move's clean-up.
+        app.tasks
+            .hold_for_tests(vec![Location::Local(w.src.clone())]);
+        let _ = app.apply(Command::MakeDirStart);
+        for c in "new".chars() {
+            let _ = app.apply(Command::InsertChar(c));
+        }
+        let _ = app.apply(Command::MakeDirCommit);
+        assert!(!w.src.join("new").exists());
+        assert_eq!(text(app), "Busy: new is being copied or moved");
+        select(app, "a");
+        let _ = app.apply(Command::OpenEditor);
+        assert!(app.pending_edit.is_none());
+        assert_eq!(text(app), "Busy: a is being copied or moved");
+        // Nor pasted into: a folder being copied into `dst`.
+        fs::create_dir(w.dst.join("sub")).unwrap();
+        app.right = Pane::new(w.dst.join("sub")).unwrap();
+        app.tasks = Tasks::default();
+        app.tasks
+            .hold_for_tests(vec![Location::Local(w.dst.join("sub"))]);
+        let _ = app.apply(Command::CopyToOther);
+        assert_eq!(app.tasks.count(), 1, "not queued");
+        assert_eq!(text(app), "Busy: sub is being copied or moved");
+        // Elsewhere both work.
+        app.tasks = Tasks::default();
+        let _ = app.apply(Command::OpenEditor);
+        assert_eq!(app.pending_edit.as_deref(), Some(w.src.join("a").as_path()));
+    }
+
+    #[test]
+    fn a_paste_is_refused_while_its_host_cannot_tell_what_is_there() {
+        let mut w = world();
+        let app = &mut w.app;
+        // `dst` stands for a host whose connection a copy holds.
+        let busy = gate::Gated {
+            open: w.gate.clone(),
+            busy: Some(w.dst.clone()),
+        };
+        app.right = Pane::with_fs(Arc::new(busy), Location::Local(w.dst.clone())).unwrap();
+        select(app, "a");
+        let _ = app.apply(Command::CopyToOther);
+        assert!(!app.tasks.active(), "not planned as if `a` were free");
+        assert!(!matches!(app.mode, crate::mode::Mode::PasteConflict { .. }));
+        assert_eq!(
+            text(app),
+            "Busy: a copy is using this host; try again when it is done"
+        );
+    }
+
+    #[test]
+    fn marks_stay_when_too_many_copies_wait() {
+        let mut w = world();
+        let app = &mut w.app;
+        for _ in 0..MAX_QUEUED {
+            app.tasks.hold_for_tests(Vec::new());
+        }
+        select(app, "a");
+        let _ = app.apply(Command::ToggleMark);
+        select(app, "b");
+        let _ = app.apply(Command::ToggleMark);
+        let _ = app.apply(Command::CopyToOther);
+        assert_eq!(
+            text(app),
+            "Too many copies waiting; try again when some are done"
+        );
+        assert_eq!(app.left.marked.len(), 2, "kept for another try");
+        assert_eq!(app.tasks.count(), MAX_QUEUED);
+    }
+
+    #[test]
+    fn a_name_being_copied_to_is_taken_for_the_next_copy() {
+        let mut w = world();
+        let app = &mut w.app;
+        select(app, "a");
+        let _ = app.apply(Command::CopyToOther);
+        reported(app);
+        // `p` of `a` into `dst`: the name is not on disk yet, but taken.
+        let _ = app.apply(Command::Yank);
+        app.switch_pane();
+        let _ = app.apply(Command::Paste);
+        assert!(matches!(app.mode, crate::mode::Mode::PasteConflict { .. }));
+        let _ = app.apply(Command::Back);
+        fs::write(&w.gate, "").unwrap();
+        finish(app);
+    }
+}

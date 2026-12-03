@@ -153,6 +153,7 @@ export const NOT_IN_GAME = {
     E: ["renames the marked files in your editor", "印を付けたものの名前をエディタでまとめて変える"],
     y: ["copies to kura's clipboard (p pastes)", "kura のクリップボードへコピーする"],
     p: ["pastes kura's clipboard", "クリップボードから貼り付ける"],
+    Escape: ["cancels the copy running in the background", "バックグラウンドのコピーを止める"],
     P: ["previews the file beside the list", "一覧の隣でプレビューする"],
     T: ["switches a Markdown preview to source", "Markdown をソース表示に切り替える"],
     Y: ["sends @path to a coding agent", "エージェントに @path を送る"],

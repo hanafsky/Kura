@@ -247,6 +247,25 @@ pub trait Fs: Send + Sync {
     /// Create (or truncate) a file and write it as a stream.
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>>;
 
+    /// Create a new file and write it as a stream; fails with
+    /// [`io::ErrorKind::AlreadyExists`] if `path` is taken.
+    fn create_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        if self.try_exists_no_follow(path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "already exists",
+            ));
+        }
+        self.open_write(path)
+    }
+
+    /// [`Fs::rename`] to a name in a folder that only the caller writes
+    /// to (a copy's own new folder), so that it need not be looked up
+    /// first. Backends that can check cheaply still refuse to replace.
+    fn rename_in_own(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename(from, to)
+    }
+
     /// Whether the filesystem can still be used (a remote connection may
     /// have broken or ended).
     fn is_alive(&self) -> bool {
@@ -277,6 +296,16 @@ pub trait Fs: Send + Sync {
     /// Whether something (a dangling symlink too) exists at `path`.
     fn exists_no_follow(&self, path: &Path) -> bool {
         self.symlink_metadata(path).is_ok()
+    }
+
+    /// [`Fs::exists_no_follow`], but an ssh host in use by a copy
+    /// ([`crate::sftp::BUSY`]) is an error, not a free name.
+    fn try_exists_no_follow(&self, path: &Path) -> io::Result<bool> {
+        match self.symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(e) if crate::sftp::is_busy(&e) => Err(e),
+            Err(_) => Ok(false),
+        }
     }
 }
 
@@ -380,6 +409,14 @@ impl Fs for LocalFs {
         Ok(Box::new(fs::File::create(path)?))
     }
 
+    fn create_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        Ok(Box::new(file))
+    }
+
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o7777))
@@ -432,6 +469,9 @@ pub mod mem {
         dead: std::sync::atomic::AtomicBool,
         /// `rename` fails as across devices (`EXDEV`).
         no_rename: std::sync::atomic::AtomicBool,
+        /// `rename` to another folder fails as across devices; within one
+        /// folder it works (as on a real disk mounted below another).
+        no_move: std::sync::atomic::AtomicBool,
     }
 
     fn denied() -> io::Error {
@@ -492,6 +532,12 @@ pub mod mem {
         /// Make `rename` fail like a rename across devices (`EXDEV`).
         pub fn refuse_renames(&self) {
             self.no_rename
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        /// Make `rename` to another folder fail like one across devices.
+        pub fn refuse_moves(&self) {
+            self.no_move
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
@@ -651,7 +697,9 @@ pub mod mem {
             Ok(())
         }
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            if self.no_rename.load(std::sync::atomic::Ordering::Relaxed) {
+            let elsewhere = self.no_move.load(std::sync::atomic::Ordering::Relaxed)
+                && from.parent() != to.parent();
+            if elsewhere || self.no_rename.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(io::Error::new(
                     io::ErrorKind::CrossesDevices,
                     "Invalid cross-device link",

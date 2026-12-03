@@ -589,8 +589,12 @@ pub struct App {
     pub connections: Vec<Connection>,
     /// The `~/.ssh/config` the host list (`S`) reads.
     pub ssh_config: Option<SshConfig>,
-    /// Shows the progress of copies to and from ssh hosts and cancels them.
+    /// Shows the progress of a deletion on an ssh host and of comparing
+    /// contents, and cancels them; tests also run tasks with it.
     pub progress: Box<dyn crate::progress::Progress>,
+    /// Copies and moves running in the background, and those waiting
+    /// ([`crate::task`]).
+    pub tasks: crate::task::Tasks,
     /// Keys changed by the config file, shown by the key help (`?`); the
     /// key translation has its own copy. Empty (the defaults) in tests.
     pub keymap: crate::keymap::Keymap,
@@ -717,6 +721,7 @@ impl App {
             connections: Vec::new(),
             ssh_config: SshConfig::from_env(),
             progress: Box::new(crate::progress::Silent),
+            tasks: crate::task::Tasks::default(),
             keymap: crate::keymap::Keymap::default(),
             guard: crate::guard::Policy::only(&launch_dir),
             ai_log: if cfg!(test) {
@@ -1182,6 +1187,18 @@ impl App {
         let fs = pane.fs.clone();
         let host = pane.location.host().map(str::to_string);
         let mtime = pane.items.get(pane.selected).and_then(Entry::modified);
+        // A copy holds the host's only connection: reading it here would
+        // keep kura waiting ([`crate::task`]). Read once the copy is done.
+        if host.as_deref().is_some_and(|h| self.tasks.uses_host(h)) {
+            if let Some(preview) = self.text_preview.as_mut() {
+                let busy = Tr::new(
+                    "Busy: a copy is using this host; the preview follows when it is done",
+                    "使用中: この接続先はコピーに使っている。終わったらプレビューする",
+                );
+                preview.hold(busy.get().to_string());
+            }
+            return;
+        }
         if let Some(preview) = self.text_preview.as_mut() {
             preview.sync(&*fs, host.as_deref(), path.as_deref(), mtime, |p| {
                 if is_media {

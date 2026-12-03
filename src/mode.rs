@@ -133,10 +133,14 @@ pub enum Mode {
         /// The changes to show, one per line.
         changes: Vec<String>,
     },
-    /// Quitting while external commands still run in the background:
-    /// `y` quits (they keep running), any other key cancels.
+    /// Quitting while external commands still run in the background, or
+    /// copies run or wait ([`crate::task`]): `y` quits (the commands keep
+    /// running, the copies are cancelled), any other key cancels.
     ConfirmQuit {
+        /// External commands running in the background.
         running: usize,
+        /// Copies and moves running or waiting ([`crate::task`]).
+        tasks: usize,
         /// The mode to go back to.
         back: Box<Mode>,
     },

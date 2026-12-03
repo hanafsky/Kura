@@ -668,6 +668,13 @@ impl PanePreview {
     /// changed. `load` reads the entry; it is a parameter so tests can
     /// count calls. On an ssh `host` the modification time of the listing
     /// (`listed_mtime`) is used, so that a draw costs no round trip.
+    /// Show `text` instead of the file, and read the file at the next
+    /// [`PanePreview::sync`].
+    pub fn hold(&mut self, text: String) {
+        self.source = None;
+        self.content = PreviewContent::Message(text);
+    }
+
     pub fn sync(
         &mut self,
         fs: &dyn Fs,

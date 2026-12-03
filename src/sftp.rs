@@ -17,7 +17,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::i18n::Tr;
@@ -65,6 +66,7 @@ mod open {
     pub const WRITE: u32 = 0x02;
     pub const CREAT: u32 = 0x08;
     pub const TRUNC: u32 = 0x10;
+    pub const EXCL: u32 = 0x20;
 }
 
 /// Which fields of an attribute block are present.
@@ -105,6 +107,18 @@ pub const STALLED: Tr = Tr::new(
     "The server stopped responding; disconnected (S to reconnect)",
     "サーバーが応答しないので接続を切った（S で接続し直せる）",
 );
+/// Why an ssh host is not used now: a copy (a task) is in a request to it,
+/// and kura does not wait for that, so that it keeps responding.
+pub const BUSY: Tr = Tr::new(
+    "Busy: a copy is using this host; try again when it is done",
+    "使用中: この接続先はコピーに使っている。終わってからもう一度",
+);
+/// How long a request off a task's thread waits for the connection while
+/// a task holds it before it is [`BUSY`]. A task holds it for one
+/// [`PIPELINE`] of chunks (512 KiB) at a time and lets a waiting request
+/// in between: long enough for that at 256 KiB/s, so that browsing during
+/// an ordinary upload is not refused, short of [`CANCEL_AFTER`].
+const BUSY_AFTER: Duration = Duration::from_secs(2);
 /// Why a connection was closed: `Esc` while the server was not answering.
 pub const CANCELLED: Tr = Tr::new(
     "Cancelled while the server was not responding; disconnected (S to reconnect)",
@@ -113,8 +127,18 @@ pub const CANCELLED: Tr = Tr::new(
 
 /// The screen text for an error message of this module (which is in
 /// English, like the OS's), if it has one.
+/// The error for [`BUSY`].
+pub fn busy() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, BUSY.en)
+}
+
+/// Whether `e` is [`BUSY`]: an ssh host in use by a copy, not an answer.
+pub fn is_busy(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::WouldBlock && e.to_string() == BUSY.en
+}
+
 pub fn localized(reason: &str) -> Option<&'static str> {
-    [STALLED, CANCELLED]
+    [STALLED, CANCELLED, BUSY]
         .into_iter()
         .find(|t| t.en == reason)
         .map(Tr::get)
@@ -400,13 +424,23 @@ enum Waited {
     TimedOut,
     /// The thread ended.
     Closed,
-    /// `Esc` was pressed (see [`crate::progress::cancel_while_waiting`]).
+    /// The task was cancelled, or `Esc` pressed (see
+    /// [`crate::progress::cancel_while_waiting`]).
     Cancelled,
 }
 
 /// The next value from `rx`, waiting at most `limit` (`None`: forever).
-/// After [`CANCEL_AFTER`], `Esc` gives the wait up.
+/// After [`CANCEL_AFTER`], a cancelled task (or `Esc`) gives the wait up.
 fn wait<T>(rx: &mpsc::Receiver<T>, limit: Option<Duration>) -> Result<T, Waited> {
+    wait_cancelling_after(rx, limit, CANCEL_AFTER)
+}
+
+/// [`wait`], which may be given up once `cancel_after` has passed.
+fn wait_cancelling_after<T>(
+    rx: &mpsc::Receiver<T>,
+    limit: Option<Duration>,
+    cancel_after: Duration,
+) -> Result<T, Waited> {
     let started = Instant::now();
     loop {
         let elapsed = started.elapsed();
@@ -420,7 +454,7 @@ fn wait<T>(rx: &mpsc::Receiver<T>, limit: Option<Duration>) -> Result<T, Waited>
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Waited::Closed),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if started.elapsed() >= CANCEL_AFTER && crate::progress::cancel_while_waiting() {
+        if started.elapsed() >= cancel_after && crate::progress::cancel_while_waiting() {
             return Err(Waited::Cancelled);
         }
     }
@@ -566,10 +600,120 @@ fn closed() -> io::Error {
 
 struct Inner {
     session: Mutex<Session>,
+    /// A task's thread holds [`Inner::session`] ([`Held`]).
+    task_holds: AtomicBool,
+    /// Requests off a task's thread waiting for [`Inner::session`]: a
+    /// task lets them in before taking it again.
+    waiting: AtomicUsize,
+}
+
+/// The connection, held for a request; says when a task's thread lets go.
+struct Held<'a> {
+    session: MutexGuard<'a, Session>,
+    task_holds: Option<&'a AtomicBool>,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(flag) = self.task_holds {
+            flag.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 impl Inner {
-    fn lock(&self) -> MutexGuard<'_, Session> {
+    /// The connection, for a request. A task's thread waits as long as it
+    /// takes. Any other (the event loop, the preview's) waits for another
+    /// of them as before, but for a task [`BUSY_AFTER`] at most, then gives
+    /// up with [`BUSY`]: a task's request to a host that stopped answering
+    /// holds the connection until it gives up itself.
+    fn lock(&self) -> io::Result<Held<'_>> {
+        if crate::progress::on_task_thread() {
+            return Ok(self.lock_for_task());
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let held = self.lock_off_task();
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        held
+    }
+
+    /// [`Inner::lock`] on a task's thread: after letting a waiting request
+    /// in, as long as it takes, and said ([`Inner::task_holds`]).
+    fn lock_for_task(&self) -> Held<'_> {
+        let start = Instant::now();
+        while self.waiting.load(Ordering::SeqCst) > 0
+            && start.elapsed() < Duration::from_millis(100)
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let session = self.lock_waiting();
+        self.task_holds.store(true, Ordering::SeqCst);
+        Held {
+            session,
+            task_holds: Some(&self.task_holds),
+        }
+    }
+
+    /// The connection for closing a handle: never given up on (a handle
+    /// must not be left open), but on a task's thread said like
+    /// [`Inner::lock`], so that others still give up on a stuck host.
+    fn lock_closing(&self) -> Held<'_> {
+        match crate::progress::on_task_thread() {
+            true => self.lock_for_task(),
+            false => Held {
+                session: self.lock_waiting(),
+                task_holds: None,
+            },
+        }
+    }
+
+    /// Whether a task holds the connection now.
+    fn task_holds(&self) -> bool {
+        self.task_holds.load(Ordering::SeqCst)
+    }
+
+    fn lock_off_task(&self) -> io::Result<Held<'_>> {
+        let mut task_since = None;
+        loop {
+            match self.session.try_lock() {
+                Ok(session) => {
+                    return Ok(Held {
+                        session,
+                        task_holds: None,
+                    })
+                }
+                Err(TryLockError::Poisoned(e)) => {
+                    return Ok(Held {
+                        session: e.into_inner(),
+                        task_holds: None,
+                    })
+                }
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if !self.task_holds.load(Ordering::SeqCst) {
+                task_since = None;
+            } else if task_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_AFTER {
+                return Err(busy());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The connection, however long it takes (closing a handle).
+    fn lock_waiting(&self) -> MutexGuard<'_, Session> {
         // A panic while holding the lock leaves the session as it was;
         // carrying on is no worse than any other broken connection.
         self.session.lock().unwrap_or_else(|e| e.into_inner())
@@ -633,28 +777,45 @@ impl SftpFs {
         let fs = SftpFs {
             inner: Arc::new(Inner {
                 session: Mutex::new(session),
+                task_holds: AtomicBool::new(false),
+                waiting: AtomicUsize::new(0),
             }),
         };
         Ok((fs, home))
     }
 
-    fn lock(&self) -> MutexGuard<'_, Session> {
+    fn lock(&self) -> io::Result<Held<'_>> {
         self.inner.lock()
     }
 
+    fn open_writer(&self, path: &Path, flags: u32) -> io::Result<Box<dyn Write + Send>> {
+        let reply = self.lock()?.call(fxp::OPEN, |b| {
+            put_path(b, path);
+            put_u32(b, flags);
+            put_u32(b, 0);
+        })?;
+        let handle = expect_handle(reply)?;
+        Ok(Box::new(SftpWriter {
+            fs: self.clone(),
+            handle,
+            offset: 0,
+            buf: Vec::new(),
+        }))
+    }
+
     fn stat_with(&self, ty: u8, path: &Path) -> io::Result<Attrs> {
-        let reply = self.lock().call(ty, |b| put_path(b, path))?;
+        let reply = self.lock()?.call(ty, |b| put_path(b, path))?;
         expect_attrs(reply)
     }
 
     fn path_ok(&self, ty: u8, path: &Path) -> io::Result<()> {
-        let reply = self.lock().call(ty, |b| put_path(b, path))?;
+        let reply = self.lock()?.call(ty, |b| put_path(b, path))?;
         expect_ok(reply)
     }
 
     /// Every name in `dir` (without `.` and `..`) and its attributes.
     fn list(&self, dir: &Path) -> io::Result<Vec<(Vec<u8>, Attrs)>> {
-        let mut s = self.lock();
+        let mut s = self.lock()?;
         let handle = expect_handle(s.call(fxp::OPENDIR, |b| put_path(b, dir))?)?;
         let mut names = Vec::new();
         let result = loop {
@@ -686,7 +847,13 @@ impl SftpFs {
 
 impl Fs for SftpFs {
     fn is_alive(&self) -> bool {
-        let mut s = self.lock();
+        // In use by a copy: alive as far as anyone knows, without waiting.
+        if self.inner.task_holds() && !crate::progress::on_task_thread() {
+            return true;
+        }
+        let Ok(mut s) = self.lock() else {
+            return true;
+        };
         let exited = s
             .child
             .as_mut()
@@ -704,7 +871,7 @@ impl Fs for SftpFs {
         // together before waiting for the answers.
         let mut link_is_dir = HashMap::new();
         {
-            let mut s = self.lock();
+            let mut s = self.lock()?;
             let mut ids = Vec::new();
             for (i, (_, a)) in names.iter().enumerate() {
                 if a.kind() == FileKind::Symlink {
@@ -743,7 +910,7 @@ impl Fs for SftpFs {
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        let reply = self.lock().call(fxp::REALPATH, |b| put_path(b, path))?;
+        let reply = self.lock()?.call(fxp::REALPATH, |b| put_path(b, path))?;
         let real = expect_one_name(reply)?;
         // Some servers resolve paths that do not exist; the trait asks
         // for an existing one.
@@ -752,14 +919,14 @@ impl Fs for SftpFs {
     }
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
-        let reply = self.lock().call(fxp::READLINK, |b| put_path(b, path))?;
+        let reply = self.lock()?.call(fxp::READLINK, |b| put_path(b, path))?;
         expect_one_name(reply)
     }
 
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
         // OpenSSH takes the target first, the reverse of the draft; other
         // servers follow OpenSSH here.
-        let reply = self.lock().call(fxp::SYMLINK, |b| {
+        let reply = self.lock()?.call(fxp::SYMLINK, |b| {
             put_path(b, target);
             put_path(b, link);
         })?;
@@ -767,13 +934,13 @@ impl Fs for SftpFs {
     }
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
-        let reply = self.lock().call(fxp::MKDIR, |b| {
+        let reply = self.lock()?.call(fxp::MKDIR, |b| {
             put_path(b, path);
             put_u32(b, 0); // no attributes
         })?;
         // A plain FAILURE is what OpenSSH answers for an existing name.
         match expect_ok(reply) {
-            Err(e) if e.kind() == io::ErrorKind::Other && self.exists_no_follow(path) => Err(
+            Err(e) if e.kind() == io::ErrorKind::Other && self.try_exists_no_follow(path)? => Err(
                 io::Error::new(io::ErrorKind::AlreadyExists, "already exists"),
             ),
             r => r,
@@ -794,22 +961,32 @@ impl Fs for SftpFs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        let taken = || io::Error::new(io::ErrorKind::AlreadyExists, "already exists");
-        if from != to && self.exists_no_follow(to) {
-            return Err(taken());
+        if from != to && self.try_exists_no_follow(to)? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "already exists",
+            ));
         }
-        let reply = self.lock().call(fxp::RENAME, |b| {
+        self.rename_in_own(from, to)
+    }
+
+    /// One request: OpenSSH's server does not replace an entry on rename
+    /// (it links), and answers a taken name with a plain FAILURE.
+    fn rename_in_own(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let reply = self.lock()?.call(fxp::RENAME, |b| {
             put_path(b, from);
             put_path(b, to);
         })?;
         match expect_ok(reply) {
-            Err(e) if e.kind() == io::ErrorKind::Other && self.exists_no_follow(to) => Err(taken()),
+            Err(e) if e.kind() == io::ErrorKind::Other && self.try_exists_no_follow(to)? => Err(
+                io::Error::new(io::ErrorKind::AlreadyExists, "already exists"),
+            ),
             r => r,
         }
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
-        let reply = self.lock().call(fxp::OPEN, |b| {
+        let reply = self.lock()?.call(fxp::OPEN, |b| {
             put_path(b, path);
             put_u32(b, open::READ);
             put_u32(b, 0);
@@ -826,22 +1003,16 @@ impl Fs for SftpFs {
     }
 
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
-        let reply = self.lock().call(fxp::OPEN, |b| {
-            put_path(b, path);
-            put_u32(b, open::WRITE | open::CREAT | open::TRUNC);
-            put_u32(b, 0);
-        })?;
-        let handle = expect_handle(reply)?;
-        Ok(Box::new(SftpWriter {
-            fs: self.clone(),
-            handle,
-            offset: 0,
-            buf: Vec::new(),
-        }))
+        self.open_writer(path, open::WRITE | open::CREAT | open::TRUNC)
+    }
+
+    /// One request: the server refuses a taken name.
+    fn create_write(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
+        self.open_writer(path, open::WRITE | open::CREAT | open::EXCL)
     }
 
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        let reply = self.lock().call(fxp::SETSTAT, |b| {
+        let reply = self.lock()?.call(fxp::SETSTAT, |b| {
             put_path(b, path);
             put_u32(b, attr::PERMISSIONS);
             put_u32(b, mode & 0o7777);
@@ -864,7 +1035,7 @@ struct SftpReader {
 impl SftpReader {
     /// Fetch the next bytes into `buf`.
     fn fill(&mut self) -> io::Result<()> {
-        let mut s = self.fs.lock();
+        let mut s = self.fs.lock()?;
         let mut ids = Vec::with_capacity(PIPELINE);
         for i in 0..PIPELINE as u64 {
             let off = self.offset + i * CHUNK as u64;
@@ -928,7 +1099,7 @@ impl Read for SftpReader {
 
 impl Drop for SftpReader {
     fn drop(&mut self) {
-        let _ = self.fs.lock().close_handle(&self.handle);
+        let _ = self.fs.inner.lock_closing().close_handle(&self.handle);
     }
 }
 
@@ -946,7 +1117,7 @@ impl SftpWriter {
         if self.buf.is_empty() {
             return Ok(());
         }
-        let mut s = self.fs.lock();
+        let mut s = self.fs.lock()?;
         let mut ids = Vec::new();
         for chunk in self.buf.chunks(CHUNK) {
             let off = self.offset;
@@ -987,7 +1158,7 @@ impl Write for SftpWriter {
 impl Drop for SftpWriter {
     fn drop(&mut self) {
         let _ = self.send_buffered();
-        let _ = self.fs.lock().close_handle(&self.handle);
+        let _ = self.fs.inner.lock_closing().close_handle(&self.handle);
     }
 }
 

@@ -696,13 +696,8 @@ pub fn run_step(step: &Step, bin: &dyn crate::undo::Bin) -> Result<Vec<Action>, 
 
 fn local_copier(fs: &dyn Fs, moving: bool) -> crate::fs_utils::Copier<'_> {
     crate::fs_utils::Copier {
-        src: fs,
-        dst: fs,
-        same_fs: true,
-        progress: None,
-        item: 0,
-        items: 0,
         moving,
+        ..crate::fs_utils::Copier::new(fs, fs, true, true)
     }
 }
 
@@ -771,6 +766,11 @@ impl App {
             Command::GoBottom => review.selected = last,
             Command::SelectRow(row) => review.selected = row.min(last),
             Command::ToggleMark => review.toggle(&on_disk),
+            // A plan is checked against the disk, which a copy may be
+            // changing meanwhile.
+            Command::ConfirmPlan if review.running.is_none() && self.tasks.active() => {
+                self.notify_error(crate::task::WAIT_FOR_TASKS)
+            }
             Command::ConfirmPlan if review.running.is_none() => {
                 // Settled against the disk as it is now.
                 review.settle(&on_disk, false);
@@ -1229,6 +1229,22 @@ mod tests {
         for c in cmds {
             let _ = app.apply(c.clone());
         }
+    }
+
+    #[test]
+    fn a_plan_is_not_carried_out_while_a_copy_runs() {
+        use crate::command::Command;
+        let mut s = setup();
+        send(&mut s.app, json!([{"op": "trash", "path": "a.txt"}])).unwrap();
+        s.app.tasks.hold_for_tests(Vec::new());
+        keys(&mut s.app, &[Command::ConfirmPlan]);
+        assert!(s.app.plan.as_ref().unwrap().running.is_none());
+        let text = s.app.message.as_ref().map(|m| m.text.clone());
+        assert_eq!(
+            text.as_deref(),
+            Some("Wait until the copy or move finishes")
+        );
+        assert!(s.proj.join("a.txt").exists());
     }
 
     #[test]

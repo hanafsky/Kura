@@ -269,7 +269,14 @@ After `+`, `-` or `|` (see [Marking](@/docs/basics.md#marking) and [Filters](@/d
 
 ## Copy in progress
 
-While a paste copies to or from an ssh host, the status line shows `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`. `Esc` (or `Ctrl-C`) stops it; other keys are ignored until it is done. Deleting on an ssh host works the same way (`Deleting 120/3400 index.js  Esc: cancel`).
+Copies and moves (`c`, `m`, `p`, dropped files) run in the background: kura keeps working meanwhile, `kura msg` and `kura mcp` included. The status line shows the progress: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel` to or from an ssh host, `Copying 2/5 IMG_0123.jpg  Esc: cancel` on this machine (each file is copied whole, so a large file is not cut short). A copy started meanwhile waits its turn (`(+1 queued)`), and an error stays in front of the progress.
+
+- `Esc` in the file list stops the running copy; those waiting go on. What was copied stays (and `u` can undo it); of a folder copied only in part, what the copy made is removed (a file you put there meanwhile stays).
+- Until a copy is done, what it reads or writes cannot be deleted, renamed or moved (`Busy: a is being copied or moved`); nothing can be made, edited, pasted or run with a command inside what it writes; and `u` and approving a plan wait (`Wait until the copy or move finishes`). A move to another disk removes only what it copied: an entry that appeared in a moved folder meanwhile stays there, and you are told.
+- While a copy uses an ssh host, other requests to that host take turns with it; if the copy holds the host for more than 2 seconds (it stopped answering), they give up with `Busy: a copy is using this host; try again when it is done` instead of holding kura up. If the connection goes in the middle of a file, the message names the unfinished file left on the host.
+- Each file is written under a hidden name (`.name.kura-part-…`) and gets its name when it is complete. Quitting asks first and cancels the copies; what they did is recorded. If a copy is still inside a large file after 6 seconds, kura quits anyway and says which unfinished part file is left.
+
+Deleting on an ssh host still runs in the foreground: the status line shows `Deleting 120/3400 index.js  Esc: cancel`, `Esc` (or `Ctrl-C`) stops it, and other keys are ignored until it is done.
 
 ## Comparing contents in progress
 
