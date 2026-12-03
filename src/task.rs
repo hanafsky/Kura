@@ -234,6 +234,40 @@ pub struct Touches {
     pub writes: Vec<Location>,
 }
 
+/// `place` with its links resolved (on this machine; as far as it exists,
+/// the rest as it is), so that a folder reached two ways is one place.
+/// A link itself is taken as what it points to: what is busy is then
+/// rather more than less.
+pub fn normal(place: &Location) -> Location {
+    let Location::Local(path) = place else {
+        return place.clone();
+    };
+    let mut rest = Vec::new();
+    let mut p = path.as_path();
+    loop {
+        if let Ok(mut real) = std::fs::canonicalize(p) {
+            real.extend(rest.iter().rev());
+            return Location::Local(real);
+        }
+        match (p.parent(), p.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                p = parent;
+            }
+            _ => return place.clone(),
+        }
+    }
+}
+
+impl Touches {
+    fn normal(self) -> Touches {
+        Touches {
+            reads: self.reads.iter().map(normal).collect(),
+            writes: self.writes.iter().map(normal).collect(),
+        }
+    }
+}
+
 /// Whether one place is the other or contains it (on the same host).
 pub fn overlaps(a: &Location, b: &Location) -> bool {
     a.host() == b.host() && (a.path().starts_with(b.path()) || b.path().starts_with(a.path()))
@@ -310,7 +344,7 @@ impl Tasks {
             id: self.next_id,
             job,
             items,
-            touches,
+            touches: touches.normal(),
             dst_host: None,
             work: Some(work),
             reply: None,
@@ -357,6 +391,10 @@ impl Tasks {
     /// `writing`, also read by one), or the other way round, a folder
     /// holding such a place.
     pub fn busy(&self, place: &Location, writing: bool) -> bool {
+        if !self.active() {
+            return false;
+        }
+        let place = &normal(place);
         self.all().any(|t| {
             let reads = t.touches.reads.iter().filter(|_| writing);
             t.touches
@@ -371,6 +409,10 @@ impl Tasks {
     /// or moved, or that place itself): what is put there could go with
     /// that task's clean-up.
     pub fn inside_writes(&self, place: &Location) -> bool {
+        if !self.active() {
+            return false;
+        }
+        let place = &normal(place);
         self.all().any(|t| {
             t.touches
                 .writes
@@ -394,6 +436,10 @@ impl Tasks {
     /// Whether a task is to write exactly `place` (a name that is taken,
     /// for planning another copy into the same folder).
     pub fn writes(&self, place: &Location) -> bool {
+        if !self.active() {
+            return false;
+        }
+        let place = &normal(place);
         self.all().any(|t| t.touches.writes.contains(place))
     }
 
@@ -1453,6 +1499,61 @@ mod threaded {
         assert_eq!(app.undo.len(), 1);
         assert_eq!(app.tasks.finished()[0]["job"], "trash");
         assert_eq!(app.tasks.finished()[0]["result"], "cancelled");
+    }
+
+    #[test]
+    fn the_watcher_re_reads_a_pane_a_task_writes_in_at_most_once_a_second() {
+        let mut w = world();
+        let app = &mut w.app;
+        app.bin = Arc::new(GatedBin {
+            open: w.gate.clone(),
+            dir: w.dst.join(".bin"),
+        });
+        mark(app, &["a", "b"]);
+        let _ = app.apply(Command::Delete(crate::delete_confirm::DeleteKind::Normal));
+        let _ = app.apply(Command::ConfirmDelete);
+        assert!(app.tasks.active());
+        let shown = |app: &App, name: &str| app.left.items.iter().any(|e| e.file_name() == name);
+        let event = |app: &mut App, name: &str| {
+            fs::write(w.src.join(name), "").unwrap();
+            app.handle_fs_event(&crate::watch::FsEvent::Changed(vec![w.src.join(name)]));
+        };
+        event(app, "new1");
+        assert!(shown(app, "new1"), "the first change is shown at once");
+        event(app, "new2");
+        assert!(!shown(app, "new2"), "the next waits");
+        assert!(!app.reload_put_off(Instant::now()));
+        assert!(app.reload_put_off(Instant::now() + Duration::from_millis(1100)));
+        assert!(shown(app, "new2"));
+        // Not a pane the task writes in: at once, as usual.
+        fs::write(w.dst.join("d1"), "").unwrap();
+        app.handle_fs_event(&crate::watch::FsEvent::Changed(vec![w.dst.join("d1")]));
+        assert!(app.right.items.iter().any(|e| e.file_name() == "d1"));
+        fs::write(&w.gate, "").unwrap();
+        finish(app);
+    }
+
+    #[test]
+    fn a_folder_reached_through_a_link_is_the_same_busy_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut tasks = Tasks::default();
+        // Written through the link (a name not there yet)...
+        tasks.hold_for_tests(vec![Location::Local(link.join("sub/new"))]);
+        // ...is busy by its real path, and the other way round.
+        assert!(tasks.busy(&Location::Local(real.join("sub")), false));
+        assert!(tasks.writes(&Location::Local(real.join("sub/new"))));
+        assert!(tasks.inside_writes(&Location::Local(real.join("sub/new/x"))));
+        assert!(!tasks.busy(&Location::Local(tmp.path().join("other")), false));
+        // A host path is left as it is.
+        let host = |p: &str| Location::Remote {
+            host: "h".into(),
+            path: p.into(),
+        };
+        assert_eq!(normal(&host("/x/../y")), host("/x/../y"));
     }
 
     #[test]

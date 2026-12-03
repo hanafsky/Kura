@@ -451,6 +451,20 @@ fn affects_pane(paths: &[PathBuf], pane: &Pane) -> bool {
         .is_some_and(|d| watch::affects_dir(paths, &watch::dir_keys(d)))
 }
 
+/// While a task writes in a folder a pane shows, the watcher reports a
+/// change every moment: that pane is re-read at most once a
+/// [`TaskReloads::EVERY`], without asking git (the task re-reads both
+/// panes, git included, when it ends). Index 0 is the left pane.
+#[derive(Default)]
+pub struct TaskReloads {
+    last: [Option<std::time::Instant>; 2],
+    pending: [bool; 2],
+}
+
+impl TaskReloads {
+    pub const EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+}
+
 /// Entries copied with `y`, and the filesystem they are on (a paste on
 /// another one copies across, e.g. from an ssh host to the local disk).
 pub struct Clipboard {
@@ -596,6 +610,8 @@ pub struct App {
     /// Copies and moves running in the background, and those waiting
     /// ([`crate::task`]).
     pub tasks: crate::task::Tasks,
+    /// Watcher reloads of the panes a task writes in ([`TaskReloads`]).
+    pub task_reloads: TaskReloads,
     /// Keys changed by the config file, shown by the key help (`?`); the
     /// key translation has its own copy. Empty (the defaults) in tests.
     pub keymap: crate::keymap::Keymap,
@@ -633,6 +649,9 @@ pub struct App {
     /// The plan from an AI waiting for the user, or being carried out
     /// ([`crate::plan`]).
     pub plan: Option<Box<crate::plan::Review>>,
+    /// What the agent changes and a plan review show from the disk, read
+    /// once instead of on every frame.
+    pub draw_cache: crate::draw_cache::DrawCache,
     /// zoxide and its list (`z`), see [`crate::zoxide`].
     pub zoxide: crate::zoxide::Zoxide,
     /// Romaji search of Japanese names, see [`crate::migemo`].
@@ -723,6 +742,7 @@ impl App {
             ssh_config: SshConfig::from_env(),
             progress: Box::new(crate::progress::Silent),
             tasks: crate::task::Tasks::default(),
+            task_reloads: TaskReloads::default(),
             keymap: crate::keymap::Keymap::default(),
             guard: crate::guard::Policy::only(&launch_dir),
             ai_log: if cfg!(test) {
@@ -740,6 +760,7 @@ impl App {
             journal: crate::human_log::Journal::off(),
             bin: crate::undo::default_bin(),
             plan: None,
+            draw_cache: crate::draw_cache::DrawCache::default(),
             zoxide: crate::zoxide::Zoxide::default(),
             migemo: crate::migemo::Migemo::default(),
             agent_watch: None,
@@ -986,6 +1007,8 @@ impl App {
                 return;
             }
         };
+        // Whatever changed may be shown outside the panes too.
+        self.draw_cache.clear();
         let log = match event {
             FsEvent::Changed(paths) => self.touches_agent_log(paths),
             _ => true,
@@ -993,11 +1016,65 @@ impl App {
         if log {
             self.reload_agent_changes();
         }
+        let now = std::time::Instant::now();
+        let left = left && !self.reload_under_task(0, now);
+        let right = right && !self.reload_under_task(1, now);
         self.refresh_panes(left, right);
+    }
+
+    /// The watcher reported a change in pane `i` (0: left): if a task
+    /// writes there, re-read it without git, or later if it was re-read
+    /// less than [`TaskReloads::EVERY`] ago. Whether it was handled so.
+    fn reload_under_task(&mut self, i: usize, now: std::time::Instant) -> bool {
+        let pane = if i == 0 { &self.left } else { &self.right };
+        if !self.tasks.busy(&pane.location, false) {
+            return false;
+        }
+        let r = &mut self.task_reloads;
+        if r.last[i].is_some_and(|t| now.duration_since(t) < TaskReloads::EVERY) {
+            r.pending[i] = true;
+            return true;
+        }
+        r.last[i] = Some(now);
+        r.pending[i] = false;
+        let pane = if i == 0 {
+            &mut self.left
+        } else {
+            &mut self.right
+        };
+        if let Err(e) = pane.reload() {
+            let msg = fs_error_message(&e, pane.current_dir());
+            self.notify_error(msg);
+        }
+        self.update_visual_marks();
+        self.cancel_rename_if_target_gone();
+        true
+    }
+
+    /// Re-read a pane whose re-reading [`App::reload_under_task`] put off,
+    /// once it is due (called by the event loop). Whether one was.
+    pub fn reload_put_off(&mut self, now: std::time::Instant) -> bool {
+        let mut any = false;
+        for i in 0..2 {
+            let r = &self.task_reloads;
+            let due = r.pending[i]
+                && r.last[i].is_none_or(|t| now.duration_since(t) >= TaskReloads::EVERY);
+            if !due {
+                continue;
+            }
+            self.task_reloads.pending[i] = false;
+            any = true;
+            if !self.reload_under_task(i, now) {
+                // The task ended meanwhile: as usual, git too.
+                self.refresh_panes(i == 0, i == 1);
+            }
+        }
+        any
     }
 
     /// Re-read both panes by hand (`R`), e.g. with `KURA_WATCH=off`.
     pub fn refresh_all(&mut self) {
+        self.draw_cache.clear();
         if self.refresh_panes(true, true) {
             self.notify_info(Tr::new("Refreshed", "読み直した"));
         }

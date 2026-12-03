@@ -729,6 +729,7 @@ impl App {
         let (chosen, refused, warned) = review.counts();
         let steps = review.rows.len();
         self.plan = Some(Box::new(review));
+        self.draw_cache.clear();
         self.mode = Mode::Plan;
         self.notify_info(tt!(
             "Plan from AI: {steps} step(s); y: run the chosen, n: reject",
