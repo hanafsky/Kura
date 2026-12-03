@@ -258,6 +258,10 @@ pub struct PendingPaste {
     /// Trash).
     pub dst_local: bool,
     pub transfer: Transfer,
+    /// `c` / `m`: clear the marks of the active pane (the entries came
+    /// from there) when done. Not for files dropped from outside, whose
+    /// destination is the active pane.
+    pub clear_marks: bool,
     /// The hosts of both sides, for the log of what the user did.
     pub hosts: crate::human_log::Hosts,
 }

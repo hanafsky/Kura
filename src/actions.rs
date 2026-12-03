@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::app::{fs_error_message, App, Clipboard, Pane};
 use crate::delete_confirm::DeleteKind;
+use crate::drop::{DropChoice, DropFrom};
 use crate::fs_utils::Copier;
 use crate::i18n::{tf, tt, Text, Tr};
 use crate::mode::{Mode, PaneType};
@@ -178,6 +179,12 @@ pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
         return;
     }
     let items = target_paths(app);
+    transfer_items(app, items, moving);
+}
+
+/// Copy or move `items` of the active pane to the directory of the
+/// opposite pane: `c` / `m`, and a drag between the panes.
+fn transfer_items(app: &mut App, items: Vec<PathBuf>, moving: bool) {
     if items.is_empty() {
         return;
     }
@@ -206,13 +213,7 @@ pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
             fs.symlink_metadata(p).is_ok_and(|m| m.is_dir()) && dst_dir.starts_with(canon(p))
         });
         if let Some(p) = into_itself {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
-            let (en, ja) = (transfer.verb_tr().en.to_lowercase(), transfer.verb_tr().ja);
-            let text = tt!(
-                "Cannot {en} a folder into itself: {name}",
-                "フォルダをその中へは{ja}できない: {name}"
-            );
-            app.notify_error(text);
+            app.notify_error(into_itself_error(&transfer, p));
             return;
         }
     }
@@ -223,6 +224,96 @@ pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
         transfer,
     );
     let reason = denied_transfer(app, &items, &src.location, &dst.location);
+    start_transfer(app, pending, reason);
+}
+
+/// The error for copying or moving the folder `p` into itself.
+fn into_itself_error(transfer: &Transfer, p: &Path) -> Text {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    let (en, ja) = (transfer.verb_tr().en.to_lowercase(), transfer.verb_tr().ja);
+    tt!(
+        "Cannot {en} a folder into itself: {name}",
+        "フォルダをその中へは{ja}できない: {name}"
+    )
+}
+
+/// An answer in the drop menu ([`Mode::Drop`]): copy or move the dropped
+/// entries into the folder of the pane they were dropped on, like `c` /
+/// `m` (collisions, progress, undo, the log of what the user did and the
+/// AI guard included).
+pub fn choose_drop(app: &mut App, choice: DropChoice) {
+    let Mode::Drop { offer, .. } = std::mem::replace(&mut app.mode, Mode::Filer) else {
+        return;
+    };
+    let moving = match choice {
+        DropChoice::Copy => false,
+        DropChoice::Move => true,
+        DropChoice::Cancel => {
+            app.notify_info(Tr::new("Drop cancelled", "ドロップをやめた"));
+            return;
+        }
+    };
+    match offer.from {
+        DropFrom::Outside => drop_from_outside(app, &offer.paths, offer.to, moving),
+        DropFrom::Pane(from) => {
+            if app.active != from {
+                app.switch_pane();
+            }
+            transfer_items(app, offer.paths, moving);
+        }
+    }
+}
+
+/// Copy or move local files dropped from outside kura into the folder of
+/// the pane `to` (an upload on an ssh host). Moving a file into the
+/// folder it is in, and a folder into itself, are refused.
+fn drop_from_outside(app: &mut App, paths: &[PathBuf], to: PaneType, moving: bool) {
+    let Some(first) = paths.first() else {
+        return;
+    };
+    let dst = match to {
+        PaneType::Left => &app.left,
+        PaneType::Right => &app.right,
+    };
+    let to_name = dst.location.display(&app.homes);
+    let transfer = if moving {
+        Transfer::Move { to: to_name }
+    } else {
+        Transfer::Copy { to: to_name }
+    };
+    if let Some(dst_dir) = dst.location.local_path() {
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let dst_dir = canon(dst_dir);
+        let into_itself = paths.iter().find(|p| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) && dst_dir.starts_with(canon(p))
+        });
+        if let Some(p) = into_itself {
+            app.notify_error(into_itself_error(&transfer, p));
+            return;
+        }
+        let here = |p: &&PathBuf| p.parent().is_some_and(|d| canon(d) == dst_dir);
+        if moving {
+            if let Some(p) = paths.iter().find(here) {
+                app.notify_info(tf!(
+                    "Already in this folder: {}",
+                    "すでにこのフォルダにある: {}",
+                    display_name(p)
+                ));
+                return;
+            }
+        }
+    }
+    let src_location = Location::Local(first.parent().unwrap_or(first).to_path_buf());
+    let src_fs: Arc<dyn Fs> = Arc::new(crate::vfs::LocalFs);
+    let mut pending = plan_transfer(
+        paths,
+        (&src_location, &src_fs),
+        (&dst.location, &dst.fs),
+        transfer,
+    );
+    // The marks are in the destination; nothing was marked to be dropped.
+    pending.clear_marks = false;
+    let reason = denied_transfer(app, paths, &src_location, &dst.location);
     start_transfer(app, pending, reason);
 }
 
@@ -322,6 +413,7 @@ fn plan_transfer(
         ssh,
         dst_local,
         transfer,
+        clear_marks: true,
     }
 }
 
@@ -416,7 +508,9 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
     if pending.transfer == Transfer::Paste {
         let _ = app.current_pane_mut().refresh();
     } else {
-        app.current_pane_mut().marked.clear();
+        if pending.clear_marks {
+            app.current_pane_mut().marked.clear();
+        }
         let _ = app.left.refresh();
         let _ = app.right.refresh();
     }

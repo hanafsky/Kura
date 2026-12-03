@@ -232,9 +232,14 @@ The mouse is off by default, so that a drag selects text in the terminal as befo
 - Click a file list to make that pane the active one and put the cursor on the row; double-click acts as `Enter`. In the lists (`A`, `W`, `S`, `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice of `Y`, the steps of a plan) a click chooses the row and a double click acts as `Enter`, except on the plan approval screen and the agent choice, where it only chooses.
 - The wheel moves the cursor of the file list under it (1 row, the active pane stays; `[general] wheel_rows` changes it), the other lists, and scrolls the text viewer and the diff. In the `Enter` preview it shows the next / previous file, or page of a PDF / Office document; over the `P` preview, the next / previous entry. There, wheel events that follow each other within 150 ms are one step, so one flick of a trackpad does not skip many files.
 - Drag the border between the panes to change their widths (each keeps at least 12 columns).
+- Drag an entry (or the marked entries) onto the other pane and let go to copy or move it there (see [Drag and drop](#drag-and-drop)); a short move stays a click.
 - Nothing happens while typing a name or in a dialog that asks a question.
 
 While kura takes the mouse, a drag goes to kura instead of selecting text. Hold `Shift` while dragging to select text anyway (most terminals: kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal); on macOS iTerm2 uses `Option` and Terminal.app `Fn`. `KURA_MOUSE=off` turns it off again for one run.
+
+### Drag and drop
+
+Drop files from Finder or another app on kura's window: the terminal pastes their paths, and kura asks whether to copy (`c` / `Enter`, the default) or move (`m`) them into the active pane's folder, or not (`Esc`). It works as `c` / `m`: name collisions ask, `u` takes it back, `kura log` records it, and an ssh host gets them uploaded. Pasted text is a drop only when every path in it exists; while a name is typed, a paste goes into the prompt as text. Ghostty (also Herdr.app), iTerm2, Terminal.app, kitty, WezTerm and most other terminals paste dropped files' paths, and herdr passes them on (checked with 0.9.5). Dragging from kura to other apps is not possible yet.
 
 ## Color Map
 

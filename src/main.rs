@@ -19,6 +19,7 @@ mod config_cli;
 mod delete_confirm;
 mod diff;
 mod document;
+mod drop;
 mod editor;
 mod external;
 mod fs_utils;
