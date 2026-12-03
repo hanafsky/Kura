@@ -25,7 +25,7 @@ If connecting fails, the status line says why, for example:
 - `Cannot connect to web: the server has no SFTP subsystem`
 - `Cannot connect to web: Unexpected data from the server (does the remote shell print text at login?)` — the server's shell startup files print text; make them quiet for non-interactive shells.
 
-A server that stops answering, or stops taking what kura sends, for 30 seconds ends the connection: kura closes it and reports `The server stopped responding; disconnected (S to reconnect)`. The pane stays where it was; choose the host again with `S` to reconnect. During a copy, `Esc` pressed while the server is not answering closes the connection at once instead of waiting out the 30 seconds. The limit is for one request that the server neither answers nor takes, not for a whole transfer. When the connection is closed in the middle of a copy to the host, the partly written file may stay there.
+A server that stops answering, or stops taking what kura sends, for 30 seconds ends the connection: kura closes it and reports `The server stopped responding; disconnected (S to reconnect)`. The pane stays where it was; choose the host again with `S` to reconnect. During a copy, `Esc` pressed once the server has not answered for 5 seconds closes the connection at once instead of waiting out the 30 seconds. The limit is for one request that the server neither answers nor takes, not for a whole transfer. When the connection is closed in the middle of a copy to the host, the partly written file may stay there.
 
 ## What works on a host
 

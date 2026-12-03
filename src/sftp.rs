@@ -92,8 +92,10 @@ const MAX_PACKET: usize = 1024 * 1024;
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a wait goes on before `Esc` (during a copy with a progress)
 /// may give it up, closing the connection (see [`crate::progress`]).
-/// Shorter waits end by themselves and the copy stops at its next chunk.
-const CANCEL_AFTER: Duration = Duration::from_secs(1);
+/// Shorter waits end by themselves and the copy stops at its next chunk;
+/// long enough that a slow but working link (one [`PIPELINE`] of replies
+/// can take seconds) is not cut by an ordinary `Esc`.
+const CANCEL_AFTER: Duration = Duration::from_secs(5);
 /// How often a wait looks for `Esc`.
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 
