@@ -395,6 +395,13 @@ impl Tasks {
         }
     }
 
+    /// Answer every AI waiting for a task now: the event loop is about to
+    /// hand the terminal over (the editor, `ssh`) and cannot answer later
+    /// in time.
+    pub fn answer_all_now(&mut self) {
+        self.answer_overdue(Instant::now() + Duration::from_secs(24 * 3600));
+    }
+
     /// Answer the AIs whose time is up at `now`: the task still runs (or
     /// waits).
     fn answer_overdue(&mut self, now: Instant) {
@@ -529,6 +536,8 @@ impl App {
             )),
         }
         if let Some((responder, _)) = task.reply.take() {
+            // A refusal of another request meanwhile is not this one's.
+            self.last_refusal = None;
             responder.send(self.message_outcome());
         }
         // A preview held while the copy used its host.
@@ -550,16 +559,20 @@ impl App {
 
     /// kura quits: drop the tasks waiting, cancel the running one and
     /// wait a little for it to stop, so that what it did is recorded.
-    pub fn shutdown_tasks(&mut self) {
+    /// Whether it stopped in time (nothing ran is stopped too).
+    pub fn shutdown_tasks(&mut self) -> bool {
         self.tasks.queue.clear();
         let Some(running) = self.tasks.running.as_ref() else {
-            return;
+            return true;
         };
         running.cancel.store(true, Ordering::SeqCst);
         let id = running.task.id;
         match self.tasks.rx.recv_timeout(QUIT_WAIT) {
-            Ok((done, outcome)) if done == id => self.end_running(id, outcome),
-            _ => eprintln!("kura: a copy did not stop in time; what it did was not logged"),
+            Ok((done, outcome)) if done == id => {
+                self.end_running(id, outcome);
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -574,10 +587,23 @@ pub mod gate {
 
     use crate::vfs::{Entry, Fs, LocalFs, Metadata};
 
-    /// [`LocalFs`], but [`Fs::copy_file`] waits until the file `open`
-    /// exists (at most 20 s).
+    /// [`LocalFs`], but [`Fs::copy_file`] and [`Fs::open_read`] wait
+    /// until the file `open` exists (at most 20 s).
     pub struct Gated {
         pub open: PathBuf,
+    }
+
+    impl Gated {
+        fn wait(&self) -> io::Result<()> {
+            let start = Instant::now();
+            while !self.open.exists() {
+                if start.elapsed() > Duration::from_secs(20) {
+                    return Err(io::Error::other("the gate never opened"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        }
     }
 
     impl Fs for Gated {
@@ -615,19 +641,14 @@ pub mod gate {
             LocalFs.rename(from, to)
         }
         fn open_read(&self, p: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+            self.wait()?;
             LocalFs.open_read(p)
         }
         fn open_write(&self, p: &Path) -> io::Result<Box<dyn io::Write + Send>> {
             LocalFs.open_write(p)
         }
         fn copy_file(&self, src: &Path, dst: &Path) -> io::Result<()> {
-            let start = Instant::now();
-            while !self.open.exists() {
-                if start.elapsed() > Duration::from_secs(20) {
-                    return Err(io::Error::other("the gate never opened"));
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            self.wait()?;
             LocalFs.copy_file(src, dst)
         }
     }
@@ -1054,7 +1075,7 @@ mod threaded {
             std::thread::sleep(Duration::from_millis(50));
             fs::write(gate, "").unwrap();
         });
-        app.shutdown_tasks();
+        assert!(app.shutdown_tasks());
         opener.join().unwrap();
         assert!(!app.tasks.active());
         assert!(w.dst.join("a").exists());

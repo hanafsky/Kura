@@ -564,3 +564,59 @@ fn a_wait_gives_up_once_the_task_is_cancelled_and_not_before() {
         Err(Waited::TimedOut)
     ));
 }
+
+#[test]
+fn real_server_takes_a_copy_on_the_task_thread_and_stays_usable_after_esc() {
+    use crate::app::{App, Pane};
+    use crate::command::Command;
+    use crate::vfs::Location;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (src, dst) = (root.join("src"), root.join("dst"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&dst).unwrap();
+    // Several chunks, so that the copy reports after its first one.
+    std::fs::write(src.join("big"), vec![7u8; 3 << 20]).unwrap();
+    std::fs::write(dst.join("there"), "t").unwrap();
+    let Some((sftp, _)) = real_server(&root) else {
+        return;
+    };
+    let gate = root.join("go");
+    let picker = ratatui_image::picker::Picker::halfblocks();
+    let mut app = App::with_panes(picker, src.clone(), src.clone(), root.clone()).unwrap();
+    let gated: Arc<dyn Fs> = Arc::new(crate::task::gate::Gated { open: gate.clone() });
+    app.left = Pane::with_fs(gated, Location::Local(src.clone())).unwrap();
+    let web = Location::Remote {
+        host: "web".into(),
+        path: dst.clone(),
+    };
+    app.right = Pane::with_fs(Arc::new(sftp), web).unwrap();
+    app.tasks.threaded = true;
+    let _ = app.apply(Command::CopyToOther);
+    // Held before reading `big`: the host is the copy's meanwhile.
+    assert!(app.tasks.uses_host("web"));
+    let (responder, answer) = crate::ipc::Responder::channel();
+    app.handle_incoming(crate::ipc::Request::State, responder);
+    let state = answer.try_recv().unwrap().unwrap();
+    assert_eq!(state["state"]["tasks"][0]["state"], "running");
+    let _ = app.apply(Command::CancelTask);
+    std::fs::write(&gate, "").unwrap();
+    let start = Instant::now();
+    while app.tasks.active() {
+        assert!(start.elapsed() < Duration::from_secs(10), "still copying");
+        app.collect_tasks();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let text = app.message.as_ref().map(|m| m.text.clone()).unwrap();
+    assert_eq!(text, "Copy cancelled (copied 0)");
+    // The half-written file is gone; the session still lists the host.
+    assert!(!dst.join("big").exists());
+    let names: Vec<String> = app
+        .right
+        .items
+        .iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["there"]);
+    assert!(app.right.refresh().is_ok());
+}

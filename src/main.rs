@@ -86,7 +86,7 @@ fn run(
     ipc_error: Option<i18n::Text>,
     config: config::Loaded,
     private: bool,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<(PathBuf, bool), Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     // Query the terminal for its graphics protocol and font size.
@@ -151,12 +151,16 @@ fn run(
         app.notify_error(i18n::Text::join(&errors, "; "));
     }
     let res = run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx);
-    // A copy still running is cancelled; what it did is recorded.
-    app.shutdown_tasks();
+    // A copy still running is cancelled (said in the status line while
+    // it stops); what it did is recorded.
+    if app.tasks.cancel() {
+        let _ = terminal.draw(|f| ui::ui(f, &mut app));
+    }
+    let stopped = app.shutdown_tasks();
     // A pane kura zoomed in herdr for the full-screen preview.
     app.release_pane_zoom();
     res?;
-    Ok(app.exit_dir())
+    Ok((app.exit_dir(), stopped))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -211,7 +215,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     terminal::restore();
     // Returning the error prints it to stderr after the terminal is restored.
     drop(ipc_server);
-    let last_dir = res?;
+    let (last_dir, stopped) = res?;
+    if !stopped {
+        eprintln!("kura: a copy did not stop in time; what it did was not logged");
+    }
     if let Some(file) = cli.last_dir_path {
         std::fs::write(&file, last_dir.as_os_str().as_encoded_bytes())
             .map_err(|e| format!("cannot write {}: {e}", file.display()))?;

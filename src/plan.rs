@@ -775,7 +775,7 @@ impl App {
             // A plan is checked against the disk, which a copy may be
             // changing meanwhile.
             Command::ConfirmPlan if review.running.is_none() && self.tasks.active() => {
-                self.notify_info(crate::task::WAIT_FOR_TASKS)
+                self.notify_error(crate::task::WAIT_FOR_TASKS)
             }
             Command::ConfirmPlan if review.running.is_none() => {
                 // Settled against the disk as it is now.
