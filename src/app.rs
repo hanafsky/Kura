@@ -378,6 +378,9 @@ impl Pane {
 /// right edge by a long path. e.g. `Permission denied: a_locked`.
 pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
     let mut reason = err.to_string();
+    if let Some(text) = crate::sftp::localized(&reason) {
+        reason = text.to_string();
+    }
     // Drop the trailing " (os error N)" that std appends to OS errors.
     if let Some(idx) = reason.rfind(" (os error ") {
         if reason.ends_with(')') {

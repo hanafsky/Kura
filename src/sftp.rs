@@ -6,8 +6,10 @@
 //! its requests and waits for the replies. Reads and writes of file contents
 //! send several requests before waiting ([`PIPELINE`] chunks of [`CHUNK`]
 //! bytes), so a large file does not cost one round trip per chunk. Replies
-//! are read on a background thread, which lets a request give up after
-//! [`REPLY_TIMEOUT`] instead of freezing kura on a dead connection.
+//! are read and requests written on background threads, which lets a
+//! request give up after [`REPLY_TIMEOUT`] instead of freezing kura on a
+//! dead connection, whether the server stopped answering or stopped
+//! reading. A connection given up on is closed (`ssh` is stopped).
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -16,8 +18,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use crate::i18n::Tr;
 use crate::vfs::{Entry, FileKind, Fs, Metadata};
 
 /// Packet types (draft-ietf-secsh-filexfer-02, SFTP version 3).
@@ -81,8 +84,43 @@ pub const PIPELINE: usize = 16;
 /// Longest packet accepted. A length beyond it means the stream is not
 /// SFTP, typically text printed by the remote shell's startup files.
 const MAX_PACKET: usize = 1024 * 1024;
-/// How long a request waits for its reply once connected.
+/// How long a request waits for its reply once connected, and how long
+/// writing one request (at most a [`CHUNK`] and its header) may take
+/// before the server is taken to have stopped reading. One limit for both:
+/// either way the connection is stuck, and the limit is for a stuck
+/// connection, not for how long a whole transfer takes.
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a wait goes on before `Esc` (during a copy with a progress)
+/// may give it up, closing the connection (see [`crate::progress`]).
+/// Shorter waits end by themselves and the copy stops at its next chunk.
+const CANCEL_AFTER: Duration = Duration::from_secs(1);
+/// How often a wait looks for `Esc`.
+const WAIT_SLICE: Duration = Duration::from_millis(100);
+
+/// Why a connection was given up on: the server stopped answering or
+/// stopped reading what kura sends.
+pub const STALLED: Tr = Tr::new(
+    "The server stopped responding; disconnected (S to reconnect)",
+    "サーバーが応答しないので接続を切った（S で接続し直せる）",
+);
+/// Why a connection was closed: `Esc` while the server was not answering.
+pub const CANCELLED: Tr = Tr::new(
+    "Cancelled while the server was not responding; disconnected (S to reconnect)",
+    "サーバーの応答を待つ間に止めたので接続を切った（S で接続し直せる）",
+);
+
+/// The screen text for an error message of this module (which is in
+/// English, like the OS's), if it has one.
+pub fn localized(reason: &str) -> Option<&'static str> {
+    [STALLED, CANCELLED]
+        .into_iter()
+        .find(|t| t.en == reason)
+        .map(Tr::get)
+}
+
+fn stalled() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, STALLED.en)
+}
 
 /// The message for a stream that is not SFTP.
 pub const NOT_SFTP: &str =
@@ -332,16 +370,74 @@ fn spawn_reader(mut r: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<
     rx
 }
 
+/// Write the packets sent on the returned channel to `w` on a background
+/// thread, answering each with the result on the other. The thread ends
+/// (closing `w`) when the sender is dropped or a write fails. It is never
+/// joined: a write the server does not read blocks until `ssh` is killed,
+/// and with a shared connection (`ControlMaster`) maybe not even then.
+fn spawn_writer(
+    mut w: impl Write + Send + 'static,
+) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<io::Result<()>>) {
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for packet in rx {
+            let res = w.write_all(&packet).and_then(|()| w.flush());
+            let end = res.is_err();
+            if done_tx.send(res).is_err() || end {
+                return;
+            }
+        }
+    });
+    (tx, done_rx)
+}
+
+/// How a wait on a background thread ended without a value.
+enum Waited {
+    /// The limit passed.
+    TimedOut,
+    /// The thread ended.
+    Closed,
+    /// `Esc` was pressed (see [`crate::progress::cancel_while_waiting`]).
+    Cancelled,
+}
+
+/// The next value from `rx`, waiting at most `limit` (`None`: forever).
+/// After [`CANCEL_AFTER`], `Esc` gives the wait up.
+fn wait<T>(rx: &mpsc::Receiver<T>, limit: Option<Duration>) -> Result<T, Waited> {
+    let started = Instant::now();
+    loop {
+        let elapsed = started.elapsed();
+        let slice = match limit {
+            Some(l) if elapsed >= l => return Err(Waited::TimedOut),
+            Some(l) => WAIT_SLICE.min(l - elapsed),
+            None => WAIT_SLICE,
+        };
+        match rx.recv_timeout(slice) {
+            Ok(v) => return Ok(v),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Waited::Closed),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if started.elapsed() >= CANCEL_AFTER && crate::progress::cancel_while_waiting() {
+            return Err(Waited::Cancelled);
+        }
+    }
+}
+
 /// The connection: requests out, replies in.
 struct Session {
-    out: Box<dyn Write + Send>,
+    /// Requests for the writing thread ([`spawn_writer`]).
+    requests: mpsc::Sender<Vec<u8>>,
+    /// Its answer to each request: written or not.
+    written: mpsc::Receiver<io::Result<()>>,
     replies: mpsc::Receiver<io::Result<Vec<u8>>>,
     /// Replies that arrived before the one being waited for.
     stash: HashMap<u32, Reply>,
     next_id: u32,
     /// Why the connection is unusable; every later request fails with it.
     broken: Option<(io::ErrorKind, String)>,
-    /// How long to wait for a reply (`None`: forever).
+    /// How long to wait for a reply, or for a request to be written
+    /// (`None`: forever).
     timeout: Option<Duration>,
     /// The `ssh` process, stopped when the session ends or breaks.
     child: Option<Child>,
@@ -366,12 +462,31 @@ impl Session {
         e
     }
 
-    fn write_packet(&mut self, packet: &[u8]) -> io::Result<()> {
-        let res = self.out.write_all(packet).and_then(|()| self.out.flush());
-        res.map_err(|e| {
-            let e = if is_disconnect(&e) { closed() } else { e };
-            self.fail(e)
-        })
+    /// The error for a wait that ended without a value; the connection
+    /// is given up on.
+    fn give_up(&mut self, why: Waited) -> io::Error {
+        let e = match why {
+            Waited::TimedOut => stalled(),
+            Waited::Closed => closed(),
+            Waited::Cancelled => io::Error::new(io::ErrorKind::ConnectionAborted, CANCELLED.en),
+        };
+        self.fail(e)
+    }
+
+    /// Write `packet`, waiting at most [`Session::timeout`] for it to be
+    /// taken (a server that does not read leaves it blocked).
+    fn write_packet(&mut self, packet: Vec<u8>) -> io::Result<()> {
+        if self.requests.send(packet).is_err() {
+            return Err(self.fail(closed()));
+        }
+        match wait(&self.written, self.timeout) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                let e = if is_disconnect(&e) { closed() } else { e };
+                Err(self.fail(e))
+            }
+            Err(why) => Err(self.give_up(why)),
+        }
     }
 
     /// Send a request whose payload `body` writes; returns its id.
@@ -384,7 +499,7 @@ impl Session {
         body(&mut packet);
         let len = (packet.len() - 4) as u32;
         packet[..4].copy_from_slice(&len.to_be_bytes());
-        self.write_packet(&packet)?;
+        self.write_packet(packet)?;
         Ok(id)
     }
 
@@ -395,16 +510,11 @@ impl Session {
                 return Ok(reply);
             }
             self.check()?;
-            let packet = match self.timeout {
-                Some(t) => self.replies.recv_timeout(t).map_err(|e| match e {
-                    mpsc::RecvTimeoutError::Timeout => {
-                        io::Error::new(io::ErrorKind::TimedOut, "The server stopped responding")
-                    }
-                    mpsc::RecvTimeoutError::Disconnected => closed(),
-                }),
-                None => self.replies.recv().map_err(|_| closed()),
+            let packet = match wait(&self.replies, self.timeout) {
+                Ok(p) => p,
+                Err(why) => return Err(self.give_up(why)),
             };
-            let (got, reply) = match packet.and_then(|p| p).and_then(|p| parse_reply(&p)) {
+            let (got, reply) = match packet.and_then(|p| parse_reply(&p)) {
                 Ok(r) => r,
                 Err(e) => return Err(self.fail(e)),
             };
@@ -428,8 +538,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Closing ssh's input ends it; do not wait on a hung connection.
-        self.out = Box::new(io::sink());
+        // Closing ssh's input (ending the writing thread, unless it is
+        // stuck in a write) ends it; do not wait on a hung connection.
+        self.requests = mpsc::channel().0;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -490,8 +601,10 @@ impl SftpFs {
         child: Option<Child>,
         timeout: Duration,
     ) -> io::Result<(SftpFs, PathBuf)> {
+        let (requests, written) = spawn_writer(writer);
         let mut session = Session {
-            out: Box::new(writer),
+            requests,
+            written,
             replies: spawn_reader(reader),
             stash: HashMap::new(),
             next_id: 1,
@@ -502,7 +615,7 @@ impl SftpFs {
         // INIT carries a version instead of a request id.
         let mut init = vec![0, 0, 0, 5, fxp::INIT];
         put_u32(&mut init, 3);
-        session.write_packet(&init)?;
+        session.write_packet(init)?;
         let packet = session.replies.recv().map_err(|_| closed()).and_then(|p| p);
         let packet = packet.map_err(|e| session.fail(e))?;
         let mut c = Cursor { buf: &packet };
