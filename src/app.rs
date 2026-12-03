@@ -589,8 +589,9 @@ pub struct App {
     pub connections: Vec<Connection>,
     /// The `~/.ssh/config` the host list (`S`) reads.
     pub ssh_config: Option<SshConfig>,
-    /// Shows the progress of a deletion on an ssh host and of comparing
-    /// contents, and cancels them; tests also run tasks with it.
+    /// The progress tasks report to when they run on the spot (tests,
+    /// [`crate::task::Tasks::threaded`] off); a task on its thread reports
+    /// to the status line instead.
     pub progress: Box<dyn crate::progress::Progress>,
     /// Copies and moves running in the background, and those waiting
     /// ([`crate::task`]).

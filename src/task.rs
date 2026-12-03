@@ -696,12 +696,12 @@ impl App {
     }
 }
 
-/// What kura says after quitting when a copy did not stop in time:
+/// What kura says after quitting when a task did not stop in time:
 /// `partial`, the part file being written, and the entry it is part of
 /// (one of `touches.writes`), which is then only partly copied.
 fn left_over(touches: &Touches, dst_host: Option<&str>, partial: Option<&Path>) -> String {
     let mut text =
-        "kura: a copy did not stop in time; what it did is not in the log of what you did"
+        "kura: a task (copy, move or deletion) did not stop in time; what it did is not in the log of what you did"
             .to_string();
     let Some(part) = partial else {
         return text;

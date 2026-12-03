@@ -1127,6 +1127,29 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_local_folder_removes_a_link_in_it_not_what_it_points_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (doomed, kept) = (tmp.path().join("d"), tmp.path().join("kept"));
+        fs::create_dir_all(doomed.join("sub")).unwrap();
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("precious"), "p").unwrap();
+        fs::write(doomed.join("sub/f"), "f").unwrap();
+        std::os::unix::fs::symlink(&kept, doomed.join("link")).unwrap();
+        std::os::unix::fs::symlink(kept.join("precious"), doomed.join("flink")).unwrap();
+        let removal = remove_all(
+            &LocalFs,
+            std::slice::from_ref(&doomed),
+            &mut crate::progress::Silent,
+        );
+        assert!(
+            matches!(removal.each[..], [(_, Removed::Gone)]),
+            "{removal:?}"
+        );
+        assert!(!doomed.exists());
+        assert_eq!(fs::read_to_string(kept.join("precious")).unwrap(), "p");
+    }
+
+    #[test]
     fn removal_messages() {
         assert_eq!(
             removal_message(DeleteKind::Normal, 3, 0, None),

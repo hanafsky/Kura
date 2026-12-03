@@ -495,7 +495,12 @@ fn remove_copied(copier: &mut Copier, src: &Path) -> io::Result<()> {
             }
             continue;
         }
-        let now = copier.src.symlink_metadata(&c.path)?;
+        let now = match copier.src.symlink_metadata(&c.path) {
+            Ok(now) => now,
+            // Gone already (deleted meanwhile): nothing to remove.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
         if (now.len, now.modified) != c.stamp {
             kept = true;
             continue;
