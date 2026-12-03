@@ -97,6 +97,11 @@ pub struct Planner {
 }
 
 impl Planner {
+    /// The folder the entries go to.
+    pub fn dst_dir(&self) -> &Path {
+        &self.dst_dir
+    }
+
     pub fn new(items: Vec<PasteItem>, dst_dir: PathBuf) -> Self {
         Self {
             items,
@@ -433,7 +438,8 @@ pub fn execute(
 /// Copy to a destination that was free when planned. Refuses instead of
 /// silently replacing if something appeared there in the meantime. What
 /// a failed or cancelled copy made there (a folder copied in part) is
-/// removed: the name was free, so it is all this copy's own.
+/// removed again, and only that: an entry put in such a folder meanwhile
+/// (by the user) keeps it.
 fn copy_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
     if copier.dst.exists_no_follow(dst) {
         return Err(io::Error::new(
@@ -441,11 +447,45 @@ fn copy_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
             "already exists",
         ));
     }
+    copier.made.clear();
+    copier.copied.clear();
     let result = copier.copy(src, dst);
     if result.is_err() {
-        let _ = remove_entry(copier.dst, dst);
+        for (path, dir) in std::mem::take(&mut copier.made).into_iter().rev() {
+            let _ = match dir {
+                true => copier.dst.remove_dir(&path),
+                false => copier.dst.remove_file(&path),
+            };
+        }
     }
     result
+}
+
+/// After a move made by copying: remove from the source what was copied,
+/// and only that. An entry that appeared in a moved folder meanwhile
+/// stays with its folder, and the move is reported as not complete.
+fn remove_copied(copier: &mut Copier, src: &Path) -> io::Result<()> {
+    let mut kept = false;
+    for (path, dir) in std::mem::take(&mut copier.copied).into_iter().rev() {
+        match dir {
+            true => {
+                if let Err(e) = copier.src.remove_dir(&path) {
+                    match copier.src.read_dir_all(&path) {
+                        Ok(left) if !left.is_empty() => kept = true,
+                        _ => return Err(e),
+                    }
+                }
+            }
+            false => copier.src.remove_file(&path)?,
+        }
+    }
+    if kept {
+        let name = src.file_name().unwrap_or_default().to_string_lossy();
+        return Err(io::Error::other(format!(
+            "copied, but {name} got new entries while it was moved; they were left there"
+        )));
+    }
+    Ok(())
 }
 
 /// Whether a failed rename should be done as a copy and a removal
@@ -477,7 +517,7 @@ pub fn move_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<(
         }
     }
     copy_to_free(copier, src, dst)?;
-    remove_entry(copier.src, src)
+    remove_copied(copier, src)
 }
 
 /// Move `src` onto the existing entry at `dst`, replacing it. On one
@@ -501,7 +541,7 @@ pub fn move_overwriting(copier: &mut Copier, src: &Path, dst: &Path) -> io::Resu
         }
     }
     overwrite_entry(copier, src, dst)?;
-    remove_entry(copier.src, src)
+    remove_copied(copier, src)
 }
 
 /// Absolute form of `path` without resolving its last component, so a
@@ -566,6 +606,7 @@ pub fn overwrite_entry(copier: &mut Copier, src: &Path, dst: &Path) -> io::Resul
     }
 
     let staged = staging_name(fs, dst, "new");
+    copier.copied.clear();
     if let Err(e) = copier.copy(src, &staged) {
         let _ = remove_entry(fs, &staged);
         return Err(e);
@@ -602,6 +643,124 @@ mod tests {
 
     fn on_disk(names: &'static [&'static str]) -> impl Fn(&Path) -> bool {
         move |p: &Path| names.iter().any(|n| Path::new("/dst").join(n) == p)
+    }
+
+    /// Calls `act` at each report (counted from 1); cancels at `stop`.
+    struct Meddle<F: FnMut(usize)> {
+        n: usize,
+        stop: usize,
+        act: F,
+    }
+
+    impl<F: FnMut(usize)> crate::progress::Progress for Meddle<F> {
+        fn update(&mut self, _: &crate::progress::Status) -> bool {
+            self.n += 1;
+            (self.act)(self.n);
+            self.n < self.stop
+        }
+    }
+
+    #[test]
+    fn a_cancelled_copy_removes_what_it_made_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("d"), tmp.path().join("out/d"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir(tmp.path().join("out")).unwrap();
+        fs::write(src.join("f1"), "1").unwrap();
+        fs::write(src.join("f2"), "2").unwrap();
+        let mine = dst.join("mine.txt");
+        let mut progress = Meddle {
+            n: 0,
+            stop: 2,
+            // The user saves a file into the folder being copied.
+            act: |n| {
+                if n == 2 {
+                    fs::write(&mine, "mine").unwrap();
+                }
+            },
+        };
+        let mut copier = Copier {
+            progress: Some(&mut progress),
+            ..Copier::new(&LocalFs, &LocalFs, true, true)
+        };
+        assert!(copy_to_free(&mut copier, &src, &dst).is_err());
+        let left: Vec<_> = fs::read_dir(&dst)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["mine.txt"], "the copied file is gone, theirs stays");
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+        assert!(src.join("f1").exists() && src.join("f2").exists());
+    }
+
+    #[test]
+    fn a_move_by_copying_keeps_what_appeared_in_the_source_meanwhile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("d"), tmp.path().join("out/d"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir(tmp.path().join("out")).unwrap();
+        fs::write(src.join("f1"), "1").unwrap();
+        fs::write(src.join("f2"), "2").unwrap();
+        let new = src.join("new.txt");
+        let mut progress = Meddle {
+            n: 0,
+            stop: usize::MAX,
+            // Listed already: the new file is not copied.
+            act: |n| {
+                if n == 1 {
+                    fs::write(&new, "new").unwrap();
+                }
+            },
+        };
+        // Across filesystems: copied, then the source removed.
+        let mut copier = Copier {
+            progress: Some(&mut progress),
+            moving: true,
+            ..Copier::new(&LocalFs, &LocalFs, false, false)
+        };
+        let err = move_to_free(&mut copier, &src, &dst).unwrap_err();
+        assert!(err.to_string().contains("got new entries"), "{err}");
+        assert_eq!(fs::read_to_string(dst.join("f1")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(dst.join("f2")).unwrap(), "2");
+        assert!(!src.join("f1").exists() && !src.join("f2").exists());
+        assert_eq!(fs::read_to_string(&new).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_file_is_written_under_a_part_name_until_it_is_complete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("f"), tmp.path().join("g"));
+        fs::write(&src, "data").unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        struct Watch<'a>(&'a std::cell::RefCell<Vec<Option<PathBuf>>>);
+        impl crate::progress::Progress for Watch<'_> {
+            fn update(&mut self, _: &crate::progress::Status) -> bool {
+                true
+            }
+            fn writing(&mut self, part: Option<&Path>) {
+                self.0.borrow_mut().push(part.map(Path::to_path_buf));
+            }
+        }
+        for (same_fs, local) in [(true, true), (false, false)] {
+            let _ = fs::remove_file(&dst);
+            seen.borrow_mut().clear();
+            let mut watch = Watch(&seen);
+            let mut copier = Copier {
+                progress: Some(&mut watch),
+                ..Copier::new(&LocalFs, &LocalFs, same_fs, local)
+            };
+            copy_to_free(&mut copier, &src, &dst).unwrap();
+            let seen = seen.borrow();
+            let part = seen[0].clone().unwrap();
+            assert!(part
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".g.kura-part-"));
+            assert_eq!(seen[1], None);
+            assert!(!part.exists());
+            assert_eq!(fs::read_to_string(&dst).unwrap(), "data");
+        }
     }
 
     fn copy(src: &str, dst: &str) -> Step {

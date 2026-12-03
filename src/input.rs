@@ -1046,15 +1046,6 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
     }
     // The config file may have been read again (`Ctrl-r`).
     keys.follow(&app.keymap);
-    let hands_over = app.pending_edit.is_some()
-        || app.pending_bulk_rename.is_some()
-        || app.pending_ask_edit
-        || app.pending_run.is_some()
-        || app.pending_connect.is_some();
-    if hands_over {
-        // The loop stops meanwhile: an AI waiting for a copy is told now.
-        app.tasks.answer_all_now();
-    }
     if let Some(path) = app.pending_edit.take() {
         // Changes made meanwhile are queued and handled in the loop.
         crate::editor::edit(terminal, app, &path)?;

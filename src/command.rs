@@ -1476,6 +1476,9 @@ impl App {
             return;
         };
         let (path, is_dir) = (entry.path().to_path_buf(), entry.is_dir);
+        if crate::actions::refuse_inside_writes(self, &path) {
+            return;
+        }
         self.edit_or_open(path, is_dir);
     }
 
@@ -5874,7 +5877,7 @@ mod tests {
         #[test]
         fn move_falls_back_to_copy_when_rename_crosses_devices() {
             let (mut app, fs, _tmp) = same_host("/r/dst");
-            fs.refuse_renames();
+            fs.refuse_moves();
             select(&mut app, "sub");
             let _ = app.apply(Command::MoveToOther);
             assert_eq!(info(&app), "Moved 1 item(s) to web:/r/dst");

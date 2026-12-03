@@ -26,6 +26,7 @@ use crate::guard::Origin;
 use crate::i18n::{tf, tt, Text, Tr};
 use crate::keymap::Key;
 use crate::mode::Mode;
+use crate::vfs::Location;
 
 /// How a command runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -758,6 +759,23 @@ impl App {
             let env = ctx.env();
             (ctx, env)
         };
+        // Not where a copy writes: what the command makes there could be
+        // removed with that copy, or go half into it.
+        let inside = ctx
+            .paths()
+            .into_iter()
+            .find(|p| self.tasks.inside_writes(&Location::Local(p.to_path_buf())))
+            .map(Path::to_path_buf);
+        if let Some(p) = inside {
+            let what = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
+            return Err((
+                tt!(
+                    "Busy: {what} is being copied or moved",
+                    "使用中: {what} はコピー・移動の途中"
+                ),
+                true,
+            ));
+        }
         let argv = expand(&ext.run, &ctx).map_err(|_| {
             let why = crate::i18n::both(|| expand(&ext.run, &ctx).err().unwrap_or_default());
             let (en, ja) = (why.en, why.ja);
@@ -1469,6 +1487,29 @@ mod tests {
         app.run_external(Origin::Agent, 0);
         assert!(app.pending_run.is_none());
         assert_eq!(message(&app).0, MessageLevel::Error);
+    }
+
+    #[test]
+    fn a_command_is_not_run_where_a_copy_writes() {
+        let (tmp, mut app) = setup(vec![external("Cat", "cat {file}", RunMode::Terminal)]);
+        let left = tmp.path().join("left");
+        app.tasks
+            .hold_for_tests(vec![Location::Local(left.join("c"))]);
+        app.current_pane_mut().selected = 0;
+        let selected = app.selected_path().unwrap();
+        assert!(selected.ends_with("a b.txt"), "{}", selected.display());
+        app.run_external(Origin::User, 0);
+        assert!(app.pending_run.take().is_some(), "elsewhere it runs");
+        // A folder being copied into (or moved away) is in use, and so is
+        // everything in it.
+        app.tasks = crate::task::Tasks::default();
+        app.tasks.hold_for_tests(vec![Location::Local(left)]);
+        app.run_external(Origin::User, 0);
+        assert!(app.pending_run.is_none());
+        assert_eq!(
+            message(&app),
+            (MessageLevel::Error, "Busy: left is being copied or moved")
+        );
     }
 
     #[test]

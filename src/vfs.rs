@@ -432,6 +432,9 @@ pub mod mem {
         dead: std::sync::atomic::AtomicBool,
         /// `rename` fails as across devices (`EXDEV`).
         no_rename: std::sync::atomic::AtomicBool,
+        /// `rename` to another folder fails as across devices; within one
+        /// folder it works (as on a real disk mounted below another).
+        no_move: std::sync::atomic::AtomicBool,
     }
 
     fn denied() -> io::Error {
@@ -492,6 +495,12 @@ pub mod mem {
         /// Make `rename` fail like a rename across devices (`EXDEV`).
         pub fn refuse_renames(&self) {
             self.no_rename
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        /// Make `rename` to another folder fail like one across devices.
+        pub fn refuse_moves(&self) {
+            self.no_move
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
@@ -651,7 +660,9 @@ pub mod mem {
             Ok(())
         }
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            if self.no_rename.load(std::sync::atomic::Ordering::Relaxed) {
+            let elsewhere = self.no_move.load(std::sync::atomic::Ordering::Relaxed)
+                && from.parent() != to.parent();
+            if elsewhere || self.no_rename.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(io::Error::new(
                     io::ErrorKind::CrossesDevices,
                     "Invalid cross-device link",

@@ -17,7 +17,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::i18n::Tr;
@@ -105,6 +105,15 @@ pub const STALLED: Tr = Tr::new(
     "The server stopped responding; disconnected (S to reconnect)",
     "サーバーが応答しないので接続を切った（S で接続し直せる）",
 );
+/// Why an ssh host is not used now: a copy (a task) is in a request to it,
+/// and kura does not wait for that, so that it keeps responding.
+pub const BUSY: Tr = Tr::new(
+    "Busy: a copy is using this host; try again when it is done",
+    "使用中: この接続先はコピーに使っている。終わってからもう一度",
+);
+/// How long a request off a task's thread waits for the connection before
+/// it is [`BUSY`].
+const BUSY_AFTER: Duration = Duration::from_millis(250);
 /// Why a connection was closed: `Esc` while the server was not answering.
 pub const CANCELLED: Tr = Tr::new(
     "Cancelled while the server was not responding; disconnected (S to reconnect)",
@@ -114,7 +123,7 @@ pub const CANCELLED: Tr = Tr::new(
 /// The screen text for an error message of this module (which is in
 /// English, like the OS's), if it has one.
 pub fn localized(reason: &str) -> Option<&'static str> {
-    [STALLED, CANCELLED]
+    [STALLED, CANCELLED, BUSY]
         .into_iter()
         .find(|t| t.en == reason)
         .map(Tr::get)
@@ -579,7 +588,29 @@ struct Inner {
 }
 
 impl Inner {
-    fn lock(&self) -> MutexGuard<'_, Session> {
+    /// The connection, for a request. A task's thread waits as long as it
+    /// takes; any other (the event loop) waits [`BUSY_AFTER`] at most and
+    /// then gives up with [`BUSY`]: a task's request to a host that stopped
+    /// answering holds the connection until it gives up itself.
+    fn lock(&self) -> io::Result<MutexGuard<'_, Session>> {
+        if crate::progress::on_task_thread() {
+            return Ok(self.lock_waiting());
+        }
+        let start = Instant::now();
+        loop {
+            match self.session.try_lock() {
+                Ok(s) => return Ok(s),
+                Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+                Err(TryLockError::WouldBlock) if start.elapsed() >= BUSY_AFTER => {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, BUSY.en));
+                }
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    }
+
+    /// The connection, however long it takes (closing a handle).
+    fn lock_waiting(&self) -> MutexGuard<'_, Session> {
         // A panic while holding the lock leaves the session as it was;
         // carrying on is no worse than any other broken connection.
         self.session.lock().unwrap_or_else(|e| e.into_inner())
@@ -648,23 +679,23 @@ impl SftpFs {
         Ok((fs, home))
     }
 
-    fn lock(&self) -> MutexGuard<'_, Session> {
+    fn lock(&self) -> io::Result<MutexGuard<'_, Session>> {
         self.inner.lock()
     }
 
     fn stat_with(&self, ty: u8, path: &Path) -> io::Result<Attrs> {
-        let reply = self.lock().call(ty, |b| put_path(b, path))?;
+        let reply = self.lock()?.call(ty, |b| put_path(b, path))?;
         expect_attrs(reply)
     }
 
     fn path_ok(&self, ty: u8, path: &Path) -> io::Result<()> {
-        let reply = self.lock().call(ty, |b| put_path(b, path))?;
+        let reply = self.lock()?.call(ty, |b| put_path(b, path))?;
         expect_ok(reply)
     }
 
     /// Every name in `dir` (without `.` and `..`) and its attributes.
     fn list(&self, dir: &Path) -> io::Result<Vec<(Vec<u8>, Attrs)>> {
-        let mut s = self.lock();
+        let mut s = self.lock()?;
         let handle = expect_handle(s.call(fxp::OPENDIR, |b| put_path(b, dir))?)?;
         let mut names = Vec::new();
         let result = loop {
@@ -696,7 +727,10 @@ impl SftpFs {
 
 impl Fs for SftpFs {
     fn is_alive(&self) -> bool {
-        let mut s = self.lock();
+        // In use by a copy: alive as far as anyone knows.
+        let Ok(mut s) = self.lock() else {
+            return true;
+        };
         let exited = s
             .child
             .as_mut()
@@ -714,7 +748,7 @@ impl Fs for SftpFs {
         // together before waiting for the answers.
         let mut link_is_dir = HashMap::new();
         {
-            let mut s = self.lock();
+            let mut s = self.lock()?;
             let mut ids = Vec::new();
             for (i, (_, a)) in names.iter().enumerate() {
                 if a.kind() == FileKind::Symlink {
@@ -753,7 +787,7 @@ impl Fs for SftpFs {
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        let reply = self.lock().call(fxp::REALPATH, |b| put_path(b, path))?;
+        let reply = self.lock()?.call(fxp::REALPATH, |b| put_path(b, path))?;
         let real = expect_one_name(reply)?;
         // Some servers resolve paths that do not exist; the trait asks
         // for an existing one.
@@ -762,14 +796,14 @@ impl Fs for SftpFs {
     }
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
-        let reply = self.lock().call(fxp::READLINK, |b| put_path(b, path))?;
+        let reply = self.lock()?.call(fxp::READLINK, |b| put_path(b, path))?;
         expect_one_name(reply)
     }
 
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
         // OpenSSH takes the target first, the reverse of the draft; other
         // servers follow OpenSSH here.
-        let reply = self.lock().call(fxp::SYMLINK, |b| {
+        let reply = self.lock()?.call(fxp::SYMLINK, |b| {
             put_path(b, target);
             put_path(b, link);
         })?;
@@ -777,7 +811,7 @@ impl Fs for SftpFs {
     }
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
-        let reply = self.lock().call(fxp::MKDIR, |b| {
+        let reply = self.lock()?.call(fxp::MKDIR, |b| {
             put_path(b, path);
             put_u32(b, 0); // no attributes
         })?;
@@ -808,7 +842,7 @@ impl Fs for SftpFs {
         if from != to && self.exists_no_follow(to) {
             return Err(taken());
         }
-        let reply = self.lock().call(fxp::RENAME, |b| {
+        let reply = self.lock()?.call(fxp::RENAME, |b| {
             put_path(b, from);
             put_path(b, to);
         })?;
@@ -819,7 +853,7 @@ impl Fs for SftpFs {
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
-        let reply = self.lock().call(fxp::OPEN, |b| {
+        let reply = self.lock()?.call(fxp::OPEN, |b| {
             put_path(b, path);
             put_u32(b, open::READ);
             put_u32(b, 0);
@@ -836,7 +870,7 @@ impl Fs for SftpFs {
     }
 
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
-        let reply = self.lock().call(fxp::OPEN, |b| {
+        let reply = self.lock()?.call(fxp::OPEN, |b| {
             put_path(b, path);
             put_u32(b, open::WRITE | open::CREAT | open::TRUNC);
             put_u32(b, 0);
@@ -851,7 +885,7 @@ impl Fs for SftpFs {
     }
 
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
-        let reply = self.lock().call(fxp::SETSTAT, |b| {
+        let reply = self.lock()?.call(fxp::SETSTAT, |b| {
             put_path(b, path);
             put_u32(b, attr::PERMISSIONS);
             put_u32(b, mode & 0o7777);
@@ -874,7 +908,7 @@ struct SftpReader {
 impl SftpReader {
     /// Fetch the next bytes into `buf`.
     fn fill(&mut self) -> io::Result<()> {
-        let mut s = self.fs.lock();
+        let mut s = self.fs.lock()?;
         let mut ids = Vec::with_capacity(PIPELINE);
         for i in 0..PIPELINE as u64 {
             let off = self.offset + i * CHUNK as u64;
@@ -938,7 +972,7 @@ impl Read for SftpReader {
 
 impl Drop for SftpReader {
     fn drop(&mut self) {
-        let _ = self.fs.lock().close_handle(&self.handle);
+        let _ = self.fs.inner.lock_waiting().close_handle(&self.handle);
     }
 }
 
@@ -956,7 +990,7 @@ impl SftpWriter {
         if self.buf.is_empty() {
             return Ok(());
         }
-        let mut s = self.fs.lock();
+        let mut s = self.fs.lock()?;
         let mut ids = Vec::new();
         for chunk in self.buf.chunks(CHUNK) {
             let off = self.offset;
@@ -997,7 +1031,7 @@ impl Write for SftpWriter {
 impl Drop for SftpWriter {
     fn drop(&mut self) {
         let _ = self.send_buffered();
-        let _ = self.fs.lock().close_handle(&self.handle);
+        let _ = self.fs.inner.lock_waiting().close_handle(&self.handle);
     }
 }
 

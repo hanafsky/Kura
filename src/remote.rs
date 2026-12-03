@@ -142,8 +142,11 @@ impl App {
             ));
             return;
         }
+        let path = self.current_pane().current_dir().join(name);
+        if crate::actions::refuse_inside_writes(self, &path) {
+            return;
+        }
         let pane = self.current_pane_mut();
-        let path = pane.current_dir().join(name);
         let result = pane.fs.create_dir(&path);
         let hosts = crate::human_log::Hosts::same(pane.location.host());
         let op = crate::human_log::Op::Mkdir;

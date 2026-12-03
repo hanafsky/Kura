@@ -162,13 +162,10 @@ impl App {
         // A copy that started in the background: answered when it is
         // done, or after a while with its task ([`crate::task`]).
         let responder = match outcome {
-            Ok(_) => {
-                let by = std::time::Instant::now() + crate::task::REPLY_AFTER;
-                match self.tasks.hold_reply(since, responder, by) {
-                    Some(responder) => responder,
-                    None => return,
-                }
-            }
+            Ok(_) => match self.tasks.hold_reply(since, responder) {
+                Some(responder) => responder,
+                None => return,
+            },
             Err(_) => responder,
         };
         responder.send(outcome);
@@ -507,6 +504,7 @@ impl App {
             "left": self.pane_state(&self.left),
             "right": self.pane_state(&self.right),
             "tasks": self.tasks.state(&visible),
+            "finished_tasks": self.tasks.finished(),
         });
         let mut data = Map::new();
         data.insert("state".into(), state);

@@ -696,14 +696,8 @@ pub fn run_step(step: &Step, bin: &dyn crate::undo::Bin) -> Result<Vec<Action>, 
 
 fn local_copier(fs: &dyn Fs, moving: bool) -> crate::fs_utils::Copier<'_> {
     crate::fs_utils::Copier {
-        src: fs,
-        dst: fs,
-        same_fs: true,
-        progress: None,
-        item: 0,
-        items: 0,
         moving,
-        local: true,
+        ..crate::fs_utils::Copier::new(fs, fs, true, true)
     }
 }
 
@@ -1242,7 +1236,7 @@ mod tests {
         use crate::command::Command;
         let mut s = setup();
         send(&mut s.app, json!([{"op": "trash", "path": "a.txt"}])).unwrap();
-        s.app.tasks.hold_for_tests();
+        s.app.tasks.hold_for_tests(Vec::new());
         keys(&mut s.app, &[Command::ConfirmPlan]);
         assert!(s.app.plan.as_ref().unwrap().running.is_none());
         let text = s.app.message.as_ref().map(|m| m.text.clone());

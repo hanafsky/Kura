@@ -73,6 +73,10 @@ pub trait Progress {
     /// cancels the copy.
     fn update(&mut self, status: &Status) -> bool;
 
+    /// The part file a copy writes now (`None`: done with it), for saying
+    /// what is left if kura quits before the copy stops.
+    fn writing(&mut self, _part: Option<&std::path::Path>) {}
+
     /// Whether it drew on the screen since the last call (the TUI must
     /// then be redrawn from scratch).
     fn take_drawn(&mut self) -> bool {
@@ -187,6 +191,11 @@ thread_local! {
     /// The flag that cancels the task running on this thread
     /// ([`watch_flag`]); waits look at it instead of the terminal.
     static FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// Whether this thread runs a task ([`watch_flag`]).
+pub fn on_task_thread() -> bool {
+    FLAG.with(|f| f.borrow().is_some())
 }
 
 /// While the returned guard lives, waits on an ssh host on this thread

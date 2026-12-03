@@ -469,24 +469,15 @@ fn place(host: Option<&str>, path: &Path) -> Location {
 pub struct PasteDone {
     transfer: Transfer,
     hosts: crate::human_log::Hosts,
-    src_fs: Arc<dyn Fs>,
-    dst_fs: Arc<dyn Fs>,
-    same_fs: bool,
-    dst_local: bool,
 }
 
 #[cfg(test)]
 impl PasteDone {
     /// A local paste (for tests of [`crate::task`]).
     pub fn for_tests() -> Self {
-        let fs: Arc<dyn Fs> = Arc::new(crate::vfs::LocalFs);
         PasteDone {
             transfer: Transfer::Paste,
             hosts: crate::human_log::Hosts::same(None),
-            src_fs: fs.clone(),
-            dst_fs: fs,
-            same_fs: true,
-            dst_local: true,
         }
     }
 }
@@ -497,6 +488,16 @@ impl PasteDone {
 /// clear the marks now, so that the next key does not act on the same
 /// entries again.
 fn continue_paste(app: &mut App, mut pending: PendingPaste) {
+    // Into what a copy is writing (a folder being copied, or moved away):
+    // what it would put there could be removed with that copy.
+    let dst_dir = pending.planner.dst_dir().to_path_buf();
+    if app
+        .tasks
+        .inside_writes(&place(pending.hosts.dst.as_deref(), &dst_dir))
+    {
+        refuse_inside(app, &dst_dir);
+        return;
+    }
     let conflict = {
         let taken_now = taken(app, &pending);
         pending.planner.next_conflict(&taken_now).is_some()
@@ -523,32 +524,24 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         }
         touches.writes.push(place(dst_host.as_deref(), dst));
     }
-    if pending.transfer != Transfer::Paste && pending.clear_marks {
-        clear_sent_marks(app);
-    }
+    let clear_marks = pending.transfer != Transfer::Paste && pending.clear_marks;
     let (src_fs, dst_fs) = (pending.src_fs.clone(), pending.dst_fs.clone());
-    let (same_fs, local) = (pending.same_fs, !pending.ssh);
+    let (same_fs, local, dst_local) = (pending.same_fs, !pending.ssh, pending.dst_local);
     let failures = pending.failures;
     let work: crate::task::Work = Box::new(move |progress| {
         let mut copier = Copier {
-            src: &*src_fs,
-            dst: &*dst_fs,
-            same_fs,
             progress: Some(progress),
-            item: 0,
-            items: 0,
             moving,
-            local,
+            ..Copier::new(&*src_fs, &*dst_fs, same_fs, local)
         };
-        crate::task::Outcome::Paste(execute(&mut copier, steps, failures, moving))
+        let report = execute(&mut copier, steps, failures, moving);
+        // For undo, what each entry is like now, before anyone changes it.
+        let actions = paste_actions(&report, moving, &src_fs, &dst_fs, same_fs, dst_local);
+        crate::task::Outcome::Paste(report, actions)
     });
     let done = PasteDone {
         transfer: pending.transfer,
         hosts: pending.hosts,
-        src_fs: pending.src_fs,
-        dst_fs: pending.dst_fs,
-        same_fs: pending.same_fs,
-        dst_local: pending.dst_local,
     };
     let job = match moving {
         true => crate::progress::Job::Move,
@@ -556,26 +549,45 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
     };
     let after = crate::task::After::Paste(done);
     let task = app.tasks.task(job, items, touches, after, work);
-    app.queue_task(task);
+    // Refused when too many wait: the marks stay for another try.
+    if app.queue_task(task) && clear_marks {
+        clear_sent_marks(app);
+    }
 }
 
-/// A queued paste is done: record what it did (undo, the log of what the
-/// user did), re-read both panes and say how it went.
-pub fn finish_paste(app: &mut App, done: PasteDone, report: crate::paste::PasteReport) {
-    let moving = done.transfer.is_move();
-    let fs = &done.dst_fs;
-    let actions: Vec<Action> = report
+/// What undo needs of each entry a paste did, taken by the worker as soon
+/// as the copy is done.
+fn paste_actions(
+    report: &crate::paste::PasteReport,
+    moving: bool,
+    src_fs: &Arc<dyn Fs>,
+    dst_fs: &Arc<dyn Fs>,
+    same_fs: bool,
+    dst_local: bool,
+) -> Vec<Action> {
+    report
         .done
         .iter()
         .filter_map(|(src, dst, replaced)| {
             let action = if moving {
-                Some(Action::moved(src, dst, &done.src_fs, fs, done.same_fs))
+                Some(Action::moved(src, dst, src_fs, dst_fs, same_fs))
             } else {
-                Action::created(dst, fs, done.dst_local).map(|a| a.copied_from(src))
+                Action::created(dst, dst_fs, dst_local).map(|a| a.copied_from(src))
             };
             action.map(|a| if *replaced { a.replacing() } else { a })
         })
-        .collect();
+        .collect()
+}
+
+/// A queued paste is done: record what it did (undo, the log of what the
+/// user did), re-read both panes and say how it went.
+pub fn finish_paste(
+    app: &mut App,
+    done: PasteDone,
+    report: crate::paste::PasteReport,
+    actions: Vec<Action>,
+) {
+    let moving = done.transfer.is_move();
     let what = match report.message_for(&done.transfer) {
         (true, text) => text,
         (false, _) => tf!(
@@ -606,6 +618,33 @@ pub fn finish_paste(app: &mut App, done: PasteDone, report: crate::paste::PasteR
 pub fn refuse_busy(app: &mut App, paths: &[PathBuf], writing: bool) -> bool {
     let location = app.current_pane().location.clone();
     refuse_busy_at(app, &location, paths, writing)
+}
+
+/// Refuse (with a message) to put anything into `dir` of the active pane
+/// when it is inside what a copy or move writes
+/// ([`crate::task::Tasks::inside_writes`]): making a folder, editing,
+/// running a command there.
+pub fn refuse_inside_writes(app: &mut App, path: &Path) -> bool {
+    let place = app.current_pane().location.with_path(path.to_path_buf());
+    refuse_inside_writes_at(app, &place)
+}
+
+/// [`refuse_inside_writes`] for a place on any host.
+pub fn refuse_inside_writes_at(app: &mut App, place: &Location) -> bool {
+    let path = place.path().to_path_buf();
+    if !app.tasks.inside_writes(place) {
+        return false;
+    }
+    refuse_inside(app, &path);
+    true
+}
+
+fn refuse_inside(app: &mut App, path: &Path) {
+    let name = display_name(path);
+    app.notify_error(tt!(
+        "Busy: {name} is being copied or moved",
+        "使用中: {name} はコピー・移動の途中"
+    ));
 }
 
 /// [`refuse_busy`] for `paths` on the host of `location`.

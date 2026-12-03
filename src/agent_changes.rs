@@ -351,6 +351,10 @@ impl App {
         let Some(path) = self.selected_change().map(Path::to_path_buf) else {
             return;
         };
+        let place = crate::vfs::Location::Local(path.clone());
+        if crate::actions::refuse_inside_writes_at(self, &place) {
+            return;
+        }
         if path.exists() {
             let is_dir = path.is_dir();
             self.edit_or_open(path, is_dir);

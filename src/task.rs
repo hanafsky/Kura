@@ -22,11 +22,12 @@
 //! that started it returns.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
@@ -39,6 +40,9 @@ use crate::vfs::Location;
 
 /// Tasks that may wait in line behind the running one.
 pub const MAX_QUEUED: usize = 16;
+
+/// Finished tasks `kura msg state` tells of.
+const MAX_FINISHED: usize = 8;
 
 /// How long the answer to an AI that started a copy waits for it to end
 /// (shorter than the time the sender waits for any answer).
@@ -69,6 +73,8 @@ pub struct Snapshot {
     pub done: u64,
     pub total: u64,
     pub sized: bool,
+    /// The part file being written ([`Progress::writing`]).
+    pub partial: Option<PathBuf>,
 }
 
 impl Snapshot {
@@ -107,11 +113,19 @@ impl Progress for SharedProgress {
         }
         !self.cancel.load(Ordering::SeqCst)
     }
+
+    fn writing(&mut self, part: Option<&std::path::Path>) {
+        if let Ok(mut now) = self.now.lock() {
+            now.partial = part.map(std::path::Path::to_path_buf);
+        }
+    }
 }
 
 /// What a worker gives back.
 pub enum Outcome {
-    Paste(PasteReport),
+    /// What was pasted, and what undo needs of it (taken by the worker
+    /// right after the copy).
+    Paste(PasteReport, Vec<crate::undo::Action>),
     /// The worker panicked: nothing is known of what it did.
     Panicked,
 }
@@ -148,9 +162,11 @@ pub struct Task {
     pub touches: Touches,
     after: Option<After>,
     work: Option<Work>,
-    /// An AI waiting for the result, answered by the time given at the
-    /// latest ([`REPLY_AFTER`]).
-    reply: Option<(Responder, Instant)>,
+    /// An AI waiting for the result: answered when the task is done, or
+    /// by a timer thread after [`Tasks::reply_after`], whichever is first.
+    reply: Option<Arc<Mutex<Option<Responder>>>>,
+    /// Set once the task runs (for the timer's answer).
+    started: Arc<AtomicBool>,
 }
 
 struct Running {
@@ -173,6 +189,11 @@ pub struct Tasks {
     /// How the last task went, shown after the progress while more run
     /// (the message itself is hidden by it).
     last_done: Option<String>,
+    /// How the last tasks ended, newest last, for `kura msg state`.
+    finished: VecDeque<Value>,
+    /// How long an AI that started a copy waits for its result
+    /// ([`REPLY_AFTER`]; shorter in tests).
+    pub reply_after: Duration,
 }
 
 impl Default for Tasks {
@@ -186,6 +207,8 @@ impl Default for Tasks {
             tx,
             rx,
             last_done: None,
+            finished: VecDeque::new(),
+            reply_after: REPLY_AFTER,
         }
     }
 }
@@ -209,18 +232,22 @@ impl Tasks {
             after: Some(after),
             work: Some(work),
             reply: None,
+            started: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Make a task wait that never starts (tests of what is refused
     /// meanwhile).
     #[cfg(test)]
-    pub fn hold_for_tests(&mut self) {
+    pub fn hold_for_tests(&mut self, writes: Vec<Location>) {
         let done = crate::actions::PasteDone::for_tests();
         let task = self.task(
             Job::Copy,
             1,
-            Touches::default(),
+            Touches {
+                reads: Vec::new(),
+                writes,
+            },
             After::Paste(done),
             Box::new(|_| Outcome::Panicked),
         );
@@ -257,6 +284,18 @@ impl Tasks {
                 .iter()
                 .chain(reads)
                 .any(|p| overlaps(p, place))
+        })
+    }
+
+    /// Whether `place` is inside what a task writes (a folder being copied
+    /// or moved, or that place itself): what is put there could go with
+    /// that task's clean-up.
+    pub fn inside_writes(&self, place: &Location) -> bool {
+        self.all().any(|t| {
+            t.touches
+                .writes
+                .iter()
+                .any(|w| w.host() == place.host() && place.path().starts_with(w.path()))
         })
     }
 
@@ -372,77 +411,76 @@ impl Tasks {
         Value::Array(list)
     }
 
+    /// `finished_tasks` of `kura msg state`: how the last tasks ended
+    /// (`ok`, `failed` or `cancelled`), newest last.
+    pub fn finished(&self) -> Value {
+        Value::Array(self.finished.iter().cloned().collect())
+    }
+
+    fn remember(&mut self, entry: Value) {
+        if self.finished.len() >= MAX_FINISHED {
+            self.finished.pop_front();
+        }
+        self.finished.push_back(entry);
+    }
+
     /// Keep `responder` with the first task queued after `since` (by the
-    /// request being answered), to answer once it is done or at `by`;
-    /// given back when there is none.
-    pub fn hold_reply(
-        &mut self,
-        since: u64,
-        responder: Responder,
-        by: Instant,
-    ) -> Option<Responder> {
+    /// request being answered), to answer once it is done or after
+    /// [`Tasks::reply_after`] (by a thread of its own, also while the
+    /// event loop is held up); given back when there is none.
+    pub fn hold_reply(&mut self, since: u64, responder: Responder) -> Option<Responder> {
+        let after = self.reply_after;
         let task = match &mut self.running {
             Some(r) if r.task.id > since => Some(&mut r.task),
             _ => None,
         };
-        let task = task.or_else(|| self.queue.iter_mut().find(|t| t.id > since));
-        match task {
-            Some(task) => {
-                task.reply = Some((responder, by));
-                None
-            }
-            None => Some(responder),
-        }
-    }
-
-    /// Answer every AI waiting for a task now: the event loop is about to
-    /// hand the terminal over (the editor, `ssh`) and cannot answer later
-    /// in time.
-    pub fn answer_all_now(&mut self) {
-        self.answer_overdue(Instant::now() + Duration::from_secs(24 * 3600));
-    }
-
-    /// Answer the AIs whose time is up at `now`: the task still runs (or
-    /// waits).
-    fn answer_overdue(&mut self, now: Instant) {
-        let running = self.running.as_mut().map(|r| (&mut r.task, "running"));
-        let queued = self.queue.iter_mut().map(|t| (t, "queued"));
-        for (task, state) in running.into_iter().chain(queued) {
-            if !task.reply.as_ref().is_some_and(|(_, by)| now >= *by) {
-                continue;
-            }
-            let Some((responder, _)) = task.reply.take() else {
-                continue;
-            };
-            let (n, id) = (task.items, task.id);
-            let verb = match task.job {
-                Job::Move => "Moving",
-                _ => "Copying",
-            };
-            let mut data = Map::new();
-            data.insert("task".into(), json!({ "id": id, "state": state }));
-            let text = format!(
-                "{verb} {n} item(s) in the background (task {id}); `kura msg state` lists it under tasks until it is done"
-            );
-            data.insert("message".into(), Value::String(text));
-            responder.send(Ok(data));
-        }
+        let Some(task) = task.or_else(|| self.queue.iter_mut().find(|t| t.id > since)) else {
+            return Some(responder);
+        };
+        let slot = Arc::new(Mutex::new(Some(responder)));
+        task.reply = Some(Arc::clone(&slot));
+        let (id, items, job, started) = (task.id, task.items, task.job, Arc::clone(&task.started));
+        let _ = std::thread::Builder::new()
+            .name(format!("kura-task-reply-{id}"))
+            .spawn(move || {
+                std::thread::sleep(after);
+                let Some(responder) = slot.lock().ok().and_then(|mut s| s.take()) else {
+                    return;
+                };
+                let state = match started.load(Ordering::SeqCst) {
+                    true => "running",
+                    false => "queued",
+                };
+                let verb = match job {
+                    Job::Move => "Moving",
+                    _ => "Copying",
+                };
+                let mut data = Map::new();
+                data.insert("task".into(), json!({ "id": id, "state": state }));
+                let text = format!(
+                    "{verb} {items} item(s) in the background (task {id}); `kura msg state` lists it under tasks, then under finished_tasks with how it ended"
+                );
+                data.insert("message".into(), Value::String(text));
+                responder.send(Ok(data));
+            });
+        None
     }
 }
 
 impl App {
     /// Queue `task` and start it if none runs. Refused (with a message)
-    /// when too many wait.
-    pub fn queue_task(&mut self, task: Task) {
+    /// when too many wait; whether it was queued.
+    pub fn queue_task(&mut self, task: Task) -> bool {
         if self.tasks.queue.len() >= MAX_QUEUED {
             self.notify_error(Tr::new(
                 "Too many copies waiting; try again when some are done",
                 "待っているコピーが多すぎる。いくつか終わってからもう一度",
             ));
-            return;
+            return false;
         }
         self.tasks.queue.push_back(task);
         self.start_tasks();
+        true
     }
 
     /// Start the next waiting task while none runs. Without threads (tests)
@@ -455,6 +493,7 @@ impl App {
             let Some(work) = task.work.take() else {
                 continue;
             };
+            task.started.store(true, Ordering::SeqCst);
             if !self.tasks.threaded {
                 let outcome = work(&mut *self.progress);
                 self.finish_task(task, outcome);
@@ -503,7 +542,6 @@ impl App {
             self.end_running(id, outcome);
             changed = true;
         }
-        self.tasks.answer_overdue(Instant::now());
         changed
     }
 
@@ -526,16 +564,37 @@ impl App {
     /// Record and report a task that is done, and answer the AI that
     /// started it.
     fn finish_task(&mut self, mut task: Task, outcome: Outcome) {
+        let job = match task.job {
+            Job::Move => "move",
+            _ => "copy",
+        };
+        let mut entry = json!({ "id": task.id, "job": job, "items": task.items });
         match (task.after.take(), outcome) {
-            (Some(After::Paste(done)), Outcome::Paste(report)) => {
-                crate::actions::finish_paste(self, done, report)
+            (Some(After::Paste(done)), Outcome::Paste(report, actions)) => {
+                entry["result"] = json!(match () {
+                    _ if report.cancelled => "cancelled",
+                    _ if !report.failures.is_empty() => "failed",
+                    _ => "ok",
+                });
+                entry["done"] = json!(report.pasted);
+                entry["failed"] = json!(report.failures.len());
+                entry["skipped"] = json!(report.skipped);
+                crate::actions::finish_paste(self, done, report, actions)
             }
-            _ => self.notify_error(Tr::new(
-                "The copy stopped unexpectedly; re-read the folders (R) to see what was done",
-                "コピーが予期せず止まった。何が済んだかはフォルダを読み直して（R）確かめる",
-            )),
+            _ => {
+                entry["result"] = json!("failed");
+                self.notify_error(Tr::new(
+                    "The copy stopped unexpectedly; re-read the folders (R) to see what was done",
+                    "コピーが予期せず止まった。何が済んだかはフォルダを読み直して（R）確かめる",
+                ))
+            }
         }
-        if let Some((responder, _)) = task.reply.take() {
+        self.tasks.remember(entry);
+        let responder = task
+            .reply
+            .take()
+            .and_then(|slot| slot.lock().ok().and_then(|mut s| s.take()));
+        if let Some(responder) = responder {
             // A refusal of another request meanwhile is not this one's.
             self.last_refusal = None;
             responder.send(self.message_outcome());
@@ -559,21 +618,38 @@ impl App {
 
     /// kura quits: drop the tasks waiting, cancel the running one and
     /// wait a little for it to stop, so that what it did is recorded.
-    /// Whether it stopped in time (nothing ran is stopped too).
-    pub fn shutdown_tasks(&mut self) -> bool {
+    /// `None` when it stopped (or none ran); else what to tell the user.
+    pub fn shutdown_tasks(&mut self) -> Option<String> {
+        self.shutdown_within(QUIT_WAIT)
+    }
+
+    fn shutdown_within(&mut self, wait: Duration) -> Option<String> {
         self.tasks.queue.clear();
-        let Some(running) = self.tasks.running.as_ref() else {
-            return true;
-        };
+        let running = self.tasks.running.as_ref()?;
         running.cancel.store(true, Ordering::SeqCst);
         let id = running.task.id;
-        match self.tasks.rx.recv_timeout(QUIT_WAIT) {
-            Ok((done, outcome)) if done == id => {
+        if let Ok((done, outcome)) = self.tasks.rx.recv_timeout(wait) {
+            if done == id {
                 self.end_running(id, outcome);
-                true
+                return None;
             }
-            _ => false,
         }
+        // Still in a file (a large local one cannot be cut short): its
+        // part file is left under its own name, never the real one.
+        let running = self.tasks.running.as_ref()?;
+        let partial = running.now.lock().ok().and_then(|s| s.partial.clone());
+        let host = running.task.touches.writes.first().and_then(Location::host);
+        let mut text =
+            "kura: a copy did not stop in time; what it did is not in the log of what you did"
+                .to_string();
+        if let Some(part) = partial {
+            let at = match host {
+                Some(host) => format!("{host}:{}", part.display()),
+                None => part.display().to_string(),
+            };
+            text += &format!("; the file it was writing is left unfinished as {at} (delete it)");
+        }
+        Some(text)
     }
 }
 
@@ -807,6 +883,7 @@ mod tests {
             done: 10,
             total: 20,
             sized: true,
+            partial: None,
         }));
         tasks.running = Some(Running {
             task,
@@ -835,19 +912,23 @@ mod tests {
     }
 
     #[test]
-    fn an_ai_is_answered_when_its_time_is_up() {
-        let mut tasks = Tasks::default();
+    fn an_ai_is_answered_when_its_time_is_up_without_the_event_loop() {
+        let mut tasks = Tasks {
+            reply_after: Duration::from_millis(200),
+            ..Tasks::default()
+        };
         let before = tasks.last_id();
         let (responder, answer) = Responder::channel();
         // No task was queued by the request: the responder comes back.
-        let responder = tasks.hold_reply(before, responder, Instant::now()).unwrap();
+        let responder = tasks.hold_reply(before, responder).unwrap();
         queued(&mut tasks, Job::Copy, vec![], vec![]);
-        let at = Instant::now() + REPLY_AFTER;
-        assert!(tasks.hold_reply(before, responder, at).is_none());
-        tasks.answer_overdue(at - Duration::from_millis(1));
+        assert!(tasks.hold_reply(before, responder).is_none());
         assert!(answer.try_recv().is_err(), "not yet");
-        tasks.answer_overdue(at);
-        let data = answer.try_recv().unwrap().unwrap();
+        // Nothing here runs the event loop: the timer answers.
+        let data = answer
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
         assert_eq!(data["task"], json!({"id": 1, "state": "queued"}));
         assert!(data["message"].as_str().unwrap().contains("kura msg state"));
     }
@@ -863,6 +944,7 @@ mod threaded {
     use crate::ipc::Request;
     use std::fs;
     use std::path::PathBuf;
+    use std::time::Instant;
 
     struct World {
         _tmp: tempfile::TempDir,
@@ -1023,10 +1105,13 @@ mod threaded {
             action: "copy_to_other".into(),
             count: 1,
         };
+        app.tasks.reply_after = Duration::from_millis(100);
         app.handle_incoming(request.clone(), responder);
-        assert!(answer.try_recv().is_err(), "held while it runs");
-        app.tasks.answer_overdue(Instant::now() + REPLY_AFTER);
-        let data = answer.try_recv().unwrap().unwrap();
+        // Answered by the timer although the event loop does not run.
+        let data = answer
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
         assert_eq!(data["task"], json!({"id": 1, "state": "running"}));
         assert!(data["message"]
             .as_str()
@@ -1035,8 +1120,15 @@ mod threaded {
         fs::write(&w.gate, "").unwrap();
         finish(app);
         assert!(w.dst.join("a").exists());
+        // How it ended is in the state afterwards.
+        assert_eq!(
+            app.tasks.finished(),
+            json!([{"id": 1, "job": "copy", "items": 1, "result": "ok",
+                    "done": 1, "failed": 0, "skipped": 0}])
+        );
 
         // Done within the time: the answer is the result, as before.
+        app.tasks.reply_after = Duration::from_secs(60);
         select(app, "b");
         let (responder, answer) = Responder::channel();
         app.handle_incoming(request, responder);
@@ -1075,12 +1167,44 @@ mod threaded {
             std::thread::sleep(Duration::from_millis(50));
             fs::write(gate, "").unwrap();
         });
-        assert!(app.shutdown_tasks());
+        assert_eq!(app.shutdown_tasks(), None);
         opener.join().unwrap();
         assert!(!app.tasks.active());
         assert!(w.dst.join("a").exists());
         assert!(!w.dst.join("b").exists());
         assert_eq!(app.undo.len(), 1);
+    }
+
+    #[test]
+    fn a_copy_that_does_not_stop_in_time_leaves_only_a_part_file_and_says_so() {
+        let mut w = world();
+        let app = &mut w.app;
+        select(app, "a");
+        let _ = app.apply(Command::CopyToOther);
+        // Stuck inside one file (as `fs::copy` of a large file on a slow
+        // disk): it is written under a part name, never as `a`.
+        let start = Instant::now();
+        let partial = loop {
+            let now = app.tasks.running.as_ref().unwrap().now.clone();
+            if let Some(p) = now.lock().unwrap().partial.clone() {
+                break p;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(partial.parent(), Some(w.dst.as_path()));
+        assert!(partial
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".a.kura-part-"));
+        let text = app.shutdown_within(Duration::from_millis(100)).unwrap();
+        assert!(text.contains("did not stop in time"), "{text}");
+        assert!(text.contains(&partial.display().to_string()), "{text}");
+        assert!(!w.dst.join("a").exists());
+        // Let the thread end before the folders go.
+        fs::write(&w.gate, "").unwrap();
+        let _ = app.tasks.rx.recv_timeout(Duration::from_secs(10));
     }
 
     #[test]
@@ -1101,6 +1225,60 @@ mod threaded {
             "{}",
             text(app)
         );
+    }
+
+    #[test]
+    fn nothing_is_made_or_edited_where_a_copy_writes() {
+        let mut w = world();
+        let app = &mut w.app;
+        // A move of `src` to elsewhere: what is put in it could go with
+        // the move's clean-up.
+        app.tasks
+            .hold_for_tests(vec![Location::Local(w.src.clone())]);
+        let _ = app.apply(Command::MakeDirStart);
+        for c in "new".chars() {
+            let _ = app.apply(Command::InsertChar(c));
+        }
+        let _ = app.apply(Command::MakeDirCommit);
+        assert!(!w.src.join("new").exists());
+        assert_eq!(text(app), "Busy: new is being copied or moved");
+        select(app, "a");
+        let _ = app.apply(Command::OpenEditor);
+        assert!(app.pending_edit.is_none());
+        assert_eq!(text(app), "Busy: a is being copied or moved");
+        // Nor pasted into: a folder being copied into `dst`.
+        fs::create_dir(w.dst.join("sub")).unwrap();
+        app.right = Pane::new(w.dst.join("sub")).unwrap();
+        app.tasks = Tasks::default();
+        app.tasks
+            .hold_for_tests(vec![Location::Local(w.dst.join("sub"))]);
+        let _ = app.apply(Command::CopyToOther);
+        assert_eq!(app.tasks.count(), 1, "not queued");
+        assert_eq!(text(app), "Busy: sub is being copied or moved");
+        // Elsewhere both work.
+        app.tasks = Tasks::default();
+        let _ = app.apply(Command::OpenEditor);
+        assert_eq!(app.pending_edit.as_deref(), Some(w.src.join("a").as_path()));
+    }
+
+    #[test]
+    fn marks_stay_when_too_many_copies_wait() {
+        let mut w = world();
+        let app = &mut w.app;
+        for _ in 0..MAX_QUEUED {
+            app.tasks.hold_for_tests(Vec::new());
+        }
+        select(app, "a");
+        let _ = app.apply(Command::ToggleMark);
+        select(app, "b");
+        let _ = app.apply(Command::ToggleMark);
+        let _ = app.apply(Command::CopyToOther);
+        assert_eq!(
+            text(app),
+            "Too many copies waiting; try again when some are done"
+        );
+        assert_eq!(app.left.marked.len(), 2, "kept for another try");
+        assert_eq!(app.tasks.count(), MAX_QUEUED);
     }
 
     #[test]

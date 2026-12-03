@@ -620,3 +620,44 @@ fn real_server_takes_a_copy_on_the_task_thread_and_stays_usable_after_esc() {
     assert_eq!(names, ["there"]);
     assert!(app.right.refresh().is_ok());
 }
+
+#[test]
+fn off_a_task_thread_a_connection_in_use_is_busy_instead_of_waited_for() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            // Never answer: the task's request holds the connection.
+            while request(s).is_some() {}
+        },
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    let task_fs = fs.clone();
+    let task = std::thread::spawn(move || {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _flag = crate::progress::watch_flag(cancel);
+        task_fs.metadata(Path::new("/x"))
+    });
+    let start = Instant::now();
+    while fs.inner.session.try_lock().is_ok() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the task never asked"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // The event loop: refused at once, not after the task's 3 s.
+    let start = Instant::now();
+    let err = fs.read_dir_all(Path::new("/y")).unwrap_err();
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(err.to_string(), BUSY.en);
+    assert_eq!(localized(&err.to_string()), Some(BUSY.get()));
+    assert!(fs.is_alive(), "in use is not gone");
+    // The task waits as long as it takes (until its own time-out).
+    let err = task.join().unwrap().unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+}
