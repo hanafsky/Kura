@@ -17,6 +17,7 @@ use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 
 use crate::command::Command;
+use crate::drop::{DropFrom, DropOffer};
 use crate::mode::{AnnotateStep, Mode, PaneType};
 
 /// `KURA_MOUSE` / `[general] mouse`.
@@ -458,6 +459,21 @@ impl MouseState {
     ) -> Option<MouseAction> {
         let (target, cmd) = if let Some(row) = map.list.and_then(|l| l.row_at(x, y)) {
             (Some(Target::Row(row)), Command::SelectRow(row))
+        } else if let Mode::Drop {
+            offer:
+                DropOffer {
+                    from: DropFrom::Outside,
+                    ..
+                },
+            ..
+        } = mode
+        {
+            // Files dropped from outside: a click on a pane puts them there.
+            self.last_click = None;
+            let pane = [(PaneType::Left, map.left), (PaneType::Right, map.right)]
+                .into_iter()
+                .find_map(|(p, l)| l.filter(|l| contains(l.area, x, y)).map(|_| p))?;
+            return MouseAction::of(Command::DropInto(pane));
         } else if matches!(mode, Mode::Filer) {
             let (pane, list) = [(PaneType::Left, map.left), (PaneType::Right, map.right)]
                 .into_iter()
@@ -968,6 +984,51 @@ mod tests {
             )
             .unwrap();
         assert!(!other.enter);
+    }
+
+    #[test]
+    fn a_click_on_a_pane_chooses_where_dropped_files_go() {
+        let menu = ListArea {
+            area: Rect::new(20, 5, 40, 5),
+            offset: 0,
+            len: 3,
+        };
+        let map = ScreenMap {
+            list: Some(menu),
+            ..two_panes()
+        };
+        let offer = |from| Mode::Drop {
+            offer: DropOffer {
+                paths: vec![],
+                from,
+                to: PaneType::Left,
+            },
+            selected: 0,
+        };
+        let outside = offer(DropFrom::Outside);
+        let t = Instant::now();
+        let mut m = MouseState::default();
+        let click = |m: &mut MouseState, mode: &Mode, x, y| {
+            m.translate(&map, mode, EQUAL_RATIO, false, down(x, y), t)
+                .map(|a| a.commands)
+        };
+        assert_eq!(
+            click(&mut m, &outside, 75, 3),
+            Some(vec![Command::DropInto(PaneType::Right)])
+        );
+        assert_eq!(
+            click(&mut m, &outside, 2, 3),
+            Some(vec![Command::DropInto(PaneType::Left)])
+        );
+        // The menu's rows still choose; a drag's menu keeps its pane.
+        assert_eq!(
+            click(&mut m, &outside, 25, 7),
+            Some(vec![Command::SelectRow(1)])
+        );
+        assert_eq!(
+            click(&mut m, &offer(DropFrom::Pane(PaneType::Left)), 75, 3),
+            None
+        );
     }
 
     #[test]

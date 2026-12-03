@@ -354,6 +354,22 @@ const DROP_KEYS: Bindings = &[
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char('c'), Command::DropChoose(DropChoice::Copy)),
     (KeyCode::Char('m'), Command::DropChoose(DropChoice::Move)),
+    (
+        KeyCode::Char('h'),
+        Command::DropInto(crate::mode::PaneType::Left),
+    ),
+    (
+        KeyCode::Left,
+        Command::DropInto(crate::mode::PaneType::Left),
+    ),
+    (
+        KeyCode::Char('l'),
+        Command::DropInto(crate::mode::PaneType::Right),
+    ),
+    (
+        KeyCode::Right,
+        Command::DropInto(crate::mode::PaneType::Right),
+    ),
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
 ];
@@ -1578,6 +1594,11 @@ mod tests {
         assert_eq!(run(&d, &[KeyCode::Enter]), [Command::Open]);
         assert_eq!(run(&d, &[ch('c')]), [Command::DropChoose(DropChoice::Copy)]);
         assert_eq!(run(&d, &[ch('m')]), [Command::DropChoose(DropChoice::Move)]);
+        use crate::mode::PaneType::{Left, Right};
+        assert_eq!(run(&d, &[ch('h')]), [Command::DropInto(Left)]);
+        assert_eq!(run(&d, &[KeyCode::Left]), [Command::DropInto(Left)]);
+        assert_eq!(run(&d, &[ch('l')]), [Command::DropInto(Right)]);
+        assert_eq!(run(&d, &[KeyCode::Right]), [Command::DropInto(Right)]);
         // `q` cancels, never quits; other keys do nothing.
         assert_eq!(run(&d, &[KeyCode::Esc]), [Command::Back]);
         assert_eq!(run(&d, &[ch('q')]), [Command::Back]);

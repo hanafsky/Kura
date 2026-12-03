@@ -97,21 +97,22 @@ The mouse does nothing while a name is typed (search, rename, new folder, patter
 
 ## Drag and drop {#drop}
 
-**From Finder or another app.** Drop files on kura's window: the terminal pastes their paths, and kura asks what to do with them in the active pane's folder.
+**From Finder or another app.** Drop files on kura's window: the terminal pastes their paths, and kura asks what to do with them. They go into the active pane's folder at first; `h` / `l` (or `←` / `→`, or a click on a pane) choose the other pane, whose border lights up and whose folder the menu's title names.
 
 | Key | Action |
 | --- | --- |
 | `c` / `Enter` | Copy them here (the default) |
 | `m` | Move them here |
+| `h` / `l` | Into the left / right pane's folder (dropped from outside) |
 | `Esc` / `q` | Cancel |
 
-`j` / `k` and the arrows move in the menu, and a click chooses a row. Copying and moving work as `c` / `m`: a name already taken asks Overwrite / Skip / Keep both, `u` takes it back, and it is in `kura log`. On an ssh host the files are uploaded. A file moved into the folder it is in, and a folder dropped into itself, are refused; a file copied into its own folder is kept as `name (copy)`.
+`j` / `k` and `↓` / `↑` move in the menu, and a click chooses a row. Copying and moving work as `c` / `m`: a name already taken asks Overwrite / Skip / Keep both, `u` takes it back, and it is in `kura log`. On an ssh host the files are uploaded. A file moved into the folder it is in, and a folder dropped into itself, are refused; a file copied into its own folder is kept as `name (copy)`.
 
 Pasted text counts as a drop only when every path in it exists (absolute paths or `file://` URLs; escaped with `\`, quoted, or one per line). Other text pasted on the file list is not run as keys. While a name is typed (search, rename, new folder, pattern, a note of the red pen, the `z` list), a paste goes into the prompt as text, also for dropped files (line breaks are left out).
 
 **Between the panes.** With the mouse on, drag an entry onto the other pane and let go: the same menu asks. With marks, all marked entries go.
 
-Terminals that paste the paths of dropped files: Ghostty, iTerm2, Terminal.app, kitty, WezTerm and most others. herdr passes the paste on to kura (checked with herdr 0.9.5). Checked in Herdr.app: dropping files and folders from Finder, and dragging between the panes. kura cannot tell where in its window the files were dropped: they go to the active pane. Dragging from kura to other apps is not possible yet.
+Terminals that paste the paths of dropped files: Ghostty, iTerm2, Terminal.app, kitty, WezTerm and most others. herdr passes the paste on to kura (checked with herdr 0.9.5). Checked in Herdr.app: dropping files and folders from Finder, and dragging between the panes. kura cannot tell where in its window the files were dropped: they go to the active pane unless you choose the other one in the menu. Dragging from kura to other apps is not possible yet.
 
 ## Visual selection
 

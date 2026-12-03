@@ -136,6 +136,10 @@ pub enum Command {
     DragHover(Option<PaneType>),
     /// Answer the drop menu.
     DropChoose(crate::drop::DropChoice),
+    /// In the menu of files dropped from outside: put them into this
+    /// pane's folder instead (kura cannot tell where in its window they
+    /// were dropped).
+    DropInto(PaneType),
     /// Read the config file again (`Ctrl-r`); see [`crate::reload`].
     ReloadConfig,
     /// Ask to undo the last file operation (`u`); see [`crate::undo`].
@@ -597,6 +601,15 @@ impl App {
             Command::DragToPane { .. } => self.drag_hover = None,
             Command::DragHover(pane) => self.drag_hover = pane.filter(|_| filer),
             Command::DropChoose(choice) => crate::actions::choose_drop(self, choice),
+            Command::DropInto(pane) => {
+                // The text preview hides the other pane.
+                let hidden = self.text_preview.is_some() && pane != self.active;
+                if let Mode::Drop { offer, .. } = &mut self.mode {
+                    if offer.from == DropFrom::Outside && !hidden {
+                        offer.to = pane;
+                    }
+                }
+            }
             Command::Open if matches!(self.mode, Mode::Drop { .. }) => {
                 if let Mode::Drop { selected, .. } = self.mode {
                     let choice = DropChoice::ALL[selected.min(DropChoice::ALL.len() - 1)];
@@ -6410,6 +6423,62 @@ mod tests {
         }
 
         #[test]
+        fn the_menu_chooses_the_pane_the_dropped_files_go_into() {
+            let (dst, other, outside, mut app) = setup();
+            let _ = app.apply(Command::OfferDrop(dropped(outside.path())));
+            let _ = app.apply(Command::DropInto(PaneType::Right));
+            assert!(matches!(
+                &app.mode,
+                Mode::Drop { offer, .. } if offer.to == PaneType::Right
+            ));
+            let _ = app.apply(Command::Open); // Copy
+            assert!(other.path().join("my file.txt").is_file());
+            assert!(other.path().join("写真/a.jpg").is_file());
+            assert!(!dst.path().join("my file.txt").exists());
+            assert!(matches!(app.active, PaneType::Left), "the focus stays");
+            assert!(app.right.items.iter().any(|e| e.file_name() == "写真"));
+
+            // And back: the right pane active, dropped into the left one.
+            app.switch_pane();
+            let _ = app.apply(Command::OfferDrop(vec![outside.path().join("my file.txt")]));
+            let _ = app.apply(Command::DropInto(PaneType::Left));
+            let _ = app.apply(Command::DropInto(PaneType::Left));
+            let _ = app.apply(Command::DropChoose(DropChoice::Move));
+            assert!(dst.path().join("my file.txt").is_file());
+            assert!(!outside.path().join("my file.txt").exists());
+        }
+
+        #[test]
+        fn the_pane_of_a_drag_and_one_hidden_by_the_preview_stay() {
+            let (dst, _other, outside, mut app) = setup();
+            // Dragged between the panes: the pane it was let go on.
+            let _ = app.apply(Command::DragToPane {
+                from: PaneType::Left,
+            });
+            let _ = app.apply(Command::DropInto(PaneType::Left));
+            assert!(matches!(
+                &app.mode,
+                Mode::Drop { offer, .. } if offer.to == PaneType::Right
+            ));
+            let _ = app.apply(Command::Back);
+            // The text preview covers the right pane.
+            fs::write(dst.path().join("t.txt"), "t").unwrap();
+            app.left.refresh().unwrap();
+            let _ = app.apply(Command::ToggleTextPreview);
+            assert!(app.text_preview.is_some());
+            let _ = app.apply(Command::OfferDrop(dropped(outside.path())));
+            let _ = app.apply(Command::DropInto(PaneType::Right));
+            assert!(matches!(
+                &app.mode,
+                Mode::Drop { offer, .. } if offer.to == PaneType::Left
+            ));
+            // Outside the menu it does nothing.
+            let _ = app.apply(Command::Back);
+            let _ = app.apply(Command::DropInto(PaneType::Right));
+            assert!(matches!(app.mode, Mode::Filer));
+        }
+
+        #[test]
         fn a_drag_does_nothing_outside_the_file_list() {
             let (_dst, _other, _outside, mut app) = setup();
             app.mode = Mode::Sort { selected: 0 };
@@ -6454,6 +6523,26 @@ mod tests {
             assert!(matches!(app.mode, Mode::Filer), "{}", message(&app));
             assert!(app.left.items.iter().any(|e| e.file_name() == "up.txt"));
             assert!(outside.path().join("up.txt").is_file());
+        }
+
+        #[test]
+        fn choosing_a_host_pane_in_the_menu_uploads() {
+            let tmp = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            fs::write(outside.path().join("up.txt"), "up").unwrap();
+            let memfs = MemFs::with(&["/r"], &[]);
+            let mut app = app_in(tmp.path());
+            let host = Location::Remote {
+                host: "web".into(),
+                path: "/r".into(),
+            };
+            app.right = Pane::with_fs(memfs.clone(), host).unwrap();
+            let _ = app.apply(Command::OfferDrop(vec![outside.path().join("up.txt")]));
+            let _ = app.apply(Command::DropInto(PaneType::Right));
+            let _ = app.apply(Command::DropChoose(DropChoice::Copy));
+            assert!(matches!(app.mode, Mode::Filer), "{}", message(&app));
+            assert!(app.right.items.iter().any(|e| e.file_name() == "up.txt"));
+            assert!(!tmp.path().join("up.txt").exists());
         }
     }
 }

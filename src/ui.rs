@@ -293,8 +293,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     &app.homes,
                 );
                 screen.right = Some(pane_list(&app.right, panes[1], offset));
-                // An entry dragged with the mouse would be dropped here.
-                match app.drag_hover {
+                // An entry dragged with the mouse would be dropped here, or
+                // the files dropped from outside go here.
+                let outside_to = match &app.mode {
+                    Mode::Drop { offer, .. } if offer.from == crate::drop::DropFrom::Outside => {
+                        Some(offer.to)
+                    }
+                    _ => None,
+                };
+                match app.drag_hover.or(outside_to) {
                     Some(PaneType::Left) => highlight_border(f, panes[0]),
                     Some(PaneType::Right) => highlight_border(f, panes[1]),
                     None => {}
@@ -498,7 +505,10 @@ fn draw_drop_menu(
         _ => tf!("{n} items", "{n} 件"),
     };
     let title = tf!(" Drop {what} into {to} ", " {what} を {to} へ ");
-    let block = Block::default().title(title).borders(Borders::ALL);
+    let mut block = Block::default().title(title).borders(Borders::ALL);
+    if offer.from == crate::drop::DropFrom::Outside {
+        block = block.title_bottom(Tr::new(" h/l: choose the pane ", " h/l: ペインを選ぶ ").get());
+    }
     let rows: Vec<ListItem> = DropChoice::ALL
         .iter()
         .enumerate()
@@ -2950,8 +2960,27 @@ mod tests {
             assert!(rows.iter().any(|r| r.contains("c   ここへコピー")));
             assert!(rows.iter().any(|r| r.contains("m   ここへ移動")));
             assert!(rows.iter().any(|r| r.contains("やめる")));
+            assert!(rows.iter().any(|r| r.contains("h/l: ペインを選ぶ")));
             let list = app.screen.list.expect("the menu is clickable");
             assert_eq!(list.len, 3);
+            // The pane they go into is lit; `l` makes it the right one,
+            // named in the title.
+            let (left, right) = crate::mouse::split_panes(Rect::new(0, 1, 80, 22), app.pane_ratio);
+            let lit = |app: &mut App, r: Rect| {
+                let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+                term.draw(|f| ui(f, app)).unwrap();
+                term.backend().buffer()[(r.x, r.y)].fg == Color::Cyan
+            };
+            assert!(lit(&mut app, left) && !lit(&mut app, right));
+            let _ = app.apply(Command::DropInto(PaneType::Right));
+            assert!(!lit(&mut app, left) && lit(&mut app, right));
+            let rows = check(&mut app, "drop menu, right pane");
+            assert!(
+                rows.iter()
+                    .any(|r| r.contains("2 件 を") && r.contains("sub へ")),
+                "{}",
+                rows.join("\n")
+            );
             let _ = app.apply(Command::Back);
 
             // While an entry is dragged over the right pane, its border
