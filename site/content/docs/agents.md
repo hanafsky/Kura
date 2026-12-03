@@ -1,6 +1,6 @@
 +++
 title = "Agent terminals"
-description = "The herdr plugin, Y (@path to an agent), A (files the agent changed), W (worktrees), kura msg and kura mcp."
+description = "The herdr plugin, a Herdr.app key, Y (@path to an agent), A (files the agent changed), W (worktrees), kura msg and kura mcp."
 weight = 7
 +++
 
@@ -64,6 +64,40 @@ touch "$(herdr plugin config-dir kura)/open-on-worktree-created"
 Delete the file to turn it off again; no restart is needed.
 
 {{ <clip name="herdr" lang="en" /> }}
+
+## Herdr.app: open kura with a key {#herdr-app}
+
+Herdr.app has no plugins, but a key in `~/.config/herdr-app/keys.json` can run its `terminal.open` command, which starts a program next to the focused pane. Add one line to the `global` section you already have; do not replace the file, or Herdr.app's other keys are gone:
+
+```json
+  "global": {
+    …the keys already there…,
+    "cmd-shift-k": {"command": "terminal.open", "args": {"argv": ["kura"], "place": "right"}}
+  },
+```
+
+Herdr.app reads the file as soon as you save it. If the file is not valid, it keeps the last good version and writes why to `~/.config/herdr-app/keys.error`; a binding whose arguments are wrong shows an error toast when you press the key.
+
+- **Folder**: kura starts in the focused pane's current folder (where its shell has `cd`'d to, not where it was started), so press the key while the agent's pane has the focus. `"folder": "/Users/you/src/app"` in `args` picks a folder instead (a full path: `~` is not expanded there).
+- **Where**: `"place": "right"` splits to the right of the focused pane, `"down"` below it, `"tab"` (the default) opens a new tab. Right and down do not work while a terminal inside a layout block (a mod's panel) has the focus.
+- **Quitting** kura closes its pane.
+- **`kura` not found**: Herdr.app starts `argv` without a shell, using the `PATH` of herdr-core (on macOS, your login shell's). If the folder kura is in is not on it, give the full path, for example `"argv": ["/Users/you/.local/bin/kura"]`; aliases and shell functions do not work there. As with the herdr plugin, run `kura --version` once in a terminal first on macOS.
+
+Choosing the key:
+
+- Pick a free `cmd-` key: look at the `global` and `terminal` sections of your `keys.json` first. In the default keys, `cmd-d` splits to the right and `cmd-p` opens the picker, while `cmd-shift-k` is free.
+- Avoid plain `ctrl-` letters: they belong to the program in the terminal (`ctrl-c`, `ctrl-r`, `ctrl-a`, `ctrl-e`, … in the shell, Claude Code and kura). On a Mac, `alt-` (Option) letters type characters on many keyboard layouts.
+- **Once you edit `keys.json`, the file is yours**: Herdr.app no longer adds the new default keys of later versions to it (an untouched file gets them on upgrade). Read the release notes and add new keys by hand.
+
+A kura opened this way also receives the requests of [`kura mcp`](#kura-mcp): Herdr.app has no workspaces or tabs to match, so an agent's `show` and `ask_edit` go to the kura whose start folder holds the agent's working folder. Opening kura from the agent's pane makes that kura. A kura started higher up (in your home folder, …) also holds the agents below it; when several do, the one you used last is chosen.
+
+Optionally, `~/.config/herdr-app/programs.json` sets how kura's panes are named and shown (`icon` is a path inside `~/.config/herdr-app`; leave it out to keep a plain tile). If the file already exists, add the `kura` entry to its `programs`:
+
+```json
+{ "programs": { "kura": { "name": "kura", "tile": "#b33a2a" } } }
+```
+
+kura is a terminal program, so it needs no Herdr mod; `terminal.open` is enough.
 
 ## `Y`: send @path to an agent
 

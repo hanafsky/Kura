@@ -1,6 +1,6 @@
 +++
 title = "エージェント用ターミナルとの連携"
-description = "herdr プラグイン、Y（エージェントへ @path）、A（エージェントが変更したファイル）、W（worktree）、kura msg、kura mcp。"
+description = "herdr プラグイン、Herdr.app のキー、Y（エージェントへ @path）、A（エージェントが変更したファイル）、W（worktree）、kura msg、kura mcp。"
 weight = 7
 +++
 
@@ -64,6 +64,40 @@ touch "$(herdr plugin config-dir kura)/open-on-worktree-created"
 ファイルを消せば無効に戻ります。再起動はいりません。
 
 {{ <clip name="herdr" lang="ja" /> }}
+
+## Herdr.app：キー 1 つで kura を開く {#herdr-app}
+
+Herdr.app にはプラグインの仕組みがありません。代わりに `~/.config/herdr-app/keys.json` のキーに `terminal.open` コマンドを割り当てると、フォーカスしているペインの隣で kura を起動できます。今ある `global` の中に 1 行足してください。ファイルごと置き換えると、Herdr.app のほかのキーが消えます。
+
+```json
+  "global": {
+    …今ある行…,
+    "cmd-shift-k": {"command": "terminal.open", "args": {"argv": ["kura"], "place": "right"}}
+  },
+```
+
+保存するとすぐに効きます。ファイルが壊れているときは、前の正しい版のまま動き、理由を `~/.config/herdr-app/keys.error` に書きます。引数がおかしい割り当ては、キーを押したときにエラーの通知が出ます。
+
+- **起動フォルダ**：フォーカスしているペインの、今いるフォルダで起動します（そのシェルが起動したフォルダではなく、`cd` で移った先）。エージェントのペインにフォーカスがある状態でキーを押してください。決まったフォルダで開くなら、`args` に `"folder": "/Users/you/src/app"` を足します（フルパスで。ここでは `~` は展開されません）。
+- **開く場所**：`"place": "right"` はフォーカスしているペインの右、`"down"` は下に分割し、`"tab"`（省略時）は新しいタブで開きます。レイアウトのブロック（mod のパネル）の中のターミナルにフォーカスがあるときは、右と下には開けません。
+- **閉じ方**：kura を終了すると、そのペインも閉じます。
+- **`kura` が見つからないとき**：Herdr.app は `argv` をシェルを通さずに、herdr-core の `PATH`（macOS ではログインシェルのもの）で起動します。kura のあるフォルダがそこに無いときは、`"argv": ["/Users/you/.local/bin/kura"]` のようにフルパスで書いてください。エイリアスやシェル関数は使えません。macOS では herdr プラグインと同じく、先にターミナルで一度 `kura --version` を実行しておいてください。
+
+キーの選び方：
+
+- 空いている `cmd-` のキーを選びます。先に自分の `keys.json` の `global` と `terminal` を見て、使われていないか確かめてください。既定では `cmd-d` が右への分割、`cmd-p` がピッカーで、`cmd-shift-k` は空いています。
+- `ctrl-` と英字だけの組み合わせは避けます。これはターミナルの中のプログラムが使うキーです（シェル・Claude Code・kura の `ctrl-c`、`ctrl-r`、`ctrl-a`、`ctrl-e` など）。Mac では、多くのキーボード配列で `alt-`（Option）と英字が文字の入力になります。
+- **`keys.json` は一度でも編集すると、あなたのファイルとして扱われます**。それ以降のバージョンで増えた既定のキーは、自動では足されません（手を付けていないファイルなら、アップデートのときに足されます）。リリースノートを見て、新しいキーは手で足してください。
+
+こうして開いた kura には、[`kura mcp`](#kura-mcp) の頼みごとも届きます。Herdr.app には照らし合わせるワークスペースやタブがないので、エージェントの `show` や `ask_edit` は、起動フォルダがエージェントの作業フォルダを含む kura に届きます。エージェントのペインから開けば、その条件に合う kura になります。もっと上のフォルダ（ホームなど）で起動した kura も、その下のエージェントすべてに当てはまります。当てはまる kura が複数あるときは、最後に操作したものが選ばれます。
+
+任意ですが、`~/.config/herdr-app/programs.json` で kura のペインの名前や見た目を決められます（`icon` は `~/.config/herdr-app` の中のパス。省くと無地のタイルのまま）。ファイルが既にあるときは、その `programs` に `kura` の項目を足してください。
+
+```json
+{ "programs": { "kura": { "name": "kura", "tile": "#b33a2a" } } }
+```
+
+kura はターミナルで動くプログラムなので、Herdr の mod にする必要はありません。`terminal.open` で足ります。
 
 ## `Y`：エージェントに @path を送る
 
