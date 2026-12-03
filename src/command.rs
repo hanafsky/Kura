@@ -101,6 +101,9 @@ pub enum Command {
     /// Move the marked entries (or the one under the cursor) to the
     /// directory of the opposite pane (`m` / `F6`).
     MoveToOther,
+    /// Cancel the copy or move running in the background (`Esc` in the
+    /// file list); those waiting go on ([`crate::task`]).
+    CancelTask,
     /// Open the opposite pane's directory in the active pane (`<`).
     SyncFromOther,
     /// Open the active pane's directory in the opposite pane (`>`).
@@ -109,8 +112,9 @@ pub enum Command {
     /// agent as `@path` references: typed into an agent pane in herdr,
     /// copied to the system clipboard elsewhere.
     CopyAtPaths,
-    /// Quit although external commands still run in the background (`y`
-    /// in the quit dialog; other keys cancel).
+    /// Quit although external commands still run in the background, or
+    /// cancel the copies running and waiting (`y` in the quit dialog;
+    /// other keys cancel).
     ConfirmQuit,
     /// Send to the agent highlighted in the target dialog.
     SendConfirm,
@@ -539,6 +543,7 @@ impl App {
             Command::Paste if filer => paste(self),
             Command::CopyToOther if filer => transfer_to_other_pane(self, false),
             Command::MoveToOther if filer => transfer_to_other_pane(self, true),
+            Command::CancelTask if filer => self.cancel_task(),
             Command::SyncFromOther if filer => self.sync_panes(false),
             Command::SyncToOther if filer => self.sync_panes(true),
             Command::CopyAtPaths if filer || changes => crate::ade::send_at_paths(self),
@@ -547,7 +552,7 @@ impl App {
                 // An ssh host has no Trash: `x` asks like `X` there.
                 let kind = if local { kind } else { DeleteKind::Permanent };
                 let items = target_paths(self);
-                if !items.is_empty() {
+                if !items.is_empty() && !crate::actions::refuse_busy(self, &items, true) {
                     self.mode = Mode::ConfirmDelete { items, kind };
                 }
             }
@@ -617,6 +622,10 @@ impl App {
                 }
             }
             Command::RenameStart if filer => {
+                let busy = self.selected_path().into_iter().collect::<Vec<_>>();
+                if crate::actions::refuse_busy(self, &busy, true) {
+                    return ControlFlow::Continue(());
+                }
                 let pane = self.current_pane();
                 if let Some(entry) = pane.items.get(pane.selected) {
                     let name = entry.file_name().to_string_lossy().into_owned();
@@ -633,7 +642,13 @@ impl App {
                     rename_selected(self, &new_name);
                 }
             }
-            Command::BulkRename if filer => self.start_bulk_rename(),
+            Command::BulkRename if filer => {
+                // The names of the folder are edited: none may be in use.
+                let dir = vec![self.current_pane().current_dir().to_path_buf()];
+                if !crate::actions::refuse_busy(self, &dir, true) {
+                    self.start_bulk_rename()
+                }
+            }
             Command::ConfirmBulkRename => self.confirm_bulk_rename(),
             Command::SearchStart if filer => {
                 self.mode = Mode::Search {
@@ -695,6 +710,16 @@ impl App {
             Command::CommandMenu if commands => self.mode = Mode::Filer,
             Command::RunExternal(i) if filer => self.run_external(Origin::User, i),
             Command::ReloadConfig if filer => self.reload_config(),
+            // What undo checks may be changing meanwhile.
+            Command::Undo if filer && self.tasks.active() => {
+                self.notify_info(crate::task::WAIT_FOR_TASKS)
+            }
+            Command::ConfirmUndo
+                if matches!(self.mode, Mode::ConfirmUndo { .. }) && self.tasks.active() =>
+            {
+                self.mode = Mode::Filer;
+                self.notify_info(crate::task::WAIT_FOR_TASKS)
+            }
             Command::Undo if filer => match self.undo.last() {
                 Some(record) => {
                     self.mode = Mode::ConfirmUndo {
@@ -1144,13 +1169,16 @@ impl App {
     /// the background, the quit dialog opens instead.
     fn ask_before_quit(&mut self) -> bool {
         self.collect_external();
+        self.collect_tasks();
         let running = self.jobs.running;
-        if running == 0 {
+        let tasks = self.tasks.count();
+        if running == 0 && tasks == 0 {
             return true;
         }
         let back = std::mem::replace(&mut self.mode, Mode::Filer);
         self.mode = Mode::ConfirmQuit {
             running,
+            tasks,
             back: Box::new(back),
         };
         false
@@ -6074,21 +6102,58 @@ mod tests {
         }
 
         #[test]
-        fn copies_between_local_panes_report_nothing() {
+        fn cancel_task_without_a_task_does_nothing() {
             let tmp = abcd();
+            let mut app = app_in(tmp.path());
+            let before = app.current_pane().selected;
+            let _ = app.apply(Command::CancelTask);
+            assert!(app.message.is_none());
+            assert!(matches!(app.mode, Mode::Filer));
+            assert_eq!(app.current_pane().selected, before);
+            assert!(!app.tasks.active());
+        }
+
+        #[test]
+        fn copies_between_local_panes_report_each_file_and_stop_between_files() {
+            let tmp = abcd();
+            fs::create_dir(tmp.path().join("e")).unwrap();
+            for name in ["1.txt", "2.txt", "3.txt"] {
+                fs::write(tmp.path().join("e").join(name), name).unwrap();
+            }
             let out = tempfile::tempdir().unwrap();
             let mut app = app_in(tmp.path());
             app.right.change_dir(out.path().to_path_buf()).unwrap();
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             app.progress = Box::new(Recorder {
                 seen: seen.clone(),
-                stop_at: 1,
+                stop_at: usize::MAX,
             });
+            select(&mut app, "a");
             let _ = app.apply(Command::Yank);
             app.switch_pane();
             let _ = app.apply(Command::Paste);
             assert_eq!(info(&app), "Pasted 1 item(s)");
-            assert!(seen.lock().unwrap().is_empty());
+            // Whole files (`fs::copy`), named without sizes.
+            assert_eq!(*seen.lock().unwrap(), ["Copying 1/1 a  Esc: cancel"]);
+
+            // Cancelled at the second file of a folder: the folder copied
+            // in part is removed, the source stays.
+            app.switch_pane();
+            select(&mut app, "e");
+            seen.lock().unwrap().clear();
+            app.progress = Box::new(Recorder {
+                seen: seen.clone(),
+                stop_at: 2,
+            });
+            let _ = app.apply(Command::CopyToOther);
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2, "{seen:?}");
+            assert!(seen
+                .iter()
+                .all(|s| s.starts_with("Copying 1/1 ") && s.ends_with(".txt  Esc: cancel")));
+            assert_eq!(info(&app), "Copy cancelled (copied 0)");
+            assert!(!out.path().join("e").exists());
+            assert!(tmp.path().join("e").join("3.txt").exists());
         }
     }
 

@@ -431,7 +431,9 @@ pub fn execute(
 }
 
 /// Copy to a destination that was free when planned. Refuses instead of
-/// silently replacing if something appeared there in the meantime.
+/// silently replacing if something appeared there in the meantime. What
+/// a failed or cancelled copy made there (a folder copied in part) is
+/// removed: the name was free, so it is all this copy's own.
 fn copy_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
     if copier.dst.exists_no_follow(dst) {
         return Err(io::Error::new(
@@ -439,7 +441,11 @@ fn copy_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
             "already exists",
         ));
     }
-    copier.copy(src, dst)
+    let result = copier.copy(src, dst);
+    if result.is_err() {
+        let _ = remove_entry(copier.dst, dst);
+    }
+    result
 }
 
 /// Whether a failed rename should be done as a copy and a removal

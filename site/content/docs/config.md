@@ -356,6 +356,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `narrow_pane` | Make this pane narrower (`{`) | filer, preview |
 | `widen_pane` | Make this pane wider (`}`) | filer, preview |
 | `equal_panes` | Make both panes equally wide (`_`) | filer, preview |
+| `cancel_task` | Cancel the copy or move running in the background (`Esc`) | filer |
 | `back` | Close / back | all but filer |
 | `help` | Key help (`?`) | all |
 

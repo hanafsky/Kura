@@ -322,8 +322,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         draw_confirm_transfer(f, pending, reason);
     }
 
-    if let Mode::ConfirmQuit { running, .. } = &app.mode {
-        draw_confirm_quit(f, *running);
+    if let Mode::ConfirmQuit { running, tasks, .. } = &app.mode {
+        draw_confirm_quit(f, *running, *tasks);
     }
 
     if let Mode::ConfirmReload { changes, .. } = &app.mode {
@@ -617,24 +617,46 @@ fn draw_confirm_transfer(f: &mut Frame, pending: &crate::paste::PendingPaste, re
 }
 
 /// Quitting while external commands run in the background.
-fn draw_confirm_quit(f: &mut Frame, running: usize) {
-    let lines = vec![
-        Line::from(Span::styled(
+fn draw_confirm_quit(f: &mut Frame, running: usize, tasks: usize) {
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let mut lines = Vec::new();
+    if tasks > 0 {
+        lines.push(Line::from(Span::styled(
             tf!(
-                "{running} command(s) still running. Quit anyway? (y/n)",
-                "{running} 個のコマンドが実行中。それでも終了? (y/n)"
+                "{tasks} copy / move task(s) running or waiting.",
+                "{tasks} 件のコピー・移動が実行中または待ち。"
             ),
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-        Line::from(
+            bold,
+        )));
+        lines.push(Line::from(
+            Tr::new(
+                "Quitting cancels them; what was copied stays.",
+                "終了すると止める。コピー済みのものは残る。",
+            )
+            .get(),
+        ));
+    }
+    if running > 0 {
+        lines.push(Line::from(Span::styled(
+            tf!(
+                "{running} command(s) still running.",
+                "{running} 個のコマンドが実行中。"
+            ),
+            bold,
+        )));
+        lines.push(Line::from(
             Tr::new(
                 "They keep running after kura quits.",
                 "kura の終了後も動き続ける。",
             )
             .get(),
-        ),
-    ];
+        ));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        Tr::new("Quit anyway? (y/n)", "それでも終了? (y/n)").get(),
+        bold,
+    )));
     let popup = centered_rect(60, 30, f.area());
     let block = Block::default()
         .title(Tr::new(" Quit? ", " 終了? ").get())
@@ -1120,7 +1142,19 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         .constraints([Constraint::Min(0), Constraint::Length(info_width + 1)])
         .split(area);
 
-    if let Some(message) = &app.message {
+    // An error first, then the progress of a copy running in the
+    // background ([`crate::task`]), then any other message.
+    let error = app
+        .message
+        .as_ref()
+        .filter(|m| m.level == MessageLevel::Error);
+    let task = app.tasks.line().filter(|_| error.is_none());
+    if let Some(line) = task {
+        let style = Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD);
+        f.render_widget(Paragraph::new(Span::styled(line, style)), parts[0]);
+    } else if let Some(message) = &app.message {
         let style = match message.level {
             MessageLevel::Error => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
             MessageLevel::Info => Style::default().fg(Color::Green),
@@ -3127,6 +3161,7 @@ mod tests {
                 },
                 Mode::ConfirmQuit {
                     running: 2,
+                    tasks: 0,
                     back: Box::new(Mode::Filer),
                 },
                 Mode::ConfirmUndo {

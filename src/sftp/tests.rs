@@ -531,3 +531,36 @@ fn real_server_deletes_entry_by_entry_with_progress_and_keeps_link_targets() {
     assert_eq!(left, 1);
     assert!(root.join("x/y").exists());
 }
+
+#[test]
+fn a_wait_gives_up_once_the_task_is_cancelled_and_not_before() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let (_tx, rx) = mpsc::channel::<()>();
+    let never = Some(Duration::from_millis(300));
+    // No task on this thread (e.g. the preview's): only the limit ends it.
+    assert!(matches!(
+        wait_cancelling_after(&rx, never, Duration::ZERO),
+        Err(Waited::TimedOut)
+    ));
+    // A task on this thread that is not cancelled waits on.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let watch = crate::progress::watch_flag(cancel.clone());
+    assert!(matches!(
+        wait_cancelling_after(&rx, never, Duration::ZERO),
+        Err(Waited::TimedOut)
+    ));
+    // Cancelled (`Esc` on the event loop): given up without the terminal.
+    cancel.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    assert!(matches!(
+        wait_cancelling_after(&rx, None, Duration::ZERO),
+        Err(Waited::Cancelled)
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    drop(watch);
+    assert!(matches!(
+        wait_cancelling_after(&rx, never, Duration::ZERO),
+        Err(Waited::TimedOut)
+    ));
+}

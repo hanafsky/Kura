@@ -52,6 +52,7 @@ mod remote;
 mod sftp;
 mod ssh;
 mod ssh_config;
+mod task;
 mod terminal;
 #[cfg(all(test, unix))]
 mod test_socket;
@@ -150,6 +151,8 @@ fn run(
         app.notify_error(i18n::Text::join(&errors, "; "));
     }
     let res = run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx);
+    // A copy still running is cancelled; what it did is recorded.
+    app.shutdown_tasks();
     // A pane kura zoomed in herdr for the full-screen preview.
     app.release_pane_zoom();
     res?;

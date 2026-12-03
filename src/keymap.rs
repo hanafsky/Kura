@@ -420,6 +420,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         Tr::new("Make both panes equally wide", "左右のペインを同じ幅に戻す"),
     ),
     (
+        "cancel_task",
+        Command::CancelTask,
+        Tr::new(
+            "Cancel the copy or move running in the background",
+            "バックグラウンドのコピー・移動を止める",
+        ),
+    ),
+    (
         "back",
         Command::Back,
         Tr::new("Close / back", "閉じる／戻る"),

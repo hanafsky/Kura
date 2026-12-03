@@ -284,6 +284,7 @@ impl Action {
                     item: 0,
                     items: 0,
                     moving: true,
+                    local: false,
                 };
                 crate::paste::move_to_free(&mut copier, to, from)
                     .map_err(|e| fs_error_message(&e, to))

@@ -151,6 +151,7 @@ impl App {
             return;
         }
         let waits = matches!(request, Request::Plan { wait: true, .. });
+        let since = self.tasks.last_id();
         let outcome = self.handle_request(request);
         if waits && outcome.is_ok() {
             if let Some(review) = self.plan.as_mut() {
@@ -158,6 +159,18 @@ impl App {
                 return;
             }
         }
+        // A copy that started in the background: answered when it is
+        // done, or after a while with its task ([`crate::task`]).
+        let responder = match outcome {
+            Ok(_) => {
+                let by = std::time::Instant::now() + crate::task::REPLY_AFTER;
+                match self.tasks.hold_reply(since, responder, by) {
+                    Some(responder) => responder,
+                    None => return,
+                }
+            }
+            Err(_) => responder,
+        };
         responder.send(outcome);
     }
 
@@ -206,6 +219,12 @@ impl App {
                 }
             }
         }
+        self.message_outcome()
+    }
+
+    /// The answer the status message gives: an error fails, any other
+    /// message is told.
+    pub(crate) fn message_outcome(&self) -> Outcome {
         let mut data = Map::new();
         match &self.message {
             Some(m) if m.level == MessageLevel::Error => Err(Failure::new(
@@ -480,12 +499,14 @@ impl App {
             PaneType::Left => "left",
             PaneType::Right => "right",
         };
+        let visible = |place: &crate::vfs::Location| self.guard.check(place).is_ok();
         let state = json!({
             "mode": mode_name(&self.mode),
             "active": active,
             "preview": self.text_preview.is_some(),
             "left": self.pane_state(&self.left),
             "right": self.pane_state(&self.right),
+            "tasks": self.tasks.state(&visible),
         });
         let mut data = Map::new();
         data.insert("state".into(), state);

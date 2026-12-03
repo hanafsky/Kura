@@ -1,19 +1,25 @@
-//! Progress of a long copy (to or from an ssh host) or deletion (on one)
-//! and its cancellation.
+//! Progress of a long copy or deletion and its cancellation.
 //!
-//! The copy runs on the event loop's thread, like the editor (`e`): no
-//! background thread and nothing else happens meanwhile. Every few hundred
-//! KiB it reports a [`Status`]; the terminal implementation shows it in the
-//! status line and checks whether `Esc` was pressed. A deletion reports
-//! before each entry it counts or removes ([`crate::fs_utils::Remover`]).
+//! Copies and moves run as tasks on a background thread
+//! ([`crate::task`]): they report each [`Status`] to a shared place the
+//! status line is drawn from, and stop once their cancel flag is set
+//! (`Esc` on the event loop). A deletion on an ssh host still runs on the
+//! event loop's thread: the terminal implementation ([`TerminalProgress`])
+//! shows its progress in the status line and checks whether `Esc` was
+//! pressed. A deletion reports before each entry it counts or removes
+//! ([`crate::fs_utils::Remover`]).
 //!
-//! Between two reports the copy may wait on a stuck ssh host for up to
-//! [`crate::sftp::REPLY_TIMEOUT`]. While [`watch_keys`] is in effect, such
-//! a wait also looks for `Esc` ([`cancel_while_waiting`]); giving it up
-//! closes the connection, and the copy stops at its next report.
+//! Between two reports a job may wait on a stuck ssh host for up to
+//! [`crate::sftp::REPLY_TIMEOUT`]. Such a wait gives up once the task's
+//! flag is set ([`watch_flag`]), or on the event loop's thread while
+//! [`watch_keys`] is in effect, once `Esc` is pressed
+//! ([`cancel_while_waiting`]); giving it up closes the connection, and
+//! the job stops at its next report.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -34,6 +40,9 @@ pub struct Status<'a> {
     /// Bytes of that file copied so far, and its size.
     pub done: u64,
     pub total: u64,
+    /// Whether `done` and `total` are told (not for a local copy, which
+    /// copies each file whole and reports once per file).
+    pub sized: bool,
     /// What is being done to the files.
     pub job: Job,
 }
@@ -113,38 +122,48 @@ pub fn sizes(done: u64, total: u64) -> String {
 /// `Counting 1200 node_modules  Esc: cancel`, then
 /// `Deleting 120/3400 index.js  Esc: cancel`.
 pub fn text(s: &Status) -> String {
-    let (item, items, name) = (s.item, s.items, s.name);
-    let size = || sizes(s.done, s.total);
+    let (item, items) = (s.item, s.items);
+    // A local copy names the file without its size.
+    let name = || match s.sized {
+        true => format!("{} {}", s.name, sizes(s.done, s.total)),
+        false => s.name.to_string(),
+    };
     match s.job {
         Job::Move => {
-            let size = size();
+            let name = name();
             tf!(
-                "Moving {item}/{items} {name} {size}  Esc: cancel",
-                "移動中 {item}/{items} {name} {size}  Esc: 止める"
+                "Moving {item}/{items} {name}  Esc: cancel",
+                "移動中 {item}/{items} {name}  Esc: 止める"
             )
         }
         Job::Copy => {
-            let size = size();
+            let name = name();
             tf!(
-                "Copying {item}/{items} {name} {size}  Esc: cancel",
-                "コピー中 {item}/{items} {name} {size}  Esc: 止める"
+                "Copying {item}/{items} {name}  Esc: cancel",
+                "コピー中 {item}/{items} {name}  Esc: 止める"
             )
         }
         Job::Compare => {
-            let size = size();
+            let name = name();
             tf!(
-                "Comparing {item}/{items} {name} {size}  Esc: cancel",
-                "比較中 {item}/{items} {name} {size}  Esc: 止める"
+                "Comparing {item}/{items} {name}  Esc: cancel",
+                "比較中 {item}/{items} {name}  Esc: 止める"
             )
         }
-        Job::Count => tf!(
-            "Counting {item} {name}  Esc: cancel",
-            "数え中 {item} {name}  Esc: 止める"
-        ),
-        Job::Delete => tf!(
-            "Deleting {item}/{items} {name}  Esc: cancel",
-            "削除中 {item}/{items} {name}  Esc: 止める"
-        ),
+        Job::Count => {
+            let name = s.name;
+            tf!(
+                "Counting {item} {name}  Esc: cancel",
+                "数え中 {item} {name}  Esc: 止める"
+            )
+        }
+        Job::Delete => {
+            let name = s.name;
+            tf!(
+                "Deleting {item}/{items} {name}  Esc: cancel",
+                "削除中 {item}/{items} {name}  Esc: 止める"
+            )
+        }
     }
 }
 
@@ -165,6 +184,31 @@ thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
     /// `Esc` was taken by a wait; the copy stops at its next report.
     static PENDING: Cell<bool> = const { Cell::new(false) };
+    /// The flag that cancels the task running on this thread
+    /// ([`watch_flag`]); waits look at it instead of the terminal.
+    static FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// While the returned guard lives, waits on an ssh host on this thread
+/// give up once `cancel` is set ([`cancel_while_waiting`]), without
+/// reading the terminal: for a task on a background thread
+/// ([`crate::task`]), cancelled by `Esc` on the event loop.
+pub fn watch_flag(cancel: Arc<AtomicBool>) -> FlagWatch {
+    FlagWatch {
+        before: FLAG.with(|f| f.replace(Some(cancel))),
+    }
+}
+
+/// See [`watch_flag`].
+pub struct FlagWatch {
+    before: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for FlagWatch {
+    fn drop(&mut self) {
+        let before = self.before.take();
+        FLAG.with(|f| *f.borrow_mut() = before);
+    }
 }
 
 /// While the returned guard lives, waits on an ssh host on this thread
@@ -189,10 +233,14 @@ impl Drop for KeyWatch {
     }
 }
 
-/// Called by a long wait on an ssh host: whether `Esc` or `Ctrl-C` was
+/// Called by a long wait on an ssh host: whether the task's flag is set
+/// (under [`watch_flag`]), or else whether `Esc` or `Ctrl-C` was
 /// pressed (only under [`watch_keys`]). If so, the next
 /// [`Progress::update`] of a [`TerminalProgress`] cancels the copy.
 pub fn cancel_while_waiting() -> bool {
+    if let Some(cancel) = FLAG.with(|f| f.borrow().clone()) {
+        return cancel.load(Ordering::SeqCst);
+    }
     if !WATCHING.with(Cell::get) || !esc_pressed() {
         return false;
     }
@@ -278,6 +326,7 @@ mod tests {
             name: "big.iso",
             done: 12_900_000,
             total: 83_886_080,
+            sized: true,
             job: Job::Copy,
         };
         assert_eq!(text(&s), "Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel");
@@ -294,6 +343,14 @@ mod tests {
             text(&s),
             "Comparing 3/10 big.iso 12.3/80.0 MiB  Esc: cancel"
         );
+        // A local copy names each file without its size.
+        let s = Status { sized: false, ..s };
+        assert_eq!(text(&s), "Comparing 3/10 big.iso  Esc: cancel");
+        let s = Status {
+            job: Job::Copy,
+            ..s
+        };
+        assert_eq!(text(&s), "Copying 3/10 big.iso  Esc: cancel");
         // Deleting counts entries, not bytes.
         let s = Status {
             item: 1200,
@@ -301,6 +358,7 @@ mod tests {
             name: "node_modules",
             done: 0,
             total: 0,
+            sized: false,
             job: Job::Count,
         };
         assert_eq!(text(&s), "Counting 1200 node_modules  Esc: cancel");
@@ -339,6 +397,7 @@ mod tests {
             name: "a",
             done: 0,
             total: 1,
+            sized: true,
             job: Job::Copy,
         }));
         assert!(!PENDING.with(Cell::get));
@@ -346,6 +405,23 @@ mod tests {
         drop(watch);
         assert!(!WATCHING.with(Cell::get));
         assert!(!PENDING.with(Cell::get));
+    }
+
+    #[test]
+    fn waits_of_a_task_look_at_its_flag_not_the_terminal() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            // Even under `watch_keys`, the task's flag decides.
+            let _keys = watch_keys();
+            let _flag = watch_flag(cancel.clone());
+            assert!(!cancel_while_waiting());
+            cancel.store(true, Ordering::SeqCst);
+            assert!(cancel_while_waiting());
+            assert!(!PENDING.with(Cell::get));
+        }
+        // Gone with the guard.
+        assert!(FLAG.with(|f| f.borrow().is_none()));
+        assert!(!cancel_while_waiting());
     }
 
     #[test]
@@ -357,6 +433,7 @@ mod tests {
             name: "big.iso",
             done: 12_900_000,
             total: 83_886_080,
+            sized: true,
             job: Job::Copy,
         };
         assert_eq!(text(&s), "コピー中 3/10 big.iso 12.3/80.0 MiB  Esc: 止める");
@@ -376,6 +453,7 @@ mod tests {
             name: "node_modules",
             done: 0,
             total: 0,
+            sized: false,
             job: Job::Count,
         };
         assert_eq!(text(&s), "数え中 1200 node_modules  Esc: 止める");

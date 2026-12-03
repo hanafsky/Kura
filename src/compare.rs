@@ -264,6 +264,7 @@ pub fn compare_contents(
             name: &name,
             done: 0,
             total,
+            sized: true,
             job: Job::Compare,
         };
         if !progress.update(&status) {

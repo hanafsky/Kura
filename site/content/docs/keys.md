@@ -269,7 +269,13 @@ After `+`, `-` or `|` (see [Marking](@/docs/basics.md#marking) and [Filters](@/d
 
 ## Copy in progress
 
-While a paste copies to or from an ssh host, the status line shows `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`. `Esc` (or `Ctrl-C`) stops it; other keys are ignored until it is done. Deleting on an ssh host works the same way (`Deleting 120/3400 index.js  Esc: cancel`).
+Copies and moves (`c`, `m`, `p`, dropped files) run in the background: kura keeps working meanwhile, `kura msg` and `kura mcp` included. The status line shows the progress: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel` to or from an ssh host, `Copying 2/5 IMG_0123.jpg  Esc: cancel` on this machine (each file is copied whole, so a large file is not cut short). A copy started meanwhile waits its turn (`(+1 queued)`), and an error stays in front of the progress.
+
+- `Esc` in the file list stops the running copy; those waiting go on. What was copied stays (and `u` can undo it); a folder copied only in part is removed.
+- Until a copy is done, what it reads or writes cannot be deleted, renamed or moved (`Busy: a is being copied or moved`), and `u` and approving a plan wait (`Wait until the copy or move finishes`).
+- Quitting asks first and cancels the copies; what they did is recorded.
+
+Deleting on an ssh host still runs in the foreground: the status line shows `Deleting 120/3400 index.js  Esc: cancel`, `Esc` (or `Ctrl-C`) stops it, and other keys are ignored until it is done.
 
 ## Comparing contents in progress
 

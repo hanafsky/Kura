@@ -400,13 +400,23 @@ enum Waited {
     TimedOut,
     /// The thread ended.
     Closed,
-    /// `Esc` was pressed (see [`crate::progress::cancel_while_waiting`]).
+    /// The task was cancelled, or `Esc` pressed (see
+    /// [`crate::progress::cancel_while_waiting`]).
     Cancelled,
 }
 
 /// The next value from `rx`, waiting at most `limit` (`None`: forever).
-/// After [`CANCEL_AFTER`], `Esc` gives the wait up.
+/// After [`CANCEL_AFTER`], a cancelled task (or `Esc`) gives the wait up.
 fn wait<T>(rx: &mpsc::Receiver<T>, limit: Option<Duration>) -> Result<T, Waited> {
+    wait_cancelling_after(rx, limit, CANCEL_AFTER)
+}
+
+/// [`wait`], which may be given up once `cancel_after` has passed.
+fn wait_cancelling_after<T>(
+    rx: &mpsc::Receiver<T>,
+    limit: Option<Duration>,
+    cancel_after: Duration,
+) -> Result<T, Waited> {
     let started = Instant::now();
     loop {
         let elapsed = started.elapsed();
@@ -420,7 +430,7 @@ fn wait<T>(rx: &mpsc::Receiver<T>, limit: Option<Duration>) -> Result<T, Waited>
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Waited::Closed),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if started.elapsed() >= CANCEL_AFTER && crate::progress::cancel_while_waiting() {
+        if started.elapsed() >= cancel_after && crate::progress::cancel_while_waiting() {
             return Err(Waited::Cancelled);
         }
     }

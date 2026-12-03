@@ -349,6 +349,11 @@ pub struct Copier<'a> {
     pub items: usize,
     /// The copy is part of a move (the progress says `Moving`).
     pub moving: bool,
+    /// Both sides are the local filesystem: with a [`Copier::progress`],
+    /// each file is still copied whole by [`Fs::copy_file`] (`fs::copy`,
+    /// which clones on APFS) and reported once, before it is copied. A
+    /// copy can then be cancelled between two files, not inside one.
+    pub local: bool,
 }
 
 impl<'a> Copier<'a> {
@@ -363,6 +368,7 @@ impl<'a> Copier<'a> {
             item: 0,
             items: 0,
             moving: false,
+            local: true,
         }
     }
 
@@ -430,6 +436,14 @@ impl<'a> Copier<'a> {
 
     fn copy_file(&mut self, src: &Path, dst: &Path, meta: &Metadata) -> io::Result<()> {
         let name = src.file_name().unwrap_or_default().to_string_lossy();
+        if self.local && self.same_fs {
+            self.report(&name, 0, 0, false)?;
+            let result = self.dst.copy_file(src, dst);
+            if result.is_err() {
+                let _ = self.dst.remove_file(dst);
+            }
+            return result;
+        }
         let result = self.stream(src, dst, &name, meta.len);
         if result.is_err() {
             // Nothing was at `dst` before: pastes copy to a free name.
@@ -444,7 +458,7 @@ impl<'a> Copier<'a> {
     }
 
     fn stream(&mut self, src: &Path, dst: &Path, name: &str, total: u64) -> io::Result<()> {
-        self.report(name, 0, total)?;
+        self.report(name, 0, total, true)?;
         let mut reader = self.src.open_read(src)?;
         let mut writer = self.dst.open_write(dst)?;
         let mut buf = vec![0; STREAM_BUF];
@@ -458,12 +472,12 @@ impl<'a> Copier<'a> {
             };
             writer.write_all(&buf[..n])?;
             done += n as u64;
-            self.report(name, done, total.max(done))?;
+            self.report(name, done, total.max(done), true)?;
         }
         writer.flush()
     }
 
-    fn report(&mut self, name: &str, done: u64, total: u64) -> io::Result<()> {
+    fn report(&mut self, name: &str, done: u64, total: u64, sized: bool) -> io::Result<()> {
         let Some(progress) = self.progress.as_mut() else {
             return Ok(());
         };
@@ -473,6 +487,7 @@ impl<'a> Copier<'a> {
             name,
             done,
             total,
+            sized,
             job: if self.moving {
                 crate::progress::Job::Move
             } else {
@@ -600,6 +615,7 @@ impl<'a> Remover<'a> {
             name: &name,
             done: 0,
             total: 0,
+            sized: false,
             job,
         };
         match self.progress.update(&status) {
