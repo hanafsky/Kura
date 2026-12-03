@@ -1242,7 +1242,7 @@ mod tests {
         let text = s.app.message.as_ref().map(|m| m.text.clone());
         assert_eq!(
             text.as_deref(),
-            Some("Wait until the copy or move finishes")
+            Some("Wait until the copy, move or deletion finishes")
         );
         assert!(s.proj.join("a.txt").exists());
     }

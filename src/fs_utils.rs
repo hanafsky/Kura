@@ -333,6 +333,16 @@ fn copy_dir_inner(fs: &dyn Fs, src: &Path, dst: &Path) -> io::Result<()> {
 /// reports).
 const STREAM_BUF: usize = 256 * 1024;
 
+/// An entry a [`Copier`] copied, as it was when copied.
+pub struct Copied {
+    pub path: PathBuf,
+    pub dir: bool,
+    /// A file's size and modification time when it was listed, before
+    /// it was copied: a move leaves it if it changed since (edited
+    /// meanwhile, the copy may lack the change).
+    pub stamp: (u64, Option<std::time::SystemTime>),
+}
+
 /// Copies entries for a paste: within one filesystem, or from one to
 /// another (local ⇔ ssh host), optionally reporting progress.
 pub struct Copier<'a> {
@@ -358,9 +368,9 @@ pub struct Copier<'a> {
     /// order made: removed again, last first, when the copy fails
     /// ([`crate::paste`]), so that nothing else is touched.
     pub made: Vec<(PathBuf, bool)>,
-    /// What was copied from the source (`true`: a folder), folders before
-    /// what is in them: a move removes exactly these, last first.
-    pub copied: Vec<(PathBuf, bool)>,
+    /// What was copied from the source, folders before what is in them:
+    /// a move removes exactly these, last first.
+    pub copied: Vec<Copied>,
     /// What a failed copy could not remove again (the connection went):
     /// unfinished, to be named in the message.
     pub left: Vec<PathBuf>,
@@ -438,7 +448,11 @@ impl<'a> Copier<'a> {
                     _ => self.copy_file(src, dst, meta)?,
                 }
                 self.made.push((dst.to_path_buf(), false));
-                self.copied.push((src.to_path_buf(), false));
+                self.copied.push(Copied {
+                    path: src.to_path_buf(),
+                    dir: false,
+                    stamp: (meta.len, meta.modified),
+                });
                 Ok(())
             }
             FileKind::Dir => {
@@ -451,7 +465,11 @@ impl<'a> Copier<'a> {
                     }
                     Err(_) => {}
                 }
-                self.copied.push((src.to_path_buf(), true));
+                self.copied.push(Copied {
+                    path: src.to_path_buf(),
+                    dir: true,
+                    stamp: (0, None),
+                });
                 // An entry that cannot be read stops the copy.
                 for entry in self.src.read_dir_all(src)? {
                     let entry = entry?;

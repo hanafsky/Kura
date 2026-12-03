@@ -667,19 +667,6 @@ impl Inner {
         }
     }
 
-    /// The connection for closing a handle: never given up on (a handle
-    /// must not be left open), but on a task's thread said like
-    /// [`Inner::lock`], so that others still give up on a stuck host.
-    fn lock_closing(&self) -> Held<'_> {
-        match crate::progress::on_task_thread() {
-            true => self.lock_for_task(),
-            false => Held {
-                session: self.lock_waiting(),
-                task_holds: None,
-            },
-        }
-    }
-
     /// Whether a task holds the connection now.
     fn task_holds(&self) -> bool {
         self.task_holds.load(Ordering::SeqCst)
@@ -786,6 +773,31 @@ impl SftpFs {
 
     fn lock(&self) -> io::Result<Held<'_>> {
         self.inner.lock()
+    }
+
+    /// Close `handle` (a file read or written): a handle is never left
+    /// open. On a task's thread it waits its turn ([`Inner::lock`]); on
+    /// any other it waits [`BUSY_AFTER`] at most, and if a task holds a
+    /// host that stopped answering, a thread of its own closes it later,
+    /// so that the event loop is not held up.
+    fn close_soon(&self, handle: Vec<u8>) {
+        if crate::progress::on_task_thread() {
+            let _ = self.inner.lock_for_task().close_handle(&handle);
+            return;
+        }
+        match self.inner.lock() {
+            Ok(mut s) => {
+                let _ = s.close_handle(&handle);
+            }
+            Err(_) => {
+                let fs = self.clone();
+                let _ = std::thread::Builder::new()
+                    .name("kura-sftp-close".into())
+                    .spawn(move || {
+                        let _ = fs.inner.lock_waiting().close_handle(&handle);
+                    });
+            }
+        }
     }
 
     fn open_writer(&self, path: &Path, flags: u32) -> io::Result<Box<dyn Write + Send>> {
@@ -1099,7 +1111,7 @@ impl Read for SftpReader {
 
 impl Drop for SftpReader {
     fn drop(&mut self) {
-        let _ = self.fs.inner.lock_closing().close_handle(&self.handle);
+        self.fs.close_soon(std::mem::take(&mut self.handle));
     }
 }
 
@@ -1158,7 +1170,7 @@ impl Write for SftpWriter {
 impl Drop for SftpWriter {
     fn drop(&mut self) {
         let _ = self.send_buffered();
-        let _ = self.fs.inner.lock_closing().close_handle(&self.handle);
+        self.fs.close_soon(std::mem::take(&mut self.handle));
     }
 }
 

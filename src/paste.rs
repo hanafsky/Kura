@@ -480,27 +480,37 @@ fn copy_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// After a move made by copying: remove from the source what was copied,
-/// and only that. An entry that appeared in a moved folder meanwhile
-/// stays with its folder, and the move is reported as not complete.
+/// and only that. An entry that appeared in a moved folder meanwhile, or a
+/// file changed after it was listed (edited meanwhile: the copy may lack
+/// the change), stays, and the move is reported as not complete.
 fn remove_copied(copier: &mut Copier, src: &Path) -> io::Result<()> {
     let mut kept = false;
-    for (path, dir) in std::mem::take(&mut copier.copied).into_iter().rev() {
-        match dir {
-            true => {
-                if let Err(e) = copier.src.remove_dir(&path) {
-                    match copier.src.read_dir_all(&path) {
-                        Ok(left) if !left.is_empty() => kept = true,
-                        _ => return Err(e),
-                    }
+    for c in std::mem::take(&mut copier.copied).into_iter().rev() {
+        if c.dir {
+            if let Err(e) = copier.src.remove_dir(&c.path) {
+                match copier.src.read_dir_all(&c.path) {
+                    Ok(left) if !left.is_empty() => kept = true,
+                    _ => return Err(e),
                 }
             }
-            false => copier.src.remove_file(&path)?,
+            continue;
         }
+        let now = match copier.src.symlink_metadata(&c.path) {
+            Ok(now) => now,
+            // Gone already (deleted meanwhile): nothing to remove.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if (now.len, now.modified) != c.stamp {
+            kept = true;
+            continue;
+        }
+        copier.src.remove_file(&c.path)?;
     }
     if kept {
         let name = src.file_name().unwrap_or_default().to_string_lossy();
         return Err(io::Error::other(format!(
-            "copied, but {name} got new entries while it was moved; they were left there"
+            "copied, but {name} changed while it was moved (new or edited entries); they were left there"
         )));
     }
     Ok(())
@@ -798,11 +808,44 @@ mod tests {
             ..Copier::new(&LocalFs, &LocalFs, false, false)
         };
         let err = move_to_free(&mut copier, &src, &dst).unwrap_err();
-        assert!(err.to_string().contains("got new entries"), "{err}");
+        assert!(err.to_string().contains("new or edited entries"), "{err}");
         assert_eq!(fs::read_to_string(dst.join("f1")).unwrap(), "1");
         assert_eq!(fs::read_to_string(dst.join("f2")).unwrap(), "2");
         assert!(!src.join("f1").exists() && !src.join("f2").exists());
         assert_eq!(fs::read_to_string(&new).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_move_by_copying_keeps_a_file_edited_after_it_was_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("d"), tmp.path().join("out/d"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir(tmp.path().join("out")).unwrap();
+        fs::write(src.join("f1"), "1").unwrap();
+        fs::write(src.join("f2"), "2").unwrap();
+        let (f1, f2) = (src.join("f1"), src.join("f2"));
+        let mut progress = Meddle {
+            n: 0,
+            stop: usize::MAX,
+            // An editor saves both while the move runs (one is copied
+            // already, the other was listed before).
+            act: |n| {
+                if n == 2 {
+                    fs::write(&f1, "edited").unwrap();
+                    fs::write(&f2, "edited").unwrap();
+                }
+            },
+        };
+        let mut copier = Copier {
+            progress: Some(&mut progress),
+            moving: true,
+            ..Copier::new(&LocalFs, &LocalFs, false, false)
+        };
+        let err = move_to_free(&mut copier, &src, &dst).unwrap_err();
+        assert!(err.to_string().contains("new or edited entries"), "{err}");
+        // The edits are not lost: the files stay where they were.
+        assert_eq!(fs::read_to_string(src.join("f1")).unwrap(), "edited");
+        assert_eq!(fs::read_to_string(src.join("f2")).unwrap(), "edited");
     }
 
     #[test]

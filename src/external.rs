@@ -770,8 +770,8 @@ impl App {
             let what = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
             return Err((
                 tt!(
-                    "Busy: {what} is being copied or moved",
-                    "使用中: {what} はコピー・移動の途中"
+                    "Busy: {what} is being copied, moved or deleted",
+                    "使用中: {what} はコピー・移動・削除の途中"
                 ),
                 true,
             ));
@@ -1508,7 +1508,10 @@ mod tests {
         assert!(app.pending_run.is_none());
         assert_eq!(
             message(&app),
-            (MessageLevel::Error, "Busy: left is being copied or moved")
+            (
+                MessageLevel::Error,
+                "Busy: left is being copied, moved or deleted"
+            )
         );
     }
 

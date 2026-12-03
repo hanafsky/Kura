@@ -1104,29 +1104,79 @@ impl App {
             return;
         }
         let ignore_case = self.left.ignores_case() && self.right.ignores_case();
-        let mut out = crate::compare::compare(&self.left.items, &self.right.items, by, ignore_case);
-        if !out.to_read.is_empty() {
-            let mut progress =
-                std::mem::replace(&mut self.progress, Box::new(crate::progress::Silent));
-            let res = crate::compare::compare_contents(
-                &mut out,
-                &*self.left.fs,
-                &*self.right.fs,
-                &mut *progress,
-            );
-            self.progress = progress;
-            match res {
-                Ok(()) => {}
-                Err(crate::compare::ContentsError::Cancelled) => {
-                    self.notify_info(Tr::new("Comparison cancelled", "比較をやめた"));
-                    return;
-                }
-                Err(crate::compare::ContentsError::Failed(e, path)) => {
-                    self.notify_error(fs_error_message(&e, &path));
-                    return;
-                }
+        let out = crate::compare::compare(&self.left.items, &self.right.items, by, ignore_case);
+        if out.to_read.is_empty() {
+            self.mark_compared(out, by, origin);
+            return;
+        }
+        // Reading the files is a task ([`crate::task`]); the marks come
+        // when it is done.
+        let (left, right) = (self.left.location.clone(), self.right.location.clone());
+        let written = [&left, &right]
+            .into_iter()
+            .find(|p| self.tasks.busy(p, false));
+        if let Some(place) = written {
+            let name = crate::actions::display_name(place.path());
+            self.notify_error(tt!(
+                "Busy: {name} is being copied, moved or deleted",
+                "使用中: {name} はコピー・移動・削除の途中"
+            ));
+            return;
+        }
+        let (left_fs, right_fs) = (self.left.fs.clone(), self.right.fs.clone());
+        let files = out.to_read.len();
+        let touches = crate::task::Touches {
+            reads: vec![left.clone(), right.clone()],
+            writes: Vec::new(),
+        };
+        let work: crate::task::Work = Box::new(move |progress| {
+            let mut out = out;
+            let res = crate::compare::compare_contents(&mut out, &*left_fs, &*right_fs, progress);
+            crate::task::Outcome::Done(Box::new(move |app| {
+                app.finish_compare(out, res, (left, right), files)
+            }))
+        });
+        let task = self
+            .tasks
+            .task(crate::progress::Job::Compare, files, touches, work);
+        self.queue_task(task);
+    }
+
+    /// Comparing contents is done: mark what differs, if both panes still
+    /// show the folders compared.
+    fn finish_compare(
+        &mut self,
+        out: crate::compare::Outcome,
+        res: Result<(), crate::compare::ContentsError>,
+        (left, right): (crate::vfs::Location, crate::vfs::Location),
+        files: usize,
+    ) -> crate::task::Ended {
+        match res {
+            Ok(()) => {}
+            Err(crate::compare::ContentsError::Cancelled) => {
+                self.notify_info(Tr::new("Comparison cancelled", "比較をやめた"));
+                return crate::task::Ended::new(true, 0, 0, 0);
+            }
+            Err(crate::compare::ContentsError::Failed(e, path)) => {
+                self.notify_error(fs_error_message(&e, &path));
+                return crate::task::Ended::new(false, 0, 1, 0);
             }
         }
+        if self.left.location != left || self.right.location != right {
+            self.notify_info(Tr::new(
+                "Compared, but a pane went elsewhere meanwhile; nothing marked",
+                "比べたが、その間にペインが移ったので印は付けない",
+            ));
+            return crate::task::Ended::new(false, files, 0, 0);
+        }
+        self.mark_compared(out, CompareBy::Contents, Origin::User);
+        crate::task::Ended::new(false, files, 0, 0)
+    }
+
+    /// Mark what [`crate::compare`] found to differ in both panes and say
+    /// how many.
+    fn mark_compared(&mut self, mut out: crate::compare::Outcome, by: CompareBy, origin: Origin) {
+        let ignore_case = self.left.ignores_case() && self.right.ignores_case();
         self.left.marked = out.left.iter().cloned().collect();
         self.right.marked = out.right.iter().cloned().collect();
         // Contents are never compared for an AI (not in `AI_ACTIONS`).

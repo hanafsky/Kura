@@ -623,15 +623,15 @@ fn draw_confirm_quit(f: &mut Frame, running: usize, tasks: usize) {
     if tasks > 0 {
         lines.push(Line::from(Span::styled(
             tf!(
-                "{tasks} copy / move task(s) running or waiting.",
-                "{tasks} 件のコピー・移動が実行中または待ち。"
+                "{tasks} task(s) (copy, move, delete, compare) running or waiting.",
+                "{tasks} 件の作業（コピー・移動・削除・比較）が実行中または待ち。"
             ),
             bold,
         )));
         lines.push(Line::from(
             Tr::new(
-                "Quitting cancels them; what was copied stays.",
-                "終了すると止める。コピー済みのものは残る。",
+                "Quitting cancels them; what was done stays.",
+                "終了すると止める。済んだものは残る。",
             )
             .get(),
         ));

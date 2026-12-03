@@ -1062,9 +1062,8 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
     if let Some(host) = app.pending_connect.take() {
         crate::remote::connect(terminal, app, &host)?;
     }
-    // The progress was written over the status line, or the preview
-    // changed its size (`f`).
-    if app.progress.take_drawn() | std::mem::take(&mut app.clear_screen) {
+    // The preview changed its size (`f`).
+    if std::mem::take(&mut app.clear_screen) {
         terminal.clear()?;
     }
     Ok(ControlFlow::Continue(()))

@@ -832,7 +832,7 @@ fn a_task_closing_a_file_on_a_stuck_host_does_not_hold_others_up() {
     let task = std::thread::spawn(move || {
         let _flag = crate::progress::watch_flag(flag);
         // What dropping a writer does at the end of each file.
-        task_fs.inner.lock_closing().close_handle(b"h")
+        task_fs.close_soon(b"h".to_vec())
     });
     let start = Instant::now();
     while !fs.inner.task_holds() {
@@ -847,6 +847,10 @@ fn a_task_closing_a_file_on_a_stuck_host_does_not_hold_others_up() {
     );
     assert!(is_busy(&fs.inner.lock().err().unwrap()));
     assert!(start.elapsed() < BUSY_AFTER + Duration::from_secs(1));
+    // Off a task (the preview's reader dropped): not held up either.
+    let start = Instant::now();
+    fs.close_soon(b"g".to_vec());
+    assert!(start.elapsed() < BUSY_AFTER + Duration::from_secs(1));
     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(task.join().unwrap().is_err());
+    task.join().unwrap();
 }
