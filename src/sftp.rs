@@ -642,24 +642,47 @@ impl Inner {
     /// holds the connection until it gives up itself.
     fn lock(&self) -> io::Result<Held<'_>> {
         if crate::progress::on_task_thread() {
-            // Between two of its requests, let a waiting one in first.
-            let start = Instant::now();
-            while self.waiting.load(Ordering::SeqCst) > 0
-                && start.elapsed() < Duration::from_millis(100)
-            {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let session = self.lock_waiting();
-            self.task_holds.store(true, Ordering::SeqCst);
-            return Ok(Held {
-                session,
-                task_holds: Some(&self.task_holds),
-            });
+            return Ok(self.lock_for_task());
         }
         self.waiting.fetch_add(1, Ordering::SeqCst);
         let held = self.lock_off_task();
         self.waiting.fetch_sub(1, Ordering::SeqCst);
         held
+    }
+
+    /// [`Inner::lock`] on a task's thread: after letting a waiting request
+    /// in, as long as it takes, and said ([`Inner::task_holds`]).
+    fn lock_for_task(&self) -> Held<'_> {
+        let start = Instant::now();
+        while self.waiting.load(Ordering::SeqCst) > 0
+            && start.elapsed() < Duration::from_millis(100)
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let session = self.lock_waiting();
+        self.task_holds.store(true, Ordering::SeqCst);
+        Held {
+            session,
+            task_holds: Some(&self.task_holds),
+        }
+    }
+
+    /// The connection for closing a handle: never given up on (a handle
+    /// must not be left open), but on a task's thread said like
+    /// [`Inner::lock`], so that others still give up on a stuck host.
+    fn lock_closing(&self) -> Held<'_> {
+        match crate::progress::on_task_thread() {
+            true => self.lock_for_task(),
+            false => Held {
+                session: self.lock_waiting(),
+                task_holds: None,
+            },
+        }
+    }
+
+    /// Whether a task holds the connection now.
+    fn task_holds(&self) -> bool {
+        self.task_holds.load(Ordering::SeqCst)
     }
 
     fn lock_off_task(&self) -> io::Result<Held<'_>> {
@@ -824,7 +847,10 @@ impl SftpFs {
 
 impl Fs for SftpFs {
     fn is_alive(&self) -> bool {
-        // In use by a copy: alive as far as anyone knows.
+        // In use by a copy: alive as far as anyone knows, without waiting.
+        if self.inner.task_holds() && !crate::progress::on_task_thread() {
+            return true;
+        }
         let Ok(mut s) = self.lock() else {
             return true;
         };
@@ -1073,7 +1099,7 @@ impl Read for SftpReader {
 
 impl Drop for SftpReader {
     fn drop(&mut self) {
-        let _ = self.fs.inner.lock_waiting().close_handle(&self.handle);
+        let _ = self.fs.inner.lock_closing().close_handle(&self.handle);
     }
 }
 
@@ -1132,7 +1158,7 @@ impl Write for SftpWriter {
 impl Drop for SftpWriter {
     fn drop(&mut self) {
         let _ = self.send_buffered();
-        let _ = self.fs.inner.lock_waiting().close_handle(&self.handle);
+        let _ = self.fs.inner.lock_closing().close_handle(&self.handle);
     }
 }
 

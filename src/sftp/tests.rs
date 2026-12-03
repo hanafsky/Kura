@@ -816,3 +816,37 @@ fn a_copy_cut_off_by_the_connection_names_the_part_file_it_left() {
         "{text}"
     );
 }
+
+#[test]
+fn a_task_closing_a_file_on_a_stuck_host_does_not_hold_others_up() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            while request(s).is_some() {}
+        },
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, task_fs) = (Arc::clone(&cancel), fs.clone());
+    let task = std::thread::spawn(move || {
+        let _flag = crate::progress::watch_flag(flag);
+        // What dropping a writer does at the end of each file.
+        task_fs.inner.lock_closing().close_handle(b"h")
+    });
+    let start = Instant::now();
+    while !fs.inner.task_holds() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never closed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let start = Instant::now();
+    assert!(fs.is_alive());
+    assert!(
+        start.elapsed() < Duration::from_millis(100),
+        "is_alive waits not"
+    );
+    assert!(is_busy(&fs.inner.lock().err().unwrap()));
+    assert!(start.elapsed() < BUSY_AFTER + Duration::from_secs(1));
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(task.join().unwrap().is_err());
+}

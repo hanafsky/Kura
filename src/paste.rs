@@ -698,7 +698,7 @@ mod tests {
     #[test]
     fn names_near_the_longest_are_copied_and_overwritten() {
         let tmp = tempfile::tempdir().unwrap();
-        // 250 bytes in ASCII; 254 in Japanese (three bytes a character).
+        // 250 bytes in ASCII; 245 in Japanese (three bytes a character).
         let names = ["a".repeat(250), "日本語のながい名前".repeat(9) + "ab"];
         for (i, name) in names.iter().enumerate() {
             let src = tmp.path().join(format!("src{i}"));
