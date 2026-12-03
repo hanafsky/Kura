@@ -111,7 +111,7 @@ Pasted text counts as a drop only when every path in it exists (absolute paths o
 
 **Between the panes.** With the mouse on, drag an entry onto the other pane and let go: the same menu asks. With marks, all marked entries go.
 
-Terminals that paste the paths of dropped files: Ghostty (also Herdr.app), iTerm2, Terminal.app, kitty, WezTerm and most others. herdr passes the paste on to kura (checked with herdr 0.9.5). kura cannot tell where in its window the files were dropped: they go to the active pane. Dragging from kura to other apps is not possible yet.
+Terminals that paste the paths of dropped files: Ghostty, iTerm2, Terminal.app, kitty, WezTerm and most others. herdr passes the paste on to kura (checked with herdr 0.9.5). kura cannot tell where in its window the files were dropped: they go to the active pane. Dragging from kura to other apps is not possible yet.
 
 ## Visual selection
 

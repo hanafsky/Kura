@@ -356,8 +356,9 @@ impl MouseState {
         );
         if blocked {
             self.drag = None;
-            self.item = None;
-            return None;
+            // A question opened during a drag: the pane is no longer lit.
+            let lit = self.item.take().is_some_and(|i| i.over.is_some());
+            return lit.then(|| MouseAction::of(Command::DragHover(None)))?;
         }
         match ev.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -767,6 +768,16 @@ mod tests {
             .is_none());
         assert!(m
             .translate(&map, &filer, 500, false, up(50, 3), t)
+            .is_none());
+        // ... and puts out the pane it lit.
+        let _ = m.translate(&map, &filer, 500, false, down(5, 3), t);
+        let _ = m.translate(&map, &filer, 500, false, drag(50, 3), t);
+        assert_eq!(
+            cmds(m.translate(&map, &ask, 500, false, drag(51, 3), t)),
+            [Command::DragHover(None)]
+        );
+        assert!(m
+            .translate(&map, &ask, 500, false, drag(52, 3), t)
             .is_none());
     }
 
