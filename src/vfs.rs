@@ -230,6 +230,9 @@ pub trait Fs: Send + Sync {
     /// Remove a file or a symlink (never its target).
     fn remove_file(&self, path: &Path) -> io::Result<()>;
 
+    /// Remove an empty directory.
+    fn remove_dir(&self, path: &Path) -> io::Result<()>;
+
     /// Remove a directory and everything in it, without following symlinks.
     fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
 
@@ -353,6 +356,10 @@ impl Fs for LocalFs {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir(path)
     }
 
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
@@ -613,6 +620,27 @@ pub mod mem {
                 )),
                 None => Err(not_found()),
             }
+        }
+        fn remove_dir(&self, path: &Path) -> io::Result<()> {
+            let mut nodes = self.nodes.lock().unwrap();
+            match nodes.get(path) {
+                Some(Node::Dir) => {}
+                Some(Node::File(_)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "Not a directory",
+                    ))
+                }
+                None => return Err(not_found()),
+            }
+            if nodes.keys().any(|p| p.parent() == Some(path)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::DirectoryNotEmpty,
+                    "Directory not empty",
+                ));
+            }
+            nodes.remove(path);
+            Ok(())
         }
         fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
             let mut nodes = self.nodes.lock().unwrap();

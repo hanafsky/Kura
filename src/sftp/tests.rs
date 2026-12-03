@@ -440,3 +440,94 @@ fn attributes_without_permissions_are_files() {
     assert_eq!((m.kind, m.len, m.mode), (FileKind::File, 3, None));
     assert_eq!(m.modified, Some(UNIX_EPOCH + Duration::from_secs(10)));
 }
+
+/// Keeps the progress texts; stops at the `stop_at`-th report.
+struct Seen {
+    texts: Vec<String>,
+    stop_at: usize,
+}
+
+impl crate::progress::Progress for Seen {
+    fn update(&mut self, s: &crate::progress::Status) -> bool {
+        self.texts.push(crate::progress::text(s));
+        self.texts.len() < self.stop_at
+    }
+}
+
+#[test]
+fn rmdir_removes_one_empty_folder() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            let (ty, id) = request(s).unwrap();
+            assert_eq!(ty, fxp::RMDIR);
+            s.write_all(&status_reply(id, status::OK, "")).unwrap();
+            let (ty, id) = request(s).unwrap();
+            assert_eq!(ty, fxp::RMDIR);
+            s.write_all(&status_reply(
+                id,
+                4, /* FAILURE */
+                "Directory not empty",
+            ))
+            .unwrap();
+            let _ = request(s);
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    fs.remove_dir(Path::new("/home/u/empty")).unwrap();
+    let err = fs.remove_dir(Path::new("/home/u/full")).unwrap_err();
+    assert_eq!(err.to_string(), "Directory not empty");
+}
+
+#[test]
+fn real_server_deletes_entry_by_entry_with_progress_and_keeps_link_targets() {
+    use crate::fs_utils::{RemoveStop, Remover};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("keep/inner")).unwrap();
+    std::fs::write(root.join("keep/inner/k"), "k").unwrap();
+    std::fs::create_dir_all(root.join("d/e")).unwrap();
+    std::fs::write(root.join("d/a"), "a").unwrap();
+    std::fs::write(root.join("d/e/b"), "b").unwrap();
+    std::os::unix::fs::symlink(root.join("keep"), root.join("d/link")).unwrap();
+    let Some((fs, _)) = real_server(&root) else {
+        return;
+    };
+
+    let mut seen = Seen {
+        texts: Vec::new(),
+        stop_at: usize::MAX,
+    };
+    let mut r = Remover::new(&fs, &mut seen);
+    let d = r.count(&root.join("d")).unwrap();
+    // d, a, e, e/b and the link (not what is in `keep`).
+    assert_eq!(r.total, 5);
+    r.remove(&d).unwrap();
+    assert!(!root.join("d").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("keep/inner/k")).unwrap(),
+        "k"
+    );
+    assert_eq!(
+        seen.texts.last().map(String::as_str),
+        Some("Deleting 5/5 d  Esc: cancel")
+    );
+
+    // Cancelled after the first removal: that one is gone, the rest stays.
+    std::fs::create_dir_all(root.join("x/y")).unwrap();
+    std::fs::write(root.join("x/y/1"), "1").unwrap();
+    std::fs::write(root.join("x/y/2"), "2").unwrap();
+    // Four reports counting (x, y, 1, 2), the first removal, then stop.
+    let mut seen = Seen {
+        texts: Vec::new(),
+        stop_at: 6,
+    };
+    let mut r = Remover::new(&fs, &mut seen);
+    let x = r.count(&root.join("x")).unwrap();
+    assert!(matches!(r.remove(&x), Err(RemoveStop::Cancelled)));
+    assert_eq!(r.removed, 1);
+    let left = std::fs::read_dir(root.join("x/y")).unwrap().count();
+    assert_eq!(left, 1);
+    assert!(root.join("x/y").exists());
+}

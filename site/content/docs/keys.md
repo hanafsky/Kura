@@ -269,7 +269,7 @@ After `+`, `-` or `|` (see [Marking](@/docs/basics.md#marking) and [Filters](@/d
 
 ## Copy in progress
 
-While a paste copies to or from an ssh host, the status line shows `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`. `Esc` (or `Ctrl-C`) stops it; other keys are ignored until it is done.
+While a paste copies to or from an ssh host, the status line shows `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`. `Esc` (or `Ctrl-C`) stops it; other keys are ignored until it is done. Deleting on an ssh host works the same way (`Deleting 120/3400 index.js  Esc: cancel`).
 
 ## Comparing contents in progress
 

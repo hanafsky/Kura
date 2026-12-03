@@ -1,9 +1,11 @@
-//! Progress of a long copy (to or from an ssh host) and its cancellation.
+//! Progress of a long copy (to or from an ssh host) or deletion (on one)
+//! and its cancellation.
 //!
 //! The copy runs on the event loop's thread, like the editor (`e`): no
 //! background thread and nothing else happens meanwhile. Every few hundred
 //! KiB it reports a [`Status`]; the terminal implementation shows it in the
-//! status line and checks whether `Esc` was pressed.
+//! status line and checks whether `Esc` was pressed. A deletion reports
+//! before each entry it counts or removes ([`crate::fs_utils::Remover`]).
 //!
 //! Between two reports the copy may wait on a stuck ssh host for up to
 //! [`crate::sftp::REPLY_TIMEOUT`]. While [`watch_keys`] is in effect, such
@@ -46,6 +48,14 @@ pub enum Job {
     /// Read and compared with the file of the same name in the other
     /// pane (`=`, by contents; see [`crate::compare`]).
     Compare,
+    /// Entries to delete for good being counted before deleting them
+    /// (on an ssh host; see [`crate::fs_utils::Remover`]). `item` is the
+    /// number found so far; `items` and the sizes are not used.
+    Count,
+    /// Deleted for good, entry by entry: `item` of `items` is the entry
+    /// (a file, a link or a folder made empty) being removed. The sizes
+    /// are not used.
+    Delete,
 }
 
 /// Told how a copy goes; decides whether it goes on.
@@ -99,22 +109,41 @@ pub fn sizes(done: u64, total: u64) -> String {
 
 /// The status line text: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`
 /// (`Moving …` for a move, `Comparing …` for a comparison), in the
-/// language of the screen.
+/// language of the screen. Deleting counts entries instead of bytes:
+/// `Counting 1200 node_modules  Esc: cancel`, then
+/// `Deleting 120/3400 index.js  Esc: cancel`.
 pub fn text(s: &Status) -> String {
     let (item, items, name) = (s.item, s.items, s.name);
-    let size = sizes(s.done, s.total);
+    let size = || sizes(s.done, s.total);
     match s.job {
-        Job::Move => tf!(
-            "Moving {item}/{items} {name} {size}  Esc: cancel",
-            "移動中 {item}/{items} {name} {size}  Esc: 止める"
+        Job::Move => {
+            let size = size();
+            tf!(
+                "Moving {item}/{items} {name} {size}  Esc: cancel",
+                "移動中 {item}/{items} {name} {size}  Esc: 止める"
+            )
+        }
+        Job::Copy => {
+            let size = size();
+            tf!(
+                "Copying {item}/{items} {name} {size}  Esc: cancel",
+                "コピー中 {item}/{items} {name} {size}  Esc: 止める"
+            )
+        }
+        Job::Compare => {
+            let size = size();
+            tf!(
+                "Comparing {item}/{items} {name} {size}  Esc: cancel",
+                "比較中 {item}/{items} {name} {size}  Esc: 止める"
+            )
+        }
+        Job::Count => tf!(
+            "Counting {item} {name}  Esc: cancel",
+            "数え中 {item} {name}  Esc: 止める"
         ),
-        Job::Copy => tf!(
-            "Copying {item}/{items} {name} {size}  Esc: cancel",
-            "コピー中 {item}/{items} {name} {size}  Esc: 止める"
-        ),
-        Job::Compare => tf!(
-            "Comparing {item}/{items} {name} {size}  Esc: cancel",
-            "比較中 {item}/{items} {name} {size}  Esc: 止める"
+        Job::Delete => tf!(
+            "Deleting {item}/{items} {name}  Esc: cancel",
+            "削除中 {item}/{items} {name}  Esc: 止める"
         ),
     }
 }
@@ -265,6 +294,24 @@ mod tests {
             text(&s),
             "Comparing 3/10 big.iso 12.3/80.0 MiB  Esc: cancel"
         );
+        // Deleting counts entries, not bytes.
+        let s = Status {
+            item: 1200,
+            items: 0,
+            name: "node_modules",
+            done: 0,
+            total: 0,
+            job: Job::Count,
+        };
+        assert_eq!(text(&s), "Counting 1200 node_modules  Esc: cancel");
+        let s = Status {
+            item: 120,
+            items: 3400,
+            name: "index.js",
+            job: Job::Delete,
+            ..s
+        };
+        assert_eq!(text(&s), "Deleting 120/3400 index.js  Esc: cancel");
     }
 
     #[test]
@@ -323,5 +370,22 @@ mod tests {
             ..s
         };
         assert_eq!(text(&s), "比較中 3/10 big.iso 12.3/80.0 MiB  Esc: 止める");
+        let s = Status {
+            item: 1200,
+            items: 0,
+            name: "node_modules",
+            done: 0,
+            total: 0,
+            job: Job::Count,
+        };
+        assert_eq!(text(&s), "数え中 1200 node_modules  Esc: 止める");
+        let s = Status {
+            item: 120,
+            items: 3400,
+            name: "index.js",
+            job: Job::Delete,
+            ..s
+        };
+        assert_eq!(text(&s), "削除中 120/3400 index.js  Esc: 止める");
     }
 }

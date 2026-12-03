@@ -5333,6 +5333,113 @@ mod tests {
             assert_eq!(info(&app), "Deleted 1 item(s)");
         }
 
+        #[test]
+        fn deleting_on_a_host_shows_its_progress_and_can_be_cancelled() {
+            let tmp = abcd();
+            let tree = || {
+                MemFs::with(
+                    &["/r/sub/e"],
+                    &[("/r/a.txt", "a"), ("/r/sub/b", "b"), ("/r/sub/c", "c")],
+                )
+            };
+            let delete_all = |app: &mut App, stop_at: usize| {
+                let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+                app.progress = Box::new(Recorder {
+                    seen: seen.clone(),
+                    stop_at,
+                });
+                let _ = app.apply(Command::GoTop); // sub
+                let _ = app.apply(Command::ToggleMark);
+                let _ = app.apply(Command::MoveDown(1)); // a.txt
+                let _ = app.apply(Command::ToggleMark);
+                let _ = app.apply(Command::Delete(DeleteKind::Permanent));
+                let _ = app.apply(Command::ConfirmDelete);
+                let seen = seen.lock().unwrap().clone();
+                seen
+            };
+
+            // Counted first (sub, b, c, e, a.txt), then removed one by one.
+            let fs = tree();
+            let mut app = app_with(tmp.path(), &fs);
+            let seen = delete_all(&mut app, usize::MAX);
+            assert_eq!(seen[0], "Counting 1 sub  Esc: cancel");
+            assert_eq!(seen[5], "Deleting 1/5 b  Esc: cancel");
+            assert_eq!(seen[8], "Deleting 4/5 sub  Esc: cancel");
+            assert_eq!(seen.last().unwrap(), "Deleting 5/5 a.txt  Esc: cancel");
+            assert_eq!(info(&app), "Deleted 2 item(s)");
+            assert!(!fs.exists("/r/sub") && !fs.exists("/r/a.txt"));
+
+            // `Esc` after two entries of `sub`: they stay deleted, the rest
+            // is left, and the status line says so.
+            let fs = tree();
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = delete_all(&mut app, 5 + 3);
+            assert!(!fs.exists("/r/sub/b") && !fs.exists("/r/sub/c"));
+            assert!(fs.exists("/r/sub/e") && fs.exists("/r/a.txt"));
+            let msg = app.message.as_ref().unwrap();
+            assert_eq!(msg.level, MessageLevel::Error);
+            assert_eq!(
+                msg.text,
+                "Delete cancelled (deleted 0 item(s), removed 2/5 entries)"
+            );
+            // The listing shows what is left.
+            let names: Vec<_> = app.left.items.iter().map(|e| e.file_name()).collect();
+            assert_eq!(names, ["sub", "a.txt"]);
+
+            // `Esc` after `sub`, before `a.txt`.
+            let fs = tree();
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = delete_all(&mut app, 5 + 5);
+            assert!(!fs.exists("/r/sub") && fs.exists("/r/a.txt"));
+            assert_eq!(
+                info(&app),
+                "Delete cancelled (deleted 1 item(s), removed 4/5 entries)"
+            );
+
+            // `Esc` while counting: nothing is deleted.
+            let fs = tree();
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = delete_all(&mut app, 2);
+            assert!(fs.exists("/r/sub/b") && fs.exists("/r/a.txt"));
+            assert_eq!(info(&app), "Delete cancelled; nothing was deleted");
+        }
+
+        #[test]
+        fn an_entry_on_a_host_that_cannot_be_deleted_leaves_the_others_going() {
+            let tmp = abcd();
+            let fs = fake();
+            fs.make_unreadable("/r/sub/b");
+            let mut app = app_with(tmp.path(), &fs);
+            let _ = app.apply(Command::ToggleMark); // sub
+            let _ = app.apply(Command::MoveDown(1)); // a.txt
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::Delete(DeleteKind::Permanent));
+            let _ = app.apply(Command::ConfirmDelete);
+            assert!(fs.exists("/r/sub/b"));
+            assert!(!fs.exists("/r/a.txt"));
+            let msg = app.message.as_ref().unwrap();
+            assert_eq!(msg.level, MessageLevel::Error);
+            assert_eq!(msg.text, "Permission denied: sub (deleted 1, failed 1)");
+        }
+
+        #[test]
+        fn deleting_on_a_host_is_said_in_japanese() {
+            let _ja = crate::i18n::use_lang(crate::i18n::Lang::Ja);
+            let tmp = abcd();
+            let fs = fake();
+            let mut app = app_with(tmp.path(), &fs);
+            app.progress = Box::new(Recorder {
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+                stop_at: 3 + 2,
+            });
+            let _ = app.apply(Command::ToggleMark); // sub
+            let _ = app.apply(Command::MoveDown(1)); // a.txt
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::Delete(DeleteKind::Permanent));
+            let _ = app.apply(Command::ConfirmDelete);
+            assert_eq!(info(&app), "削除をやめた（0 件を削除・1/3 個を消した）");
+        }
+
         /// A `~/.ssh/config` listing `web` and `db`.
         fn with_hosts(app: &mut App, home: &Path) {
             fs::create_dir_all(home.join(".ssh")).unwrap();

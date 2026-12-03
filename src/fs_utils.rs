@@ -486,6 +486,129 @@ impl<'a> Copier<'a> {
     }
 }
 
+/// Why deleting an entry for good stopped ([`Remover`]).
+#[derive(Debug)]
+pub enum RemoveStop {
+    /// The [`Progress`] said stop (`Esc`). What was removed stays removed.
+    Cancelled,
+    /// An entry could not be listed or removed; the rest of the entry
+    /// being deleted is left in place.
+    Failed(io::Error),
+}
+
+/// An entry to delete for good: it and everything in it, children before
+/// their folder (the order they are removed in). Made by
+/// [`Remover::count`].
+#[derive(Debug)]
+pub struct Doomed {
+    entries: Vec<(PathBuf, FileKind)>,
+}
+
+/// Deletes entries for good one at a time, so that a long deletion (a
+/// large folder on an ssh host) shows its progress and can be cancelled:
+/// first [`Remover::count`] every entry to delete (`Counting 1200 …`),
+/// then [`Remover::remove`] each (`Deleting 120/3400 …`).
+///
+/// Symlinks are removed themselves, never followed: whether to go into
+/// an entry is decided by its own kind (`lstat`), not its target's.
+pub struct Remover<'a> {
+    fs: &'a dyn Fs,
+    progress: &'a mut dyn Progress,
+    /// Entries found so far by [`Remover::count`].
+    counted: usize,
+    /// Entries removed so far, of `total` (everything counted).
+    pub removed: usize,
+    pub total: usize,
+}
+
+impl<'a> Remover<'a> {
+    pub fn new(fs: &'a dyn Fs, progress: &'a mut dyn Progress) -> Self {
+        Remover {
+            fs,
+            progress,
+            counted: 0,
+            removed: 0,
+            total: 0,
+        }
+    }
+
+    /// List `path` and everything in it, ready to be removed. Nothing is
+    /// removed yet.
+    pub fn count(&mut self, path: &Path) -> Result<Doomed, RemoveStop> {
+        let kind = self
+            .fs
+            .symlink_metadata(path)
+            .map_err(RemoveStop::Failed)?
+            .kind;
+        let mut entries = Vec::new();
+        self.walk(path, kind, &mut entries)?;
+        self.total += entries.len();
+        Ok(Doomed { entries })
+    }
+
+    fn walk(
+        &mut self,
+        path: &Path,
+        kind: FileKind,
+        out: &mut Vec<(PathBuf, FileKind)>,
+    ) -> Result<(), RemoveStop> {
+        self.counted += 1;
+        self.report(crate::progress::Job::Count, self.counted, 0, path)?;
+        if kind == FileKind::Dir {
+            let fail = RemoveStop::Failed;
+            for entry in self.fs.read_dir_all(path).map_err(fail)? {
+                let entry = entry.map_err(fail)?;
+                // The entry itself (`lstat`): a link to a folder is a link.
+                let kind = match &entry.meta {
+                    Some(m) => m.kind,
+                    None => self.fs.symlink_metadata(entry.path()).map_err(fail)?.kind,
+                };
+                self.walk(entry.path(), kind, out)?;
+            }
+        }
+        out.push((path.to_path_buf(), kind));
+        Ok(())
+    }
+
+    /// Remove what [`Remover::count`] listed, children first. Stops at the
+    /// first entry that cannot be removed, or when cancelled.
+    pub fn remove(&mut self, doomed: &Doomed) -> Result<(), RemoveStop> {
+        for (path, kind) in &doomed.entries {
+            let item = self.removed + 1;
+            self.report(crate::progress::Job::Delete, item, self.total, path)?;
+            match kind {
+                FileKind::Dir => self.fs.remove_dir(path),
+                FileKind::File | FileKind::Symlink => self.fs.remove_file(path),
+            }
+            .map_err(RemoveStop::Failed)?;
+            self.removed += 1;
+        }
+        Ok(())
+    }
+
+    fn report(
+        &mut self,
+        job: crate::progress::Job,
+        item: usize,
+        items: usize,
+        path: &Path,
+    ) -> Result<(), RemoveStop> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let status = Status {
+            item,
+            items,
+            name: &name,
+            done: 0,
+            total: 0,
+            job,
+        };
+        match self.progress.update(&status) {
+            true => Ok(()),
+            false => Err(RemoveStop::Cancelled),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,5 +955,132 @@ mod tests {
         fs::write(&f, "x").unwrap();
         let err = copy_entry(&LocalFs, &f, &f).unwrap_err();
         assert_eq!(err.to_string(), "cannot copy a file onto itself");
+    }
+
+    /// Keeps the progress texts; stops at the `stop_at`-th report.
+    struct Seen {
+        texts: Vec<String>,
+        stop_at: usize,
+    }
+
+    impl Seen {
+        fn all() -> Self {
+            Seen {
+                texts: Vec::new(),
+                stop_at: usize::MAX,
+            }
+        }
+    }
+
+    impl Progress for Seen {
+        fn update(&mut self, s: &Status) -> bool {
+            self.texts.push(crate::progress::text(s));
+            self.texts.len() < self.stop_at
+        }
+    }
+
+    fn tree() -> std::sync::Arc<crate::vfs::mem::MemFs> {
+        crate::vfs::mem::MemFs::with(
+            &["/r/d/e/empty"],
+            &[("/r/d/a", "a"), ("/r/d/e/b", "b"), ("/r/f", "f")],
+        )
+    }
+
+    #[test]
+    fn remover_counts_first_then_removes_children_before_their_folder() {
+        let fs = tree();
+        let mut seen = Seen::all();
+        let mut r = Remover::new(&*fs, &mut seen);
+        let d = r.count(Path::new("/r/d")).unwrap();
+        let f = r.count(Path::new("/r/f")).unwrap();
+        assert_eq!(r.total, 6);
+        assert!(fs.exists("/r/d/e/b"), "counting removes nothing");
+        r.remove(&d).unwrap();
+        r.remove(&f).unwrap();
+        assert_eq!(r.removed, 6);
+        assert!(!fs.exists("/r/d") && !fs.exists("/r/f"));
+        assert!(fs.exists("/r"));
+        assert_eq!(
+            seen.texts,
+            [
+                "Counting 1 d  Esc: cancel",
+                "Counting 2 a  Esc: cancel",
+                "Counting 3 e  Esc: cancel",
+                "Counting 4 b  Esc: cancel",
+                "Counting 5 empty  Esc: cancel",
+                "Counting 6 f  Esc: cancel",
+                "Deleting 1/6 a  Esc: cancel",
+                "Deleting 2/6 b  Esc: cancel",
+                "Deleting 3/6 empty  Esc: cancel",
+                "Deleting 4/6 e  Esc: cancel",
+                "Deleting 5/6 d  Esc: cancel",
+                "Deleting 6/6 f  Esc: cancel",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cancelled_removal_keeps_what_is_left() {
+        let fs = tree();
+        // Counting (5 reports) and two removals, then stop.
+        let mut seen = Seen {
+            texts: Vec::new(),
+            stop_at: 8,
+        };
+        let mut r = Remover::new(&*fs, &mut seen);
+        let d = r.count(Path::new("/r/d")).unwrap();
+        assert!(matches!(r.remove(&d), Err(RemoveStop::Cancelled)));
+        assert_eq!((r.removed, r.total), (2, 5));
+        assert!(!fs.exists("/r/d/a") && !fs.exists("/r/d/e/b"));
+        assert!(fs.exists("/r/d/e/empty"));
+        // Cancelled while counting: nothing is removed.
+        let mut seen = Seen {
+            texts: Vec::new(),
+            stop_at: 1,
+        };
+        let mut r = Remover::new(&*fs, &mut seen);
+        assert!(matches!(
+            r.count(Path::new("/r/d")),
+            Err(RemoveStop::Cancelled)
+        ));
+        assert!(fs.exists("/r/d/e/empty"));
+    }
+
+    #[test]
+    fn a_removal_stops_at_an_entry_that_cannot_be_listed() {
+        let fs = tree();
+        fs.make_unreadable("/r/d/e/b");
+        let mut seen = Seen::all();
+        let mut r = Remover::new(&*fs, &mut seen);
+        let Err(RemoveStop::Failed(e)) = r.count(Path::new("/r/d")) else {
+            panic!("the unreadable entry stops the count");
+        };
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(fs.exists("/r/d/a"));
+    }
+
+    #[test]
+    fn the_remover_deletes_links_to_folders_not_what_they_point_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("keep/inner")).unwrap();
+        fs::write(root.join("keep/inner/k"), "k").unwrap();
+        fs::create_dir(root.join("d")).unwrap();
+        symlink(root.join("keep"), root.join("d/link")).unwrap();
+        symlink(root.join("keep/inner/k"), root.join("d/file_link")).unwrap();
+        let mut seen = Seen::all();
+        let mut r = Remover::new(&LocalFs, &mut seen);
+        let d = r.count(&root.join("d")).unwrap();
+        assert_eq!(r.total, 3);
+        r.remove(&d).unwrap();
+        assert!(!root.join("d").exists());
+        assert_eq!(fs::read_to_string(root.join("keep/inner/k")).unwrap(), "k");
+        // A link given itself is removed as a link too.
+        symlink(root.join("keep"), root.join("top_link")).unwrap();
+        let mut r = Remover::new(&LocalFs, &mut seen);
+        let l = r.count(&root.join("top_link")).unwrap();
+        r.remove(&l).unwrap();
+        assert!(fs::symlink_metadata(root.join("top_link")).is_err());
+        assert!(root.join("keep/inner/k").exists());
     }
 }

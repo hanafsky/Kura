@@ -742,6 +742,9 @@ mod tests {
         fn remove_file(&self, p: &Path) -> io::Result<()> {
             self.inner.remove_file(p)
         }
+        fn remove_dir(&self, p: &Path) -> io::Result<()> {
+            self.inner.remove_dir(p)
+        }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
             self.inner.remove_dir_all(p)
         }
