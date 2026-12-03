@@ -695,6 +695,9 @@ pub mod gate {
     /// until the file `open` exists (at most 20 s).
     pub struct Gated {
         pub open: PathBuf,
+        /// Below it, looking an entry up is [`crate::sftp::BUSY`] (a host
+        /// in use by a copy).
+        pub busy: Option<PathBuf>,
     }
 
     impl Gated {
@@ -718,6 +721,9 @@ pub mod gate {
             LocalFs.metadata(p)
         }
         fn symlink_metadata(&self, p: &Path) -> io::Result<Metadata> {
+            if self.busy.as_ref().is_some_and(|b| p.starts_with(b)) {
+                return Err(crate::sftp::busy());
+            }
             LocalFs.symlink_metadata(p)
         }
         fn canonicalize(&self, p: &Path) -> io::Result<PathBuf> {
@@ -1023,7 +1029,10 @@ mod threaded {
             fs::write(src.join(name), name).unwrap();
         }
         let gate = root.join("go");
-        let fs: Arc<dyn crate::vfs::Fs> = Arc::new(gate::Gated { open: gate.clone() });
+        let fs: Arc<dyn crate::vfs::Fs> = Arc::new(gate::Gated {
+            open: gate.clone(),
+            busy: None,
+        });
         let picker = ratatui_image::picker::Picker::halfblocks();
         let mut app = App::with_panes(picker, src.clone(), dst.clone(), root.clone()).unwrap();
         app.left = Pane::with_fs(fs.clone(), Location::Local(src.clone())).unwrap();
@@ -1316,6 +1325,26 @@ mod threaded {
         app.tasks = Tasks::default();
         let _ = app.apply(Command::OpenEditor);
         assert_eq!(app.pending_edit.as_deref(), Some(w.src.join("a").as_path()));
+    }
+
+    #[test]
+    fn a_paste_is_refused_while_its_host_cannot_tell_what_is_there() {
+        let mut w = world();
+        let app = &mut w.app;
+        // `dst` stands for a host whose connection a copy holds.
+        let busy = gate::Gated {
+            open: w.gate.clone(),
+            busy: Some(w.dst.clone()),
+        };
+        app.right = Pane::with_fs(Arc::new(busy), Location::Local(w.dst.clone())).unwrap();
+        select(app, "a");
+        let _ = app.apply(Command::CopyToOther);
+        assert!(!app.tasks.active(), "not planned as if `a` were free");
+        assert!(!matches!(app.mode, crate::mode::Mode::PasteConflict { .. }));
+        assert_eq!(
+            text(app),
+            "Busy: a copy is using this host; try again when it is done"
+        );
     }
 
     #[test]

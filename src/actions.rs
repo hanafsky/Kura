@@ -436,9 +436,13 @@ pub fn resolve_paste_conflict(app: &mut App, choice: ConflictChoice) {
     match choice {
         ConflictChoice::Cancel => app.notify_info(cancelled(&pending.transfer)),
         ConflictChoice::Resolve(res, all) => {
+            let busy = std::cell::Cell::new(None);
             {
-                let taken_now = taken(app, &pending);
+                let taken_now = taken(app, &pending, &busy);
                 pending.planner.resolve(res, all, &taken_now);
+            }
+            if refuse_host_busy(app, busy.take()) {
+                return;
             }
             continue_paste(app, pending);
         }
@@ -446,11 +450,35 @@ pub fn resolve_paste_conflict(app: &mut App, choice: ConflictChoice) {
 }
 
 /// The names a paste may not take in its destination folder: taken on
-/// disk, or by a copy queued or running ([`crate::task`]).
-fn taken<'a>(app: &'a App, pending: &PendingPaste) -> impl Fn(&Path) -> bool + 'a {
+/// disk, or by a copy queued or running ([`crate::task`]). A host in use
+/// by a copy cannot tell: that is put in `busy` (and the paste refused
+/// with [`refuse_host_busy`]), not taken for a free name.
+fn taken<'a>(
+    app: &'a App,
+    pending: &PendingPaste,
+    busy: &'a std::cell::Cell<Option<std::io::Error>>,
+) -> impl Fn(&Path) -> bool + 'a {
     let fs = pending.dst_fs.clone();
     let host = pending.hosts.dst.clone();
-    move |p: &Path| fs.exists_no_follow(p) || app.tasks.writes(&place(host.as_deref(), p))
+    move |p: &Path| {
+        let on_disk = fs.try_exists_no_follow(p).unwrap_or_else(|e| {
+            busy.set(Some(e));
+            true
+        });
+        on_disk || app.tasks.writes(&place(host.as_deref(), p))
+    }
+}
+
+/// Refuse a paste (with the message) when an ssh host it uses was in use
+/// by a copy while it was planned (`busy`, [`crate::sftp::BUSY`]).
+fn refuse_host_busy(app: &mut App, busy: Option<std::io::Error>) -> bool {
+    match busy {
+        Some(_) => {
+            app.notify_error(crate::sftp::BUSY);
+            true
+        }
+        None => false,
+    }
 }
 
 /// `path` on `host` (local if none).
@@ -505,10 +533,21 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         refuse_inside(app, &dst_dir);
         return;
     }
+    let busy = std::cell::Cell::new(None);
+    if let Some(i) = pending
+        .failures
+        .iter()
+        .position(|(_, e)| crate::sftp::is_busy(e))
+    {
+        busy.set(Some(pending.failures.swap_remove(i).1));
+    }
     let conflict = {
-        let taken_now = taken(app, &pending);
+        let taken_now = taken(app, &pending, &busy);
         pending.planner.next_conflict(&taken_now).is_some()
     };
+    if refuse_host_busy(app, busy.take()) {
+        return;
+    }
     if conflict {
         app.mode = Mode::PasteConflict { pending };
         return;
@@ -535,13 +574,15 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
     let (src_fs, dst_fs) = (pending.src_fs.clone(), pending.dst_fs.clone());
     let (same_fs, local, dst_local) = (pending.same_fs, !pending.ssh, pending.dst_local);
     let failures = pending.failures;
+    let left_host = pending.hosts.dst.clone();
     let work: crate::task::Work = Box::new(move |progress| {
         let mut copier = Copier {
             progress: Some(progress),
             moving,
             ..Copier::new(&*src_fs, &*dst_fs, same_fs, local)
         };
-        let report = execute(&mut copier, steps, failures, moving);
+        let mut report = execute(&mut copier, steps, failures, moving);
+        report.left_host = left_host;
         // For undo, what each entry is like now, before anyone changes it.
         let actions = paste_actions(&report, moving, &src_fs, &dst_fs, same_fs, dst_local);
         crate::task::Outcome::Paste(report, actions)

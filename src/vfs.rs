@@ -247,6 +247,25 @@ pub trait Fs: Send + Sync {
     /// Create (or truncate) a file and write it as a stream.
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>>;
 
+    /// Create a new file and write it as a stream; fails with
+    /// [`io::ErrorKind::AlreadyExists`] if `path` is taken.
+    fn create_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        if self.try_exists_no_follow(path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "already exists",
+            ));
+        }
+        self.open_write(path)
+    }
+
+    /// [`Fs::rename`] to a name in a folder that only the caller writes
+    /// to (a copy's own new folder), so that it need not be looked up
+    /// first. Backends that can check cheaply still refuse to replace.
+    fn rename_in_own(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename(from, to)
+    }
+
     /// Whether the filesystem can still be used (a remote connection may
     /// have broken or ended).
     fn is_alive(&self) -> bool {
@@ -277,6 +296,16 @@ pub trait Fs: Send + Sync {
     /// Whether something (a dangling symlink too) exists at `path`.
     fn exists_no_follow(&self, path: &Path) -> bool {
         self.symlink_metadata(path).is_ok()
+    }
+
+    /// [`Fs::exists_no_follow`], but an ssh host in use by a copy
+    /// ([`crate::sftp::BUSY`]) is an error, not a free name.
+    fn try_exists_no_follow(&self, path: &Path) -> io::Result<bool> {
+        match self.symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(e) if crate::sftp::is_busy(&e) => Err(e),
+            Err(_) => Ok(false),
+        }
     }
 }
 
@@ -378,6 +407,14 @@ impl Fs for LocalFs {
 
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         Ok(Box::new(fs::File::create(path)?))
+    }
+
+    fn create_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        Ok(Box::new(file))
     }
 
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {

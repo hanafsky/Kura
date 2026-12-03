@@ -307,6 +307,10 @@ pub struct PasteReport {
     /// What was done, for undo: the source, where it went and whether it
     /// replaced an entry there.
     pub done: Vec<(PathBuf, PathBuf, bool)>,
+    /// Unfinished entries a failed copy could not remove (on
+    /// [`PasteReport::left_host`]): the connection went.
+    pub left: Vec<PathBuf>,
+    pub left_host: Option<String>,
 }
 
 impl PasteReport {
@@ -330,13 +334,29 @@ impl PasteReport {
         } else {
             String::new()
         };
+        let left = match self.left.first() {
+            None => String::new(),
+            Some(first) => {
+                let at = match &self.left_host {
+                    Some(host) => format!("{host}:{}", first.display()),
+                    None => first.display().to_string(),
+                };
+                match self.left.len() - 1 {
+                    0 => tf!("; left unfinished: {at}", "。書きかけで残った: {at}"),
+                    more => tf!(
+                        "; left unfinished: {at} and {more} more",
+                        "。書きかけで残った: {at} ほか {more} 件"
+                    ),
+                }
+            }
+        };
         if self.cancelled {
             let en = transfer.verb_tr().en;
             return (
                 false,
                 tf!(
-                    "{en} cancelled ({done} {n}{skipped})",
-                    "{verb}をやめた ({verb} {n}{skipped})"
+                    "{en} cancelled ({done} {n}{skipped}){left}",
+                    "{verb}をやめた ({verb} {n}{skipped}){left}"
                 ),
             );
         }
@@ -363,8 +383,8 @@ impl PasteReport {
                 (
                     false,
                     tf!(
-                        "{err} ({done} {n}, failed {failed}{skipped})",
-                        "{err} ({verb} {n}・失敗 {failed}{skipped})"
+                        "{err} ({done} {n}, failed {failed}{skipped}){left}",
+                        "{err} ({verb} {n}・失敗 {failed}{skipped}){left}"
                     ),
                 )
             }
@@ -432,6 +452,7 @@ pub fn execute(
         }
     }
     report.failures = failures;
+    report.left = std::mem::take(&mut copier.left);
     report
 }
 
@@ -441,7 +462,7 @@ pub fn execute(
 /// removed again, and only that: an entry put in such a folder meanwhile
 /// (by the user) keeps it.
 fn copy_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
-    if copier.dst.exists_no_follow(dst) {
+    if copier.dst.try_exists_no_follow(dst)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "already exists",
@@ -452,10 +473,7 @@ fn copy_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
     let result = copier.copy(src, dst);
     if result.is_err() {
         for (path, dir) in std::mem::take(&mut copier.made).into_iter().rev() {
-            let _ = match dir {
-                true => copier.dst.remove_dir(&path),
-                false => copier.dst.remove_file(&path),
-            };
+            copier.remove_made(&path, dir);
         }
     }
     result
@@ -504,7 +522,7 @@ fn rename_needs_copy(e: &io::Error) -> bool {
 /// if the whole copy succeeded.
 pub fn move_to_free(copier: &mut Copier, src: &Path, dst: &Path) -> io::Result<()> {
     if copier.same_fs {
-        if copier.dst.exists_no_follow(dst) {
+        if copier.dst.try_exists_no_follow(dst)? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "already exists",
@@ -557,11 +575,14 @@ fn absolute_no_follow(fs: &dyn Fs, path: &Path) -> io::Result<PathBuf> {
 
 /// A name next to `dst` that is not in use, for staging a copy.
 fn staging_name(fs: &dyn Fs, dst: &Path, tag: &str) -> PathBuf {
-    let name = dst.file_name().unwrap_or_default().to_string_lossy();
-    (0..)
-        .map(|n| dst.with_file_name(format!(".{name}.kura-{tag}-{}-{n}", std::process::id())))
-        .find(|p| !fs.exists_no_follow(p))
-        .expect("an unused staging name always exists")
+    // Looked up all the same: an overwrite is rare, and a folder is
+    // renamed there too.
+    loop {
+        let name = crate::fs_utils::temp_name(dst, tag);
+        if !fs.exists_no_follow(&name) {
+            return name;
+        }
+    }
 }
 
 fn remove_entry(fs: &dyn Fs, path: &Path) -> io::Result<()> {
@@ -657,6 +678,64 @@ mod tests {
             self.n += 1;
             (self.act)(self.n);
             self.n < self.stop
+        }
+    }
+
+    #[test]
+    fn temporary_names_stay_short_whatever_the_name() {
+        for name in ["a".repeat(250), "日本語のながい名前".repeat(9) + "ab"] {
+            assert!(name.len() > 240 && name.len() <= 255, "{}", name.len());
+            let dst = Path::new("/d").join(&name);
+            for tag in ["part", "new", "old"] {
+                let t = crate::fs_utils::temp_name(&dst, tag);
+                let t = t.file_name().unwrap().to_str().unwrap();
+                assert!(t.len() <= 120, "{t}");
+                assert!(t.starts_with(&format!(".{}", &name[..3])));
+            }
+        }
+    }
+
+    #[test]
+    fn names_near_the_longest_are_copied_and_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 250 bytes in ASCII; 254 in Japanese (three bytes a character).
+        let names = ["a".repeat(250), "日本語のながい名前".repeat(9) + "ab"];
+        for (i, name) in names.iter().enumerate() {
+            let src = tmp.path().join(format!("src{i}"));
+            let out = tmp.path().join(format!("out{i}"));
+            fs::create_dir_all(src.join(name)).unwrap();
+            fs::create_dir(&out).unwrap();
+            fs::write(src.join(name).join(name), "1").unwrap();
+            // Whole folder, through part files, with a progress; then
+            // again over it (an overwrite: staged under temporary names).
+            for (same_fs, local) in [(true, true), (false, false)] {
+                let mut going = Meddle {
+                    n: 0,
+                    stop: usize::MAX,
+                    act: |_| {},
+                };
+                let mut copier = Copier {
+                    progress: Some(&mut going),
+                    ..Copier::new(&LocalFs, &LocalFs, same_fs, local)
+                };
+                let steps = vec![Step::Overwrite {
+                    src: src.join(name),
+                    dst: out.join(name),
+                }];
+                let first = vec![Step::Copy {
+                    src: src.join(name),
+                    dst: out.join(name),
+                }];
+                let steps = match out.join(name).exists() {
+                    true => steps,
+                    false => first,
+                };
+                let report = execute(&mut copier, steps, Vec::new(), false);
+                assert_eq!(report.pasted, 1, "{:?}", report.failures);
+            }
+            assert_eq!(fs::read_to_string(out.join(name).join(name)).unwrap(), "1");
+            let left: Vec<_> = fs::read_dir(&out).unwrap().collect();
+            assert_eq!(left.len(), 1, "no temporary names left");
         }
     }
 
@@ -938,6 +1017,8 @@ mod tests {
             )],
             cancelled: false,
             done: vec![],
+            left: vec![],
+            left_host: None,
         };
         assert_eq!(
             report.message(),
@@ -952,6 +1033,8 @@ mod tests {
             failures: vec![],
             cancelled: false,
             done: vec![],
+            left: vec![],
+            left_host: None,
         };
         assert_eq!(
             ok.message(),

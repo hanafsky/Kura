@@ -813,7 +813,10 @@ mod tests {
         fs::write(proj.join("b.txt"), "b").unwrap();
         fs::create_dir(proj.join("sub")).unwrap();
         let gate = proj.parent().unwrap().join("go");
-        let gated: Arc<dyn crate::vfs::Fs> = Arc::new(crate::task::gate::Gated { open: gate });
+        let gated: Arc<dyn crate::vfs::Fs> = Arc::new(crate::task::gate::Gated {
+            open: gate,
+            busy: None,
+        });
         let local = |p: PathBuf| Location::Local(p);
         app.left = crate::app::Pane::with_fs(gated.clone(), local(proj.to_path_buf())).unwrap();
         app.right = crate::app::Pane::with_fs(gated, local(proj.join("sub"))).unwrap();

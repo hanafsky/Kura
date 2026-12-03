@@ -584,7 +584,10 @@ fn real_server_takes_a_copy_on_the_task_thread_and_stays_usable_after_esc() {
     let gate = root.join("go");
     let picker = ratatui_image::picker::Picker::halfblocks();
     let mut app = App::with_panes(picker, src.clone(), src.clone(), root.clone()).unwrap();
-    let gated: Arc<dyn Fs> = Arc::new(crate::task::gate::Gated { open: gate.clone() });
+    let gated: Arc<dyn Fs> = Arc::new(crate::task::gate::Gated {
+        open: gate.clone(),
+        busy: None,
+    });
     app.left = Pane::with_fs(gated, Location::Local(src.clone())).unwrap();
     let web = Location::Remote {
         host: "web".into(),
@@ -629,13 +632,14 @@ fn off_a_task_thread_a_connection_in_use_is_busy_instead_of_waited_for() {
             // Never answer: the task's request holds the connection.
             while request(s).is_some() {}
         },
-        Duration::from_secs(3),
+        Duration::from_secs(20),
     )
     .unwrap();
     let task_fs = fs.clone();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
     let task = std::thread::spawn(move || {
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let _flag = crate::progress::watch_flag(cancel);
+        let _flag = crate::progress::watch_flag(flag);
         task_fs.metadata(Path::new("/x"))
     });
     let start = Instant::now();
@@ -646,20 +650,25 @@ fn off_a_task_thread_a_connection_in_use_is_busy_instead_of_waited_for() {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
-    // The event loop: refused at once, not after the task's 3 s.
+    // The event loop: refused after BUSY_AFTER, not after the task's
+    // time-out.
     let start = Instant::now();
     let err = fs.read_dir_all(Path::new("/y")).unwrap_err();
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        start.elapsed()
-    );
+    assert!(start.elapsed() < BUSY_AFTER + Duration::from_secs(1));
     assert_eq!(err.to_string(), BUSY.en);
+    // Busy is not "no such entry".
+    assert!(is_busy(
+        &fs.try_exists_no_follow(Path::new("/y")).unwrap_err()
+    ));
+    assert!(is_busy(
+        &fs.rename(Path::new("/a"), Path::new("/b")).unwrap_err()
+    ));
     assert_eq!(localized(&err.to_string()), Some(BUSY.get()));
     assert!(fs.is_alive(), "in use is not gone");
-    // The task waits as long as it takes (until its own time-out).
-    let err = task.join().unwrap().unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    // The task waited all along, until it is cancelled (`Esc`).
+    assert!(!task.is_finished());
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(task.join().unwrap().is_err());
 }
 
 #[test]
@@ -678,4 +687,132 @@ fn off_a_task_thread_a_connection_in_use_by_another_is_waited_for() {
     assert!(fs.inner.lock().is_ok(), "not busy: no task holds it");
     assert!(start.elapsed() >= Duration::from_millis(300));
     t.join().unwrap();
+}
+
+/// A progress that never cancels.
+struct Going;
+
+impl crate::progress::Progress for Going {
+    fn update(&mut self, _: &crate::progress::Status) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_folder_is_copied_to_a_host_without_looking_up_each_file() {
+    let (log_tx, log) = mpsc::channel();
+    let (fs, _) = fake(
+        move |s| {
+            handshake(s);
+            let seen = log_tx;
+            while let Some(p) = read_packet(s).ok().flatten() {
+                let mut c = Cursor { buf: &p };
+                let (ty, id) = (c.u8().unwrap(), c.u32().unwrap());
+                let reply = match ty {
+                    fxp::LSTAT | fxp::STAT => status_reply(id, status::NO_SUCH_FILE, "no"),
+                    fxp::OPEN => {
+                        let path = c.string().unwrap().to_vec();
+                        let flags = c.u32().unwrap();
+                        let _ = seen.send((ty, String::from_utf8(path).unwrap(), flags));
+                        s.write_all(&handle_reply(id, b"h")).unwrap();
+                        continue;
+                    }
+                    _ => status_reply(id, status::OK, ""),
+                };
+                let path = match ty {
+                    fxp::WRITE | fxp::CLOSE => String::new(),
+                    _ => String::from_utf8(c.string().unwrap_or_default().to_vec()).unwrap(),
+                };
+                let _ = seen.send((ty, path, 0));
+                s.write_all(&reply).unwrap();
+            }
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("d");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("f"), "hi").unwrap();
+    let mut going = Going;
+    let mut copier = crate::fs_utils::Copier {
+        progress: Some(&mut going),
+        ..crate::fs_utils::Copier::new(&crate::vfs::LocalFs, &fs, false, false)
+    };
+    let steps = vec![crate::paste::Step::Copy {
+        src: src.clone(),
+        dst: PathBuf::from("/r/d"),
+    }];
+    let report = crate::paste::execute(&mut copier, steps, Vec::new(), false);
+    assert_eq!(report.pasted, 1, "{:?}", report.failures);
+    let seen: Vec<_> = log.try_iter().collect();
+    let types: Vec<u8> = seen.iter().map(|(t, _, _)| *t).collect();
+    // Is `/r/d` free; make it; the file under a part name, made only if
+    // new (EXCL); renamed into place without looking first.
+    assert_eq!(
+        types,
+        [
+            fxp::LSTAT,
+            fxp::MKDIR,
+            fxp::OPEN,
+            fxp::WRITE,
+            fxp::CLOSE,
+            fxp::SETSTAT,
+            fxp::RENAME
+        ],
+        "{seen:?}"
+    );
+    let (_, part, flags) = &seen[2];
+    assert!(part.starts_with("/r/d/.f.kura-part-"), "{part}");
+    assert_eq!(flags & open::EXCL, open::EXCL);
+}
+
+#[test]
+fn a_copy_cut_off_by_the_connection_names_the_part_file_it_left() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            while let Some(p) = read_packet(s).ok().flatten() {
+                let mut c = Cursor { buf: &p };
+                let (ty, id) = (c.u8().unwrap(), c.u32().unwrap());
+                match ty {
+                    fxp::LSTAT => s.write_all(&status_reply(id, status::NO_SUCH_FILE, "no")),
+                    fxp::OPEN => s.write_all(&handle_reply(id, b"h")),
+                    // The connection goes in the middle of the file.
+                    fxp::WRITE => return,
+                    _ => s.write_all(&status_reply(id, status::OK, "")),
+                }
+                .unwrap();
+            }
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("f");
+    std::fs::write(&src, "hi").unwrap();
+    let mut going = Going;
+    let mut copier = crate::fs_utils::Copier {
+        progress: Some(&mut going),
+        ..crate::fs_utils::Copier::new(&crate::vfs::LocalFs, &fs, false, false)
+    };
+    let steps = vec![crate::paste::Step::Copy {
+        src,
+        dst: PathBuf::from("/r/f"),
+    }];
+    let mut report = crate::paste::execute(&mut copier, steps, Vec::new(), false);
+    report.left_host = Some("web".into());
+    assert_eq!(report.left.len(), 1);
+    assert!(report.left[0]
+        .to_string_lossy()
+        .starts_with("/r/.f.kura-part-"));
+    let transfer = crate::paste::Transfer::Copy {
+        to: "web:/r".into(),
+    };
+    let (ok, text) = report.message_for(&transfer);
+    assert!(!ok);
+    assert!(
+        text.contains("; left unfinished: web:/r/.f.kura-part-"),
+        "{text}"
+    );
 }
