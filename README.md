@@ -239,7 +239,7 @@ While kura takes the mouse, a drag goes to kura instead of selecting text. Hold 
 
 ### Drag and drop
 
-Drop files from Finder or another app on kura's window: the terminal pastes their paths, and kura asks whether to copy (`c` / `Enter`, the default) or move (`m`) them into the active pane's folder, or not (`Esc`). It works as `c` / `m`: name collisions ask, `u` takes it back, `kura log` records it, and an ssh host gets them uploaded. Pasted text is a drop only when every path in it exists; while a name is typed, a paste goes into the prompt as text. Ghostty, iTerm2, Terminal.app, kitty, WezTerm and most other terminals paste dropped files' paths, and herdr passes them on (checked with 0.9.5). Dragging from kura to other apps is not possible yet.
+Drop files from Finder or another app on kura's window: the terminal pastes their paths, and kura asks whether to copy (`c` / `Enter`, the default) or move (`m`) them into the active pane's folder, or not (`Esc`). It works as `c` / `m`: name collisions ask, `u` takes it back, `kura log` records it, and an ssh host gets them uploaded. Pasted text is a drop only when every path in it exists; while a name is typed, a paste goes into the prompt as text. Ghostty, iTerm2, Terminal.app, kitty, WezTerm and most other terminals paste dropped files' paths, and herdr passes them on (checked with 0.9.5). Checked in Herdr.app: dropping files and folders from Finder, and dragging between the panes. Dragging from kura to other apps is not possible yet.
 
 ## Color Map
 
