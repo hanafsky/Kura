@@ -590,7 +590,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
 
 /// What undo needs of each entry a paste did, taken by the worker as soon
 /// as the copy is done.
-fn paste_actions(
+pub(crate) fn paste_actions(
     report: &crate::paste::PasteReport,
     moving: bool,
     src_fs: &Arc<dyn Fs>,

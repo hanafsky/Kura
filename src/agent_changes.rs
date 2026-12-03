@@ -180,6 +180,8 @@ impl App {
                 "エージェントの変更の記録がまだない",
             ));
         }
+        // Looked at afresh, even if the same entries are listed.
+        self.draw_cache.clear();
         self.mode = Mode::Changes { items, selected: 0 };
     }
 
@@ -192,6 +194,7 @@ impl App {
         let Some(new_items) = self.read_changes() else {
             return;
         };
+        self.draw_cache.clear();
         if let Mode::Changes { items, selected } = &mut self.mode {
             let cursor = items.get(*selected).cloned();
             let found = cursor.and_then(|c| new_items.iter().position(|p| *p == c));

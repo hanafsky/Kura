@@ -828,6 +828,51 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_reports_a_move_done_in_part_for_undo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        let (d, e) = (tmp.path().join("d"), tmp.path().join("e"));
+        for dir in [&d, &e, &out] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("f"), "f").unwrap();
+        }
+        let new = d.join("new.txt");
+        let mut progress = Meddle {
+            n: 0,
+            stop: usize::MAX,
+            act: |n| {
+                if n == 1 {
+                    fs::write(&new, "new").unwrap();
+                }
+            },
+        };
+        let mut copier = Copier {
+            progress: Some(&mut progress),
+            moving: true,
+            ..Copier::new(&LocalFs, &LocalFs, false, false)
+        };
+        let steps = vec![
+            Step::Copy {
+                src: d.clone(),
+                dst: out.join("d"),
+            },
+            Step::Copy {
+                src: e.clone(),
+                dst: out.join("e"),
+            },
+        ];
+        let report = execute(&mut copier, steps, Vec::new(), true);
+        assert_eq!(report.partly, vec![(d.clone(), out.join("d"), false)]);
+        assert_eq!(report.done, vec![(e.clone(), out.join("e"), false)]);
+        assert_eq!(report.failures.len(), 1);
+        // The next item starts afresh.
+        assert!(!copier.kept_in_source);
+        let fs: std::sync::Arc<dyn Fs> = std::sync::Arc::new(LocalFs);
+        let actions = crate::actions::paste_actions(&report, true, &fs, &fs, false, true);
+        assert_eq!(actions.len(), 2);
+    }
+
+    #[test]
     fn a_move_by_copying_keeps_a_file_edited_after_it_was_listed() {
         let tmp = tempfile::tempdir().unwrap();
         let (src, dst) = (tmp.path().join("d"), tmp.path().join("out/d"));

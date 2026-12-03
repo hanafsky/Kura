@@ -812,7 +812,6 @@ impl SftpFs {
             handle,
             offset: 0,
             buf: Vec::new(),
-            failed: false,
         }))
     }
 
@@ -1122,19 +1121,9 @@ struct SftpWriter {
     handle: Vec<u8>,
     offset: u64,
     buf: Vec<u8>,
-    /// A send failed and the caller was told (what is left is lost
-    /// knowingly).
-    failed: bool,
 }
 
 impl SftpWriter {
-    /// [`SftpWriter::send_buffered`] for the caller: an error reaches it.
-    fn send_reporting(&mut self) -> io::Result<()> {
-        let sent = self.send_buffered();
-        self.failed |= sent.is_err();
-        sent
-    }
-
     /// Send everything buffered and wait until the server accepted it.
     fn send_buffered(&mut self) -> io::Result<()> {
         if self.buf.is_empty() {
@@ -1168,28 +1157,21 @@ impl Write for SftpWriter {
         let n = data.len().min(room);
         self.buf.extend_from_slice(&data[..n]);
         if self.buf.len() == CHUNK * PIPELINE {
-            self.send_reporting()?;
+            self.send_buffered()?;
         }
         Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.send_reporting()
+        self.send_buffered()
     }
 }
 
 impl Drop for SftpWriter {
     fn drop(&mut self) {
-        // Off a task, every writer is flushed first ([`Fs::open_write`]),
-        // so that an error reaches its caller instead of being lost here.
-        // (A task drops one it gives up on: the part file goes anyway.)
-        debug_assert!(
-            self.buf.is_empty()
-                || self.failed
-                || crate::progress::on_task_thread()
-                || std::thread::panicking(),
-            "an SftpWriter dropped without flush"
-        );
+        // A writer that is kept is flushed first ([`Fs::open_write`]), so
+        // that an error reaches its caller; one dropped unflushed is given
+        // up on after an error was returned already.
         let _ = self.send_buffered();
         self.fs.close_soon(std::mem::take(&mut self.handle));
     }

@@ -958,10 +958,12 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) -> Option<ListArea> {
         .after_of(dir, review.selected)
         .unwrap_or_default();
     let world = review.world();
+    let by_name: std::collections::HashMap<&str, bool> =
+        names.iter().map(|(n, d)| (n.as_str(), *d)).collect();
     let known = |path: &std::path::Path| -> Option<bool> {
         if path.parent() == Some(dir) {
             let name = path.file_name()?.to_string_lossy();
-            if let Some((_, is_dir)) = names.iter().find(|(n, _)| *n == name) {
+            if let Some(is_dir) = by_name.get(name.as_ref()) {
                 return Some(*is_dir);
             }
         }
@@ -2628,9 +2630,14 @@ mod tests {
         // Gone, but the screen is not re-read on every frame.
         std::fs::remove_file(&f).unwrap();
         assert!(!deleted(&mut app));
-        // The watcher tells (or `R`).
+        // The watcher tells...
         app.handle_fs_event(&crate::watch::FsEvent::Changed(vec![f.clone()]));
         assert!(deleted(&mut app));
+        // ...or `R`.
+        std::fs::write(&f, "x").unwrap();
+        assert!(deleted(&mut app));
+        let _ = app.apply(crate::command::Command::Refresh);
+        assert!(!deleted(&mut app));
     }
 
     #[test]

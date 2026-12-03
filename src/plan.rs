@@ -825,6 +825,8 @@ impl App {
         let Some(i) = review.running else {
             return false;
         };
+        // A step changes what the "After" column shows.
+        self.draw_cache.clear();
         let Some(row) = review.rows.get(i) else {
             self.finish_plan();
             return true;

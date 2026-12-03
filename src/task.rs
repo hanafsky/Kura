@@ -234,10 +234,27 @@ pub struct Touches {
     pub writes: Vec<Location>,
 }
 
+/// The ways to name `place` that a busy check compares: as given, with
+/// the folders above it resolved (the entry itself, which may be a link,
+/// kept), and wholly resolved (where a link leads). On this machine only.
+/// A folder reached two ways is then one place, and a link is busy both
+/// in its folder and where it leads.
+pub fn forms(place: &Location) -> Vec<Location> {
+    let mut all = vec![place.clone(), normal(place)];
+    if let (Location::Local(path), Some(name)) = (place, place.path().file_name()) {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Location::Local(dir) = normal(&Location::Local(parent.to_path_buf())) {
+                all.push(Location::Local(dir.join(name)));
+            }
+        }
+    }
+    all.sort_by(|a, b| a.path().cmp(b.path()));
+    all.dedup();
+    all
+}
+
 /// `place` with its links resolved (on this machine; as far as it exists,
-/// the rest as it is), so that a folder reached two ways is one place.
-/// A link itself is taken as what it points to: what is busy is then
-/// rather more than less.
+/// the rest as it is).
 pub fn normal(place: &Location) -> Location {
     let Location::Local(path) = place else {
         return place.clone();
@@ -260,10 +277,11 @@ pub fn normal(place: &Location) -> Location {
 }
 
 impl Touches {
+    /// Each place in all its [`forms`].
     fn normal(self) -> Touches {
         Touches {
-            reads: self.reads.iter().map(normal).collect(),
-            writes: self.writes.iter().map(normal).collect(),
+            reads: self.reads.iter().flat_map(forms).collect(),
+            writes: self.writes.iter().flat_map(forms).collect(),
         }
     }
 }
@@ -394,14 +412,14 @@ impl Tasks {
         if !self.active() {
             return false;
         }
-        let place = &normal(place);
+        let places = forms(place);
         self.all().any(|t| {
             let reads = t.touches.reads.iter().filter(|_| writing);
             t.touches
                 .writes
                 .iter()
                 .chain(reads)
-                .any(|p| overlaps(p, place))
+                .any(|p| places.iter().any(|place| overlaps(p, place)))
         })
     }
 
@@ -412,12 +430,13 @@ impl Tasks {
         if !self.active() {
             return false;
         }
-        let place = &normal(place);
+        let places = forms(place);
         self.all().any(|t| {
-            t.touches
-                .writes
-                .iter()
-                .any(|w| w.host() == place.host() && place.path().starts_with(w.path()))
+            t.touches.writes.iter().any(|w| {
+                places
+                    .iter()
+                    .any(|place| w.host() == place.host() && place.path().starts_with(w.path()))
+            })
         })
     }
 
@@ -439,8 +458,9 @@ impl Tasks {
         if !self.active() {
             return false;
         }
-        let place = &normal(place);
-        self.all().any(|t| t.touches.writes.contains(place))
+        let places = forms(place);
+        self.all()
+            .any(|t| places.iter().any(|p| t.touches.writes.contains(p)))
     }
 
     /// Set the running task's cancel flag; whether one runs.
@@ -1548,6 +1568,17 @@ mod threaded {
         assert!(tasks.writes(&Location::Local(real.join("sub/new"))));
         assert!(tasks.inside_writes(&Location::Local(real.join("sub/new/x"))));
         assert!(!tasks.busy(&Location::Local(tmp.path().join("other")), false));
+        // A link being deleted keeps its own folder busy, not only where
+        // it leads.
+        let (p, elsewhere) = (tmp.path().join("p"), tmp.path().join("elsewhere"));
+        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, p.join("l")).unwrap();
+        let mut tasks = Tasks::default();
+        tasks.hold_for_tests(vec![Location::Local(p.join("l"))]);
+        assert!(tasks.busy(&Location::Local(p.clone()), false));
+        assert!(tasks.inside_writes(&Location::Local(p.join("l"))));
+        assert!(tasks.busy(&Location::Local(elsewhere.clone()), false));
         // A host path is left as it is.
         let host = |p: &str| Location::Remote {
             host: "h".into(),
