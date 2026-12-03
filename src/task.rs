@@ -1510,8 +1510,11 @@ mod threaded {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(app.left.marked.is_empty(), "marked when done");
+        // A mark the user sets meanwhile stays.
+        app.right.marked.insert(w.dst.join("b"));
         fs::write(&w.gate, "").unwrap();
         finish(app);
+        assert!(app.right.marked.contains(&w.dst.join("b")));
         assert!(app.left.marked.contains(&w.src.join("a")));
         assert!(
             app.left.marked.contains(&w.src.join("c")),

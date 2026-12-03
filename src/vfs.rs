@@ -244,7 +244,10 @@ pub trait Fs: Send + Sync {
     /// Read a file as a stream.
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>>;
 
-    /// Create (or truncate) a file and write it as a stream.
+    /// Create (or truncate) a file and write it as a stream. Call
+    /// [`io::Write::flush`] before dropping it: only that tells whether the
+    /// last data arrived (an ssh host in use by a copy may refuse it, see
+    /// [`crate::sftp::BUSY`]); dropping does not report.
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>>;
 
     /// Create a new file and write it as a stream; fails with
