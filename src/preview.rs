@@ -868,6 +868,11 @@ impl Previewer {
         self.remote_max = max;
     }
 
+    /// Largest file fetched from a host (`[preview] remote_max_size`).
+    pub fn remote_max(&self) -> u64 {
+        self.remote_max
+    }
+
     /// Why the shown file could not be fetched from its host, once per
     /// file shown: None again until another file has been shown, so that
     /// the status line is not told the same thing on every draw.

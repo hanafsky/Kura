@@ -1339,6 +1339,7 @@ impl App {
         }
         let request = crate::text_load::Request {
             fs,
+            stream_max: self.stream_max(),
             path,
             limit: Some(text_view::PREVIEW_MAX_BYTES),
             markdown_source,
@@ -1349,6 +1350,15 @@ impl App {
         if let Some(loaded) = self.text_loads.start(request) {
             self.show_text_preview(loaded);
         }
+    }
+
+    /// Largest archive the active pane reads from start to end to list it:
+    /// `[preview] remote_max_size` on an ssh host, else no limit.
+    fn stream_max(&self) -> Option<u64> {
+        let pane = self.current_pane();
+        pane.local_dir()
+            .is_none()
+            .then(|| self.preview.remote_max())
     }
 
     /// The pane preview waits for a copy using its ssh host.
@@ -1485,8 +1495,10 @@ impl App {
             return;
         }
         // The viewer reads the whole file; over ssh that could take long.
+        // An archive is listed instead, within its own limits.
         let size = pane.items.get(pane.selected).map_or(0, Entry::len);
-        if pane.local_dir().is_none() && size > REMOTE_VIEW_MAX {
+        let archive = crate::archive::kind(&path).is_some();
+        if pane.local_dir().is_none() && size > REMOTE_VIEW_MAX && !archive {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let text = tt!(
                 "Too large to view over ssh: {name}",
@@ -1499,8 +1511,10 @@ impl App {
             .file_name()
             .map(|os_str| os_str.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let fs = pane.fs.clone();
         let request = crate::text_load::Request {
-            fs: pane.fs.clone(),
+            fs,
+            stream_max: self.stream_max(),
             path,
             limit: None,
             markdown_source: false,

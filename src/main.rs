@@ -6,6 +6,7 @@ mod agent_guide;
 mod agent_msg;
 mod annotate;
 mod app;
+mod archive;
 mod ask_edit;
 mod bookmarks;
 mod bulk_rename;

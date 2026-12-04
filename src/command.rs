@@ -3207,6 +3207,57 @@ mod tests {
     }
 
     #[test]
+    fn archives_are_listed_in_the_pane_preview_and_the_viewer() {
+        use crate::archive::fixtures::{gzip, tar_bytes, zip_bytes, UTF8};
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = zip_bytes(&[(b"dir/", UTF8, b""), (b"dir/f.txt", UTF8, b"hello")]);
+        fs::write(tmp.path().join("a.zip"), zip).unwrap();
+        let tar = tar_bytes(&[(b"t.txt", tar::EntryType::Regular, b"x", None)]);
+        fs::write(tmp.path().join("b.tgz"), gzip(&tar)).unwrap();
+        fs::write(tmp.path().join("c.zip"), "not a zip").unwrap();
+        let mut app = app_in(tmp.path());
+        let lines =
+            |doc: &TextDoc| -> Vec<String> { doc.lines.iter().map(|l| l.to_string()).collect() };
+        select_name(&mut app, "a.zip");
+        let _ = app.apply(Command::ToggleTextPreview);
+        assert!(
+            preview_text(&app).starts_with("a.zip: zip archive: 2 item(s), "),
+            "{}",
+            preview_text(&app)
+        );
+        let Some(PreviewContent::Text(doc)) = app.text_preview.as_ref().map(|p| &p.content) else {
+            panic!("a listing expected");
+        };
+        assert!(lines(doc).iter().any(|l| l.ends_with("  dir/f.txt")));
+        select_name(&mut app, "b.tgz");
+        app.sync_text_preview();
+        assert!(
+            preview_text(&app).starts_with("b.tgz: tar.gz archive: 1 item(s), "),
+            "{}",
+            preview_text(&app)
+        );
+        // Not an archive after all: said in the preview, not as an error.
+        select_name(&mut app, "c.zip");
+        app.sync_text_preview();
+        assert!(
+            preview_text(&app).starts_with("Cannot read the archive: "),
+            "{}",
+            preview_text(&app)
+        );
+        assert!(app.message.is_none());
+
+        let _ = app.apply(Command::ToggleTextPreview);
+        select_name(&mut app, "a.zip");
+        let _ = app.apply(Command::Open);
+        let Mode::Viewer { doc, .. } = &app.mode else {
+            panic!("the viewer expected");
+        };
+        assert_eq!(doc.title, "a.zip");
+        assert!(lines(doc)[0].starts_with("zip archive: 2 item(s), "));
+        assert!(lines(doc).iter().any(|l| l.ends_with("  dir/")));
+    }
+
+    #[test]
     fn the_viewer_opens_at_once_and_shows_a_slow_file_when_read() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("slow.rs"), "fn slow() {}\n").unwrap();
@@ -5751,6 +5802,50 @@ mod tests {
             let _ = app.apply(Command::Open);
             assert!(matches!(app.mode, Mode::Filer));
             assert_eq!(info(&app), "Too large to view over ssh: big.txt");
+        }
+
+        #[test]
+        fn archives_on_a_host_are_listed_even_when_large() {
+            use crate::archive::fixtures::{gzip, tar_bytes, zip_bytes};
+            let tmp = abcd();
+            let memfs = MemFs::with(&[], &[("/r/a.txt", "a")]);
+            let big = vec![0; crate::app::REMOTE_VIEW_MAX as usize + 1];
+            put(&memfs, "/r/big.zip", &zip_bytes(&[(b"huge.bin", 0, &big)]));
+            let tar = tar_bytes(&[(b"t", tar::EntryType::Regular, &[1; 5000], None)]);
+            put(&memfs, "/r/c.tgz", &gzip(&tar));
+            let mut app = app_with(tmp.path(), &memfs);
+            assert_eq!(names(&app), ["a.txt", "big.zip", "c.tgz"]);
+            let _ = app.apply(Command::MoveDown(1)); // big.zip
+            let _ = app.apply(Command::Open);
+            let Mode::Viewer { doc, .. } = &app.mode else {
+                panic!("the viewer expected, got {:?}", info(&app));
+            };
+            let first = doc.lines[0].to_string();
+            assert!(first.starts_with("zip archive: 1 item(s), "), "{first}");
+            let _ = app.apply(Command::Back);
+
+            // A compressed tar has to be read through: within the limit only.
+            app.preview.set_remote_max(10);
+            let _ = app.apply(Command::MoveDown(1)); // c.tgz
+            let _ = app.apply(Command::ToggleTextPreview);
+            let text = match app.text_preview.as_ref().map(|p| &p.content) {
+                Some(PreviewContent::Message(m)) => m.clone(),
+                _ => "no message".into(),
+            };
+            assert!(
+                text.starts_with("Too large to list over ssh (over 10; "),
+                "{text}"
+            );
+            app.preview.set_remote_max(1 << 20);
+            let _ = app.apply(Command::ToggleTextPreview);
+            let _ = app.apply(Command::ToggleTextPreview);
+            let Some(PreviewContent::Text(doc)) = app.text_preview.as_ref().map(|p| &p.content)
+            else {
+                panic!("a listing expected");
+            };
+            assert!(doc.lines[0]
+                .to_string()
+                .starts_with("tar.gz archive: 1 item(s), "));
         }
 
         #[test]

@@ -1,0 +1,1186 @@
+//! The table of contents of an archive (zip, tar, tar.gz), read without
+//! unpacking anything (#204). The `P` pane preview and the `Enter` viewer
+//! show it ([`crate::text_load`]); entering an archive as a read-only
+//! folder will build on [`Listing`] and [`RangeReader`].
+//!
+//! - zip: only the central directory at the end is read, through
+//!   [`RangeReader`] ([`Fs::open_read_at`]), so a large zip on an ssh host
+//!   costs a few round trips.
+//! - tar: the headers are read, the contents skipped by seeking.
+//! - tar.gz / tgz: the whole file has to be inflated; on an ssh host only
+//!   up to `[preview] remote_max_size` ([`Limits::stream_max`]).
+//!
+//! Names are kept as they are stored ([`Member::raw_name`]); a zip name
+//! that is not UTF-8 is read as Shift_JIS (CP932), as Japanese Windows
+//! writes them. For the screen they are made harmless ([`shown`]), and
+//! names that would land outside the folder they are unpacked into (`../`,
+//! absolute paths) are marked ([`Member::escapes`]).
+
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::i18n::{tf, Tr};
+use crate::vfs::Fs;
+
+/// Members kept for the listing; past it only counted.
+pub const MAX_MEMBERS: usize = 10_000;
+
+/// Archive formats read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Zip,
+    Tar,
+    TarGz,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Zip => "zip",
+            Kind::Tar => "tar",
+            Kind::TarGz => "tar.gz",
+        }
+    }
+}
+
+/// The archive format of `path`, by its name only: `.docx`, `.xlsx`,
+/// `.epub`, `.jar`, ... are zip files too, but are not listed as archives.
+pub fn kind(path: &Path) -> Option<Kind> {
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    if name.ends_with(".zip") {
+        Some(Kind::Zip)
+    } else if name.ends_with(".tar") {
+        Some(Kind::Tar)
+    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        Some(Kind::TarGz)
+    } else {
+        None
+    }
+}
+
+/// What a member is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberKind {
+    File,
+    Dir,
+    Symlink,
+    /// A hard link (tar).
+    Link,
+    /// A device, a FIFO, ...
+    Other,
+}
+
+/// One entry of an archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    /// The name as stored.
+    pub raw_name: Vec<u8>,
+    /// [`Member::raw_name`] decoded (UTF-8, else Shift_JIS); not yet made
+    /// safe for the screen.
+    pub name: String,
+    pub kind: MemberKind,
+    /// Unpacked size in bytes.
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    /// Target of a link, decoded like the name.
+    pub link: Option<String>,
+    pub encrypted: bool,
+}
+
+impl Member {
+    /// Whether the name leads out of the folder the archive is unpacked
+    /// into: an absolute path, a drive (`C:`), or a `..` part. Such
+    /// entries are shown as they are, and marked.
+    pub fn escapes(&self) -> bool {
+        escapes(&self.name)
+    }
+}
+
+/// Whether the member name `name` leads out of the folder it is unpacked into.
+pub fn escapes(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    name.starts_with('/')
+        || name.starts_with('\\')
+        || drive
+        || name.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// The table of contents of an archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listing {
+    pub kind: Kind,
+    /// The first [`MAX_MEMBERS`] members, in the order of the archive.
+    pub members: Vec<Member>,
+    /// All members, also those past [`MAX_MEMBERS`].
+    pub count: u64,
+    /// Size of the archive file.
+    pub packed: u64,
+    /// Sum of the unpacked sizes of all members.
+    pub unpacked: u64,
+    /// Members that are encrypted (zip).
+    pub encrypted: u64,
+}
+
+impl Listing {
+    fn new(kind: Kind, packed: u64) -> Self {
+        Listing {
+            kind,
+            members: Vec::new(),
+            count: 0,
+            packed,
+            unpacked: 0,
+            encrypted: 0,
+        }
+    }
+
+    fn add(&mut self, member: Member, max: usize) {
+        self.count += 1;
+        self.unpacked = self.unpacked.saturating_add(member.size);
+        self.encrypted += u64::from(member.encrypted);
+        if self.members.len() < max {
+            self.members.push(member);
+        }
+    }
+
+    /// Whether members were left out ([`MAX_MEMBERS`]).
+    pub fn truncated(&self) -> bool {
+        (self.members.len() as u64) < self.count
+    }
+}
+
+/// How much to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Members kept ([`MAX_MEMBERS`]).
+    pub members: usize,
+    /// Largest archive read from start to end (tar.gz); `None`: any. Set
+    /// for an ssh host (`[preview] remote_max_size`).
+    pub stream_max: Option<u64>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            members: MAX_MEMBERS,
+            stream_max: None,
+        }
+    }
+}
+
+/// Why there is no listing.
+#[derive(Debug)]
+pub enum Error {
+    /// Reading the file failed (not found, permission, connection).
+    Io(io::Error),
+    /// The file is not a readable archive.
+    Unreadable(String),
+    /// Too large to read through on an ssh host.
+    TooLarge { max: u64 },
+}
+
+impl Error {
+    /// A line for the preview.
+    pub fn message(&self) -> String {
+        match self {
+            Error::Io(e) => e.to_string(),
+            Error::Unreadable(why) => tf!(
+                "Cannot read the archive: {why}",
+                "アーカイブを読めない: {why}"
+            ),
+            Error::TooLarge { max } => {
+                let max = crate::columns::format_size(*max);
+                tf!(
+                    "Too large to list over ssh (over {max}; [preview] remote_max_size)",
+                    "ssh 越しに一覧するには大きすぎる（{max} 超。[preview] remote_max_size）"
+                )
+            }
+        }
+    }
+}
+
+/// The error a [`RangeReader`] or a stream returns once `cancelled` says so.
+fn cancelled_error() -> io::Error {
+    io::Error::other("cancelled")
+}
+
+/// List the archive `path` on `fs`. `None` when `cancelled` said so
+/// meanwhile.
+pub fn list(
+    fs: &Arc<dyn Fs>,
+    path: &Path,
+    kind: Kind,
+    limits: Limits,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Result<Listing, Error>> {
+    let packed = match fs.metadata(path) {
+        Ok(m) => m.len,
+        Err(e) => return Some(Err(Error::Io(e))),
+    };
+    // A failed read after the file was opened is the archive's fault,
+    // unless it was the connection (or a cancel).
+    let result = match kind {
+        Kind::Zip => {
+            let r = RangeReader::new(fs.clone(), path, packed, cancelled);
+            read_zip(r, packed, limits.members)
+        }
+        Kind::Tar => {
+            let r = RangeReader::new(fs.clone(), path, packed, cancelled);
+            read_tar(r, packed, limits.members)
+        }
+        Kind::TarGz => {
+            if let Some(max) = limits.stream_max.filter(|&max| packed > max) {
+                return Some(Err(Error::TooLarge { max }));
+            }
+            match fs.open_read(path) {
+                Ok(r) => {
+                    let r = Cancellable {
+                        inner: r,
+                        cancelled,
+                    };
+                    let gz = flate2::read::MultiGzDecoder::new(io::BufReader::new(r));
+                    read_tar_stream(gz, Kind::TarGz, packed, limits.members)
+                }
+                Err(e) => return Some(Err(Error::Io(e))),
+            }
+        }
+    };
+    if cancelled() {
+        return None;
+    }
+    Some(result.map_err(|e| {
+        if crate::sftp::is_busy(&e) || is_connection(&e) {
+            Error::Io(e)
+        } else {
+            Error::Unreadable(e.to_string())
+        }
+    }))
+}
+
+/// Whether `e` came from the file system rather than from the contents.
+fn is_connection(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        NotFound
+            | PermissionDenied
+            | ConnectionReset
+            | ConnectionAborted
+            | NotConnected
+            | BrokenPipe
+            | TimedOut
+    )
+}
+
+/// Read the central directory of a zip archive.
+pub fn read_zip<R: Read + Seek>(r: R, packed: u64, max: usize) -> io::Result<Listing> {
+    let archive = zip::ZipArchive::new(r).map_err(zip_error)?;
+    let mut listing = Listing::new(Kind::Zip, packed);
+    for i in 0..archive.len() {
+        let entry = archive.by_index_data(i).map_err(zip_error)?;
+        let raw = entry.name_raw().to_vec();
+        let kind = if entry.is_dir() {
+            MemberKind::Dir
+        } else if entry.is_symlink() {
+            MemberKind::Symlink
+        } else {
+            MemberKind::File
+        };
+        let member = Member {
+            name: decode_name(&raw),
+            raw_name: raw,
+            kind,
+            size: entry.size(),
+            modified: entry.last_modified().and_then(dos_time),
+            link: None,
+            encrypted: entry.encrypted(),
+        };
+        listing.add(member, max);
+    }
+    Ok(listing)
+}
+
+fn zip_error(e: zip::result::ZipError) -> io::Error {
+    match e {
+        zip::result::ZipError::Io(e) => e,
+        e => io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
+    }
+}
+
+/// Read the headers of a tar archive, skipping the contents by seeking.
+pub fn read_tar<R: Read + Seek>(r: R, packed: u64, max: usize) -> io::Result<Listing> {
+    let mut archive = tar::Archive::new(r);
+    collect_tar(archive.entries_with_seek()?, Kind::Tar, packed, max)
+}
+
+/// Read the headers of a tar stream (inflated on the way), reading
+/// through the contents.
+pub fn read_tar_stream<R: Read>(r: R, kind: Kind, packed: u64, max: usize) -> io::Result<Listing> {
+    let mut archive = tar::Archive::new(r);
+    collect_tar(archive.entries()?, kind, packed, max)
+}
+
+fn collect_tar<R: Read>(
+    entries: tar::Entries<'_, R>,
+    kind: Kind,
+    packed: u64,
+    max: usize,
+) -> io::Result<Listing> {
+    let mut listing = Listing::new(kind, packed);
+    for entry in entries {
+        let entry = entry?;
+        let header = entry.header();
+        use tar::EntryType as T;
+        let kind = match header.entry_type() {
+            T::Regular | T::Continuous | T::GNUSparse => MemberKind::File,
+            T::Directory => MemberKind::Dir,
+            T::Symlink => MemberKind::Symlink,
+            T::Link => MemberKind::Link,
+            // Meta data of the next entry, not an entry.
+            T::XGlobalHeader | T::XHeader | T::GNULongName | T::GNULongLink => continue,
+            _ => MemberKind::Other,
+        };
+        let raw = entry.path_bytes().into_owned();
+        let member = Member {
+            name: decode_name(&raw),
+            raw_name: raw,
+            kind,
+            size: entry.size(),
+            modified: header
+                .mtime()
+                .ok()
+                .map(|s| UNIX_EPOCH + Duration::from_secs(s)),
+            link: entry.link_name_bytes().map(|l| decode_name(&l)),
+            encrypted: false,
+        };
+        listing.add(member, max);
+    }
+    Ok(listing)
+}
+
+/// A name as stored: UTF-8, or else Shift_JIS (CP932; zip files made on
+/// Japanese Windows do not mark their names as UTF-8).
+pub fn decode_name(raw: &[u8]) -> String {
+    match std::str::from_utf8(raw) {
+        Ok(s) => s.to_string(),
+        Err(_) => encoding_rs::SHIFT_JIS.decode(raw).0.into_owned(),
+    }
+}
+
+/// `name` made harmless for the screen: control characters (escape
+/// sequences, line breaks) and the characters that turn the writing
+/// direction around become `?`.
+pub fn shown(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            let bidi = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            if c.is_control() || bidi {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// A zip time (local time, as MS-DOS kept it).
+fn dos_time(t: zip::DateTime) -> Option<SystemTime> {
+    if !t.is_valid() {
+        return None;
+    }
+    let secs = local_to_epoch(
+        i32::from(t.year()),
+        u32::from(t.month()),
+        u32::from(t.day()),
+        u32::from(t.hour()),
+        u32::from(t.minute()),
+        u32::from(t.second()),
+    )?;
+    u64::try_from(secs)
+        .ok()
+        .map(|s| UNIX_EPOCH + Duration::from_secs(s))
+}
+
+#[cfg(unix)]
+fn local_to_epoch(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> Option<i64> {
+    // SAFETY: all-zero is a valid `tm`; `mktime` only reads and normalises it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month as i32 - 1;
+    tm.tm_mday = day as i32;
+    tm.tm_hour = hour as i32;
+    tm.tm_min = min as i32;
+    tm.tm_sec = sec as i32;
+    tm.tm_isdst = -1;
+    let t = unsafe { libc::mktime(&mut tm) };
+    // `time_t` is 32 bits wide on some systems.
+    #[allow(clippy::useless_conversion)]
+    (t != -1).then_some(i64::from(t))
+}
+
+/// Without a time zone database: as UTC.
+#[cfg(not(unix))]
+fn local_to_epoch(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> Option<i64> {
+    // Days from civil (Howard Hinnant's algorithm).
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + i64::from(hour) * 3600 + i64::from(min) * 60 + i64::from(sec))
+}
+
+/// A stream that fails once `cancelled` says so.
+struct Cancellable<'a, R> {
+    inner: R,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl<R: Read> Read for Cancellable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if (self.cancelled)() {
+            return Err(cancelled_error());
+        }
+        self.inner.read(buf)
+    }
+}
+
+/// Bytes kept by a [`RangeReader`] and fetched at a time.
+const BLOCK: usize = 64 * 1024;
+
+/// A file on an [`Fs`] read at any offset ([`Read`] + [`Seek`]): a block
+/// around the position is kept, reading on goes on with the open stream,
+/// and a jump elsewhere opens the file again there
+/// ([`Fs::open_read_at`]). On an ssh host only the parts asked for are
+/// fetched. Fails once `cancelled` says so.
+pub struct RangeReader<'a> {
+    fs: Arc<dyn Fs>,
+    path: std::path::PathBuf,
+    len: u64,
+    pos: u64,
+    /// The block kept, starting at `block_at`.
+    block: Vec<u8>,
+    block_at: u64,
+    /// The open stream and the offset of its next byte.
+    stream: Option<(Box<dyn Read + Send>, u64)>,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl<'a> RangeReader<'a> {
+    pub fn new(fs: Arc<dyn Fs>, path: &Path, len: u64, cancelled: &'a dyn Fn() -> bool) -> Self {
+        RangeReader {
+            fs,
+            path: path.to_path_buf(),
+            len,
+            pos: 0,
+            block: Vec::new(),
+            block_at: 0,
+            stream: None,
+            cancelled,
+        }
+    }
+
+    /// Fetch the block at `self.pos`.
+    fn fill(&mut self) -> io::Result<()> {
+        if (self.cancelled)() {
+            return Err(cancelled_error());
+        }
+        let at = self.pos;
+        let reuse = matches!(&self.stream, Some((_, next)) if *next == at);
+        if !reuse {
+            self.stream = None;
+            let r = self.fs.open_read_at(&self.path, at, BLOCK)?;
+            self.stream = Some((r, at));
+        }
+        let (stream, next) = self.stream.as_mut().expect("a stream");
+        self.block.resize(BLOCK, 0);
+        let mut filled = 0;
+        while filled < BLOCK {
+            match stream.read(&mut self.block[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    self.stream = None;
+                    self.block.clear();
+                    return Err(e);
+                }
+            }
+        }
+        self.block.truncate(filled);
+        self.block_at = at;
+        *next = at + filled as u64;
+        Ok(())
+    }
+}
+
+impl Read for RangeReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.len {
+            return Ok(0);
+        }
+        let end = self.block_at + self.block.len() as u64;
+        if self.pos < self.block_at || self.pos >= end {
+            self.fill()?;
+        }
+        let from = (self.pos - self.block_at) as usize;
+        let n = buf.len().min(self.block.len() - from);
+        buf[..n].copy_from_slice(&self.block[from..from + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for RangeReader<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let pos = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::End(d) => self.len.checked_add_signed(d),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+        };
+        let pos = pos
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))?;
+        self.pos = pos;
+        Ok(pos)
+    }
+}
+
+/// The preview of `listing`: a heading (format, members, packed and
+/// unpacked sizes), then one line per member with its size, modified time
+/// and path.
+pub fn render(listing: &Listing) -> String {
+    use crate::columns::format_size;
+    let mut out = String::new();
+    let kind = listing.kind.label();
+    let count = listing.count;
+    let packed = format_size(listing.packed);
+    let unpacked = format_size(listing.unpacked);
+    let heading = tf!(
+        "{kind} archive: {count} item(s), {packed} packed, {unpacked} unpacked",
+        "{kind} アーカイブ: {count} 件、圧縮後 {packed}、展開後 {unpacked}"
+    );
+    out.push_str(&heading);
+    out.push('\n');
+    if listing.encrypted > 0 {
+        let n = listing.encrypted;
+        out.push_str(&tf!(
+            "Encrypted: {n} item(s) need a password",
+            "暗号化: {n} 件はパスワードが必要"
+        ));
+        out.push('\n');
+    }
+    let escaping = listing.members.iter().filter(|m| m.escapes()).count();
+    if escaping > 0 {
+        out.push_str(&tf!(
+            "Warning: {escaping} item(s) point outside the folder (marked !)",
+            "注意: {escaping} 件はフォルダの外を指している（! の行）"
+        ));
+        out.push('\n');
+    }
+    if listing.truncated() {
+        let (shown, all) = (listing.members.len(), listing.count);
+        out.push_str(&tf!(
+            "Showing the first {shown} of {all} items; the rest are left out",
+            "{all} 件のうち先頭の {shown} 件だけを表示（残りは省略）"
+        ));
+        out.push('\n');
+    }
+    out.push('\n');
+    let encrypted = ENCRYPTED.get();
+    for m in &listing.members {
+        let size = match m.kind {
+            MemberKind::Dir => "-".to_string(),
+            _ => format_size(m.size),
+        };
+        let date = m.modified.map_or_else(|| "-".to_string(), full_date);
+        let mark = if m.escapes() { '!' } else { ' ' };
+        let mut name = shown(&m.name);
+        if m.kind == MemberKind::Dir && !name.ends_with('/') {
+            name.push('/');
+        }
+        out.push_str(&format!("{mark}{size:>6}  {date:<16}  {name}"));
+        if let Some(link) = &m.link {
+            let arrow = if m.kind == MemberKind::Link {
+                "=>"
+            } else {
+                "->"
+            };
+            out.push_str(&format!(" {arrow} {}", shown(link)));
+        }
+        if m.encrypted {
+            out.push_str(&format!("  [{encrypted}]"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+const ENCRYPTED: Tr = Tr::new("encrypted", "暗号化");
+
+/// `2025-03-14 09:56` in the local time zone.
+fn full_date(t: SystemTime) -> String {
+    match crate::columns::local_time(t) {
+        Some(t) => format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            t.year, t.month, t.day, t.hour, t.minute
+        ),
+        None => "-".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::*;
+    use super::*;
+    use crate::vfs::{Entry, LocalFs, Metadata};
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn zip_listing(bytes: &[u8], max: usize) -> io::Result<Listing> {
+        read_zip(io::Cursor::new(bytes), bytes.len() as u64, max)
+    }
+
+    fn names(listing: &Listing) -> Vec<&str> {
+        listing.members.iter().map(|m| m.name.as_str()).collect()
+    }
+
+    /// [`LocalFs`] counting the bytes read from files.
+    #[derive(Default)]
+    struct CountingFs {
+        read: Arc<AtomicU64>,
+    }
+
+    struct Counted {
+        inner: Box<dyn Read + Send>,
+        read: Arc<AtomicU64>,
+    }
+
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read.fetch_add(n as u64, Ordering::SeqCst);
+            Ok(n)
+        }
+    }
+
+    impl Fs for CountingFs {
+        fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {
+            LocalFs.read_dir_all(dir)
+        }
+        fn metadata(&self, p: &Path) -> io::Result<Metadata> {
+            LocalFs.metadata(p)
+        }
+        fn symlink_metadata(&self, p: &Path) -> io::Result<Metadata> {
+            LocalFs.symlink_metadata(p)
+        }
+        fn canonicalize(&self, p: &Path) -> io::Result<PathBuf> {
+            LocalFs.canonicalize(p)
+        }
+        fn read_link(&self, p: &Path) -> io::Result<PathBuf> {
+            LocalFs.read_link(p)
+        }
+        fn symlink(&self, t: &Path, l: &Path) -> io::Result<()> {
+            LocalFs.symlink(t, l)
+        }
+        fn create_dir(&self, p: &Path) -> io::Result<()> {
+            LocalFs.create_dir(p)
+        }
+        fn remove_file(&self, p: &Path) -> io::Result<()> {
+            LocalFs.remove_file(p)
+        }
+        fn remove_dir(&self, p: &Path) -> io::Result<()> {
+            LocalFs.remove_dir(p)
+        }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
+            LocalFs.remove_dir_all(p)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            LocalFs.rename(from, to)
+        }
+        fn open_read(&self, p: &Path) -> io::Result<Box<dyn Read + Send>> {
+            let inner = LocalFs.open_read(p)?;
+            let read = self.read.clone();
+            Ok(Box::new(Counted { inner, read }))
+        }
+        fn open_read_at(
+            &self,
+            p: &Path,
+            offset: u64,
+            step: usize,
+        ) -> io::Result<Box<dyn Read + Send>> {
+            let inner = LocalFs.open_read_at(p, offset, step)?;
+            let read = self.read.clone();
+            Ok(Box::new(Counted { inner, read }))
+        }
+        fn open_write(&self, p: &Path) -> io::Result<Box<dyn Write + Send>> {
+            LocalFs.open_write(p)
+        }
+    }
+
+    fn list_file(fs: Arc<dyn Fs>, path: &Path, limits: Limits) -> Result<Listing, Error> {
+        let kind = kind(path).expect("an archive name");
+        list(&fs, path, kind, limits, &|| false).expect("not cancelled")
+    }
+
+    #[test]
+    fn archives_are_told_by_their_names_only() {
+        let k = |name: &str| kind(Path::new(name));
+        assert_eq!(k("a.zip"), Some(Kind::Zip));
+        assert_eq!(k("A.ZIP"), Some(Kind::Zip));
+        assert_eq!(k("a.tar"), Some(Kind::Tar));
+        assert_eq!(k("a.tar.gz"), Some(Kind::TarGz));
+        assert_eq!(k("a.tgz"), Some(Kind::TarGz));
+        // Zip files inside, but documents (shown by their own previews).
+        for name in [
+            "a.docx",
+            "a.xlsx",
+            "a.epub",
+            "a.jar",
+            "a.gz",
+            "zip",
+            "a.tar.bz2",
+        ] {
+            assert_eq!(k(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_zip_lists_folders_files_sizes_and_times() {
+        let bytes = zip_bytes(&[
+            (b"docs/", UTF8, b""),
+            (b"docs/a.txt", UTF8, b"hello"),
+            (b"b.bin", 0, &[0; 3000]),
+        ]);
+        let listing = zip_listing(&bytes, MAX_MEMBERS).unwrap();
+        assert_eq!(names(&listing), ["docs/", "docs/a.txt", "b.bin"]);
+        let kinds: Vec<_> = listing.members.iter().map(|m| m.kind).collect();
+        assert_eq!(kinds, [MemberKind::Dir, MemberKind::File, MemberKind::File]);
+        assert_eq!(listing.members[1].size, 5);
+        assert_eq!((listing.count, listing.unpacked), (3, 3005));
+        assert_eq!(listing.packed, bytes.len() as u64);
+        assert!(!listing.truncated());
+        // The local time it was written in.
+        let t = crate::columns::local_time(listing.members[1].modified.unwrap()).unwrap();
+        assert_eq!(
+            (t.year, t.month, t.day, t.hour, t.minute),
+            (2024, 5, 1, 12, 34)
+        );
+
+        let text = render(&listing);
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            format!(
+                "zip archive: 3 item(s), {} packed, 2.9K unpacked",
+                crate::columns::format_size(bytes.len() as u64)
+            )
+        );
+        assert_eq!(lines[1], "");
+        assert_eq!(lines[2], "      -  2024-05-01 12:34  docs/");
+        assert_eq!(lines[3], "      5  2024-05-01 12:34  docs/a.txt");
+        assert_eq!(lines[4], "   2.9K  2024-05-01 12:34  b.bin");
+        assert_eq!(lines.len(), 5);
+    }
+
+    #[test]
+    fn members_past_the_limit_are_counted_but_left_out() {
+        let bytes = zip_bytes(&[
+            (b"1", 0, b"a"),
+            (b"2", 0, b"bb"),
+            (b"3", 0, b"ccc"),
+            (b"4", 0, b"dddd"),
+        ]);
+        let listing = zip_listing(&bytes, 2).unwrap();
+        assert_eq!(names(&listing), ["1", "2"]);
+        assert_eq!((listing.count, listing.unpacked), (4, 10));
+        assert!(listing.truncated());
+        let text = render(&listing);
+        assert!(text.contains("zip archive: 4 item(s)"), "{text}");
+        assert!(
+            text.contains("Showing the first 2 of 4 items; the rest are left out"),
+            "{text}"
+        );
+
+        let tar = tar_bytes(&[
+            (b"a", tar::EntryType::Regular, b"1", None),
+            (b"b", tar::EntryType::Regular, b"22", None),
+            (b"c", tar::EntryType::Regular, b"333", None),
+        ]);
+        let listing = read_tar(io::Cursor::new(&tar), tar.len() as u64, 1).unwrap();
+        assert_eq!(names(&listing), ["a"]);
+        assert_eq!((listing.count, listing.unpacked), (3, 6));
+    }
+
+    #[test]
+    fn zip_names_that_are_not_utf8_are_read_as_shift_jis() {
+        let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("資料/日本語.txt");
+        assert!(std::str::from_utf8(&sjis).is_err());
+        let bytes = zip_bytes(&[
+            (&sjis, 0, b"x"),
+            ("ユニコード.txt".as_bytes(), UTF8, b"y"),
+            // UTF-8 without the flag (macOS, Linux) stays UTF-8.
+            ("フラグなし.txt".as_bytes(), 0, b"z"),
+        ]);
+        let listing = zip_listing(&bytes, MAX_MEMBERS).unwrap();
+        assert_eq!(
+            names(&listing),
+            ["資料/日本語.txt", "ユニコード.txt", "フラグなし.txt"]
+        );
+        assert_eq!(listing.members[0].raw_name, sjis.as_ref());
+    }
+
+    #[test]
+    fn encrypted_members_are_marked() {
+        let bytes = zip_bytes(&[
+            (b"secret.txt", ENCRYPTED_FLAG, &[0; 20]),
+            (b"open.txt", 0, b"hi"),
+        ]);
+        let listing = zip_listing(&bytes, MAX_MEMBERS).unwrap();
+        let flags: Vec<_> = listing.members.iter().map(|m| m.encrypted).collect();
+        assert_eq!(flags, [true, false]);
+        assert_eq!(listing.encrypted, 1);
+        let text = render(&listing);
+        assert!(
+            text.contains("Encrypted: 1 item(s) need a password"),
+            "{text}"
+        );
+        assert!(text.contains("secret.txt  [encrypted]"), "{text}");
+        assert!(text.contains("  open.txt\n"), "{text}");
+    }
+
+    #[test]
+    fn names_leading_outside_are_shown_as_they_are_and_marked() {
+        let bytes = zip_bytes(&[
+            (b"../evil.sh", 0, b"x"),
+            (b"/etc/passwd", 0, b"x"),
+            (b"a/../../b", 0, b"x"),
+            (b"C:\\Windows\\x", 0, b"x"),
+            (b"ok/..file", 0, b"x"),
+        ]);
+        let listing = zip_listing(&bytes, MAX_MEMBERS).unwrap();
+        let marks: Vec<_> = listing.members.iter().map(Member::escapes).collect();
+        assert_eq!(marks, [true, true, true, true, false]);
+        let text = render(&listing);
+        assert!(
+            text.contains("Warning: 4 item(s) point outside the folder (marked !)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n!     1  2024-05-01 12:34  ../evil.sh\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n!     1  2024-05-01 12:34  /etc/passwd\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n      1  2024-05-01 12:34  ok/..file\n"),
+            "{text}"
+        );
+
+        let tar = tar_bytes(&[
+            (b"../up", tar::EntryType::Regular, b"x", None),
+            (b"link", tar::EntryType::Symlink, b"", Some("../../etc")),
+        ]);
+        let listing = read_tar(io::Cursor::new(&tar), tar.len() as u64, MAX_MEMBERS).unwrap();
+        assert_eq!(names(&listing), ["../up", "link"]);
+        assert!(listing.members[0].escapes());
+        let text = render(&listing);
+        assert!(text.contains("  ../up\n"), "{text}");
+        assert!(text.contains("  link -> ../../etc\n"), "{text}");
+    }
+
+    #[test]
+    fn control_characters_in_names_are_made_harmless() {
+        let bytes = zip_bytes(&[
+            (b"a\x1b[2Jb\r\nc\x07.txt", 0, b"x"),
+            ("x\u{202e}txt.exe".as_bytes(), UTF8, b"x"),
+            ("c1\u{9b}31m".as_bytes(), UTF8, b"x"),
+        ]);
+        let listing = zip_listing(&bytes, MAX_MEMBERS).unwrap();
+        // Kept as stored, for the folder view to come.
+        assert_eq!(listing.members[0].name, "a\x1b[2Jb\r\nc\x07.txt");
+        let text = render(&listing);
+        assert!(text.contains("  a?[2Jb??c?.txt\n"), "{text}");
+        assert!(text.contains("  x?txt.exe\n"), "{text}");
+        assert!(text.contains("  c1?31m\n"), "{text}");
+        assert!(!text.contains('\x1b') && !text.contains('\r') && !text.contains('\u{202e}'));
+        assert_eq!(shown("ok 名前.txt"), "ok 名前.txt");
+    }
+
+    #[test]
+    fn a_tar_lists_kinds_links_and_times() {
+        let tar = tar_bytes(&[
+            (b"dir/", tar::EntryType::Directory, b"", None),
+            (b"dir/file", tar::EntryType::Regular, &[7; 2048], None),
+            (b"dir/sym", tar::EntryType::Symlink, b"", Some("file")),
+            (b"dir/hard", tar::EntryType::Link, b"", Some("dir/file")),
+        ]);
+        let listing = read_tar(io::Cursor::new(&tar), tar.len() as u64, MAX_MEMBERS).unwrap();
+        assert_eq!(names(&listing), ["dir/", "dir/file", "dir/sym", "dir/hard"]);
+        let kinds: Vec<_> = listing.members.iter().map(|m| m.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                MemberKind::Dir,
+                MemberKind::File,
+                MemberKind::Symlink,
+                MemberKind::Link
+            ]
+        );
+        assert_eq!(listing.unpacked, 2048);
+        assert_eq!(
+            listing.members[1].modified,
+            Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        );
+        let text = render(&listing);
+        assert!(text.starts_with("tar archive: 4 item(s), "), "{text}");
+        assert!(text.contains("   2.0K  "), "{text}");
+        assert!(text.contains("  dir/sym -> file\n"), "{text}");
+        assert!(text.contains("  dir/hard => dir/file\n"), "{text}");
+    }
+
+    #[test]
+    fn archives_are_listed_from_a_file_system() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar = tar_bytes(&[
+            (b"a.txt", tar::EntryType::Regular, b"hello", None),
+            (b"b/", tar::EntryType::Directory, b"", None),
+        ]);
+        std::fs::write(tmp.path().join("t.tar"), &tar).unwrap();
+        std::fs::write(tmp.path().join("t.tgz"), gzip(&tar)).unwrap();
+        std::fs::write(tmp.path().join("t.tar.gz"), gzip(&tar)).unwrap();
+        let zip = zip_bytes(&[(b"z.txt", 0, b"zz")]);
+        std::fs::write(tmp.path().join("t.zip"), &zip).unwrap();
+        let fs: Arc<dyn Fs> = Arc::new(LocalFs);
+        for name in ["t.tar", "t.tgz", "t.tar.gz"] {
+            let path = tmp.path().join(name);
+            let listing = list_file(fs.clone(), &path, Limits::default()).unwrap();
+            assert_eq!(names(&listing), ["a.txt", "b/"], "{name}");
+            let packed = std::fs::metadata(&path).unwrap().len();
+            assert_eq!(listing.packed, packed);
+        }
+        let listing = list_file(fs.clone(), &tmp.path().join("t.zip"), Limits::default());
+        assert_eq!(names(&listing.unwrap()), ["z.txt"]);
+        let missing = list_file(fs, &tmp.path().join("gone.zip"), Limits::default());
+        assert!(matches!(missing, Err(Error::Io(_))), "{missing:?}");
+    }
+
+    #[test]
+    fn a_zip_is_listed_from_its_end_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = vec![1u8; 4 << 20];
+        let zip = zip_bytes(&[(b"big.bin", 0, &big), (b"small.txt", 0, b"s")]);
+        let path = tmp.path().join("big.zip");
+        std::fs::write(&path, &zip).unwrap();
+        let counting = Arc::new(CountingFs::default());
+        let fs: Arc<dyn Fs> = counting.clone();
+        let listing = list_file(fs, &path, Limits::default()).unwrap();
+        assert_eq!(names(&listing), ["big.bin", "small.txt"]);
+        let read = counting.read.load(Ordering::SeqCst);
+        assert!(read < 512 * 1024, "read {read} bytes of {}", zip.len());
+    }
+
+    #[test]
+    fn a_compressed_tar_over_the_limit_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar = tar_bytes(&[(b"a", tar::EntryType::Regular, &[3; 50_000], None)]);
+        let gz = gzip(&tar);
+        let path = tmp.path().join("t.tgz");
+        std::fs::write(&path, &gz).unwrap();
+        let counting = Arc::new(CountingFs::default());
+        let fs: Arc<dyn Fs> = counting.clone();
+        let limits = Limits {
+            stream_max: Some(gz.len() as u64 - 1),
+            ..Limits::default()
+        };
+        let err = list_file(fs.clone(), &path, limits).unwrap_err();
+        assert!(matches!(err, Error::TooLarge { .. }), "{err:?}");
+        assert!(
+            err.message().contains("remote_max_size"),
+            "{}",
+            err.message()
+        );
+        assert_eq!(counting.read.load(Ordering::SeqCst), 0);
+        let limits = Limits {
+            stream_max: Some(gz.len() as u64),
+            ..Limits::default()
+        };
+        assert_eq!(names(&list_file(fs, &path, limits).unwrap()), ["a"]);
+    }
+
+    #[test]
+    fn broken_archives_are_unreadable_not_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = zip_bytes(&[(b"a.txt", 0, b"hello"), (b"b.txt", 0, b"world")]);
+        let tar = tar_bytes(&[(b"a.txt", tar::EntryType::Regular, &[1; 600], None)]);
+        let mut bad_header = tar.clone();
+        bad_header[148..156].copy_from_slice(b"bad cksm"); // checksum
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("cut.zip", zip[..zip.len() - 10].to_vec()),
+            ("text.zip", b"not a zip at all".to_vec()),
+            ("empty.zip", Vec::new()),
+            ("text.tgz", b"not gzip".to_vec()),
+            ("cut.tar.gz", gzip(&tar)[..20].to_vec()),
+            ("bad.tar", bad_header),
+        ];
+        let fs: Arc<dyn Fs> = Arc::new(LocalFs);
+        for (name, bytes) in cases {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            match list_file(fs.clone(), &path, Limits::default()) {
+                Err(e @ Error::Unreadable(_)) => {
+                    assert!(
+                        e.message().starts_with("Cannot read the archive: "),
+                        "{name}"
+                    )
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_listing_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.tgz");
+        let tar = tar_bytes(&[(b"a", tar::EntryType::Regular, b"x", None)]);
+        std::fs::write(&path, gzip(&tar)).unwrap();
+        let fs: Arc<dyn Fs> = Arc::new(LocalFs);
+        for path in [path, tmp.path().join("t.zip")] {
+            if !path.exists() {
+                std::fs::write(&path, zip_bytes(&[(b"a", 0, b"x")])).unwrap();
+            }
+            let kind = kind(&path).unwrap();
+            assert!(list(&fs, &path, kind, Limits::default(), &|| true).is_none());
+        }
+    }
+
+    #[test]
+    fn a_range_reader_reads_and_seeks_like_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data: Vec<u8> = (0..(3 * BLOCK + 100)).map(|i| (i % 251) as u8).collect();
+        let path = tmp.path().join("f");
+        std::fs::write(&path, &data).unwrap();
+        let fs: Arc<dyn Fs> = Arc::new(LocalFs);
+        let never = || false;
+        let mut r = RangeReader::new(fs, &path, data.len() as u64, &never);
+        let mut all = Vec::new();
+        r.read_to_end(&mut all).unwrap();
+        assert_eq!(all, data);
+        let mut buf = [0; 10];
+        r.seek(SeekFrom::End(-5)).unwrap();
+        assert_eq!(r.read(&mut buf).unwrap(), 5);
+        assert_eq!(buf[..5], data[data.len() - 5..]);
+        r.seek(SeekFrom::Start(BLOCK as u64 - 3)).unwrap();
+        r.read_exact(&mut buf).unwrap();
+        assert_eq!(buf[..], data[BLOCK - 3..BLOCK + 7]);
+        r.seek(SeekFrom::Current(-20)).unwrap();
+        r.read_exact(&mut buf).unwrap();
+        assert_eq!(buf[..], data[BLOCK - 13..BLOCK - 3]);
+        assert!(r.seek(SeekFrom::Current(-(10 * BLOCK as i64))).is_err());
+    }
+}
+
+/// Archives built for tests.
+#[cfg(test)]
+pub mod fixtures {
+    use std::io::Write;
+
+    /// 2024-05-01 12:34:56 as MS-DOS keeps it.
+    const DOS_DATE: u16 = ((2024 - 1980) << 9) | (5 << 5) | 1;
+    const DOS_TIME: u16 = (12 << 11) | (34 << 5) | (56 / 2);
+    pub const UTF8: u16 = 1 << 11;
+    pub const ENCRYPTED_FLAG: u16 = 1;
+
+    /// A zip of stored members `(raw name, flags, data)`, built by hand so
+    /// that any name and flag can be written. A name ending in `/` is a
+    /// folder.
+    pub fn zip_bytes(members: &[(&[u8], u16, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, flags, data) in members {
+            let offset = out.len() as u32;
+            let le16 = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
+            let le32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+            le32(&mut out, 0x0403_4b50);
+            le16(&mut out, 20);
+            le16(&mut out, flags);
+            le16(&mut out, 0); // stored
+            le16(&mut out, DOS_TIME);
+            le16(&mut out, DOS_DATE);
+            le32(&mut out, 0); // crc, not checked for a listing
+            le32(&mut out, data.len() as u32);
+            le32(&mut out, data.len() as u32);
+            le16(&mut out, name.len() as u16);
+            le16(&mut out, 0);
+            out.extend_from_slice(name);
+            out.extend_from_slice(data);
+
+            le32(&mut central, 0x0201_4b50);
+            le16(&mut central, 20);
+            le16(&mut central, 20);
+            le16(&mut central, flags);
+            le16(&mut central, 0);
+            le16(&mut central, DOS_TIME);
+            le16(&mut central, DOS_DATE);
+            le32(&mut central, 0);
+            le32(&mut central, data.len() as u32);
+            le32(&mut central, data.len() as u32);
+            le16(&mut central, name.len() as u16);
+            le16(&mut central, 0);
+            le16(&mut central, 0);
+            le16(&mut central, 0);
+            le16(&mut central, 0);
+            let dir = name.ends_with(b"/");
+            le32(&mut central, if dir { 0x10 } else { 0 });
+            le32(&mut central, offset);
+            central.extend_from_slice(name);
+        }
+        let at = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        let n = (members.len() as u16).to_le_bytes();
+        out.extend_from_slice(&n);
+        out.extend_from_slice(&n);
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&at.to_le_bytes());
+        out.extend_from_slice(&[0; 2]);
+        out
+    }
+
+    /// A member for [`tar_bytes`]: name, kind, data, link target.
+    pub type TarMember<'a> = (&'a [u8], tar::EntryType, &'a [u8], Option<&'a str>);
+
+    /// A tar of `(name, kind, data, link)`; names are written as they are
+    /// (also `../`), which `tar::Header::set_path` refuses.
+    pub fn tar_bytes(members: &[TarMember]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for &(name, kind, data, link) in members {
+            let mut header = tar::Header::new_gnu();
+            header.as_old_mut().name[..name.len()].copy_from_slice(name);
+            header.set_entry_type(kind);
+            header.set_size(data.len() as u64);
+            header.set_mtime(1_700_000_000);
+            header.set_mode(0o644);
+            if let Some(link) = link {
+                header.set_link_name(link).unwrap();
+            }
+            header.set_cksum();
+            builder.append(&header, data).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    pub fn gzip(bytes: &[u8]) -> Vec<u8> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(bytes).unwrap();
+        gz.finish().unwrap()
+    }
+}

@@ -252,6 +252,21 @@ pub trait Fs: Send + Sync {
         self.open_read(path)
     }
 
+    /// [`Fs::open_read_by`] from `offset` bytes into the file on: only the
+    /// part asked for is fetched (the table of contents at the end of a
+    /// zip archive, [`crate::archive`]). By default the bytes before
+    /// `offset` are read and dropped.
+    fn open_read_at(
+        &self,
+        path: &Path,
+        offset: u64,
+        step: usize,
+    ) -> io::Result<Box<dyn io::Read + Send>> {
+        let mut r = self.open_read_by(path, step)?;
+        io::copy(&mut io::Read::take(&mut r, offset), &mut io::sink())?;
+        Ok(r)
+    }
+
     /// Create (or truncate) a file and write it as a stream. Call
     /// [`io::Write::flush`] before dropping it: only that tells whether the
     /// last data arrived (an ssh host in use by a copy may refuse it, see
@@ -414,6 +429,18 @@ impl Fs for LocalFs {
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
         Ok(Box::new(fs::File::open(path)?))
+    }
+
+    fn open_read_at(
+        &self,
+        path: &Path,
+        offset: u64,
+        _step: usize,
+    ) -> io::Result<Box<dyn io::Read + Send>> {
+        use io::Seek;
+        let mut file = fs::File::open(path)?;
+        file.seek(io::SeekFrom::Start(offset))?;
+        Ok(Box::new(file))
     }
 
     fn open_write(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
@@ -799,6 +826,34 @@ mod tests {
         assert!(f.modified().is_some());
         // A link to a directory opens as one, but is a link itself.
         assert_eq!((ld.kind(), ld.is_dir), (FileKind::Symlink, true));
+    }
+
+    #[test]
+    fn reading_from_an_offset_starts_there_locally_and_by_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("f");
+        fs::write(&f, "0123456789").unwrap();
+        let mut out = String::new();
+        LocalFs
+            .open_read_at(&f, 7, 1)
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        assert_eq!(out, "789");
+        // The default (a backend that cannot seek) skips the start.
+        let mem = mem::MemFs::with(&[], &[("/f", "0123456789")]);
+        let mut out = String::new();
+        mem.open_read_at(Path::new("/f"), 3, 1)
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        assert_eq!(out, "3456789");
+        let mut out = String::new();
+        mem.open_read_at(Path::new("/f"), 99, 1)
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        assert_eq!(out, "");
     }
 
     #[test]
