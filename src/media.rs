@@ -189,6 +189,14 @@ fn decode_native(path: &Path) -> io::Result<DynamicImage> {
         .with_guessed_format()?
         .into_decoder()
         .map_err(io::Error::other)?;
+    // As `ImageReader::decode` does: an image too large for the default
+    // limits fails here (and goes to ffmpeg, which shrinks it) instead of
+    // being decoded whole.
+    let mut limits = image::Limits::default();
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(io::Error::other)?;
+    decoder.set_limits(limits).map_err(io::Error::other)?;
     // An unreadable orientation is no reason not to show the image.
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;

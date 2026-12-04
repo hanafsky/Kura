@@ -1125,6 +1125,12 @@ mod tests {
         assert_eq!(row("history_back").unwrap().keys, "ctrl-o");
         assert!(rows.iter().any(|r| r.keys == "1-9"));
         assert!(row("sort_confirm").is_none());
+        assert!(row("rotate_right").is_none());
+
+        let rows = help_rows(KeyMode::Preview, &Keymap::default());
+        let row = |action: &str| rows.iter().find(|r| r.action == action).cloned();
+        assert_eq!(row("rotate_right").unwrap().keys, "r");
+        assert_eq!(row("rotate_left").unwrap().keys, "R");
     }
 
     #[test]
