@@ -163,6 +163,7 @@ Herdr.app については、[herdr の discussion #6137 での報告](https://gi
 | `o` | 既定のアプリで開く |
 | `a` | 赤ペン：画像やページに書き込んでエージェントに送る（[赤ペン](@/docs/preview.ja.md#red-pen) を参照） |
 | `f` | 全画面／ペインに戻す（[全画面](@/docs/preview.ja.md#full-screen) を参照） |
+| `r` / `R` | 画像を右／左に 90° 回して見る。ファイルは変えない（[回転](@/docs/preview.ja.md#rotate) を参照） |
 | `{` / `}` / `_` | ファイル一覧を狭める／広げる／プレビューと同じ幅に戻す |
 | `Enter` / `Esc` / `q` | ファイル一覧に戻る |
 

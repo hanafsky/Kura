@@ -49,17 +49,27 @@ The rendered view:
 
 `Enter` on an image or video shows it in the other pane.
 
-- Images: png, jpeg, gif, bmp, tiff, webp; heic and avif through `ffmpeg`.
+- Images: png, jpeg, gif, bmp, tiff, webp; heic and avif through `ffmpeg`. Photos are shown upright as their EXIF orientation says (a phone photo taken sideways is not shown lying down), in the `P` preview too.
 - Videos: a thumbnail plus duration, codec and resolution (needs `ffmpeg` and `ffprobe`).
 - `j` / `k` (with counts, `3j`) show the next / previous image or video in the list, skipping folders and other files; the cursor moves along and the status line tells you when there is no more.
 - Loading happens in the background as in the `P` preview.
 - `o` opens the file with the default application; `Enter`, `Esc` or `q` returns to the file list.
 
+### Rotating {#rotate}
+
+`r` in the preview turns the shown image 90° clockwise, `R` 90° counterclockwise; the title shows the angle (`↻90°`). Only what you see turns: the file is never written.
+
+- It works in the pane and over the whole screen (`f`), for local files and files on an ssh host.
+- The image stays turned until you move to another file or close the preview.
+- Only images turn: on a video or a document page the status line says `Only images can be rotated`.
+- The red pen (`a`) marks up the image as it is turned, and the image it saves is turned too.
+- `r` / `R` are `rotate_right` / `rotate_left` in `[keys.preview]`.
+
 ### Full screen {#full-screen}
 
 `f` in the preview shows it over the whole screen: the file lists are hidden, the header, the key hints and the status line stay. `f` again puts it back in the pane.
 
-- `j` / `k`, `]` / `[`, the red pen (`a`) and the mouse wheel work as in the pane; the red pen draws on the larger image and its marks land on the same pixels of the original.
+- `j` / `k`, `]` / `[`, `r` / `R`, the red pen (`a`) and the mouse wheel work as in the pane; the red pen draws on the larger image and its marks land on the same pixels of the original.
 - The next preview opens the way the last one was left (over the whole screen or in the pane). `[preview] fullscreen = true` starts kura with full-screen previews (see [Configuration](@/docs/config.md#preview)).
 - Inside herdr, kura's own pane is zoomed too while the preview covers the screen (like herdr's pane zoom), and unzoomed when the preview goes back to the pane or is closed. A pane that was zoomed before stays zoomed. `[preview] herdr_zoom = false` turns this off.
 - Herdr.app cannot be asked to zoom a pane from outside: zoom kura's pane yourself (`Cmd-Shift-Enter`). Outside herdr nothing else happens.

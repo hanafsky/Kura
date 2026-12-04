@@ -163,6 +163,7 @@ After `Enter` on an image, a video or a document.
 | `o` | Open with the default application |
 | `a` | Red pen: mark up the image or page and send it to the agent (see [Red pen](@/docs/preview.md#red-pen)) |
 | `f` | Over the whole screen / back in the pane (see [Full screen](@/docs/preview.md#full-screen)) |
+| `r` / `R` | Turn the image 90° clockwise / counterclockwise; the file is not changed (see [Rotating](@/docs/preview.md#rotate)) |
 | `{` / `}` / `_` | Make the file list narrower / wider / as wide as the preview |
 | `Enter` / `Esc` / `q` | Back to the file list |
 

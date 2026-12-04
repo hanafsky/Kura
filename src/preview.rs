@@ -235,6 +235,11 @@ struct Target {
     host: Option<String>,
     path: PathBuf,
     page: usize,
+    /// Quarter turns clockwise an image is shown turned by (`r` / `R`,
+    /// 0–3; always 0 for videos and documents). A turned image is cached
+    /// as an entry of its own, decoded again from the file (or from the
+    /// copy fetched from a host), so the cache limits hold.
+    turns: u8,
 }
 
 impl Target {
@@ -243,6 +248,7 @@ impl Target {
             host: host.map(str::to_string),
             path,
             page: 0,
+            turns: 0,
         }
     }
 
@@ -580,7 +586,14 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
             let fetch_error = source.as_ref().err().cloned();
             let local_source = source.as_ref().ok().cloned();
             let loaded = match source {
-                Ok(local) => media::load_with(&local, target.page, cache, &queue.tools),
+                Ok(local) => {
+                    media::load_with(&local, target.page, cache, &queue.tools).map(|mut l| {
+                        if target.turns != 0 {
+                            l.image = l.image.map(|img| media::rotate(img, target.turns));
+                        }
+                        l
+                    })
+                }
                 Err(reason) => Some(media::Loaded {
                     title: target
                         .path
@@ -762,7 +775,7 @@ impl Previewer {
     /// host only images are prefetched: a video or a document may be large
     /// and is fetched only when shown.
     pub fn show_from(&mut self, origin: Origin, shown: Listed, mut prefetch: Vec<Listed>) {
-        self.hidden = false;
+        let was_hidden = std::mem::replace(&mut self.hidden, false);
         if matches!(origin, Origin::Remote { .. }) {
             prefetch.retain(|f| media::is_image(&f.path));
         }
@@ -773,11 +786,59 @@ impl Previewer {
             .collect();
         let host = origin.host().map(str::to_string);
         self.origin = origin;
-        let wanted = files
+        let mut wanted: Vec<Target> = files
             .into_iter()
             .map(|f| Target::first(host.as_deref(), f.path))
             .collect();
+        // Shown again (the `P` pane asks on every draw): it stays turned
+        // until another file is shown or the preview is closed.
+        if let (Some(old), Some(new)) = (
+            self.wanted.first().filter(|_| !was_hidden),
+            wanted.first_mut(),
+        ) {
+            if old.same_file(new) {
+                new.turns = old.turns;
+            }
+        }
         self.set_wanted(wanted);
+    }
+
+    /// Turn the shown image a quarter turn clockwise (`clockwise`) or
+    /// counterclockwise, for the eyes only: the file is not changed. False
+    /// if no image is shown (videos and documents are not turned).
+    pub fn rotate(&mut self, clockwise: bool) -> bool {
+        let Some(shown) = self.wanted.first().filter(|_| !self.hidden) else {
+            return false;
+        };
+        if !media::is_image(&shown.path) {
+            return false;
+        }
+        let turned = Target {
+            turns: (shown.turns + if clockwise { 1 } else { 3 }) % 4,
+            ..shown.clone()
+        };
+        let mut wanted = vec![turned];
+        wanted.extend(self.wanted.iter().filter(|t| !t.same_file(shown)).cloned());
+        self.set_wanted(wanted);
+        true
+    }
+
+    /// Show the shown image as it is again (the `Enter` preview closed
+    /// with the `P` pane on, which goes on showing the same file).
+    pub fn unrotate(&mut self) {
+        if self.turns() != 0 {
+            let mut wanted = self.wanted.clone();
+            wanted[0].turns = 0;
+            self.set_wanted(wanted);
+        }
+    }
+
+    /// Quarter turns clockwise the shown image is turned by (0–3).
+    pub fn turns(&self) -> u8 {
+        self.wanted
+            .first()
+            .filter(|_| !self.hidden)
+            .map_or(0, |t| t.turns)
     }
 
     /// Fetch files up to `max` bytes from hosts (as if set in the config).
@@ -1025,6 +1086,9 @@ impl Previewer {
         if let Some((page, total)) = self.page().filter(|&(_, total)| total > 1) {
             title.push_str(&format!("  {}/{total}", page + 1));
         }
+        if shown.turns != 0 {
+            title.push_str(&format!("  ↻{}°", u16::from(shown.turns) * 90));
+        }
         Some(title)
     }
 
@@ -1050,16 +1114,16 @@ impl Previewer {
         self.image_rect
     }
 
-    /// The local file and page of the shown image or document page, once
-    /// it is shown (for the red pen, which decodes it again); None while
-    /// it loads or when there is no image.
-    pub fn annotation_source(&self) -> Option<(PathBuf, usize)> {
+    /// The local file, page and quarter turns of the shown image or
+    /// document page, once it is shown (for the red pen, which decodes it
+    /// again); None while it loads or when there is no image.
+    pub fn annotation_source(&self) -> Option<(PathBuf, usize, u8)> {
         let shown = self.wanted.first().filter(|_| !self.hidden)?;
         let entry = self.entries.iter().find(|e| &e.target == shown)?;
         if matches!(entry.image, Image::None) {
             return None;
         }
-        Some((entry.source.clone()?, shown.page))
+        Some((entry.source.clone()?, shown.page, shown.turns))
     }
 
     /// The picker images are made with.
@@ -1656,6 +1720,115 @@ exit 1",
             p.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Cells the entry of `target` takes in a large area, once loaded.
+    fn cells(p: &Previewer, target: &Target) -> Size {
+        let e = p.entries.iter().find(|e| &e.target == target).unwrap();
+        match &e.image {
+            Image::Ready(protocol) => protocol.size_for(RESIZE, Size::new(200, 200)),
+            _ => panic!("no image"),
+        }
+    }
+
+    #[test]
+    fn r_and_capital_r_turn_the_shown_image_until_another_file_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.png");
+        std::fs::write(&a, png_bytes(32, 8)).unwrap();
+        let b = write_png(dir.path(), "b.png");
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show(a.clone(), vec![b.clone()]);
+        p.wait_idle();
+        let upright = Target::first(None, a.clone());
+        let wide = cells(&p, &upright);
+
+        assert!(p.rotate(true));
+        assert_eq!(p.turns(), 1);
+        assert_eq!(p.title().as_deref(), Some("a.png  ↻90°"));
+        // Still prefetching the neighbour.
+        assert_eq!(p.wanted(), [a.as_path(), b.as_path()]);
+        p.wait_idle();
+        let turned = Target {
+            turns: 1,
+            ..upright.clone()
+        };
+        let tall = cells(&p, &turned);
+        assert!(wide.width > wide.height && tall.width < tall.height);
+        // Turned for the red pen too.
+        assert_eq!(p.annotation_source().map(|s| s.2), Some(1));
+        // The file is not changed.
+        assert_eq!(std::fs::read(&a).unwrap(), png_bytes(32, 8));
+
+        // Shown again (the `P` pane, on every draw): still turned.
+        p.show(a.clone(), vec![b.clone()]);
+        assert_eq!(p.turns(), 1);
+        // Counterclockwise: back where it was, from the cache.
+        assert!(p.rotate(false));
+        assert_eq!(p.turns(), 0);
+        assert!(p.queue.lock().loads.is_empty());
+        assert!(p.rotate(false));
+        assert_eq!(p.turns(), 3);
+        assert_eq!(p.title().as_deref(), Some("a.png  ↻270°"));
+        assert!(p.rotate(true));
+        assert!(p.rotate(true));
+        assert_eq!(p.turns(), 1);
+
+        // Another file shows upright, and so does coming back.
+        p.show(b.clone(), vec![a.clone()]);
+        assert_eq!(p.turns(), 0);
+        p.show(a.clone(), vec![b.clone()]);
+        assert_eq!(p.turns(), 0);
+
+        // Hidden (the cursor of the `P` pane went to a text file) and
+        // shown again: upright.
+        assert!(p.rotate(true));
+        p.hide();
+        assert!(!p.rotate(true));
+        p.show(a.clone(), vec![]);
+        assert_eq!(p.turns(), 0);
+
+        // `unrotate`: the `Enter` preview closed with `P` on.
+        assert!(p.rotate(true));
+        p.unrotate();
+        assert_eq!(p.turns(), 0);
+        assert_eq!(p.current(), Some(a.as_path()));
+    }
+
+    #[test]
+    fn only_images_are_turned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Previewer::new(Picker::halfblocks());
+        assert!(!p.rotate(true));
+        for name in ["v.mp4", "d.pdf"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            p.show(path, vec![]);
+            assert!(!p.rotate(true));
+            assert!(!p.rotate(false));
+            assert_eq!(p.turns(), 0);
+        }
+    }
+
+    #[test]
+    fn an_image_on_a_host_turns_without_fetching_it_again() {
+        let path = Path::new("/srv/pics/p.png");
+        let fs = host_fs(&[(path, &png_bytes(32, 8))]);
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show_from(on("web", &fs), listed(&fs, path), vec![]);
+        wait_for(&mut p, Some("web"), path);
+        // The host's copy goes away: the turned image comes from the
+        // copy fetched before.
+        fs.remove_file(path).unwrap();
+        assert!(p.rotate(true));
+        p.wait_idle();
+        let turned = Target {
+            turns: 1,
+            ..Target::first(Some("web"), path.to_path_buf())
+        };
+        let tall = cells(&p, &turned);
+        assert!(tall.width < tall.height);
+        assert_eq!(p.annotation_source().map(|s| s.2), Some(1));
     }
 
     #[test]

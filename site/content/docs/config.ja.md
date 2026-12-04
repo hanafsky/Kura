@@ -353,6 +353,8 @@ mode = "background"
 | `sort_reverse` | 逆順にする | sort |
 | `annotate` | 赤ペン: 画像に書き込んでエージェントに送る（`a`） | preview |
 | `toggle_fullscreen` | プレビューを全画面／反対のペインで見る（`f`） | preview |
+| `rotate_right` | 画像を右に 90° 回して見る。ファイルは変えない（`r`） | preview |
+| `rotate_left` | 画像を左に 90° 回して見る。ファイルは変えない（`R`） | preview |
 | `narrow_pane` | このペインを狭める（`{`） | filer, preview |
 | `widen_pane` | このペインを広げる（`}`） | filer, preview |
 | `equal_panes` | 左右のペインを同じ幅に戻す（`_`） | filer, preview |

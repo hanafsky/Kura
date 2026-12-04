@@ -1447,6 +1447,9 @@ impl App {
     pub fn close_preview(&mut self) {
         if self.text_preview.is_none() {
             self.preview.close();
+        } else {
+            // Turned for this preview only (`r` / `R`).
+            self.preview.unrotate();
         }
         self.mode = Mode::Filer;
         // `show` of `kura mcp` asked for the full screen for this preview only.

@@ -198,6 +198,11 @@ pub enum Command {
     /// Show the image / document preview (`Enter`) over the whole screen,
     /// hiding the file list, or back in the opposite pane.
     ToggleFullscreen,
+    /// Turn the previewed image a quarter turn clockwise (`r`), for the
+    /// eyes only: the file is not changed.
+    RotateRight,
+    /// Turn the previewed image a quarter turn counterclockwise (`R`).
+    RotateLeft,
     /// Switch a Markdown file between the rendered and the source view, in
     /// the text viewer or in the text preview.
     ToggleMarkdown,
@@ -503,6 +508,8 @@ impl App {
             Command::ToggleFullscreen if matches!(self.mode, Mode::Preview) => {
                 self.toggle_fullscreen()
             }
+            Command::RotateRight if matches!(self.mode, Mode::Preview) => self.rotate_preview(true),
+            Command::RotateLeft if matches!(self.mode, Mode::Preview) => self.rotate_preview(false),
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
                     if let Err(e) = (self.open_external)(&p) {
@@ -1485,6 +1492,14 @@ impl App {
                 Tr::new("No previous page", "前のページがない")
             }),
             _ => {}
+        }
+    }
+
+    /// `r` / `R` in the preview: turn the shown image a quarter turn
+    /// clockwise / counterclockwise (the file is not changed).
+    fn rotate_preview(&mut self, clockwise: bool) {
+        if !self.preview.rotate(clockwise) {
+            self.notify_info(Tr::new("Only images can be rotated", "回せるのは画像だけ"));
         }
     }
 
@@ -4974,6 +4989,59 @@ mod tests {
         let _ = app.apply(Command::ToggleTextPreview);
         assert!(app.text_preview.is_none());
         assert_eq!(app.preview.current(), None);
+    }
+
+    #[test]
+    fn r_and_capital_r_turn_the_previewed_image_until_it_is_left() {
+        let tmp = media_dir();
+        let mut app = app_in(tmp.path());
+        // Not in the file list: `r` there is rename.
+        cursor_to(&mut app, "a.png");
+        let _ = app.apply(Command::RotateRight);
+        assert_eq!(app.preview.turns(), 0);
+
+        preview_on(&mut app, "a.png");
+        let _ = app.apply(Command::RotateRight);
+        assert_eq!(app.preview.turns(), 1);
+        let _ = app.apply(Command::RotateRight);
+        let _ = app.apply(Command::RotateLeft);
+        assert_eq!(app.preview.turns(), 1);
+        // Over the whole screen it stays turned.
+        let _ = app.apply(Command::ToggleFullscreen);
+        assert_eq!(app.preview.turns(), 1);
+        let _ = app.apply(Command::ToggleFullscreen);
+        // The next image is upright, and so is coming back.
+        let _ = app.apply(Command::MoveDown(1)); // c.mp4
+        assert_eq!(app.preview.turns(), 0);
+        // A video is not turned.
+        let _ = app.apply(Command::RotateRight);
+        assert_eq!(app.preview.turns(), 0);
+        assert_eq!(message(&app), "Only images can be rotated");
+        let _ = app.apply(Command::MoveUp(1)); // a.png
+        assert_eq!(shown(&app), "a.png");
+        assert_eq!(app.preview.turns(), 0);
+        // Closed and opened again: upright.
+        let _ = app.apply(Command::RotateLeft);
+        assert_eq!(app.preview.turns(), 3);
+        let _ = app.apply(Command::Back);
+        preview_on(&mut app, "a.png");
+        assert_eq!(app.preview.turns(), 0);
+    }
+
+    #[test]
+    fn the_p_pane_shows_the_image_upright_after_the_preview_closes() {
+        let tmp = media_dir();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::ToggleTextPreview);
+        cursor_to(&mut app, "a.png");
+        app.sync_text_preview();
+        let _ = app.apply(Command::Open);
+        let _ = app.apply(Command::RotateRight);
+        assert_eq!(app.preview.turns(), 1);
+        let _ = app.apply(Command::Back);
+        app.sync_text_preview();
+        assert_eq!(shown(&app), "a.png");
+        assert_eq!(app.preview.turns(), 0);
     }
 
     #[test]

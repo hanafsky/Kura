@@ -353,6 +353,8 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `sort_reverse` | Reverse the order | sort |
 | `annotate` | Red pen: mark up the image and send it to the agent (`a`) | preview |
 | `toggle_fullscreen` | Preview over the whole screen / in the other pane (`f`) | preview |
+| `rotate_right` | Turn the image 90° clockwise, the file is not changed (`r`) | preview |
+| `rotate_left` | Turn the image 90° counterclockwise, the file is not changed (`R`) | preview |
 | `narrow_pane` | Make this pane narrower (`{`) | filer, preview |
 | `widen_pane` | Make this pane wider (`}`) | filer, preview |
 | `equal_panes` | Make both panes equally wide (`_`) | filer, preview |
