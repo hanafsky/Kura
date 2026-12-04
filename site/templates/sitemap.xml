@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+{#- Zola's own sitemap, without the index of the docs search
+    (templates/search-index.html), which is JSON and not a page to read. #}
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    {%- for sitemap_entry in entries %}
+    {%- if "/search-index/" not in sitemap_entry.permalink %}
+    <url>
+        <loc>{{ sitemap_entry.permalink | escape_xml | safe }}</loc>
+        {%- if sitemap_entry.updated %}
+        <lastmod>{{ sitemap_entry.updated }}</lastmod>
+        {%- endif %}
+    </url>
+    {%- endif %}
+    {%- endfor %}
+</urlset>

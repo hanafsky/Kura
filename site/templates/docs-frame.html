@@ -8,6 +8,25 @@
 <div class="split split-docs">
   <nav class="pane pane-list" aria-label="{{ trans(key='docs_nav', lang=lang) }}">
     <p class="pane-title"><a href="{{ docs.permalink }}">{{ docs.title }}</a></p>
+    {#- The docs search (static/doc-search.mjs): hidden until the script
+        shows it; it fetches the index of this language
+        (templates/search-index.html) when the box is first used. #}
+    <div class="doc-search" role="search" data-search hidden
+         data-index="{{ get_url(path='@/search-index.md', lang=lang) }}"
+         data-loading="{{ trans(key='search_loading', lang=lang) }}"
+         data-none="{{ trans(key='search_none', lang=lang) }}"
+         data-one="{{ trans(key='search_one', lang=lang) }}"
+         data-many="{{ trans(key='search_many', lang=lang) }}"
+         data-error="{{ trans(key='search_error', lang=lang) }}">
+      <label class="ds-label" for="doc-search-q">{{ trans(key="search_label", lang=lang) }}</label>
+      <div class="ds-box"><span class="ds-slash" aria-hidden="true">/</span><input id="doc-search-q" type="search" data-search-input
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="doc-search-results"
+        aria-describedby="doc-search-hint" placeholder="{{ trans(key='search_placeholder', lang=lang) }}"
+        autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></div>
+      <ul id="doc-search-results" class="ds-results" role="listbox" aria-label="{{ trans(key='search_results', lang=lang) }}" data-search-results hidden></ul>
+      <p class="ds-status" role="status" data-search-status></p>
+      <p id="doc-search-hint" class="ds-hint">{{ trans(key="search_hint", lang=lang) }}</p>
+    </div>
     <ol class="files">
       {%- for p in docs.pages %}
       {%- set here = current.permalink == p.permalink %}
@@ -15,6 +34,7 @@
       {%- endfor %}
     </ol>
   </nav>
+  <script type="module" src="{{ get_url(path='doc-search.mjs', cachebust=true) }}"></script>
   <main id="main" class="pane pane-doc" tabindex="-1">
     {% block doc %}{% endblock doc %}
   </main>
