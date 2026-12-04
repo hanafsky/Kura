@@ -45,7 +45,7 @@ command = "kura.open-popup"
 description = "open kura (popup)"
 ```
 
-シェルから `herdr plugin action invoke kura.open` で実行することもできます。kura を終了する（`q`）とそのペインも閉じます。手元のチェックアウトを試すには、`install` の代わりに `herdr plugin link /path/to/Kura` を使います。
+シェルから `herdr plugin action invoke kura.open` で実行することもできます。kura を終了する（`q`）とそのペインも閉じます。手元のチェックアウトを試すには、`install` の代わりに `herdr plugin link /path/to/Kura` を使います。何も開かないときは `herdr plugin log list --plugin kura` を見てください（サーバの `PATH` に `kura` がないときは、そのことを herdr の通知でも知らせます）。
 
 ポップアップについて：
 
@@ -112,13 +112,13 @@ kura はターミナルで動くプログラムなので、Herdr の mod にす�
 
 プレビューの赤ペン（`a`、[赤ペン](@/docs/preview.ja.md#red-pen) を参照）も、書き込んだ画像を同じ仕組みで送ります。文面は、印を付けた所を直す依頼と番号付きの指示です。
 
-**それ以外**（Herdr.app も含む）では、`Y` はシステムのクリップボードにコピーします。書き込みは OSC 52 のエスケープシーケンスで行うので、tmux・herdr・ssh 越しでも届きます。端末が受け付けたかは kura から分からないため、`pbcopy`（macOS）、`wl-copy` / `xclip`（Linux）、`clip.exe`（WSL）にも書き込みます。ただし ssh 越しでは OSC 52 だけを使います。tmux の中では `~/.tmux.conf` に `set -g set-clipboard on` を設定してください。この動きは `KURA_CLIPBOARD`（`auto`・`osc52`・`native`）で変えられます。
+**それ以外**（Herdr.app も含む）では、`Y` はシステムのクリップボードにコピーします。書き込みは OSC 52 のエスケープシーケンスで行うので、tmux・herdr・ssh 越しでも届きます。端末が受け付けたかは kura から分からないため、`pbcopy`（macOS）、`wl-copy` / `xclip`（Linux）、`clip.exe`（WSL）にも書き込みます。ただし ssh 越し（`SSH_CONNECTION`・`SSH_TTY`・`SSH_CLIENT` のどれかがある）では OSC 52 だけを使います。tmux の中では `~/.tmux.conf` に `set -g set-clipboard on` を設定してください。この動きは `KURA_CLIPBOARD` で変えられます：`auto`（既定。上のとおり）、`osc52`（OSC 52 だけ）、`native`（OS のコマンドだけ）。
 
 ## エージェントが変更したファイル
 
 `A` は、Claude Code のセッションが編集したファイルを、現在のペインに新しい順で一覧にします。kura だけではこれを知れないので、`PostToolUse` のフックが、エージェントが編集したファイル（`Edit`・`Write`・`NotebookEdit`）の絶対パスを 1 行ずつログに追記し、kura がそのログを読みます。
 
-フックは `~/.claude/settings.json`（すべてのプロジェクト）か、プロジェクトの `.claude/settings.json` に足します。[`jq`](https://jqlang.org/) と POSIX シェルが必要です。
+フックは `~/.claude/settings.json`（すべてのプロジェクト）か、プロジェクトの `.claude/settings.json` に足します。[`jq`](https://jqlang.org/)（`brew install jq`、`apt install jq`、Windows は `winget install jqlang.jq`）と POSIX シェルが必要です。
 
 ```json
 {
@@ -141,11 +141,11 @@ kura はターミナルで動くプログラムなので、Herdr の mod にす�
 - ログは `$XDG_STATE_HOME/kura/agent-changes.log`、既定では `~/.local/state/kura/agent-changes.log` です。すべてのプロジェクトで 1 つのファイルで、プロジェクトの外に置くので未追跡のファイルとして出てきません。`KURA_AGENT_LOG` で別のファイルを使えます。フックと kura が同じ値を見ている必要があります。
 - フックを入れたエージェントはすべて同じログに追記します。扱いを分けたいエージェント（社内の LLM だけで動かすものなど）があるときは、そのエージェントと一緒に使う kura に専用の `KURA_AGENT_LOG` を設定してください。そうしないと、そのエージェントが触ったパスが共有のログに残り、他の誰からも読めます。
 - kura は、起動したフォルダの下にあるファイルだけを、1 つずつ一覧にします。読むのはログの末尾 1 MiB だけです。最初からやり直すにはファイルを消してください。
-- 一覧を開いている間はログを監視するので（`KURA_WATCH=off` のときは `R`）、新しい編集は自動で出てきて、ファイル一覧と同じように強調されます。
+- 一覧を開いている間はログを監視するので（`KURA_WATCH=off` のときは `R`）、新しい編集は自動で出てきます。ファイル一覧と同じように、10 秒以内に変わったファイルと、kura の起動後に変わったファイルを強調します。
 - もう存在しないファイルは一覧に残り、薄く `(削除済み)` と表示されます。その上で `Enter` を押すと、あったフォルダへ移ります。
 - 記録されるのはファイルのツールでの編集だけです。エージェントが実行したシェルのコマンド（`mv`、`rm`、`sed -i`、フォーマッタなど）による変更は記録されません。
 
-一覧では、`j` / `k`、`gg` / `G` で移動し、`Enter` でそのファイルへ移り（一覧は閉じる）、`e` でエディタで開き（Office 文書と PDF は既定のアプリで開く）、`Y` で `@path` としてコピー／送り、`R` でログを読み直し、`Tab` で自分の操作（[`kura log`](#what-you-did-kura-log)）に切り替え、`A`・`q`・`Esc` で閉じます。
+一覧では、`j` / `k` か `↓` / `↑`（`5j` のように回数も付けられる）、`gg` / `G` か `Home` / `End`、`PageDown` / `PageUp` で移動し、`Enter` でそのファイルへ移り（一覧は閉じる）、`e` でエディタで開き（Office 文書と PDF は既定のアプリで開く）、`Y` で `@path` としてコピー／送り、`R` でログを読み直し、`Tab` で自分の操作（[`kura log`](#what-you-did-kura-log)）に切り替え、`A`・`q`・`Esc` で閉じます。
 
 ### エージェントが作業を終えたとき {#when-an-agent-finishes}
 
@@ -172,13 +172,13 @@ kura log --since 10m --under .    # この 10 分の、このフォルダのこ�
 kura log --since 2026-11-30T12:00:00Z --json   # 1 行に 1 つの JSON
 ```
 
-- `--since` は `30s`、`10m`、`2h`、`3d` か UTC の時刻です。テキストの出力と kura の中の一覧はローカル時刻で出し、ファイルと `--json` は UTC のままです。`--under DIR` は、元のパスか新しいパスが `DIR`（ssh の接続先は `host:/path`）の下にあるものだけを残します。ほかのプロジェクトの操作は出ません。`log` という名前のフォルダを開くときは `kura ./log` と書きます。
+- `--since` は `30s`、`10m`、`2h`、`3d` か UTC の時刻です。テキストの出力は 1 行に 1 件で、時刻（ローカル時刻）、操作、`元 -> 先`、どの kura がしたか（`herdr w1 t2 p3`、`hc t5`、`pid 123`）を出します。kura の中の一覧もローカル時刻で、ファイルと `--json` は UTC のままです。`--under DIR` は、元のパスか新しいパスが `DIR`（ssh の接続先は `host:/path`）の下にあるものだけを残します。ほかのプロジェクトの操作は出ません。`log` という名前のフォルダを開くときは `kura ./log` と書きます。
 - 1 行の項目：`time`（UTC、ミリ秒まで）、`seq`（kura ごとの通し番号）、`op`（`copy`、`move`、`rename`、`bulk_rename`、`mkdir`、`trash`、`delete`、`undo`、`plan_move`、`plan_copy` など）、`from` / `to`（実パス。ssh の接続先では `host:/path`。新しいフォルダや削除では `null`）、`result`（`ok`・`failed`・`undone`）、`group`（1 回のキーで動いたファイルをまとめる ID）、`undoes`（取り消しのとき、取り消したグループ）、`by`（`user`、または AI が `kura msg` で頼んだものは `agent`）、`instance`（どの kura か：pid・起動時刻・起動フォルダ・herdr のワークスペース／タブ／ペインか hc の端末）。書くのはパスだけで、中身は書きません。
 - kura の中では、`A` の一覧で `Tab` を押すと、起動フォルダの下の同じ変更が新しい順に出ます。`Enter` でそのファイルへ、`p` でプライベートモードの切り替え、`Tab` でエージェントの変更に戻ります。
 
 ### kura を複数開いているとき
 
-すべての kura が 1 本のログ `$XDG_STATE_HOME/kura/human-changes.log`（既定は `~/.local/state/kura/human-changes.log`。フォルダは `0700`、ファイルは `0600`）に書きます。herdr のあるタブの kura で動かしたファイルも、別のタブのエージェントに伝わります。読む側は「どの kura か」ではなく「どの場所か」（`--under`）で絞ります。書くたびに「開く → ロック → 書く → 閉じる」とするので、行が混ざることはありません。古い行（`[log] keep_days` より古いもの、`[log] keep_lines` を超えた分）を捨てる kura は、同じロックの中で新しいファイルに書いてから名前を変えて入れ替えるので、ほかの kura の行は失われません。行は時刻で並べ、同じ kura の中は `seq` で順番が決まります。取り消しは、その操作をした kura の中でだけできます。
+すべての kura が 1 本のログ `$XDG_STATE_HOME/kura/human-changes.log`（既定は `~/.local/state/kura/human-changes.log`。フォルダは `0700`、ファイルは `0600`）に書きます。herdr のあるタブの kura で動かしたファイルも、別のタブのエージェントに伝わります。読む側は「どの kura か」ではなく「どの場所か」（`--under`）で絞ります。書くたびに「開く → ロック → 書く → 閉じる」とするので、行が混ざることはありません。古い行（`[log] keep_days`（既定 7）より古いもの、`[log] keep_lines`（既定 10000）を超えた分）を捨てる kura は、同じロックの中で新しいファイルに書いてから名前を変えて入れ替えるので、ほかの kura の行は失われません。行は時刻で並べ、同じ kura の中は `seq` で順番が決まります。取り消しは、その操作をした kura の中でだけできます。`[log] human_changes = false` で記録をやめます。
 
 ### 機密の場所とプライベートモード
 
@@ -197,7 +197,7 @@ kura log --since 2026-11-30T12:00:00Z --json   # 1 行に 1 つの JSON
 
 `W` は現在のペインのリポジトリの git worktree を一覧にします（`git worktree list --porcelain`）。各行にはブランチ（または `(detached …)`）とパス、さらに herdr か Herdr.app の中では、作業フォルダがその worktree にあるエージェントを出します（エージェントが多いときは、先頭の名前と残りの数。例: `claude +6`）。ペインが今いる worktree には `*` が付きます。
 
-`Enter` でその worktree を現在のペインで開き、`R` で読み直し、`W`・`q`・`Esc` で閉じます。git リポジトリの外では、ステータスラインに `git のリポジトリではない`（英語の画面では `Not a git repository`）と出ます。
+`j` / `k` か `↓` / `↑`（回数も付けられる）、`gg` / `G` で移動し、`Enter` でその worktree を現在のペインで開き（一覧は閉じる）、`R` で読み直し、`W`・`q`・`Esc` で閉じます。git リポジトリの外では、ステータスラインに `git のリポジトリではない`（英語の画面では `Not a git repository`）と出ます。
 
 Herdr.app では `hc ls` がエージェントを**起動した**フォルダを返すので、起動後に移動したエージェントは、起動したフォルダの worktree に表示されます（そこが worktree でなければ表示されません）。
 
@@ -231,7 +231,7 @@ kura msg list                      # 動いている kura を JSON で出す
 
 同じワークスペースに kura が複数あるとき（`ambiguous`）や、そこに kura が無いとき・Herdr.app から送ったとき（`not_here`）は、どれにも送りません。`kura msg` は候補を `candidates` に並べて終了ステータス 2 で終わるので、`--pane` か `--terminal` で選んでください。`kura msg list` は動いている kura を、プロセス ID、herdr のペインとワークスペース、Herdr.app のターミナル、起動フォルダ（AI ガードが許すときだけ）とともに一覧します。これらは kura が起動時に記録します。
 
-kura はそれぞれ `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR` がなければ `<一時フォルダ>/kura-<uid>/kura-<pid>.sock`）で待ち受け、終了するとソケットを消します。
+kura はそれぞれ `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR` がないか絶対パスでなければ `<一時フォルダ>/kura-<uid>/kura-<pid>.sock`）で待ち受け、終了するとソケットを消します。
 
 ### 操作・外部コマンド・状態
 

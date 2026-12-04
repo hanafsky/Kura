@@ -93,13 +93,13 @@ $ kura config check
 
 The exit status is 1 while there is a mistake, 0 when it prints `<file>: ok`. `--json` gives `{"file", "exists", "ok", "errors": [{"line", "item", "reason"}]}`.
 
-Then press **`Ctrl-r`** in kura's file list to read the file again (see [Reading it again](@/docs/config.md#reading-it-again)). A file with a mistake is not used; settings of `[startup]` and `[preview]` need a restart.
+Then press **`Ctrl-r`** in kura's file list to read the file again (see [Reading it again](@/docs/config.md#reading-it-again)). A file with a mistake is not used; `[startup]`, `[preview]` (but `herdr_zoom`), `watch`, `input_source`, `mouse` and `send_confirm` need a restart.
 
 ## Safety
 
 The agent writes a file that decides what kura runs and what an AI may touch through kura, so:
 
-- **A change of `[ai]`, of an external command or of `opener` asks you first.** On `Ctrl-r`, kura lists the `[ai]` entries added or removed, the commands added or changed (name and what they run) and a new `opener`. `y` uses the file; any other key keeps the current config. Read the list before you press `y`.
+- **A change of `[ai]`, of an external command or of `opener` asks you first.** On `Ctrl-r`, kura lists the `[ai]` entries added or removed, the commands added or changed (name and what they run), a new `opener`, and `[log]` changes that let more into the log for AI (a `private` entry removed, `human_changes` turned on). `y` uses the file; any other key keeps the current config. Read the list before you press `y`.
 - Only your key reloads the config. An agent can run an external command through `kura msg run` only when its entry has `ai = true` — and a new `ai = true` is in the list `Ctrl-r` shows. Do not let the agent add it unless you want that.
 - A mistake that may drop `[ai] deny` makes kura refuse every request from an AI until it is fixed — another reason to run `kura config check`.
 

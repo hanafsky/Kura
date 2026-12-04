@@ -42,7 +42,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `<` | Open the other pane's directory in this pane (the focus stays; see [Moving](@/docs/basics.md#moving)) |
 | `>` | Open this pane's directory in the other pane (the focus stays) |
 | `Y` | Copy the selection as `@path` references, or send them to an agent in herdr |
-| `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` |
+| `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` (the dialog says `no Trash on <host>`) |
 | `X` | Delete the selection permanently (asks first) |
 | `r` | Rename |
 | `E` | Rename the marked entries (or every listed one) in `$VISUAL` / `$EDITOR` (asks first; see [Bulk rename](#bulk-rename)) |
@@ -178,6 +178,7 @@ After `A`.
 | `e` | Open the file in your editor (Office documents and PDFs with the default application) |
 | `Y` | Copy / send the file as `@path` |
 | `R` | Read the log again |
+| `Tab` | Show what you did instead ([`kura log`](@/docs/agents.md#what-you-did-kura-log)); `Tab` again comes back |
 | `A` / `q` / `Esc` | Back to the file list |
 
 ## Worktree list
@@ -203,7 +204,7 @@ After `S`. The first row, `Local`, brings the pane back to the local directory i
 
 ## History list
 
-After `H`. The directories this pane showed, newest first; `*` marks where the pane is. Directories on an ssh host show as `host:/path`; local ones that no longer exist are dimmed and marked `(gone)`.
+After `H`. The directories this pane showed, newest first; `*` marks where the pane is. Directories on an ssh host show as `host:/path`, the home as `~`; local ones that no longer exist are dimmed and marked `(gone)`.
 
 | Key | Action |
 | --- | --- |
@@ -213,7 +214,7 @@ After `H`. The directories this pane showed, newest first; `*` marks where the p
 
 ## Bookmark list
 
-After `B`. The bookmarked directories in the order they were added; `*` marks the one the pane is in. Directories on an ssh host show as `host:/path`; local ones that no longer exist are dimmed and marked `(gone)`.
+After `B`. The bookmarked directories in the order they were added; `*` marks the one the pane is in. Directories on an ssh host show as `host:/path`, the home as `~`; local ones that no longer exist are dimmed and marked `(gone)`.
 
 | Key | Action |
 | --- | --- |
@@ -224,7 +225,7 @@ After `B`. The bookmarked directories in the order they were added; `*` marks th
 
 ## zoxide list
 
-After `z`. The directories [zoxide](https://github.com/ajeetdsouza/zoxide) knows (`zoxide query --list --score`), best first; `*` marks the one the pane is in and local ones that no longer exist are dimmed and marked `(gone)`. Typing narrows the list down: every word (split at spaces) must be in the path, ignoring case. Letters, digits and `q` are typed, so the list has keys of its own, which the config file cannot change. Without zoxide the status line says `zoxide not found` and nothing opens. To teach zoxide the directories you move to in kura, see [`zoxide_add`](@/docs/config.md#general).
+After `z`. The directories [zoxide](https://github.com/ajeetdsouza/zoxide) knows (`zoxide query --list --score`), best first; `*` marks the one the pane is in and local ones that no longer exist are dimmed and marked `(gone)`. Typing narrows the list down: every word (split at spaces) must be in the path, ignoring case (romaji finds Japanese names too, as in `/`). Letters, digits and `q` are typed, so the list has keys of its own, which the config file cannot change. Without zoxide the status line says `zoxide not found` and nothing opens. To teach zoxide the directories you move to in kura, see [`zoxide_add`](@/docs/config.md#general).
 
 | Key | Action |
 | --- | --- |
@@ -275,7 +276,7 @@ After `+`, `-` or `|` (see [Marking](@/docs/basics.md#marking) and [Filters](@/d
 
 ## Copy in progress
 
-Copies and moves (`c`, `m`, `p`, dropped files) run in the background: kura keeps working meanwhile, `kura msg` and `kura mcp` included. The status line shows the progress: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel` to or from an ssh host, `Copying 2/5 IMG_0123.jpg  Esc: cancel` on this machine (each file is copied whole, so a large file is not cut short). A copy started meanwhile waits its turn (`(+1 queued)`), and an error stays in front of the progress. A pane showing a folder being written is re-read at most once a second meanwhile, without its git status; both panes are re-read in full when the task ends.
+Copies and moves (`c`, `m`, `p`, dropped files) run in the background: kura keeps working meanwhile, `kura msg` and `kura mcp` included. The status line shows the progress: `Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel` to or from an ssh host, `Copying 2/5 IMG_0123.jpg  Esc: cancel` on this machine (each file is copied whole, so a large file is not cut short); a move says `Moving …` instead. A copy started meanwhile waits its turn (`(+1 queued)`), and an error stays in front of the progress. A pane showing a folder being written is re-read at most once a second meanwhile, without its git status; both panes are re-read in full when the task ends.
 
 - `Esc` in the file list stops the running copy; those waiting go on. What was copied stays (and `u` can undo it); of a folder copied only in part, what the copy made is removed (a file you put there meanwhile stays).
 - Until a copy is done, what it reads or writes cannot be deleted, renamed or moved (`Busy: a is being copied, moved or deleted`); nothing can be made, edited, pasted or run with a command inside what it writes; and `u` and approving a plan wait (`Wait until the copy, move or deletion finishes`). A move to another disk removes only what it copied: an entry that appeared in a moved folder meanwhile, or a file edited after it was copied, stays there, and you are told. `u` then puts what went back beside what stayed (a file at both places is left at both, and named). On an ssh host times are told to the second, so a file edited within the same second as its copy may go unnoticed.

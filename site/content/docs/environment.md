@@ -25,6 +25,7 @@ Most `KURA_*` settings can also be written in the [config file](@/docs/config.md
 | `KURA_MIGEMO` | `auto` (default) · `kana` · `off` | Find Japanese names by romaji in `/`: kana, and kanji with cmigemo; kana only; or not at all. See [`[search]`](@/docs/config.md#search). |
 | `KURA_MIGEMO_DICT` | a file path | cmigemo's dictionary. See [`migemo_dict`](@/docs/config.md#search). |
 | `KURA_AGENT_LOG` | a file path | The log of files edited by the agent, read by `A` (and written by the hook). Default: `$XDG_STATE_HOME/kura/agent-changes.log`, i.e. `~/.local/state/kura/agent-changes.log`. |
+| `KURA_LOG` | `off` (`false`, `0`, `no`) | Private mode: log nothing of what you do (like `kura --private`). See [`kura log`](@/docs/agents.md#what-you-did-kura-log). |
 | `KURA_CONFIG` | a file path | The [config file](@/docs/config.md) to read instead of `$XDG_CONFIG_HOME/kura/config.toml` (`~/.config/kura/config.toml`). |
 | `KURA_SOCKET` | a socket path | Where `kura msg` sends to (unless `--socket`, `--pane` or `--terminal` is given). kura sets it for the programs it starts (the editor opened with `e`, …) so they reach their own kura. |
 
@@ -39,7 +40,7 @@ Most `KURA_*` settings can also be written in the [config file](@/docs/config.md
 | Variable | Effect |
 | --- | --- |
 | `XDG_CONFIG_HOME` | Base directory of the [config file](@/docs/config.md) (`$XDG_CONFIG_HOME/kura/config.toml`). Falls back to `~/.config`. |
-| `XDG_STATE_HOME` | Base directory of the default agent log (`$XDG_STATE_HOME/kura/agent-changes.log`) and of the bookmarks (`$XDG_STATE_HOME/kura/bookmarks`). Falls back to `~/.local/state`. |
+| `XDG_STATE_HOME` | Base directory of kura's state, all in `$XDG_STATE_HOME/kura/`: the default agent log (`agent-changes.log`), the log of what you did (`human-changes.log`, read by `kura log`), the log of what AI asked for ([`ai-actions.log`](@/docs/ai-safety.md)) and the bookmarks (`bookmarks`). Falls back to `~/.local/state`. |
 | `HOME` (else `USERPROFILE`) | Used for the default agent log; `HOME` also shortens paths to `~` in the `W` list. |
 | `XDG_RUNTIME_DIR` | Directory of the `kura msg` sockets: `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`, or `<temp dir>/kura-<uid>/kura-<pid>.sock` when unset (the temp dir is `$TMPDIR`, else `/tmp`). |
 
