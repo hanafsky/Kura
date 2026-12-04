@@ -57,9 +57,9 @@ The rendered view:
 
 ### Rotating {#rotate}
 
-`r` in the preview turns the shown image 90° clockwise, `R` 90° counterclockwise; the title shows the angle (`↻90°`). Only what you see turns: the file is never written.
+`r` in the preview turns the shown image 90° clockwise, `R` 90° counterclockwise; the title shows the angle (`↻90°`) and the info line the size as turned. Only what you see turns: the file is never written.
 
-- It works in the pane and over the whole screen (`f`), for local files and files on an ssh host.
+- Turning is for the `Enter` preview and the full screen (`f`), for local files and files on an ssh host. The `P` preview only follows the EXIF orientation (`r` / `R` there stay rename and refresh).
 - The image stays turned until you move to another file or close the preview.
 - Only images turn: on a video or a document page the status line says `Only images can be rotated`.
 - The red pen (`a`) marks up the image as it is turned, and the image it saves is turned too.

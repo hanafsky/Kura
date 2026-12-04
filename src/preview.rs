@@ -559,6 +559,22 @@ impl Queue {
     }
 }
 
+/// The info line of an image turned a quarter turn: `4032x3024  JPEG …`
+/// becomes `3024x4032  JPEG …`. Other lines are kept.
+fn swap_size(line: &str) -> String {
+    let (size, rest) = line.split_once(' ').unwrap_or((line, ""));
+    match size.split_once('x') {
+        Some((w, h))
+            if !w.is_empty()
+                && !h.is_empty()
+                && w.bytes().chain(h.bytes()).all(|b| b.is_ascii_digit()) =>
+        {
+            format!("{h}x{w} {rest}")
+        }
+        _ => line.to_string(),
+    }
+}
+
 fn worker(queue: Arc<Queue>, lane: Lane, cache: PathBuf, tx: mpsc::Sender<Done>) {
     while let Some(job) = queue.take(lane) {
         let (target, done) = run_job(job, &queue, &cache);
@@ -590,6 +606,11 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     media::load_with(&local, target.page, cache, &queue.tools).map(|mut l| {
                         if target.turns != 0 {
                             l.image = l.image.map(|img| media::rotate(img, target.turns));
+                        }
+                        if target.turns % 2 == 1 {
+                            if let Some(line) = l.info.first_mut() {
+                                *line = swap_size(line);
+                            }
                         }
                         l
                     })
@@ -1755,6 +1776,7 @@ exit 1",
         };
         let tall = cells(&p, &turned);
         assert!(wide.width > wide.height && tall.width < tall.height);
+        assert!(p.shown_info().unwrap()[0].starts_with("8x32  PNG"));
         // Turned for the red pen too.
         assert_eq!(p.annotation_source().map(|s| s.2), Some(1));
         // The file is not changed.
@@ -1793,6 +1815,19 @@ exit 1",
         p.unrotate();
         assert_eq!(p.turns(), 0);
         assert_eq!(p.current(), Some(a.as_path()));
+    }
+
+    #[test]
+    fn the_size_of_a_quarter_turned_image_is_swapped() {
+        assert_eq!(
+            swap_size("4032x3024  JPEG  2.1 MB"),
+            "3024x4032  JPEG  2.1 MB"
+        );
+        assert_eq!(
+            swap_size("Cannot decode image: x"),
+            "Cannot decode image: x"
+        );
+        assert_eq!(swap_size("12x"), "12x");
     }
 
     #[test]
