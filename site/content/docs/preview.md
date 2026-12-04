@@ -59,9 +59,10 @@ zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
 
 - The first line gives the number of items, the size of the archive and the size of everything unpacked. Then one line per item: its size, its modified time and its path inside the archive (folders end in `/`, links show their target after `->`, hard links after `=>`).
 - Only the file name tells an archive: `.docx`, `.xlsx`, `.epub` and other files that are zip files inside keep their own previews.
+- A name or link target longer than 4 KiB is cut and ends in `…` (whether it points outside the folder is told from all of it). The names kept take at most 16 MiB; past that, as past 10,000 items, the rest are only counted.
 - At most 10,000 items are listed; past that the first line still counts all of them, and a line says how many were left out. A compressed tar stops reading there (the first line then says `10000+`).
 - Limits against archives made to exhaust memory or time:
-  - A zip whose table of contents is over 64 MiB or has over 1,000,000 items says `The table of contents is too large to list` and is not read. Reading stops there too when the zip turns out to need more than its end record said.
+  - A zip whose table of contents is over 64 MiB or has over 1,000,000 items says `The table of contents is too large to list` and is not read. Only about as much as its end record says the table of contents takes is read (on an ssh host too); a zip that turns out to need more stops there with the same message.
   - A compressed tar stops after 2 GiB has been decompressed and lists what it found until then (`Partial: …`). An xz file is not decompressed when it needs more than 256 MiB of memory.
   - A long name or link over 64 KiB, a pax header over 1 MiB, a pax size that differs from the tar header, or a sparse file with extension headers ends the listing there (`Partial: …`).
 - A tar that ends early (cut in the middle, or without the blocks that end a tar) lists what was read (`Partial: …`). A zstd file cut short often shows nothing: a frame whose size is known is given out only at its end.

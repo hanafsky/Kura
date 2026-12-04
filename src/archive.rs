@@ -36,6 +36,9 @@ pub const MAX_MEMBERS: usize = 10_000;
 /// Largest zip table of contents (central directory) read: the zip crate
 /// keeps all of it in memory.
 pub const TOC_MAX: u64 = 64 << 20;
+/// Most bytes of names (and link targets) kept for the listing; past it
+/// members are only counted, as past [`MAX_MEMBERS`].
+pub const NAMES_MAX: u64 = 16 << 20;
 /// Most zip members read: far more than [`MAX_MEMBERS`] is not listed.
 pub const TOC_ENTRIES_MAX: u64 = 100 * MAX_MEMBERS as u64;
 /// Most bytes decompressed to list a compressed tar (a decompression
@@ -117,22 +120,73 @@ pub struct Member {
     /// Target of a link, decoded like the name.
     pub link: Option<String>,
     pub encrypted: bool,
+    /// See [`Member::escapes`]; told from the whole name and link, before
+    /// they were cut to [`NAME_KEEP_MAX`].
+    outside: bool,
 }
 
+/// Bytes of a name or link target kept (and shown); a longer one is cut
+/// and ends in `…`.
+pub const NAME_KEEP_MAX: usize = 4096;
+
 impl Member {
+    /// A member named `raw` (a link to `link`), with the name and link
+    /// decoded and cut to [`NAME_KEEP_MAX`].
+    pub fn new(
+        raw: &[u8],
+        kind: MemberKind,
+        size: u64,
+        modified: Option<SystemTime>,
+        link: Option<&[u8]>,
+        encrypted: bool,
+    ) -> Self {
+        let name = decode_name(raw);
+        let link = link.map(decode_name);
+        let outside = escapes(&name)
+            || match (kind, link.as_deref()) {
+                (MemberKind::Symlink, Some(target)) => link_escapes(&name, target),
+                // A hard link names another member.
+                (MemberKind::Link, Some(target)) => escapes(target),
+                _ => false,
+            };
+        Member {
+            raw_name: raw[..raw.len().min(NAME_KEEP_MAX)].to_vec(),
+            name: cut_name(name),
+            kind,
+            size,
+            modified,
+            link: link.map(cut_name),
+            encrypted,
+            outside,
+        }
+    }
+
     /// Whether the member leads out of the folder the archive is unpacked
     /// into: its name is an absolute path, a drive (`C:`) or has a `..`
     /// part, or it is a link to such a place. Such members are shown as
     /// they are, and marked.
     pub fn escapes(&self) -> bool {
-        escapes(&self.name)
-            || match (self.kind, self.link.as_deref()) {
-                (MemberKind::Symlink, Some(target)) => link_escapes(&self.name, target),
-                // A hard link names another member.
-                (MemberKind::Link, Some(target)) => escapes(target),
-                _ => false,
-            }
+        self.outside
     }
+
+    /// Bytes this member keeps for its names.
+    fn name_bytes(&self) -> u64 {
+        let link = self.link.as_ref().map_or(0, String::len);
+        (self.raw_name.len() + self.name.len() + link) as u64
+    }
+}
+
+/// `name` cut to at most [`NAME_KEEP_MAX`] bytes (at a character) and `…`.
+fn cut_name(mut name: String) -> String {
+    if name.len() > NAME_KEEP_MAX {
+        let mut at = NAME_KEEP_MAX;
+        while !name.is_char_boundary(at) {
+            at -= 1;
+        }
+        name.truncate(at);
+        name.push('…');
+    }
+    name
 }
 
 /// Whether a symbolic link `name` to `target` points out of the folder
@@ -186,6 +240,8 @@ pub struct Listing {
     pub encrypted: u64,
     /// Members that lead out of the folder ([`Member::escapes`]).
     pub escaping: u64,
+    /// Bytes the kept members hold for their names ([`Limits::names_max`]).
+    pub name_bytes: u64,
     /// Why reading stopped before the end (a tar): the counts and sizes
     /// are then of what was read.
     pub stopped: Option<Stop>,
@@ -223,16 +279,23 @@ impl Listing {
             unpacked: 0,
             encrypted: 0,
             escaping: 0,
+            name_bytes: 0,
             stopped: None,
         }
     }
 
-    fn add(&mut self, member: Member, max: usize) {
+    /// Count `member`, and keep it while fewer than `limits.members` are
+    /// kept and their names stay within `limits.names_max`. Once one is
+    /// left out, all after it are.
+    fn add(&mut self, member: Member, limits: &Limits) {
         self.count += 1;
         self.unpacked = self.unpacked.saturating_add(member.size);
         self.encrypted += u64::from(member.encrypted);
         self.escaping += u64::from(member.escapes());
-        if self.members.len() < max {
+        let bytes = self.name_bytes.saturating_add(member.name_bytes());
+        let kept_all = self.members.len() as u64 + 1 == self.count;
+        if kept_all && self.members.len() < limits.members && bytes <= limits.names_max {
+            self.name_bytes = bytes;
             self.members.push(member);
         }
     }
@@ -259,6 +322,8 @@ pub struct Limits {
     pub inflate_max: u64,
     /// Most memory for the xz decoder in KiB ([`XZ_MEM_MAX_KIB`]).
     pub xz_mem_kib: u32,
+    /// Most bytes of names kept ([`NAMES_MAX`]).
+    pub names_max: u64,
 }
 
 impl Default for Limits {
@@ -270,6 +335,7 @@ impl Default for Limits {
             toc_entries_max: TOC_ENTRIES_MAX,
             inflate_max: INFLATE_MAX,
             xz_mem_kib: XZ_MEM_MAX_KIB,
+            names_max: NAMES_MAX,
         }
     }
 }
@@ -337,10 +403,10 @@ pub fn list(
     // unless it was the connection (or a cancel).
     let result = match kind {
         Kind::Zip => {
-            let hit = std::cell::Cell::new(false);
-            let budget = zip_budget(limits.toc_max);
-            let r = RangeReader::new(fs.clone(), path, packed, cancelled).budget(budget, &hit);
-            match read_zip(r, packed, &limits, &|| hit.get()) {
+            // Until the end record is read: its size at most.
+            let budget = Budget::new(zip_budget(0));
+            let r = RangeReader::new(fs.clone(), path, packed, cancelled).budget(&budget);
+            match read_zip(r, packed, &limits, &budget) {
                 Ok(Err(e)) => return Some(Err(e)),
                 Ok(Ok(listing)) => Ok(listing),
                 Err(e) => Err(e),
@@ -487,25 +553,44 @@ fn is_connection(e: &io::Error) -> bool {
 /// before it.
 const ZIP_TAIL: u64 = 22 + 0xffff + 20;
 
-/// Bytes a [`RangeReader`] may fetch to list a zip whose table of contents
-/// is at most `toc_max`: the table, the end, and a few blocks around them.
-pub fn zip_budget(toc_max: u64) -> u64 {
-    toc_max
-        .saturating_add(ZIP_TAIL + 56)
+/// Bytes a [`RangeReader`] may fetch (each byte counted once) to list a
+/// zip whose end record says its table of contents has `toc` bytes: the
+/// end, the table, and the blocks around them (fetches start at a block).
+pub fn zip_budget(toc: u64) -> u64 {
+    toc.saturating_add(ZIP_TAIL + 56)
         .saturating_add(8 * BLOCK as u64)
+}
+
+/// How much a [`RangeReader`] may fetch, and whether it wanted more.
+#[derive(Default)]
+pub struct Budget {
+    pub limit: std::cell::Cell<u64>,
+    pub over: std::cell::Cell<bool>,
+}
+
+impl Budget {
+    pub fn new(limit: u64) -> Self {
+        Budget {
+            limit: std::cell::Cell::new(limit),
+            over: std::cell::Cell::new(false),
+        }
+    }
 }
 
 /// Read the central directory of a zip archive; `Ok(Err(_))` when it is
 /// too large to read ([`Error::TocTooLarge`]), told from the end record
 /// before anything is kept in memory, or when it has no end record.
-/// `over_budget` says whether `r` stopped reading because it read more
-/// than [`zip_budget`] (a table of contents larger than it says).
+/// `budget` is what `r` may fetch: set to [`zip_budget`] of the size the
+/// end record gives (at most [`Limits::toc_max`]) once it is read; a zip
+/// that needs more (a table of contents larger than it says) is
+/// [`Error::TocTooLarge`].
 pub fn read_zip<R: Read + Seek>(
     mut r: R,
     packed: u64,
     limits: &Limits,
-    over_budget: &dyn Fn() -> bool,
+    budget: &Budget,
 ) -> io::Result<Result<Listing, Error>> {
+    let over_budget = || budget.over.get();
     let (entries, size) = match zip_toc(&mut r) {
         Ok(Ok(toc)) => toc,
         Ok(Err(e)) => return Ok(Err(e)),
@@ -521,6 +606,7 @@ pub fn read_zip<R: Read + Seek>(
     if size > limits.toc_max || entries > limits.toc_entries_max {
         return Ok(Err(too_large));
     }
+    budget.limit.set(zip_budget(size));
     let archive = match r
         .seek(SeekFrom::Start(0))
         .map_err(zip::result::ZipError::Io)
@@ -530,11 +616,9 @@ pub fn read_zip<R: Read + Seek>(
         Err(_) if over_budget() => return Ok(Err(too_large)),
         Err(e) => return Err(zip_error(e)),
     };
-    let max = limits.members;
     let mut listing = Listing::new(Kind::Zip, packed);
     for i in 0..archive.len() {
         let entry = archive.by_index_data(i).map_err(zip_error)?;
-        let raw = entry.name_raw().to_vec();
         let kind = if entry.is_dir() {
             MemberKind::Dir
         } else if entry.is_symlink() {
@@ -542,16 +626,15 @@ pub fn read_zip<R: Read + Seek>(
         } else {
             MemberKind::File
         };
-        let member = Member {
-            name: decode_name(&raw),
-            raw_name: raw,
+        let member = Member::new(
+            entry.name_raw(),
             kind,
-            size: entry.size(),
-            modified: entry.last_modified().and_then(dos_time),
-            link: None,
-            encrypted: entry.encrypted(),
-        };
-        listing.add(member, max);
+            entry.size(),
+            entry.last_modified().and_then(dos_time),
+            None,
+            entry.encrypted(),
+        );
+        listing.add(member, limits);
     }
     Ok(Ok(listing))
 }
@@ -576,8 +659,24 @@ fn zip_toc<R: Read + Seek>(r: &mut R) -> io::Result<Result<(u64, u64), Error>> {
     let u32_at =
         |b: &[u8], i: usize| u64::from(u32::from_le_bytes(b[i..i + 4].try_into().unwrap()));
     let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    // As the zip crate checks them: the comment ends with the file, one
+    // disk, and the table of contents before the record. (The bytes may
+    // be by chance in the data of the last member.)
     let candidates: Vec<usize> = (0..tail.len().saturating_sub(21))
         .filter(|&i| tail[i..i + 4] == EOCD)
+        .filter(|&i| {
+            let at = start + i as u64;
+            let comment = u16_at(&tail, i + 20);
+            let disk = u16_at(&tail, i + 4);
+            let toc_disk = u16_at(&tail, i + 6);
+            let (here, all) = (u16_at(&tail, i + 8), u16_at(&tail, i + 10));
+            let offset = u32_at(&tail, i + 16);
+            at + 22 + comment <= len
+                && matches!(disk, 0 | 0xffff)
+                && matches!(toc_disk, 0 | 0xffff)
+                && here == all
+                && (offset == 0xffff_ffff || offset < at)
+        })
         .collect();
     if candidates.is_empty() {
         return unreadable("no end of central directory record (not a zip file)");
@@ -639,7 +738,7 @@ pub const PAX_HEADER_MAX: u64 = 1024 * 1024;
 pub fn read_tar<R: Read + Seek>(r: R, packed: u64, limits: &Limits) -> io::Result<Listing> {
     let mut archive = tar::Archive::new(r);
     let entries = archive.entries_with_seek()?.raw(true);
-    let (mut listing, end) = collect_tar(entries, Kind::Tar, packed, limits.members, None)?;
+    let (mut listing, end) = collect_tar(entries, Kind::Tar, packed, limits, None)?;
     // Two blocks of zeros end a tar.
     if listing.stopped.is_none() && packed < end.saturating_add(1024) {
         listing.stopped = Some(Stop::Cut);
@@ -670,7 +769,7 @@ pub fn read_tar_stream<R: Read>(
         inflate_max: limits.inflate_max,
     };
     let entries = archive.entries()?.raw(true);
-    collect_tar(entries, kind, packed, limits.members, Some(stream)).map(|(listing, _)| listing)
+    collect_tar(entries, kind, packed, limits, Some(stream)).map(|(listing, _)| listing)
 }
 
 /// When a tar stream stops early.
@@ -739,7 +838,7 @@ fn collect_tar<R: Read>(
     entries: tar::Entries<'_, R>,
     kind: Kind,
     packed: u64,
-    max: usize,
+    limits: &Limits,
     stream: Option<StreamStop>,
 ) -> io::Result<(Listing, u64)> {
     let mut listing = Listing::new(kind, packed);
@@ -801,7 +900,7 @@ fn collect_tar<R: Read>(
             continue;
         }
         // A stream is not read past the members listed.
-        if stream.is_some() && listing.members.len() >= max {
+        if stream.is_some() && listing.members.len() >= limits.members {
             listing.stopped = Some(Stop::Members);
             break;
         }
@@ -846,18 +945,17 @@ fn collect_tar<R: Read>(
             .and_then(|v| std::str::from_utf8(v).ok())
             .and_then(|v| v.split('.').next()?.parse::<u64>().ok())
             .or_else(|| header.mtime().ok());
-        let member = Member {
-            name: decode_name(&raw),
-            raw_name: raw,
-            kind: member_kind,
+        let member = Member::new(
+            &raw,
+            member_kind,
             size,
             // Any number fits in a header (base-256); a time past what
             // the system holds is none.
-            modified: mtime.and_then(|s| UNIX_EPOCH.checked_add(Duration::from_secs(s))),
-            link: link.as_deref().map(decode_name),
-            encrypted: false,
-        };
-        listing.add(member, max);
+            mtime.and_then(|s| UNIX_EPOCH.checked_add(Duration::from_secs(s))),
+            link.as_deref(),
+            false,
+        );
+        listing.add(member, limits);
     }
     Ok((listing, end))
 }
@@ -964,11 +1062,14 @@ impl<R: Read> Read for Cancellable<'_, R> {
 /// Bytes kept by a [`RangeReader`] and fetched at a time.
 const BLOCK: usize = 64 * 1024;
 
-/// A file on an [`Fs`] read at any offset ([`Read`] + [`Seek`]): a block
-/// around the position is kept, reading on goes on with the open stream,
-/// and a jump elsewhere opens the file again there
-/// ([`Fs::open_read_at`]). On an ssh host only the parts asked for are
-/// fetched. Fails once `cancelled` says so.
+/// A file on an [`Fs`] read at any offset ([`Read`] + [`Seek`]): the
+/// block around the position is kept (blocks start at multiples of
+/// [`BLOCK`], so reading backwards a little at a time fetches each block
+/// once), reading on goes on with the open stream, and a jump elsewhere
+/// opens the file again there ([`Fs::open_read_at`]). On an ssh host only
+/// the parts asked for are fetched. Fails once `cancelled` says so, or
+/// once it would fetch more new bytes than its [`Budget`] (bytes fetched
+/// again count once).
 pub struct RangeReader<'a> {
     fs: Arc<dyn Fs>,
     path: std::path::PathBuf,
@@ -980,11 +1081,10 @@ pub struct RangeReader<'a> {
     /// The open stream and the offset of its next byte.
     stream: Option<(Box<dyn Read + Send>, u64)>,
     cancelled: &'a dyn Fn() -> bool,
-    /// Bytes that may be fetched, and fetched so far.
-    budget: u64,
+    budget: Option<&'a Budget>,
+    /// Blocks fetched (their starts), and the new bytes they held.
+    fetched: std::collections::HashSet<u64>,
     spent: u64,
-    /// Set when reading failed for the budget.
-    over: Option<&'a std::cell::Cell<bool>>,
 }
 
 impl<'a> RangeReader<'a> {
@@ -998,31 +1098,33 @@ impl<'a> RangeReader<'a> {
             block_at: 0,
             stream: None,
             cancelled,
-            budget: u64::MAX,
+            budget: None,
+            fetched: std::collections::HashSet::new(),
             spent: 0,
-            over: None,
         }
     }
 
-    /// Fail (setting `over`) instead of fetching more than `budget` bytes.
-    pub fn budget(mut self, budget: u64, over: &'a std::cell::Cell<bool>) -> Self {
-        self.budget = budget;
-        self.over = Some(over);
+    /// Fail (setting [`Budget::over`]) instead of fetching more new bytes
+    /// than [`Budget::limit`].
+    pub fn budget(mut self, budget: &'a Budget) -> Self {
+        self.budget = Some(budget);
         self
     }
 
-    /// Fetch the block at `self.pos`.
+    /// Fetch the block holding `self.pos`.
     fn fill(&mut self) -> io::Result<()> {
         if (self.cancelled)() {
             return Err(cancelled_error());
         }
-        if self.spent >= self.budget {
-            if let Some(over) = self.over {
-                over.set(true);
+        let at = self.pos - self.pos % BLOCK as u64;
+        let new = !self.fetched.contains(&at);
+        if let Some(budget) = self.budget.filter(|_| new) {
+            let size = (self.len - at).min(BLOCK as u64);
+            if self.spent.saturating_add(size) > budget.limit.get() {
+                budget.over.set(true);
+                return Err(io::Error::other("read more than the table of contents"));
             }
-            return Err(io::Error::other("read more than the table of contents"));
         }
-        let at = self.pos;
         let reuse = matches!(&self.stream, Some((_, next)) if *next == at);
         if !reuse {
             self.stream = None;
@@ -1045,7 +1147,10 @@ impl<'a> RangeReader<'a> {
             }
         }
         self.block.truncate(filled);
-        self.spent = self.spent.saturating_add(filled as u64);
+        if new && filled > 0 {
+            self.fetched.insert(at);
+            self.spent = self.spent.saturating_add(filled as u64);
+        }
         self.block_at = at;
         *next = at + filled as u64;
         Ok(())
@@ -1060,6 +1165,10 @@ impl Read for RangeReader<'_> {
         let end = self.block_at + self.block.len() as u64;
         if self.pos < self.block_at || self.pos >= end {
             self.fill()?;
+            // The file got shorter meanwhile.
+            if self.pos >= self.block_at + self.block.len() as u64 {
+                return Ok(0);
+            }
         }
         let from = (self.pos - self.block_at) as usize;
         let n = buf.len().min(self.block.len() - from);
@@ -1221,9 +1330,12 @@ mod tests {
             members: max,
             ..Limits::default()
         };
-        let listing = read_zip(io::Cursor::new(bytes), bytes.len() as u64, &limits, &|| {
-            false
-        })?;
+        let listing = read_zip(
+            io::Cursor::new(bytes),
+            bytes.len() as u64,
+            &limits,
+            &Budget::new(u64::MAX),
+        )?;
         Ok(listing.expect("a table of contents within the limits"))
     }
 
@@ -1743,9 +1855,12 @@ mod tests {
         let toc = zip_toc(&mut io::Cursor::new(&bytes)).unwrap().unwrap();
         assert_eq!(toc.0, 3);
         let read = |bytes: &[u8], limits: Limits| {
-            read_zip(io::Cursor::new(bytes), bytes.len() as u64, &limits, &|| {
-                false
-            })
+            read_zip(
+                io::Cursor::new(bytes),
+                bytes.len() as u64,
+                &limits,
+                &Budget::new(u64::MAX),
+            )
             .unwrap()
         };
         let few = Limits {
@@ -2277,7 +2392,7 @@ mod tests {
         );
         let read = counting.read.load(Ordering::SeqCst);
         assert!(
-            read <= zip_budget(1000) + BLOCK as u64,
+            read <= zip_budget(0) + BLOCK as u64,
             "read {read} of {}",
             bytes.len()
         );
@@ -2293,6 +2408,108 @@ mod tests {
         let err = list_file(fs, &path, Limits::default()).unwrap_err();
         assert!(matches!(err, Error::Unreadable(_)), "{err:?}");
         assert!(counting.opens.load(Ordering::SeqCst) <= 2);
+    }
+
+    /// A pax header setting `path`.
+    fn pax_path(path: &str) -> Vec<u8> {
+        let body = format!(" path={path}\n");
+        let mut n = body.len() + 1;
+        while format!("{n}{body}").len() != n {
+            n += 1;
+        }
+        format!("{n}{body}").into_bytes()
+    }
+
+    #[test]
+    fn long_names_are_kept_cut_and_still_checked_whole() {
+        // A 200 KiB name whose `..` comes after what is kept.
+        let long = "d/".repeat(100_000) + "../../escape";
+        let x = pax_path(&long);
+        let tar = raw_tar(&mut [
+            (
+                gnu_header(b"pax", tar::EntryType::XHeader, x.len() as u64),
+                &x,
+            ),
+            (gnu_header(b"short", tar::EntryType::Regular, 1), b"a"),
+        ]);
+        let listing = seekable(&tar).unwrap();
+        let m = &listing.members[0];
+        assert_eq!(m.raw_name.len(), NAME_KEEP_MAX);
+        assert!(m.name.ends_with('…') && m.name.len() <= NAME_KEEP_MAX + 3);
+        assert!(m.escapes(), "checked on the whole name");
+        assert_eq!(listing.escaping, 1);
+        assert!(render(&listing).contains("\n!     1  "));
+
+        // A zip name too (up to 64 KiB), cut at a character.
+        let name = "あ".repeat(5000);
+        let bytes = zip_bytes(&[(name.as_bytes(), UTF8, b"x")]);
+        let listing = zip_listing(&bytes, MAX_MEMBERS).unwrap();
+        let kept = &listing.members[0].name;
+        assert!(kept.ends_with('…') && kept.len() <= NAME_KEEP_MAX + 3);
+        assert!(kept.trim_end_matches('…').chars().all(|c| c == 'あ'));
+    }
+
+    #[test]
+    fn the_names_kept_have_a_budget() {
+        // 50 members with 100 KiB names: each keeps about 8 KiB (the bytes
+        // as stored and decoded).
+        let x = pax_path(&"n".repeat(100 * 1024));
+        let mut entries: Vec<(tar::Header, &[u8])> = Vec::new();
+        for _ in 0..50 {
+            entries.push((
+                gnu_header(b"pax", tar::EntryType::XHeader, x.len() as u64),
+                &x,
+            ));
+            entries.push((gnu_header(b"f", tar::EntryType::Regular, 1), b"a"));
+        }
+        let tar = raw_tar(&mut entries);
+        let limits = Limits {
+            names_max: 20 * 1024,
+            ..Limits::default()
+        };
+        for listing in [
+            read_tar(io::Cursor::new(&tar), tar.len() as u64, &limits).unwrap(),
+            stream(&gzip(&tar), Kind::TarGz, &limits).unwrap(),
+        ] {
+            assert_eq!(listing.members.len(), 2);
+            assert_eq!((listing.count, listing.unpacked), (50, 50));
+            assert!(listing.name_bytes <= limits.names_max);
+            let kept: u64 = listing.members.iter().map(Member::name_bytes).sum();
+            assert_eq!(kept, listing.name_bytes);
+            let text = render(&listing);
+            assert!(text.contains("Showing the first 2 of 50 items"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_zip_with_a_full_comment_and_a_table_near_the_limit_is_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let names_: Vec<String> = (0..3000).map(|i| format!("{i:08}")).collect();
+        let members: Vec<_> = names_.iter().map(|n| (n.as_bytes(), 0, &b""[..])).collect();
+        let bytes = with_comment(&zip_bytes(&members), &vec![b'c'; 0xffff]);
+        let (_, size) = zip_toc(&mut io::Cursor::new(&bytes)).unwrap().unwrap();
+        let path = tmp.path().join("commented.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let counting = Arc::new(CountingFs::default());
+        let fs: Arc<dyn Fs> = counting.clone();
+        let limits = Limits {
+            toc_max: size,
+            ..Limits::default()
+        };
+        let listing = list_file(fs, &path, limits).unwrap();
+        assert_eq!(listing.count, 3000);
+        let read = counting.read.load(Ordering::SeqCst);
+        assert!(read <= zip_budget(size), "read {read}");
+    }
+
+    #[test]
+    fn an_end_record_signature_in_the_data_is_not_taken_for_one() {
+        let mut data = b"PK\x05\x06".to_vec();
+        data.extend_from_slice(&[0xff; 40]);
+        let bytes = zip_bytes(&[(b"a", 0, b"x"), (b"last", 0, &data)]);
+        assert_eq!(zip_toc(&mut io::Cursor::new(&bytes)).unwrap().unwrap().0, 2);
+        let listing = zip_listing(&bytes, MAX_MEMBERS).unwrap();
+        assert_eq!(names(&listing), ["a", "last"]);
     }
 
     #[test]
