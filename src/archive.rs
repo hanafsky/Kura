@@ -177,15 +177,20 @@ impl Member {
 }
 
 /// `name` cut to at most [`NAME_KEEP_MAX`] bytes (at a character) and `…`.
+/// A new string, so that it holds no more than it shows (a cut 1 MiB name
+/// would keep its 1 MiB otherwise).
 fn cut_name(mut name: String) -> String {
     if name.len() > NAME_KEEP_MAX {
         let mut at = NAME_KEEP_MAX;
         while !name.is_char_boundary(at) {
             at -= 1;
         }
-        name.truncate(at);
-        name.push('…');
+        let mut cut = String::with_capacity(at + '…'.len_utf8());
+        cut.push_str(&name[..at]);
+        cut.push('…');
+        return cut;
     }
+    name.shrink_to_fit();
     name
 }
 
@@ -659,23 +664,34 @@ fn zip_toc<R: Read + Seek>(r: &mut R) -> io::Result<Result<(u64, u64), Error>> {
     let u32_at =
         |b: &[u8], i: usize| u64::from(u32::from_le_bytes(b[i..i + 4].try_into().unwrap()));
     let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
-    // As the zip crate checks them: the comment ends with the file, one
-    // disk, and the table of contents before the record. (The bytes may
-    // be by chance in the data of the last member.)
+    // Any field at its largest says zip64 (the real values are in the
+    // zip64 record).
+    let zip64 = |i: usize| {
+        [4, 6, 8, 10]
+            .iter()
+            .any(|&f| u16_at(&tail, i + f) == 0xffff)
+            || u32_at(&tail, i + 12) == 0xffff_ffff
+            || u32_at(&tail, i + 16) == 0xffff_ffff
+    };
+    // As the zip crate checks them (the bytes may be by chance in the data
+    // of the last member): the comment ends with the file; for a 32-bit
+    // record also one disk, as many members on it as in all, and the table
+    // of contents before the record. A zip64 one is not held to more than
+    // the zip crate holds it to: else the zip crate would take one dropped
+    // here.
     let candidates: Vec<usize> = (0..tail.len().saturating_sub(21))
         .filter(|&i| tail[i..i + 4] == EOCD)
         .filter(|&i| {
             let at = start + i as u64;
             let comment = u16_at(&tail, i + 20);
-            let disk = u16_at(&tail, i + 4);
-            let toc_disk = u16_at(&tail, i + 6);
-            let (here, all) = (u16_at(&tail, i + 8), u16_at(&tail, i + 10));
-            let offset = u32_at(&tail, i + 16);
-            at + 22 + comment <= len
-                && matches!(disk, 0 | 0xffff)
-                && matches!(toc_disk, 0 | 0xffff)
-                && here == all
-                && (offset == 0xffff_ffff || offset < at)
+            if at + 22 + comment > len {
+                return false;
+            }
+            zip64(i)
+                || (u16_at(&tail, i + 4) == 0
+                    && u16_at(&tail, i + 6) == 0
+                    && u16_at(&tail, i + 8) == u16_at(&tail, i + 10)
+                    && u32_at(&tail, i + 16) < at)
         })
         .collect();
     if candidates.is_empty() {
@@ -684,9 +700,7 @@ fn zip_toc<R: Read + Seek>(r: &mut R) -> io::Result<Result<(u64, u64), Error>> {
     let (mut entries, mut size) = (0, 0);
     for at in candidates {
         let (mut n, mut bytes) = (u16_at(&tail, at + 10), u32_at(&tail, at + 12));
-        let offset = u32_at(&tail, at + 16);
-        // As the zip crate does: any field at its largest says zip64.
-        if n == 0xffff || bytes == 0xffff_ffff || offset == 0xffff_ffff {
+        if zip64(at) {
             let Some(loc) = at.checked_sub(20).filter(|&i| tail[i..i + 4] == LOCATOR) else {
                 return unreadable("zip64 end record without its locator");
             };
@@ -2435,6 +2449,11 @@ mod tests {
         let listing = seekable(&tar).unwrap();
         let m = &listing.members[0];
         assert_eq!(m.raw_name.len(), NAME_KEEP_MAX);
+        assert!(
+            m.name.capacity() <= NAME_KEEP_MAX + 3,
+            "{}",
+            m.name.capacity()
+        );
         assert!(m.name.ends_with('…') && m.name.len() <= NAME_KEEP_MAX + 3);
         assert!(m.escapes(), "checked on the whole name");
         assert_eq!(listing.escaping, 1);
@@ -2476,6 +2495,15 @@ mod tests {
             assert!(listing.name_bytes <= limits.names_max);
             let kept: u64 = listing.members.iter().map(Member::name_bytes).sum();
             assert_eq!(kept, listing.name_bytes);
+            // What is held, not only what is shown.
+            for m in &listing.members {
+                assert!(
+                    m.name.capacity() <= NAME_KEEP_MAX + 3,
+                    "{}",
+                    m.name.capacity()
+                );
+                assert!(m.raw_name.capacity() <= NAME_KEEP_MAX);
+            }
             let text = render(&listing);
             assert!(text.contains("Showing the first 2 of 50 items"), "{text}");
         }
@@ -2510,6 +2538,50 @@ mod tests {
         assert_eq!(zip_toc(&mut io::Cursor::new(&bytes)).unwrap().unwrap().0, 2);
         let listing = zip_listing(&bytes, MAX_MEMBERS).unwrap();
         assert_eq!(names(&listing), ["a", "last"]);
+    }
+
+    #[test]
+    fn a_zip64_record_cannot_be_hidden_behind_a_fake_one() {
+        let bytes = zip_bytes(&[(b"a", 0, b"x")]);
+        let (_, size) = zip_toc(&mut io::Cursor::new(&bytes)).unwrap().unwrap();
+        // A real zip64 end saying a huge count, its 32-bit record with
+        // other counts on this disk (0xfffe) than in all (0xffff).
+        let mut zip64 = as_zip64(&bytes, 4_000_000_000, size);
+        let n = zip64.len();
+        zip64[n - 14..n - 12].copy_from_slice(&0xfffeu16.to_le_bytes());
+        let read = |b: &[u8]| {
+            read_zip(
+                io::Cursor::new(b),
+                b.len() as u64,
+                &Limits::default(),
+                &Budget::new(u64::MAX),
+            )
+            .unwrap()
+        };
+        assert!(
+            matches!(
+                read(&zip64),
+                Err(Error::TocTooLarge {
+                    entries: 4_000_000_000,
+                    ..
+                })
+            ),
+            "{:?}",
+            read(&zip64).map(|l| l.count)
+        );
+        // ... and a fake record in its comment with disk 0xffff.
+        let mut fake = eocd(1, 10, 0);
+        fake[4..6].copy_from_slice(&0xffffu16.to_le_bytes());
+        let hidden = with_comment(&zip64, &fake);
+        let result = read(&hidden);
+        assert!(
+            matches!(
+                result,
+                Err(Error::TocTooLarge { .. }) | Err(Error::Unreadable(_))
+            ),
+            "{:?}",
+            result.map(|l| l.count)
+        );
     }
 
     #[test]
