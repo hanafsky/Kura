@@ -244,6 +244,14 @@ pub trait Fs: Send + Sync {
     /// Read a file as a stream.
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>>;
 
+    /// [`Fs::open_read`], fetching about `step` bytes per round trip on an
+    /// ssh host (elsewhere the same), so that a reader that is no longer
+    /// wanted can stop soon and does not read past what it needs.
+    fn open_read_by(&self, path: &Path, step: usize) -> io::Result<Box<dyn io::Read + Send>> {
+        let _ = step;
+        self.open_read(path)
+    }
+
     /// Create (or truncate) a file and write it as a stream. Call
     /// [`io::Write::flush`] before dropping it: only that tells whether the
     /// last data arrived (an ssh host in use by a copy may refuse it, see

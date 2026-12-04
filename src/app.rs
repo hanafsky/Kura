@@ -394,6 +394,18 @@ pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
     format!("{reason}: {name}")
 }
 
+/// Whether `mode` is the text viewer (not a diff), or a view over it that
+/// goes back to it (`?`, the quit question, the send target).
+fn returns_to_viewer(mode: &Mode) -> bool {
+    match mode {
+        Mode::Viewer { diff, .. } => !diff,
+        Mode::Help { back, .. }
+        | Mode::ConfirmQuit { back, .. }
+        | Mode::SendTarget { back, .. } => returns_to_viewer(back),
+        _ => false,
+    }
+}
+
 /// For each listed entry, whether it is an image, a video or a document
 /// that can be previewed (folders are not; see [`media::is_previewable`]).
 /// Files on an ssh host are fetched for it (see [`crate::preview`]).
@@ -572,6 +584,15 @@ pub struct App {
     /// Text preview of the entry under the cursor in the opposite pane
     /// (`P`); `None` while it is off.
     pub text_preview: Option<PanePreview>,
+    /// Reads (and highlights) the files of the pane preview off the event
+    /// loop; the entry is still looked up on it ([`crate::text_load`]).
+    pub text_loads: crate::text_load::TextLoader,
+    /// Reads (and highlights) the file of the text viewer (`Enter`) off
+    /// the event loop; the entry is still looked up on it.
+    pub viewer_load: crate::text_load::TextLoader,
+    /// What [`App::viewer_load`] brought while a view over the viewer
+    /// (`?`) was open; shown when back in the viewer.
+    pub viewer_ready: Option<crate::text_load::Loaded>,
     /// Width × height of the text viewer's text area at the last draw, so
     /// that scrolling can stop at the last wrapped row (`G`, `j`). `None`
     /// before the viewer was first drawn.
@@ -725,6 +746,9 @@ impl App {
             open_external: crate::media::open_external,
             session_start: SystemTime::now(),
             text_preview: None,
+            text_loads: crate::text_load::TextLoader::new(),
+            viewer_load: crate::text_load::TextLoader::new(),
+            viewer_ready: None,
             viewer_size: None,
             list_height: None,
             ade: crate::ade::Ade::None,
@@ -1233,6 +1257,7 @@ impl App {
             Some(_) => {
                 // Turned off from the file list, so the gallery is not open.
                 self.preview.close();
+                self.text_loads.cancel();
                 None
             }
             None => Some(PanePreview::new()),
@@ -1249,7 +1274,9 @@ impl App {
     /// Load the entry under the cursor into the pane preview, if it is on
     /// and the entry changed. Called before every draw. Images / videos
     /// load in the background in [`App::preview`] (shared with the `Enter`
-    /// gallery); other entries are read as text.
+    /// gallery); other entries are read as text in the background too
+    /// ([`App::text_loads`]), shown by [`App::poll_text_loads`] ("Loading…"
+    /// meanwhile, unless they are read within [`crate::text_load::GRACE`]).
     pub fn sync_text_preview(&mut self) {
         if self.text_preview.is_none() || matches!(self.mode, Mode::Preview) {
             return;
@@ -1259,42 +1286,143 @@ impl App {
         if !is_media {
             self.preview.hide();
         }
-        let hint = path.as_deref().and_then(|p| self.missing_preview_hint(p));
-        let mut error = None;
         let pane = self.current_pane();
         let fs = pane.fs.clone();
         let host = pane.location.host().map(str::to_string);
-        let mtime = pane.items.get(pane.selected).and_then(Entry::modified);
+        let listed_mtime = pane.items.get(pane.selected).and_then(Entry::modified);
         // A copy holds the host's only connection: reading it here would
         // keep kura waiting ([`crate::task`]). Read once the copy is done.
         if host.as_deref().is_some_and(|h| self.tasks.uses_host(h)) {
+            self.hold_text_preview();
+            return;
+        }
+        let Some(path) = path else {
+            self.text_loads.cancel();
             if let Some(preview) = self.text_preview.as_mut() {
-                let busy = Tr::new(
-                    "Busy: a copy is using this host; the preview follows when it is done",
-                    "使用中: この接続先はコピーに使っている。終わったらプレビューする",
-                );
-                preview.hold(busy.get().to_string());
+                preview.show(None, PreviewContent::Message(String::new()));
+            }
+            return;
+        };
+        // On an ssh host the modification time of the listing is used, so
+        // that a draw costs no round trip. Here the file is looked up on
+        // the event loop (only reading it is not).
+        let (mtime, special) = match host {
+            Some(_) => (listed_mtime, false),
+            None => match std::fs::metadata(&path) {
+                Ok(m) => (m.modified().ok(), crate::text_load::is_special(&m)),
+                Err(_) => (None, false),
+            },
+        };
+        let key = (host, path.clone(), mtime);
+        let Some(preview) = self.text_preview.as_ref() else {
+            return;
+        };
+        if preview.has(&key) {
+            return;
+        }
+        let markdown_source = preview.markdown_source;
+        // Shown by `App::preview`, or the commands to install: nothing to read.
+        let instead = if is_media {
+            Some(String::new())
+        } else if special {
+            // A FIFO, a device: reading it may never end.
+            Some(crate::text_load::NOT_REGULAR.get().to_string())
+        } else {
+            self.missing_preview_hint(&path)
+        };
+        if let Some(text) = instead {
+            self.text_loads.cancel();
+            if let Some(preview) = self.text_preview.as_mut() {
+                preview.show(Some(key), PreviewContent::Message(text));
             }
             return;
         }
+        let request = crate::text_load::Request {
+            fs,
+            path,
+            limit: Some(text_view::PREVIEW_MAX_BYTES),
+            markdown_source,
+        };
         if let Some(preview) = self.text_preview.as_mut() {
-            preview.sync(&*fs, host.as_deref(), path.as_deref(), mtime, |p| {
-                if is_media {
-                    // Shown by `App::preview`; nothing to read here.
-                    return PreviewContent::Message(String::new());
-                }
-                if let Some(hint) = hint {
-                    return PreviewContent::Message(hint);
-                }
-                text_view::load_preview(&*fs, p).unwrap_or_else(|e| {
-                    error = Some(e.clone());
-                    PreviewContent::Message(e)
-                })
-            });
+            preview.wait_for(key, crate::text_load::LOADING.get());
         }
-        if let Some(e) = error {
-            self.notify_error(e);
+        if let Some(loaded) = self.text_loads.start(request) {
+            self.show_text_preview(loaded);
         }
+    }
+
+    /// The pane preview waits for a copy using its ssh host.
+    fn hold_text_preview(&mut self) {
+        self.text_loads.cancel();
+        if let Some(preview) = self.text_preview.as_mut() {
+            let busy = Tr::new(
+                "Busy: a copy is using this host; the preview follows when it is done",
+                "使用中: この接続先はコピーに使っている。終わったらプレビューする",
+            );
+            preview.hold(busy.get().to_string());
+        }
+    }
+
+    /// Show what was read for the pane preview's wanted entry.
+    fn show_text_preview(&mut self, loaded: crate::text_load::Loaded) {
+        use crate::text_load::Loaded;
+        let Some(preview) = self.text_preview.as_mut() else {
+            return;
+        };
+        let Some(key) = preview.wanted().cloned() else {
+            return;
+        };
+        let content = match loaded {
+            Loaded::Text(doc) => PreviewContent::Text(doc),
+            Loaded::Message(text) => PreviewContent::Message(text),
+            // A copy took the host meanwhile: read when it is done.
+            Loaded::Failed(e) if crate::sftp::is_busy(&e) => {
+                self.hold_text_preview();
+                return;
+            }
+            Loaded::Failed(e) => {
+                let text = fs_error_message(&e, &key.1);
+                preview.show(Some(key), PreviewContent::Message(text.clone()));
+                self.notify_error(text);
+                return;
+            }
+        };
+        preview.show(Some(key), content);
+    }
+
+    /// Show what the background reads of the pane preview and the viewer
+    /// brought ([`crate::text_load`]). Called in the event loop; whether
+    /// the screen changed.
+    pub fn poll_text_loads(&mut self) -> bool {
+        let mut changed = false;
+        if self.text_preview.is_none() {
+            self.text_loads.cancel();
+        } else if let Some(loaded) = self.text_loads.poll() {
+            self.show_text_preview(loaded);
+            changed = true;
+        }
+        // Left (or another viewer opened) before the file was read. Over
+        // the viewer (`?`) it is kept and shown once back.
+        if !returns_to_viewer(&self.mode) {
+            self.viewer_load.cancel();
+            self.viewer_ready = None;
+            return changed;
+        }
+        if let Some(loaded) = self.viewer_load.poll() {
+            self.viewer_ready = Some(loaded);
+        }
+        if matches!(self.mode, Mode::Viewer { .. }) {
+            if let Some(loaded) = self.viewer_ready.take() {
+                self.show_in_viewer(loaded);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether a text is being read (the event loop then polls often).
+    pub fn text_loading(&self) -> bool {
+        self.text_loads.busy() || self.viewer_load.busy()
     }
 
     /// Put why the shown file on an ssh host could not be fetched for the
@@ -1341,6 +1469,18 @@ impl App {
             }
             return;
         }
+        // A FIFO, a device: reading it may never end.
+        let special = pane.local_dir().is_some()
+            && std::fs::metadata(&path).is_ok_and(|m| crate::text_load::is_special(&m));
+        if special {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let text = tt!(
+                "Not a regular file: {name}",
+                "通常のファイルではない: {name}"
+            );
+            self.notify_info(text);
+            return;
+        }
         // The viewer reads the whole file; over ssh that could take long.
         let size = pane.items.get(pane.selected).map_or(0, Entry::len);
         if pane.local_dir().is_none() && size > REMOTE_VIEW_MAX {
@@ -1352,24 +1492,63 @@ impl App {
             self.notify_info(text);
             return;
         }
-        let read = pane.fs.open_read(&path).and_then(|mut r| {
-            let mut content = String::new();
-            io::Read::read_to_string(&mut r, &mut content).map(|_| content)
-        });
-        match read {
-            Ok(content) => {
-                let title = path
-                    .file_name()
-                    .map(|os_str| os_str.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+        let title = path
+            .file_name()
+            .map(|os_str| os_str.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let request = crate::text_load::Request {
+            fs: pane.fs.clone(),
+            path,
+            limit: None,
+            markdown_source: false,
+        };
+        self.viewer_ready = None;
+        match self.viewer_load.start(request) {
+            Some(loaded) => {
+                // Read at once: no "Loading…" first.
                 self.mode = Mode::Viewer {
-                    doc: TextDoc::for_file(title, &path, &content),
+                    doc: TextDoc::plain(title, ""),
+                    offset: 0,
+                    at_end: false,
+                    diff: false,
+                };
+                self.show_in_viewer(loaded);
+            }
+            None => {
+                let loading = crate::text_load::LOADING.get();
+                self.mode = Mode::Viewer {
+                    doc: TextDoc::plain(title, loading),
                     offset: 0,
                     at_end: false,
                     diff: false,
                 };
             }
-            Err(e) => self.notify_error(fs_error_message(&e, &path)),
+        }
+    }
+
+    /// Show the file read for the text viewer, or leave it with why it
+    /// could not be read.
+    fn show_in_viewer(&mut self, loaded: crate::text_load::Loaded) {
+        use crate::text_load::Loaded;
+        let Mode::Viewer {
+            doc,
+            offset,
+            at_end,
+            diff: false,
+        } = &mut self.mode
+        else {
+            return;
+        };
+        // Scrolled in "Loading…": start at the top.
+        (*offset, *at_end) = (0, false);
+        match loaded {
+            Loaded::Text(text) => *doc = text,
+            Loaded::Message(text) => *doc = TextDoc::plain(doc.title.clone(), &text),
+            Loaded::Failed(e) => {
+                let path = PathBuf::from(&doc.title);
+                self.mode = Mode::Filer;
+                self.notify_error(fs_error_message(&e, &path));
+            }
         }
     }
 }

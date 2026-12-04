@@ -821,6 +821,11 @@ fn poll_timeout(highlight_expiry: Option<Duration>, loading: bool) -> Duration {
     highlight_expiry.map_or(tick, |d| d.min(tick))
 }
 
+/// Whether a preview or the text viewer loads in the background.
+fn loading(app: &App) -> bool {
+    app.preview.busy() || app.text_loading()
+}
+
 /// Main event loop: wait for a key, a directory change or the expiry of a
 /// "just changed" highlight, and redraw only when one of them happened.
 /// `typeahead` are keys typed before the loop started (see
@@ -876,9 +881,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             Duration::ZERO
         } else if app.tasks.active() {
             // Its progress is redrawn; an AI waiting for it is answered.
-            poll_timeout(expiry, app.preview.busy()).min(crate::task::TICK)
+            poll_timeout(expiry, loading(app)).min(crate::task::TICK)
         } else {
-            poll_timeout(expiry, app.preview.busy())
+            poll_timeout(expiry, loading(app))
         };
         if event::poll(wait)? {
             match event::read()? {
@@ -938,6 +943,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.preview.poll() {
+            dirty = true;
+        }
+        if app.poll_text_loads() {
             dirty = true;
         }
         if app.turn_to_wanted_page() {

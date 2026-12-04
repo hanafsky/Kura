@@ -60,6 +60,11 @@ pub const WAIT_FOR_TASKS: Tr = Tr::new(
     "Wait until the copy, move or deletion finishes",
     "コピー・移動・削除が終わるまで待つ",
 );
+/// [`WAIT_FOR_TASKS`] when only comparisons (`=`) run or wait.
+pub const WAIT_FOR_COMPARE: Tr = Tr::new(
+    "Wait until the comparison (=) finishes",
+    "比較（=）が終わるまで待つ",
+);
 
 /// Where a running task is, as its worker last reported.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -391,6 +396,16 @@ impl Tasks {
         self.next_id
     }
 
+    /// Why undo or a plan waits now ([`WAIT_FOR_TASKS`]): only
+    /// comparisons running or waiting say so.
+    pub fn wait_text(&self) -> Tr {
+        if self.active() && self.all().all(|t| t.job == Job::Compare) {
+            WAIT_FOR_COMPARE
+        } else {
+            WAIT_FOR_TASKS
+        }
+    }
+
     /// Tasks running or waiting.
     pub fn count(&self) -> usize {
         self.queue.len() + usize::from(self.running.is_some())
@@ -409,18 +424,31 @@ impl Tasks {
     /// `writing`, also read by one), or the other way round, a folder
     /// holding such a place.
     pub fn busy(&self, place: &Location, writing: bool) -> bool {
+        self.busy_with(place, writing).is_some()
+    }
+
+    /// What makes `place` busy ([`Tasks::busy`]): the job of such a task,
+    /// a copy, move or deletion rather than a comparison when both use it
+    /// (the message then says what to wait for).
+    pub fn busy_with(&self, place: &Location, writing: bool) -> Option<Job> {
         if !self.active() {
-            return false;
+            return None;
         }
         let places = forms(place);
-        self.all().any(|t| {
+        let mut jobs = self.all().filter_map(|t| {
             let reads = t.touches.reads.iter().filter(|_| writing);
             t.touches
                 .writes
                 .iter()
                 .chain(reads)
                 .any(|p| places.iter().any(|place| overlaps(p, place)))
-        })
+                .then_some(t.job)
+        });
+        let first = jobs.next()?;
+        if first != Job::Compare {
+            return Some(first);
+        }
+        Some(jobs.find(|j| *j != Job::Compare).unwrap_or(first))
     }
 
     /// Whether `place` is inside what a task writes (a folder being copied
@@ -1668,6 +1696,70 @@ mod threaded {
             text(app),
             "Compared, but a pane went elsewhere meanwhile; nothing marked"
         );
+    }
+
+    #[test]
+    fn a_folder_read_for_a_comparison_is_refused_with_its_own_message() {
+        let mut w = world();
+        let app = &mut w.app;
+        fs::write(w.dst.join("a"), "A").unwrap();
+        app.right.refresh().unwrap();
+        let _ = app.apply(Command::Compare(crate::compare::CompareBy::Contents));
+        assert!(app.tasks.active());
+        // Deleting from a folder being compared is refused as before, and
+        // says why.
+        select(app, "a");
+        let _ = app.apply(Command::Delete(crate::delete_confirm::DeleteKind::Normal));
+        assert!(matches!(app.mode, crate::mode::Mode::Filer));
+        assert_eq!(text(app), "Busy: a is being read for a comparison (=)");
+        assert!(w.src.join("a").exists());
+        let _ = app.apply(Command::MoveToOther);
+        assert_eq!(text(app), "Busy: a is being read for a comparison (=)");
+        let _ = app.apply(Command::Undo);
+        assert_eq!(text(app), "Wait until the comparison (=) finishes");
+        // A copy waiting there too: its message, which says more.
+        app.tasks
+            .hold_for_tests(vec![Location::Local(w.src.clone())]);
+        let _ = app.apply(Command::MoveToOther);
+        assert_eq!(text(app), "Busy: a is being copied, moved or deleted");
+        let _ = app.apply(Command::Undo);
+        assert_eq!(text(app), "Wait until the copy, move or deletion finishes");
+        fs::write(&w.gate, "").unwrap();
+        finish(app);
+    }
+
+    #[test]
+    fn a_copy_among_the_entries_says_more_than_the_comparison() {
+        let mut w = world();
+        let app = &mut w.app;
+        fs::write(w.dst.join("a"), "A").unwrap();
+        app.right.refresh().unwrap();
+        let _ = app.apply(Command::Compare(crate::compare::CompareBy::Contents));
+        assert!(app.tasks.active());
+        // `b` is copied too, `a` only compared.
+        app.tasks
+            .hold_for_tests(vec![Location::Local(w.src.join("b"))]);
+        for name in ["a", "b"] {
+            select(app, name);
+            let _ = app.apply(Command::ToggleMark);
+        }
+        let _ = app.apply(Command::Delete(crate::delete_confirm::DeleteKind::Normal));
+        assert!(matches!(app.mode, crate::mode::Mode::Filer));
+        assert_eq!(text(app), "Busy: b is being copied, moved or deleted");
+        fs::write(&w.gate, "").unwrap();
+        finish(app);
+    }
+
+    #[test]
+    fn busy_text_names_the_comparison() {
+        use crate::progress::Job;
+        let compare = crate::actions::busy_text("x", Job::Compare);
+        assert_eq!(compare.en, "Busy: x is being read for a comparison (=)");
+        assert_eq!(compare.ja, "使用中: x は比較（=）のために読んでいる途中");
+        for job in [Job::Copy, Job::Move, Job::Delete, Job::Trash] {
+            let text = crate::actions::busy_text("x", job);
+            assert_eq!(text.en, "Busy: x is being copied, moved or deleted");
+        }
     }
 
     #[test]

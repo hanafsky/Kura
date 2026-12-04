@@ -697,19 +697,39 @@ fn refuse_inside(app: &mut App, path: &Path) {
 
 /// [`refuse_busy`] for `paths` on the host of `location`.
 fn refuse_busy_at(app: &mut App, location: &Location, paths: &[PathBuf], writing: bool) -> bool {
-    let busy = paths.iter().find(|p| {
-        app.tasks
-            .busy(&location.with_path(p.to_path_buf()), writing)
-    });
-    let Some(path) = busy else {
+    let busy: Vec<_> = paths
+        .iter()
+        .filter_map(|p| {
+            app.tasks
+                .busy_with(&location.with_path(p.to_path_buf()), writing)
+                .map(|job| (p, job))
+        })
+        .collect();
+    // A copy, move or deletion says more than a comparison.
+    let first = busy
+        .iter()
+        .find(|(_, job)| *job != crate::progress::Job::Compare)
+        .or(busy.first());
+    let Some(&(path, job)) = first else {
         return false;
     };
-    let name = display_name(path);
-    app.notify_error(tt!(
-        "Busy: {name} is being copied, moved or deleted",
-        "使用中: {name} はコピー・移動・削除の途中"
-    ));
+    app.notify_error(busy_text(&display_name(path), job));
     true
+}
+
+/// Why `name` is not changed now: `job` uses it ([`crate::task::Tasks::busy_with`]).
+pub fn busy_text(name: &str, job: crate::progress::Job) -> crate::i18n::Text {
+    match job {
+        // Only read, for the marks of `=`.
+        crate::progress::Job::Compare => tt!(
+            "Busy: {name} is being read for a comparison (=)",
+            "使用中: {name} は比較（=）のために読んでいる途中"
+        ),
+        _ => tt!(
+            "Busy: {name} is being copied, moved or deleted",
+            "使用中: {name} はコピー・移動・削除の途中"
+        ),
+    }
 }
 
 /// Remove the given files or directories and refresh the pane.

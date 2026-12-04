@@ -854,3 +854,52 @@ fn a_task_closing_a_file_on_a_stuck_host_does_not_hold_others_up() {
     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     task.join().unwrap();
 }
+
+/// A fake server whose files are endless `a`s, counting the READs.
+fn endless(reads: Arc<std::sync::atomic::AtomicUsize>) -> SftpFs {
+    let (fs, _) = fake(
+        move |s| {
+            handshake(s);
+            while let Some((ty, id)) = request(s) {
+                let reply = match ty {
+                    fxp::OPEN => handle_reply(id, b"h"),
+                    fxp::READ => {
+                        reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let mut b = Vec::new();
+                        put_u32(&mut b, id);
+                        put_bytes(&mut b, &[b'a'; CHUNK]);
+                        packet(fxp::DATA, &b)
+                    }
+                    _ => status_reply(id, status::OK, ""),
+                };
+                if s.write_all(&reply).is_err() {
+                    return;
+                }
+            }
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    fs
+}
+
+#[test]
+fn a_reader_by_steps_asks_for_no_more_than_a_step_at_a_time() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reads = Arc::new(AtomicUsize::new(0));
+    let fs = endless(reads.clone());
+    let mut r = fs.open_read_by(Path::new("/f"), 2 * CHUNK).unwrap();
+    let mut buf = vec![0; 2 * CHUNK];
+    r.read_exact(&mut buf).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    r.read_exact(&mut buf[..1]).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+    drop(r);
+
+    // `open_read` keeps the whole pipeline.
+    let reads = Arc::new(AtomicUsize::new(0));
+    let fs = endless(reads.clone());
+    let mut r = fs.open_read(Path::new("/f")).unwrap();
+    r.read_exact(&mut buf[..1]).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), PIPELINE);
+}

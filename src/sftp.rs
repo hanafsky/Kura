@@ -998,6 +998,10 @@ impl Fs for SftpFs {
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
+        self.open_read_by(path, CHUNK * PIPELINE)
+    }
+
+    fn open_read_by(&self, path: &Path, step: usize) -> io::Result<Box<dyn Read + Send>> {
         let reply = self.lock()?.call(fxp::OPEN, |b| {
             put_path(b, path);
             put_u32(b, open::READ);
@@ -1011,6 +1015,7 @@ impl Fs for SftpFs {
             buf: Vec::new(),
             pos: 0,
             eof: false,
+            pipeline: step.div_ceil(CHUNK).clamp(1, PIPELINE),
         }))
     }
 
@@ -1033,7 +1038,8 @@ impl Fs for SftpFs {
     }
 }
 
-/// A remote file being read; fetches [`PIPELINE`] chunks at a time.
+/// A remote file being read; fetches `pipeline` chunks at a time (at most
+/// [`PIPELINE`]).
 struct SftpReader {
     fs: SftpFs,
     handle: Vec<u8>,
@@ -1042,14 +1048,16 @@ struct SftpReader {
     buf: Vec<u8>,
     pos: usize,
     eof: bool,
+    /// READ requests sent per round trip.
+    pipeline: usize,
 }
 
 impl SftpReader {
     /// Fetch the next bytes into `buf`.
     fn fill(&mut self) -> io::Result<()> {
         let mut s = self.fs.lock()?;
-        let mut ids = Vec::with_capacity(PIPELINE);
-        for i in 0..PIPELINE as u64 {
+        let mut ids = Vec::with_capacity(self.pipeline);
+        for i in 0..self.pipeline as u64 {
             let off = self.offset + i * CHUNK as u64;
             ids.push(s.send(fxp::READ, |b| {
                 put_bytes(b, &self.handle);
