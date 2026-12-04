@@ -2100,8 +2100,6 @@ run = "tar --files={files}"
                 "config.ja.md",
                 include_str!("../site/content/docs/config.ja.md"),
             ),
-            ("README.md", include_str!("../README.md")),
-            ("README_ja.md", include_str!("../README_ja.md")),
         ];
         for (file, doc) in docs {
             let names = KeyMode::ALL
@@ -2126,8 +2124,6 @@ run = "tar --files={files}"
         let docs = [
             include_str!("../site/content/docs/config.md"),
             include_str!("../site/content/docs/config.ja.md"),
-            include_str!("../README.md"),
-            include_str!("../README_ja.md"),
         ];
         for doc in docs {
             for (name, _) in crate::external::VARS {
