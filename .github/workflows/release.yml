@@ -78,7 +78,7 @@ jobs:
         run: |
           name=kura-${{ matrix.target }}
           mkdir -p "dist/${name}"
-          cp "target/${{ matrix.target }}/release/kura" README.md README_ja.md "dist/${name}/"
+          cp "target/${{ matrix.target }}/release/kura" README.md README_ja.md LICENSE-MIT LICENSE-APACHE "dist/${name}/"
           tar -C dist -czf "${name}.tar.gz" "${name}"
           if command -v sha256sum >/dev/null; then
             sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"

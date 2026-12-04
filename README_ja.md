@@ -91,3 +91,9 @@ kura ~/src ~/Downloads
 ## 対応環境
 
 macOS（Apple Silicon、Intel）と Linux / WSL2（x86_64、aarch64。静的リンクの musl ビルドなので、どのディストリビューションでも動く）。Windows のネイティブ環境には対応していないので、WSL2 の中で使ってください。画像のプレビューは、ターミナルが対応していれば Kitty・Sixel・iTerm2 の画像プロトコルで、それ以外では半ブロックで表示します。
+
+## ライセンス
+
+[Apache License, Version 2.0](LICENSE-APACHE) と [MIT license](LICENSE-MIT) のどちらか、好きな方の条件で使えます。
+
+特に断りがない限り、kura に取り込むために送られた貢献（Apache-2.0 の定義による）は、追加の条件なしに上と同じ 2 つのライセンスで提供されるものとします。
