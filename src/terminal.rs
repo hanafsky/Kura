@@ -66,10 +66,46 @@ pub fn restore() {
 
 /// Restore the terminal before the default panic message is printed, so the
 /// message is readable and the shell is not left in raw mode.
+///
+/// Only a panic of the thread that installed it (the main thread, which
+/// owns the screen) restores the terminal: a worker thread that panics
+/// (a preview, an archive listing) is caught and answers with an error,
+/// and kura goes on in raw mode on the alternate screen.
 pub fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
+    let main = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
-        restore();
+        on_panic(main, restore);
         default_hook(info);
     }));
+}
+
+/// What the panic hook does on the current thread: `restore` the terminal
+/// when it is `main`.
+fn on_panic(main: std::thread::ThreadId, restore: impl FnOnce()) {
+    if std::thread::current().id() == main {
+        restore();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn only_a_panic_on_the_main_thread_restores_the_terminal() {
+        let restored = AtomicUsize::new(0);
+        let main = std::thread::current().id();
+        let restore = || {
+            restored.fetch_add(1, Ordering::SeqCst);
+        };
+        // A worker (a preview, an archive listing) that panics.
+        std::thread::scope(|s| {
+            s.spawn(|| on_panic(main, restore)).join().unwrap();
+        });
+        assert_eq!(restored.load(Ordering::SeqCst), 0);
+        on_panic(main, restore);
+        assert_eq!(restored.load(Ordering::SeqCst), 1);
+    }
 }

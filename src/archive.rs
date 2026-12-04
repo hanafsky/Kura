@@ -186,18 +186,30 @@ pub struct Listing {
     pub encrypted: u64,
     /// Members that lead out of the folder ([`Member::escapes`]).
     pub escaping: u64,
-    /// Why reading stopped before the end (a compressed tar): the counts
-    /// and sizes are then of what was read.
+    /// Why reading stopped before the end (a tar): the counts and sizes
+    /// are then of what was read.
     pub stopped: Option<Stop>,
 }
 
-/// Why a compressed tar was not read to its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why a tar was not read to its end: the counts and sizes are then of
+/// what was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// More than [`Limits::members`] members.
+    /// More than [`Limits::members`] members (a compressed tar).
     Members,
     /// [`Limits::inflate_max`] bytes were decompressed.
     Inflated { max: u64 },
+    /// The file ends early: cut in the middle, or without the blocks
+    /// that end a tar.
+    Cut,
+    /// A long name, link or pax header over [`EXT_HEADER_MAX`].
+    LongHeader,
+    /// A pax header gives another size than the tar header.
+    PaxSize,
+    /// A sparse file with extension headers (not read).
+    Sparse,
+    /// What followed could not be read (made safe for the screen).
+    Broken(String),
 }
 
 impl Listing {
@@ -244,6 +256,8 @@ pub struct Limits {
     pub toc_entries_max: u64,
     /// Most bytes decompressed for a compressed tar ([`INFLATE_MAX`]).
     pub inflate_max: u64,
+    /// Most memory for the xz decoder in KiB ([`XZ_MEM_MAX_KIB`]).
+    pub xz_mem_kib: u32,
 }
 
 impl Default for Limits {
@@ -254,6 +268,7 @@ impl Default for Limits {
             toc_max: TOC_MAX,
             toc_entries_max: TOC_ENTRIES_MAX,
             inflate_max: INFLATE_MAX,
+            xz_mem_kib: XZ_MEM_MAX_KIB,
         }
     }
 }
@@ -321,8 +336,10 @@ pub fn list(
     // unless it was the connection (or a cancel).
     let result = match kind {
         Kind::Zip => {
-            let r = RangeReader::new(fs.clone(), path, packed, cancelled);
-            match read_zip(r, packed, &limits) {
+            let hit = std::cell::Cell::new(false);
+            let budget = zip_budget(limits.toc_max);
+            let r = RangeReader::new(fs.clone(), path, packed, cancelled).budget(budget, &hit);
+            match read_zip(r, packed, &limits, &|| hit.get()) {
                 Ok(Err(e)) => return Some(Err(e)),
                 Ok(Ok(listing)) => Ok(listing),
                 Err(e) => Err(e),
@@ -336,7 +353,7 @@ pub fn list(
         }
         Kind::Tar => {
             let r = RangeReader::new(fs.clone(), path, packed, cancelled);
-            read_tar(r, packed, limits.members)
+            read_tar(r, packed, &limits)
         }
         Kind::TarGz | Kind::TarBz2 | Kind::TarXz | Kind::TarZst => match fs.open_read(path) {
             Ok(r) => {
@@ -344,8 +361,8 @@ pub fn list(
                     inner: r,
                     cancelled,
                 };
-                unpacked(kind, io::BufReader::new(r))
-                    .and_then(|r| read_tar_stream(r, kind, packed, &limits))
+                unpacked(kind, io::BufReader::new(r), &limits)
+                    .and_then(|r| read_tar_stream(r, kind, packed, &limits, cancelled))
             }
             Err(e) => return Some(Err(Error::Io(e))),
         },
@@ -357,23 +374,96 @@ pub fn list(
         if crate::sftp::is_busy(&e) || is_connection(&e) {
             Error::Io(e)
         } else {
-            Error::Unreadable(e.to_string())
+            Error::Unreadable(shown(&e.to_string()))
         }
     }))
 }
 
 /// `r` decompressed as `kind` says.
-fn unpacked<'a, R: io::BufRead + 'a>(kind: Kind, r: R) -> io::Result<Box<dyn Read + 'a>> {
+fn unpacked<'a, R: io::BufRead + 'a>(
+    kind: Kind,
+    r: R,
+    limits: &Limits,
+) -> io::Result<Box<dyn Read + 'a>> {
     Ok(match kind {
         Kind::TarGz => Box::new(flate2::bufread::MultiGzDecoder::new(r)),
         Kind::TarBz2 => Box::new(bzip2::bufread::MultiBzDecoder::new(r)),
-        Kind::TarXz => Box::new(lzma_rust2::XzReader::new(r, true)),
-        Kind::TarZst => Box::new(
-            ruzstd::decoding::StreamingDecoder::new(r)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?,
-        ),
+        // The dictionary and decoder are bounded ([`Limits::xz_mem_kib`]).
+        Kind::TarXz => Box::new(lzma_rust2::XzReader::new_mem_limit(
+            r,
+            true,
+            limits.xz_mem_kib,
+        )),
+        Kind::TarZst => Box::new(ZstdFrames::new(r)),
         Kind::Zip | Kind::Tar => Box::new(r),
     })
+}
+
+/// Most memory the xz decoder may take, in KiB (`xz -9` needs about
+/// 65 MiB).
+pub const XZ_MEM_MAX_KIB: u32 = 256 * 1024;
+
+/// A zstd stream of any number of frames, skippable frames skipped (one
+/// [`ruzstd::decoding::StreamingDecoder`] reads one frame only).
+struct ZstdFrames<R> {
+    source: R,
+    decoder: ruzstd::decoding::FrameDecoder,
+    /// A frame is being decoded.
+    active: bool,
+}
+
+impl<R: io::BufRead> ZstdFrames<R> {
+    fn new(source: R) -> Self {
+        ZstdFrames {
+            source,
+            decoder: ruzstd::decoding::FrameDecoder::new(),
+            active: false,
+        }
+    }
+}
+
+impl<R: io::BufRead> Read for ZstdFrames<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+        let invalid =
+            |e: FrameDecoderError| io::Error::new(io::ErrorKind::InvalidData, e.to_string());
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.active {
+                let d = &mut self.decoder;
+                if d.can_collect() > 0 {
+                    return d.read(buf);
+                }
+                if !d.is_finished() {
+                    let one = ruzstd::decoding::BlockDecodingStrategy::UptoBlocks(1);
+                    d.decode_blocks(&mut self.source, one).map_err(invalid)?;
+                    continue;
+                }
+                self.active = false;
+            }
+            if self.source.fill_buf()?.is_empty() {
+                return Ok(0);
+            }
+            match self.decoder.reset(&mut self.source) {
+                Ok(()) => self.active = true,
+                Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                    length,
+                    ..
+                })) => {
+                    let skipped = io::copy(
+                        &mut (&mut self.source).take(u64::from(length)),
+                        &mut io::sink(),
+                    )?;
+                    if skipped < u64::from(length) {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                }
+                Err(e) => return Err(invalid(e)),
+            }
+        }
+    }
 }
 
 /// Whether `e` came from the file system rather than from the contents.
@@ -391,22 +481,55 @@ fn is_connection(e: &io::Error) -> bool {
     )
 }
 
+/// Bytes at the end of a zip searched for its end record: the record (22
+/// bytes) with a comment of up to 64 KiB, and the zip64 locator (20 bytes)
+/// before it.
+const ZIP_TAIL: u64 = 22 + 0xffff + 20;
+
+/// Bytes a [`RangeReader`] may fetch to list a zip whose table of contents
+/// is at most `toc_max`: the table, the end, and a few blocks around them.
+pub fn zip_budget(toc_max: u64) -> u64 {
+    toc_max
+        .saturating_add(ZIP_TAIL + 56)
+        .saturating_add(8 * BLOCK as u64)
+}
+
 /// Read the central directory of a zip archive; `Ok(Err(_))` when it is
 /// too large to read ([`Error::TocTooLarge`]), told from the end record
-/// before anything is kept in memory.
+/// before anything is kept in memory, or when it has no end record.
+/// `over_budget` says whether `r` stopped reading because it read more
+/// than [`zip_budget`] (a table of contents larger than it says).
 pub fn read_zip<R: Read + Seek>(
     mut r: R,
     packed: u64,
     limits: &Limits,
+    over_budget: &dyn Fn() -> bool,
 ) -> io::Result<Result<Listing, Error>> {
-    if let Some((entries, size)) = zip_toc(&mut r)? {
-        if size > limits.toc_max || entries > limits.toc_entries_max {
-            return Ok(Err(Error::TocTooLarge { size, entries }));
+    let (entries, size) = match zip_toc(&mut r) {
+        Ok(Ok(toc)) => toc,
+        Ok(Err(e)) => return Ok(Err(e)),
+        Err(_) if over_budget() => {
+            return Ok(Err(Error::TocTooLarge {
+                size: 0,
+                entries: 0,
+            }))
         }
+        Err(e) => return Err(e),
+    };
+    let too_large = Error::TocTooLarge { size, entries };
+    if size > limits.toc_max || entries > limits.toc_entries_max {
+        return Ok(Err(too_large));
     }
-    r.seek(SeekFrom::Start(0))?;
+    let archive = match r
+        .seek(SeekFrom::Start(0))
+        .map_err(zip::result::ZipError::Io)
+        .and_then(|_| zip::ZipArchive::new(r))
+    {
+        Ok(archive) => archive,
+        Err(_) if over_budget() => return Ok(Err(too_large)),
+        Err(e) => return Err(zip_error(e)),
+    };
     let max = limits.members;
-    let archive = zip::ZipArchive::new(r).map_err(zip_error)?;
     let mut listing = Listing::new(Kind::Zip, packed);
     for i in 0..archive.len() {
         let entry = archive.by_index_data(i).map_err(zip_error)?;
@@ -433,50 +556,66 @@ pub fn read_zip<R: Read + Seek>(
 }
 
 /// The number of members and the size of the table of contents, from the
-/// end of central directory record (the zip64 one when it says so).
-/// `None` when there is none (the zip crate then says what is wrong).
-fn zip_toc<R: Read + Seek>(r: &mut R) -> io::Result<Option<(u64, u64)>> {
+/// end records of a zip: every place in its last [`ZIP_TAIL`] bytes that
+/// looks like one counts (one in the comment could hide the real one), and
+/// the largest values are taken. One that says zip64 must lead to a zip64
+/// record. `Ok(Err(_))`: no end record (not a zip), or a broken zip64 one.
+fn zip_toc<R: Read + Seek>(r: &mut R) -> io::Result<Result<(u64, u64), Error>> {
     const EOCD: [u8; 4] = 0x0605_4b50u32.to_le_bytes();
     const LOCATOR: [u8; 4] = 0x0706_4b50u32.to_le_bytes();
     const EOCD64: [u8; 4] = 0x0606_4b50u32.to_le_bytes();
+    let unreadable = |why: &str| Ok(Err(Error::Unreadable(why.to_string())));
     let len = r.seek(SeekFrom::End(0))?;
-    // The record (22 bytes) ends in a comment of up to 64 KiB, and the
-    // zip64 locator (20 bytes) comes before it.
-    let tail_len = len.min(22 + 0xffff + 20);
+    let tail_len = len.min(ZIP_TAIL);
     let start = len - tail_len;
     r.seek(SeekFrom::Start(start))?;
     let mut tail = vec![0; tail_len as usize];
     r.read_exact(&mut tail)?;
-    let Some(at) = (0..tail.len().saturating_sub(21))
-        .rev()
-        .find(|&i| tail[i..i + 4] == EOCD)
-    else {
-        return Ok(None);
-    };
     let u16_at = |b: &[u8], i: usize| u64::from(u16::from_le_bytes([b[i], b[i + 1]]));
     let u32_at =
         |b: &[u8], i: usize| u64::from(u32::from_le_bytes(b[i..i + 4].try_into().unwrap()));
     let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
-    let entries = u16_at(&tail, at + 10);
-    let size = u32_at(&tail, at + 12);
-    if entries != 0xffff && size != 0xffff_ffff {
-        return Ok(Some((entries, size)));
+    let candidates: Vec<usize> = (0..tail.len().saturating_sub(21))
+        .filter(|&i| tail[i..i + 4] == EOCD)
+        .collect();
+    if candidates.is_empty() {
+        return unreadable("no end of central directory record (not a zip file)");
     }
-    // zip64: the locator just before tells where its record is.
-    let Some(loc) = at.checked_sub(20).filter(|&i| tail[i..i + 4] == LOCATOR) else {
-        return Ok(Some((entries, size)));
-    };
-    let record = u64_at(&tail, loc + 8);
-    if record.checked_add(56).is_none_or(|end| end > len) {
-        return Ok(Some((entries, size)));
+    let (mut entries, mut size) = (0, 0);
+    for at in candidates {
+        let (mut n, mut bytes) = (u16_at(&tail, at + 10), u32_at(&tail, at + 12));
+        let offset = u32_at(&tail, at + 16);
+        // As the zip crate does: any field at its largest says zip64.
+        if n == 0xffff || bytes == 0xffff_ffff || offset == 0xffff_ffff {
+            let Some(loc) = at.checked_sub(20).filter(|&i| tail[i..i + 4] == LOCATOR) else {
+                return unreadable("zip64 end record without its locator");
+            };
+            // Where the locator says, or right before it (data added in
+            // front of the zip moves everything).
+            let stated = u64_at(&tail, loc + 8);
+            let before = (start + loc as u64).checked_sub(56);
+            let mut found = None;
+            for at64 in [Some(stated), before].into_iter().flatten() {
+                if at64.checked_add(56).is_none_or(|end| end > len) {
+                    continue;
+                }
+                r.seek(SeekFrom::Start(at64))?;
+                let mut rec = [0; 56];
+                r.read_exact(&mut rec)?;
+                if rec[..4] == EOCD64 {
+                    found = Some((u64_at(&rec, 32), u64_at(&rec, 40)));
+                    break;
+                }
+            }
+            let Some(toc) = found else {
+                return unreadable("broken zip64 end record");
+            };
+            (n, bytes) = toc;
+        }
+        entries = entries.max(n);
+        size = size.max(bytes);
     }
-    r.seek(SeekFrom::Start(record))?;
-    let mut rec = [0; 56];
-    r.read_exact(&mut rec)?;
-    if rec[..4] != EOCD64 {
-        return Ok(Some((entries, size)));
-    }
-    Ok(Some((u64_at(&rec, 32), u64_at(&rec, 40))))
+    Ok(Ok((entries, size)))
 }
 
 fn zip_error(e: zip::result::ZipError) -> io::Error {
@@ -486,10 +625,22 @@ fn zip_error(e: zip::result::ZipError) -> io::Error {
     }
 }
 
+/// Longest GNU long name / long link or pax header read: they are kept in
+/// memory (the tar crate would read any size).
+pub const EXT_HEADER_MAX: u64 = 64 * 1024;
+
 /// Read the headers of a tar archive, skipping the contents by seeking.
-pub fn read_tar<R: Read + Seek>(r: R, packed: u64, max: usize) -> io::Result<Listing> {
+/// A tar that ends without its end-of-archive blocks is listed as cut
+/// short ([`Stop::Cut`]).
+pub fn read_tar<R: Read + Seek>(r: R, packed: u64, limits: &Limits) -> io::Result<Listing> {
     let mut archive = tar::Archive::new(r);
-    collect_tar(archive.entries_with_seek()?, Kind::Tar, packed, max, None)
+    let entries = archive.entries_with_seek()?.raw(true);
+    let (mut listing, end) = collect_tar(entries, Kind::Tar, packed, limits.members, None)?;
+    // Two blocks of zeros end a tar.
+    if listing.stopped.is_none() && packed < end.saturating_add(1024) {
+        listing.stopped = Some(Stop::Cut);
+    }
+    Ok(listing)
 }
 
 /// Read the headers of a tar stream (decompressed on the way), reading
@@ -500,25 +651,22 @@ pub fn read_tar_stream<R: Read>(
     kind: Kind,
     packed: u64,
     limits: &Limits,
+    cancelled: &dyn Fn() -> bool,
 ) -> io::Result<Listing> {
     let hit = std::cell::Cell::new(false);
     let capped = Capped {
         inner: r,
         left: limits.inflate_max,
         hit: &hit,
+        cancelled,
     };
     let mut archive = tar::Archive::new(capped);
     let stream = StreamStop {
         hit: &hit,
         inflate_max: limits.inflate_max,
     };
-    collect_tar(
-        archive.entries()?,
-        kind,
-        packed,
-        limits.members,
-        Some(stream),
-    )
+    let entries = archive.entries()?.raw(true);
+    collect_tar(entries, kind, packed, limits.members, Some(stream)).map(|(listing, _)| listing)
 }
 
 /// When a tar stream stops early.
@@ -527,15 +675,20 @@ struct StreamStop<'a> {
     inflate_max: u64,
 }
 
-/// A stream that ends with an error after `left` bytes, setting `hit`.
+/// A decompressed stream that ends with an error after `left` bytes,
+/// setting `hit`, or once `cancelled` says so.
 struct Capped<'a, R> {
     inner: R,
     left: u64,
     hit: &'a std::cell::Cell<bool>,
+    cancelled: &'a dyn Fn() -> bool,
 }
 
 impl<R: Read> Read for Capped<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if (self.cancelled)() {
+            return Err(cancelled_error());
+        }
         if self.left == 0 {
             self.hit.set(true);
             return Err(io::Error::other("decompression limit"));
@@ -549,55 +702,160 @@ impl<R: Read> Read for Capped<'_, R> {
     }
 }
 
+/// What the extension headers before a member said about it.
+#[derive(Default)]
+struct Extensions {
+    long_name: Option<Vec<u8>>,
+    long_link: Option<Vec<u8>>,
+    pax: Option<Vec<u8>>,
+}
+
+/// The value of `key` in pax extended header `data`.
+fn pax_value<'a>(data: &'a [u8], key: &str) -> Option<&'a [u8]> {
+    tar::PaxExtensions::new(data)
+        .filter_map(Result::ok)
+        .filter(|e| e.key() == Ok(key))
+        .last()
+        .map(|e| e.value_bytes())
+}
+
+/// A GNU long name or link without its trailing NULs.
+fn trim_nuls(mut v: Vec<u8>) -> Vec<u8> {
+    while v.last() == Some(&0) {
+        v.pop();
+    }
+    v
+}
+
+/// Go through the raw entries of a tar (extension headers are read here,
+/// at most [`EXT_HEADER_MAX`] each). Returns the listing and where the
+/// last entry ends. An error after some members ends the listing with
+/// what was read ([`Stop`]); before any, it is returned.
 fn collect_tar<R: Read>(
     entries: tar::Entries<'_, R>,
     kind: Kind,
     packed: u64,
     max: usize,
     stream: Option<StreamStop>,
-) -> io::Result<Listing> {
+) -> io::Result<(Listing, u64)> {
     let mut listing = Listing::new(kind, packed);
+    let mut ext = Extensions::default();
+    let mut end = 0;
+    // Ends the listing with what was read, or fails when nothing was.
+    let failed = |listing: &mut Listing, e: io::Error| -> io::Result<()> {
+        if let Some(s) = stream.as_ref().filter(|s| s.hit.get()) {
+            listing.stopped = Some(Stop::Inflated { max: s.inflate_max });
+            return Ok(());
+        }
+        if listing.count == 0 {
+            return Err(e);
+        }
+        listing.stopped = Some(if e.kind() == io::ErrorKind::UnexpectedEof {
+            Stop::Cut
+        } else {
+            Stop::Broken(shown(&e.to_string()))
+        });
+        Ok(())
+    };
     for entry in entries {
-        let entry = match (entry, &stream) {
-            (Ok(entry), _) => entry,
-            (Err(_), Some(s)) if s.hit.get() => {
-                listing.stopped = Some(Stop::Inflated { max: s.inflate_max });
+        let mut entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                failed(&mut listing, e)?;
                 break;
             }
-            (Err(e), _) => return Err(e),
         };
+        let header = entry.header().clone();
+        let stored = entry.size();
+        end = entry
+            .raw_file_position()
+            .saturating_add(stored.div_ceil(512).saturating_mul(512));
+        let t = header.entry_type();
+        let slot = if t.is_gnu_longname() {
+            Some(&mut ext.long_name)
+        } else if t.is_gnu_longlink() {
+            Some(&mut ext.long_link)
+        } else if t.is_pax_local_extensions() {
+            Some(&mut ext.pax)
+        } else {
+            None
+        };
+        if let Some(slot) = slot {
+            if stored > EXT_HEADER_MAX {
+                listing.stopped = Some(Stop::LongHeader);
+                break;
+            }
+            let mut data = Vec::new();
+            if let Err(e) = (&mut entry).take(EXT_HEADER_MAX).read_to_end(&mut data) {
+                failed(&mut listing, e)?;
+                break;
+            }
+            *slot = Some(data);
+            continue;
+        }
+        if t.is_pax_global_extensions() {
+            continue;
+        }
         // A stream is not read past the members listed.
         if stream.is_some() && listing.members.len() >= max {
             listing.stopped = Some(Stop::Members);
             break;
         }
-        let header = entry.header();
+        // Its extension headers (and data) are not where the size says;
+        // the tar crate reads them only when not raw.
+        if t.is_gnu_sparse() && header.as_gnu().is_some_and(|g| g.is_extended()) {
+            listing.stopped = Some(Stop::Sparse);
+            break;
+        }
+        let ext = std::mem::take(&mut ext);
+        let pax = ext.pax.as_deref().unwrap_or_default();
+        // The next header is found by the size in this one: a pax size
+        // that says otherwise would read the rest out of step.
+        if let Some(size) = pax_value(pax, "size") {
+            let same = std::str::from_utf8(size).ok().and_then(|s| s.parse().ok()) == Some(stored);
+            if !same {
+                listing.stopped = Some(Stop::PaxSize);
+                break;
+            }
+        }
+        let raw = pax_value(pax, "path")
+            .map(<[u8]>::to_vec)
+            .or(ext.long_name.map(trim_nuls))
+            .unwrap_or_else(|| header.path_bytes().into_owned());
+        let link = pax_value(pax, "linkpath")
+            .map(<[u8]>::to_vec)
+            .or(ext.long_link.map(trim_nuls))
+            .or_else(|| header.link_name_bytes().map(|l| l.into_owned()));
         use tar::EntryType as T;
-        let kind = match header.entry_type() {
+        let member_kind = match t {
             T::Regular | T::Continuous | T::GNUSparse => MemberKind::File,
             T::Directory => MemberKind::Dir,
             T::Symlink => MemberKind::Symlink,
             T::Link => MemberKind::Link,
-            // Meta data of the next entry, not an entry.
-            T::XGlobalHeader | T::XHeader | T::GNULongName | T::GNULongLink => continue,
             _ => MemberKind::Other,
         };
-        let raw = entry.path_bytes().into_owned();
+        let size = match header.as_gnu() {
+            Some(g) if t.is_gnu_sparse() => g.real_size().unwrap_or(stored),
+            _ => stored,
+        };
+        let mtime = pax_value(pax, "mtime")
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .and_then(|v| v.split('.').next()?.parse::<u64>().ok())
+            .or_else(|| header.mtime().ok());
         let member = Member {
             name: decode_name(&raw),
             raw_name: raw,
-            kind,
-            size: entry.size(),
-            modified: header
-                .mtime()
-                .ok()
-                .map(|s| UNIX_EPOCH + Duration::from_secs(s)),
-            link: entry.link_name_bytes().map(|l| decode_name(&l)),
+            kind: member_kind,
+            size,
+            // Any number fits in a header (base-256); a time past what
+            // the system holds is none.
+            modified: mtime.and_then(|s| UNIX_EPOCH.checked_add(Duration::from_secs(s))),
+            link: link.as_deref().map(decode_name),
             encrypted: false,
         };
         listing.add(member, max);
     }
-    Ok(listing)
+    Ok((listing, end))
 }
 
 /// A name as stored: UTF-8, or else Shift_JIS (CP932; zip files made on
@@ -615,7 +873,17 @@ pub fn decode_name(raw: &[u8]) -> String {
 pub fn shown(name: &str) -> String {
     name.chars()
         .map(|c| {
-            let bidi = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            // Writing direction, and line / paragraph separators.
+            let bidi = matches!(
+                c,
+                '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{061c}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            );
             if c.is_control() || bidi {
                 '?'
             } else {
@@ -708,6 +976,11 @@ pub struct RangeReader<'a> {
     /// The open stream and the offset of its next byte.
     stream: Option<(Box<dyn Read + Send>, u64)>,
     cancelled: &'a dyn Fn() -> bool,
+    /// Bytes that may be fetched, and fetched so far.
+    budget: u64,
+    spent: u64,
+    /// Set when reading failed for the budget.
+    over: Option<&'a std::cell::Cell<bool>>,
 }
 
 impl<'a> RangeReader<'a> {
@@ -721,13 +994,29 @@ impl<'a> RangeReader<'a> {
             block_at: 0,
             stream: None,
             cancelled,
+            budget: u64::MAX,
+            spent: 0,
+            over: None,
         }
+    }
+
+    /// Fail (setting `over`) instead of fetching more than `budget` bytes.
+    pub fn budget(mut self, budget: u64, over: &'a std::cell::Cell<bool>) -> Self {
+        self.budget = budget;
+        self.over = Some(over);
+        self
     }
 
     /// Fetch the block at `self.pos`.
     fn fill(&mut self) -> io::Result<()> {
         if (self.cancelled)() {
             return Err(cancelled_error());
+        }
+        if self.spent >= self.budget {
+            if let Some(over) = self.over {
+                over.set(true);
+            }
+            return Err(io::Error::other("read more than the table of contents"));
         }
         let at = self.pos;
         let reuse = matches!(&self.stream, Some((_, next)) if *next == at);
@@ -752,6 +1041,7 @@ impl<'a> RangeReader<'a> {
             }
         }
         self.block.truncate(filled);
+        self.spent = self.spent.saturating_add(filled as u64);
         self.block_at = at;
         *next = at + filled as u64;
         Ok(())
@@ -823,7 +1113,7 @@ pub fn render(listing: &Listing) -> String {
         ));
         out.push('\n');
     }
-    if let Some(stop) = listing.stopped {
+    if let Some(stop) = &listing.stopped {
         let shown = listing.members.len();
         out.push_str(&match stop {
             Stop::Members => tf!(
@@ -831,12 +1121,32 @@ pub fn render(listing: &Listing) -> String {
                 "先頭の {shown} 件だけを表示（残りは読んでいない）"
             ),
             Stop::Inflated { max } => {
-                let max = format_size(max);
+                let max = format_size(*max);
                 tf!(
                     "Partial: stopped after decompressing {max}; {shown} item(s) found until then",
                     "途中まで: {max} を伸長したところで止めた（そこまでの {shown} 件）"
                 )
             }
+            Stop::Cut => tf!(
+                "Partial: the archive is cut short; {shown} item(s) found until then",
+                "途中まで: アーカイブが途中で切れている（そこまでの {shown} 件）"
+            ),
+            Stop::LongHeader => tf!(
+                "Partial: a name or header over 64K; {shown} item(s) found until then",
+                "途中まで: 64K を超える名前かヘッダーがあった（そこまでの {shown} 件）"
+            ),
+            Stop::PaxSize => tf!(
+                "Partial: a pax header gives another size than the tar header; {shown} item(s) found until then",
+                "途中まで: pax ヘッダーの大きさが tar ヘッダーと違う（そこまでの {shown} 件）"
+            ),
+            Stop::Sparse => tf!(
+                "Partial: a sparse file with extension headers is not read; {shown} item(s) found until then",
+                "途中まで: 拡張ヘッダー付きの sparse ファイルは読まない（そこまでの {shown} 件）"
+            ),
+            Stop::Broken(why) => tf!(
+                "Partial: could not read on ({why}); {shown} item(s) found until then",
+                "途中まで: 先を読めない（{why}）（そこまでの {shown} 件）"
+            ),
         });
         out.push('\n');
     } else if listing.truncated() {
@@ -904,7 +1214,9 @@ mod tests {
             members: max,
             ..Limits::default()
         };
-        let listing = read_zip(io::Cursor::new(bytes), bytes.len() as u64, &limits)?;
+        let listing = read_zip(io::Cursor::new(bytes), bytes.len() as u64, &limits, &|| {
+            false
+        })?;
         Ok(listing.expect("a table of contents within the limits"))
     }
 
@@ -916,6 +1228,7 @@ mod tests {
     #[derive(Default)]
     struct CountingFs {
         read: Arc<AtomicU64>,
+        opens: AtomicU64,
     }
 
     struct Counted {
@@ -967,6 +1280,7 @@ mod tests {
         }
         fn open_read(&self, p: &Path) -> io::Result<Box<dyn Read + Send>> {
             let inner = LocalFs.open_read(p)?;
+            self.opens.fetch_add(1, Ordering::SeqCst);
             let read = self.read.clone();
             Ok(Box::new(Counted { inner, read }))
         }
@@ -977,6 +1291,7 @@ mod tests {
             step: usize,
         ) -> io::Result<Box<dyn Read + Send>> {
             let inner = LocalFs.open_read_at(p, offset, step)?;
+            self.opens.fetch_add(1, Ordering::SeqCst);
             let read = self.read.clone();
             Ok(Box::new(Counted { inner, read }))
         }
@@ -1079,7 +1394,11 @@ mod tests {
             (b"b", tar::EntryType::Regular, b"22", None),
             (b"c", tar::EntryType::Regular, b"333", None),
         ]);
-        let listing = read_tar(io::Cursor::new(&tar), tar.len() as u64, 1).unwrap();
+        let one = Limits {
+            members: 1,
+            ..Limits::default()
+        };
+        let listing = read_tar(io::Cursor::new(&tar), tar.len() as u64, &one).unwrap();
         assert_eq!(names(&listing), ["a"]);
         assert_eq!((listing.count, listing.unpacked), (3, 6));
     }
@@ -1155,7 +1474,8 @@ mod tests {
             (b"../up", tar::EntryType::Regular, b"x", None),
             (b"link", tar::EntryType::Symlink, b"", Some("../../etc")),
         ]);
-        let listing = read_tar(io::Cursor::new(&tar), tar.len() as u64, MAX_MEMBERS).unwrap();
+        let listing =
+            read_tar(io::Cursor::new(&tar), tar.len() as u64, &Limits::default()).unwrap();
         assert_eq!(names(&listing), ["../up", "link"]);
         assert!(listing.members[0].escapes());
         let text = render(&listing);
@@ -1180,7 +1500,8 @@ mod tests {
             (b"hard", tar::EntryType::Link, b"", Some("../x")),
             (b"hard2", tar::EntryType::Link, b"", Some("dir/in")),
         ]);
-        let listing = read_tar(io::Cursor::new(&tar), tar.len() as u64, MAX_MEMBERS).unwrap();
+        let listing =
+            read_tar(io::Cursor::new(&tar), tar.len() as u64, &Limits::default()).unwrap();
         let marks: Vec<_> = listing.members.iter().map(Member::escapes).collect();
         assert_eq!(marks, [false, true, true, true, false]);
         assert_eq!(listing.escaping, 3);
@@ -1225,7 +1546,8 @@ mod tests {
             (b"dir/sym", tar::EntryType::Symlink, b"", Some("file")),
             (b"dir/hard", tar::EntryType::Link, b"", Some("dir/file")),
         ]);
-        let listing = read_tar(io::Cursor::new(&tar), tar.len() as u64, MAX_MEMBERS).unwrap();
+        let listing =
+            read_tar(io::Cursor::new(&tar), tar.len() as u64, &Limits::default()).unwrap();
         assert_eq!(names(&listing), ["dir/", "dir/file", "dir/sym", "dir/hard"]);
         let kinds: Vec<_> = listing.members.iter().map(|m| m.kind).collect();
         assert_eq!(
@@ -1414,7 +1736,10 @@ mod tests {
         let toc = zip_toc(&mut io::Cursor::new(&bytes)).unwrap().unwrap();
         assert_eq!(toc.0, 3);
         let read = |bytes: &[u8], limits: Limits| {
-            read_zip(io::Cursor::new(bytes), bytes.len() as u64, &limits).unwrap()
+            read_zip(io::Cursor::new(bytes), bytes.len() as u64, &limits, &|| {
+                false
+            })
+            .unwrap()
         };
         let few = Limits {
             toc_entries_max: 2,
@@ -1446,7 +1771,7 @@ mod tests {
         // before the zip crate reads (and keeps) anything.
         let big = as_zip64(&bytes, 50_000_000, 6 << 30);
         assert_eq!(
-            zip_toc(&mut io::Cursor::new(&big)).unwrap(),
+            zip_toc(&mut io::Cursor::new(&big)).unwrap().ok(),
             Some((50_000_000, 6 << 30))
         );
         assert!(matches!(
@@ -1456,8 +1781,11 @@ mod tests {
                 ..
             })
         ));
-        // Not a zip: left to the zip crate to say.
-        assert_eq!(zip_toc(&mut io::Cursor::new(b"plain text")).unwrap(), None);
+        // Not a zip: said at once, without the zip crate searching it.
+        assert!(matches!(
+            zip_toc(&mut io::Cursor::new(b"plain text")).unwrap(),
+            Err(Error::Unreadable(_))
+        ));
     }
 
     #[test]
@@ -1495,6 +1823,7 @@ mod tests {
             Kind::TarGz,
             gz.len() as u64,
             &limits,
+            &|| false,
         )
         .unwrap();
         assert_eq!(names(&listing), ["first", "bomb"]);
@@ -1511,6 +1840,7 @@ mod tests {
             Kind::TarGz,
             gz.len() as u64,
             &Limits::default(),
+            &|| false,
         )
         .unwrap();
         assert_eq!(names(&listing), ["first", "bomb", "after"]);
@@ -1538,6 +1868,7 @@ mod tests {
             Kind::TarGz,
             gz.len() as u64,
             &limits,
+            &|| false,
         )
         .unwrap();
         assert_eq!(names(&listing), ["a", "b"]);
@@ -1549,6 +1880,381 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("of 2"), "{text}");
+    }
+
+    fn stream(bytes: &[u8], kind: Kind, limits: &Limits) -> io::Result<Listing> {
+        let r = unpacked(kind, io::BufReader::new(bytes), limits)?;
+        read_tar_stream(r, kind, bytes.len() as u64, limits, &|| false)
+    }
+
+    fn seekable(tar: &[u8]) -> io::Result<Listing> {
+        read_tar(io::Cursor::new(tar), tar.len() as u64, &Limits::default())
+    }
+
+    #[test]
+    fn a_time_past_what_the_system_holds_is_none_not_a_panic() {
+        let mut header = gnu_header(b"far", tar::EntryType::Regular, 1);
+        header.set_mtime(u64::MAX); // base-256
+        let tar = raw_tar(&mut [(header, b"x")]);
+        let listing = seekable(&tar).unwrap();
+        assert_eq!(names(&listing), ["far"]);
+        assert_eq!(listing.members[0].modified, None);
+        assert!(render(&listing).contains("      1  -                 far\n"));
+    }
+
+    #[test]
+    fn long_names_links_and_pax_headers_are_read_up_to_a_limit() {
+        let long = "d/".repeat(150) + "file";
+        let mut name = long.clone().into_bytes();
+        name.push(0);
+        let pax = |records: &[(&str, &str)]| -> Vec<u8> {
+            let mut out = Vec::new();
+            for (k, v) in records {
+                let body = format!(" {k}={v}\n");
+                let mut n = body.len() + 1;
+                while format!("{n}{body}").len() != n {
+                    n += 1;
+                }
+                out.extend_from_slice(format!("{n}{body}").as_bytes());
+            }
+            out
+        };
+        let x = pax(&[
+            ("path", "pax/name"),
+            ("mtime", "1600000000.5"),
+            ("linkpath", "t"),
+        ]);
+        let x_size = pax(&[("size", "1")]);
+        let tar = raw_tar(&mut [
+            (
+                gnu_header(
+                    b"././@LongLink",
+                    tar::EntryType::GNULongName,
+                    name.len() as u64,
+                ),
+                &name,
+            ),
+            (gnu_header(b"short", tar::EntryType::Regular, 1), b"a"),
+            (
+                gnu_header(b"././@LongLink", tar::EntryType::GNULongLink, 9),
+                b"long/lnk\0",
+            ),
+            (gnu_header(b"sym", tar::EntryType::Symlink, 0), b""),
+            (
+                gnu_header(b"pax", tar::EntryType::XHeader, x.len() as u64),
+                &x,
+            ),
+            (gnu_header(b"old", tar::EntryType::Symlink, 0), b""),
+            (
+                gnu_header(b"pax", tar::EntryType::XHeader, x_size.len() as u64),
+                &x_size,
+            ),
+            (gnu_header(b"same", tar::EntryType::Regular, 1), b"b"),
+        ]);
+        let listing = seekable(&tar).unwrap();
+        assert_eq!(names(&listing), [long.as_str(), "sym", "pax/name", "same"]);
+        assert_eq!(listing.members[1].link.as_deref(), Some("long/lnk"));
+        assert_eq!(listing.members[2].link.as_deref(), Some("t"));
+        assert_eq!(
+            listing.members[2].modified,
+            Some(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+        );
+        assert_eq!(listing.stopped, None);
+        let gz = gzip(&tar);
+        assert_eq!(
+            names(&stream(&gz, Kind::TarGz, &Limits::default()).unwrap()).len(),
+            4
+        );
+
+        // Over the limit: not read into memory, the listing ends there.
+        // (512 MiB of zeros compresses to a few hundred KiB; 4 MiB will do.)
+        let big = vec![b'a'; 4 << 20];
+        for kind in [
+            tar::EntryType::GNULongName,
+            tar::EntryType::GNULongLink,
+            tar::EntryType::XHeader,
+        ] {
+            let tar = raw_tar(&mut [
+                (gnu_header(b"first", tar::EntryType::Regular, 1), b"a"),
+                (gnu_header(b"././@LongLink", kind, big.len() as u64), &big),
+                (gnu_header(b"next", tar::EntryType::Regular, 1), b"b"),
+            ]);
+            for listing in [
+                seekable(&tar).unwrap(),
+                stream(&gzip(&tar), Kind::TarGz, &Limits::default()).unwrap(),
+            ] {
+                assert_eq!(names(&listing), ["first"], "{kind:?}");
+                assert_eq!(listing.stopped, Some(Stop::LongHeader));
+                assert!(render(&listing).contains("Partial: a name or header over 64K; 1 item(s)"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pax_size_unlike_the_header_stops_the_listing() {
+        let x = b"12 size=999\n";
+        let tar = raw_tar(&mut [
+            (gnu_header(b"first", tar::EntryType::Regular, 1), b"a"),
+            (
+                gnu_header(b"pax", tar::EntryType::XHeader, x.len() as u64),
+                x,
+            ),
+            (gnu_header(b"liar", tar::EntryType::Regular, 1), b"b"),
+            (gnu_header(b"after", tar::EntryType::Regular, 1), b"c"),
+        ]);
+        let listing = seekable(&tar).unwrap();
+        assert_eq!(names(&listing), ["first"]);
+        assert_eq!(listing.stopped, Some(Stop::PaxSize));
+        assert!(render(&listing).contains("Partial: a pax header gives another size"));
+    }
+
+    #[test]
+    fn sparse_files_with_extension_headers_are_not_followed() {
+        let mut sparse = gnu_header(b"sparse", tar::EntryType::GNUSparse, 0);
+        let gnu = sparse.as_gnu_mut().unwrap();
+        gnu.isextended[0] = 1;
+        // What follows is a sparse extension header the tar crate would
+        // read (and keep) without end when not raw.
+        let ext = [0x55u8; 512];
+        let mut plain = gnu_header(b"plain-sparse", tar::EntryType::GNUSparse, 0);
+        plain.as_gnu_mut().unwrap().set_real_size(5000);
+        let tar = raw_tar(&mut [
+            (plain, b""),
+            (sparse, &ext),
+            (gnu_header(b"after", tar::EntryType::Regular, 1), b"c"),
+        ]);
+        let listing = seekable(&tar).unwrap();
+        assert_eq!(names(&listing), ["plain-sparse"]);
+        assert_eq!(listing.members[0].size, 5000);
+        assert_eq!(listing.stopped, Some(Stop::Sparse));
+    }
+
+    #[test]
+    fn cut_archives_list_what_was_read() {
+        let tar = tar_bytes(&[
+            (b"a", tar::EntryType::Regular, b"1", None),
+            (b"b", tar::EntryType::Regular, b"2", None),
+        ]);
+        // Cut right after a member: no end blocks.
+        let cut = &tar[..tar.len() - 1024];
+        let listing = seekable(cut).unwrap();
+        assert_eq!(names(&listing), ["a", "b"]);
+        assert_eq!(listing.stopped, Some(Stop::Cut));
+        assert!(render(&listing).contains("Partial: the archive is cut short; 2 item(s)"));
+        assert_eq!(seekable(&tar).unwrap().stopped, None);
+
+        // A compressed tar cut in the middle of its second member.
+        // Incompressible (xorshift), so that the compressed stream has
+        // many blocks / chunks and half of it still holds the first.
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let noise: Vec<u8> = (0..400_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        let tar = tar_bytes(&[
+            (b"a", tar::EntryType::Regular, b"1", None),
+            (b"noise", tar::EntryType::Regular, &noise, None),
+            (b"c", tar::EntryType::Regular, b"3", None),
+        ]);
+        for (kind, packed) in [
+            (Kind::TarGz, gzip(&tar)),
+            (Kind::TarBz2, bzip(&tar)),
+            (Kind::TarXz, xz(&tar)),
+        ] {
+            let cut = &packed[..packed.len() / 2];
+            let listing =
+                stream(cut, kind, &Limits::default()).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            assert_eq!(names(&listing), ["a", "noise"], "{kind:?}");
+            assert!(listing.stopped.is_some(), "{kind:?}");
+            assert!(render(&listing).contains("Partial: "), "{kind:?}");
+        }
+        // A zstd frame of known size keeps all it decodes until its end
+        // (it is its own window): cut, nothing comes out of it.
+        let packed = zstd(&tar);
+        assert!(stream(
+            &packed[..packed.len() / 2],
+            Kind::TarZst,
+            &Limits::default()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn all_frames_of_a_zstd_stream_are_read() {
+        let tar = tar_bytes(&[
+            (b"a", tar::EntryType::Regular, &[1; 3000], None),
+            (b"b", tar::EntryType::Regular, &[2; 3000], None),
+        ]);
+        let half = tar.len() / 2;
+        let mut frames = zstd(&tar[..half]);
+        // A skippable frame between them.
+        frames.extend_from_slice(&0x184d_2a53u32.to_le_bytes());
+        frames.extend_from_slice(&5u32.to_le_bytes());
+        frames.extend_from_slice(b"skip!");
+        frames.extend_from_slice(&zstd(&tar[half..]));
+        let listing = stream(&frames, Kind::TarZst, &Limits::default()).unwrap();
+        assert_eq!(names(&listing), ["a", "b"]);
+        assert_eq!(listing.stopped, None);
+    }
+
+    #[test]
+    fn decompression_is_cancelled_on_the_decompressed_side() {
+        // 64 MiB of zeros: a few hundred bytes of bzip2.
+        let tar = tar_bytes(&[(b"bomb", tar::EntryType::Regular, &vec![0; 64 << 20], None)]);
+        let bz = bzip(&tar);
+        assert!(bz.len() < 10_000);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bomb.tar.bz2");
+        std::fs::write(&path, &bz).unwrap();
+        let fs: Arc<dyn Fs> = Arc::new(LocalFs);
+        let asked = std::cell::Cell::new(0);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 20
+        };
+        assert!(list(&fs, &path, Kind::TarBz2, Limits::default(), &cancelled).is_none());
+        // Stopped soon, not after all 64 MiB (some 8,000 reads of 8 KiB).
+        assert!(asked.get() < 100, "{}", asked.get());
+    }
+
+    #[test]
+    fn the_xz_decoder_memory_is_bounded() {
+        let tar = tar_bytes(&[(b"a", tar::EntryType::Regular, b"1", None)]);
+        let packed = xz(&tar); // preset 0: a 256 KiB dictionary
+        let small = Limits {
+            xz_mem_kib: 64,
+            ..Limits::default()
+        };
+        assert!(stream(&packed, Kind::TarXz, &small).is_err());
+        assert_eq!(
+            names(&stream(&packed, Kind::TarXz, &Limits::default()).unwrap()),
+            ["a"]
+        );
+    }
+
+    #[test]
+    fn error_messages_are_made_harmless() {
+        let mut header = gnu_header(b"x", tar::EntryType::Regular, 1);
+        header
+            .as_old_mut()
+            .size
+            .copy_from_slice(b"\x1b[2J\x1b]0;\x07   ");
+        let tar = raw_tar(&mut [(header, b"x")]);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evil.tar");
+        std::fs::write(&path, &tar).unwrap();
+        let err = list_file(Arc::new(LocalFs), &path, Limits::default()).unwrap_err();
+        let text = err.message();
+        assert!(text.starts_with("Cannot read the archive: "), "{text}");
+        assert!(!text.contains('\x1b') && !text.contains('\x07'), "{text:?}");
+    }
+
+    #[test]
+    fn line_separators_and_arabic_marks_are_made_harmless() {
+        assert_eq!(shown("a\u{2028}b\u{2029}c\u{061c}d"), "a?b?c?d");
+    }
+
+    /// `bytes` (from [`zip_bytes`]) with its end record's comment set to
+    /// `comment`.
+    fn with_comment(bytes: &[u8], comment: &[u8]) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        let n = out.len();
+        out[n - 2..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        out.extend_from_slice(comment);
+        out
+    }
+
+    /// An end record with these fields.
+    fn eocd(entries: u16, size: u32, offset: u32) -> Vec<u8> {
+        let mut e = 0x0605_4b50u32.to_le_bytes().to_vec();
+        e.extend_from_slice(&[0; 4]);
+        e.extend_from_slice(&entries.to_le_bytes());
+        e.extend_from_slice(&entries.to_le_bytes());
+        e.extend_from_slice(&size.to_le_bytes());
+        e.extend_from_slice(&offset.to_le_bytes());
+        e.extend_from_slice(&[0; 2]);
+        e
+    }
+
+    #[test]
+    fn end_records_are_all_weighed_and_zip64_ones_must_hold() {
+        let names_: Vec<String> = (0..50).map(|i| format!("f{i}")).collect();
+        let members: Vec<_> = names_
+            .iter()
+            .map(|n| (n.as_bytes(), 0, &b"x"[..]))
+            .collect();
+        let bytes = zip_bytes(&members);
+        let toc = |b: &[u8]| zip_toc(&mut io::Cursor::new(b)).unwrap();
+        let real = toc(&bytes).unwrap();
+        assert_eq!(real.0, 50);
+
+        // A small fake record in the comment does not hide the real one.
+        let faked = with_comment(&bytes, &eocd(1, 10, 0));
+        assert_eq!(toc(&faked).unwrap(), real);
+
+        // A record saying zip64 (by any field) without a zip64 record is
+        // refused, not read as the 32-bit values.
+        for fake in [
+            eocd(1, 10, 0xffff_ffff),
+            eocd(0xffff, 10, 0),
+            eocd(1, 0xffff_ffff, 0),
+        ] {
+            let faked = with_comment(&bytes, &fake);
+            assert!(matches!(toc(&faked), Err(Error::Unreadable(_))));
+        }
+
+        // A zip64 zip with data in front: its record is found before the
+        // locator when not where the locator says.
+        let zip64 = as_zip64(&bytes, 50, real.1);
+        let mut prefixed = vec![b'#'; 1000];
+        prefixed.extend_from_slice(&zip64);
+        assert_eq!(toc(&prefixed).unwrap(), (50, real.1));
+    }
+
+    #[test]
+    fn a_zip_reading_past_its_table_of_contents_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let names_: Vec<String> = (0..20_000).map(|i| format!("{i:08}")).collect();
+        let members: Vec<_> = names_.iter().map(|n| (n.as_bytes(), 0, &b""[..])).collect();
+        let mut bytes = zip_bytes(&members);
+        // The end record says the table of contents is empty.
+        let n = bytes.len();
+        bytes[n - 10..n - 6].copy_from_slice(&0u32.to_le_bytes());
+        let path = tmp.path().join("liar.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let counting = Arc::new(CountingFs::default());
+        let fs: Arc<dyn Fs> = counting.clone();
+        let limits = Limits {
+            toc_max: 1000,
+            ..Limits::default()
+        };
+        let result = list_file(fs, &path, limits);
+        assert!(
+            matches!(result, Err(Error::TocTooLarge { .. })),
+            "{result:?}"
+        );
+        let read = counting.read.load(Ordering::SeqCst);
+        assert!(
+            read <= zip_budget(1000) + BLOCK as u64,
+            "read {read} of {}",
+            bytes.len()
+        );
+    }
+
+    #[test]
+    fn a_file_named_zip_that_is_not_one_is_refused_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("text.zip");
+        std::fs::write(&path, "not a zip\n".repeat(30_000)).unwrap();
+        let counting = Arc::new(CountingFs::default());
+        let fs: Arc<dyn Fs> = counting.clone();
+        let err = list_file(fs, &path, Limits::default()).unwrap_err();
+        assert!(matches!(err, Error::Unreadable(_)), "{err:?}");
+        assert!(counting.opens.load(Ordering::SeqCst) <= 2);
     }
 
     #[test]
@@ -1664,6 +2370,28 @@ pub mod fixtures {
             }
             header.set_cksum();
             builder.append(&header, data).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    /// A GNU tar header as [`tar_bytes`] writes it, for entries built by
+    /// hand ([`raw_tar`]); the checksum is set by `raw_tar`.
+    pub fn gnu_header(name: &[u8], kind: tar::EntryType, size: u64) -> tar::Header {
+        let mut header = tar::Header::new_gnu();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name);
+        header.set_entry_type(kind);
+        header.set_size(size);
+        header.set_mtime(1_700_000_000);
+        header.set_mode(0o644);
+        header
+    }
+
+    /// A tar of headers and their data as given (with the end blocks).
+    pub fn raw_tar(entries: &mut [(tar::Header, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (header, data) in entries.iter_mut() {
+            header.set_cksum();
+            builder.append(header, *data).unwrap();
         }
         builder.into_inner().unwrap()
     }
