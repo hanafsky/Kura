@@ -356,7 +356,7 @@ mode = "background"
 | `narrow_pane` | このペインを狭める（`{`） | filer, preview |
 | `widen_pane` | このペインを広げる（`}`） | filer, preview |
 | `equal_panes` | 左右のペインを同じ幅に戻す（`_`） | filer, preview |
-| `cancel_task` | バックグラウンドのコピー・移動を止める（`Esc`） | filer |
+| `cancel_task` | バックグラウンドの作業（コピー・移動・削除・ゴミ箱・比較）を止める（`Esc`） | filer |
 | `back` | 閉じる／戻る | filer 以外 |
 | `help` | キーのヘルプ（`?`） | すべて |
 

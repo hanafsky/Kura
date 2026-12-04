@@ -261,7 +261,7 @@ A plan sent by an AI (`kura msg plan`, see [Approving AI plans](@/docs/ai-plans.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `↓` / `↑`, `gg` / `G`, `PageDown` / `PageUp` | Move between the steps |
+| `j` / `k`, `↓` / `↑`, `gg` / `G`, `Home` / `End`, `PageDown` / `PageUp` | Move between the steps |
 | `Space` | Choose the step / leave it out (refused steps cannot be chosen) |
 | `y` / `Enter` | Run the chosen steps |
 | `n` / `q` / `Esc` | Reject the plan; while it runs, stop it |

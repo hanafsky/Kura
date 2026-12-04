@@ -1,7 +1,7 @@
 # Herdr plugin manifest for kura (https://herdr.dev/docs/plugins/).
 #
 # Install:  herdr plugin install hanafsky/Kura
-# Bind:     [[keys.command]] key = "prefix+f", type = "plugin_action", command = "kura.open"
+# Bind:     [[keys.command]] key = "prefix+u", type = "plugin_action", command = "kura.open"
 #
 # The plugin does not build kura: install the `kura` binary first (GitHub
 # Releases or `cargo install`) so that it is on the PATH of the herdr server.
@@ -13,7 +13,8 @@ min_herdr_version = "0.9.5"
 description = "Two-pane TUI file manager, opened beside your agents in the focused pane's directory."
 platforms = ["linux", "macos"]
 
-# Both actions open a pane below in the focused pane's working directory.
+# Both actions open kura in the focused pane's working directory: "open" in a
+# split to the right of the focused pane, "open-popup" in a popup.
 # The launcher runs with the plugin directory as its working directory.
 [[actions]]
 id = "open"
