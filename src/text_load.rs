@@ -65,7 +65,7 @@ pub struct Request {
     pub limit: Option<usize>,
     /// A Markdown file is shown as its source (`T` / `m`).
     pub markdown_source: bool,
-    /// Largest archive read from start to end to list it (a compressed tar on an
+    /// Largest archive read from start to end to list it (a tar on an
     /// ssh host, `[preview] remote_max_size`); `None`: any.
     pub stream_max: Option<u64>,
 }

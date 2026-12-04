@@ -7,10 +7,14 @@
 //! - zip: only the central directory at the end is read, through
 //!   [`RangeReader`] ([`Fs::open_read_at`]), so a large zip on an ssh host
 //!   costs a few round trips.
+//!   A table of contents over [`TOC_MAX`] bytes or [`TOC_ENTRIES_MAX`] members
+//!   (told by the end record) is not read at all.
 //! - tar: the headers are read, the contents skipped by seeking.
 //! - compressed tar (tar.gz, tar.bz2, tar.xz, tar.zst): the whole file has
-//!   to be decompressed; on an ssh host only up to `[preview]
-//!   remote_max_size` ([`Limits::stream_max`]).
+//!   to be decompressed, up to [`INFLATE_MAX`] bytes and past the members
+//!   listed no further ([`Stop`]).
+//! - On an ssh host a tar, compressed or not, is read only up to
+//!   `[preview] remote_max_size` ([`Limits::stream_max`]).
 //!
 //! Names are kept as they are stored ([`Member::raw_name`]); a zip name
 //! that is not UTF-8 is read as Shift_JIS (CP932), as Japanese Windows
@@ -26,8 +30,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::i18n::{tf, Tr};
 use crate::vfs::Fs;
 
-/// Members kept for the listing; past it only counted.
+/// Members kept for the listing; past it only counted (a compressed tar
+/// stops reading there, see [`Stop::Members`]).
 pub const MAX_MEMBERS: usize = 10_000;
+/// Largest zip table of contents (central directory) read: the zip crate
+/// keeps all of it in memory.
+pub const TOC_MAX: u64 = 64 << 20;
+/// Most zip members read: far more than [`MAX_MEMBERS`] is not listed.
+pub const TOC_ENTRIES_MAX: u64 = 100 * MAX_MEMBERS as u64;
+/// Most bytes decompressed to list a compressed tar (a decompression
+/// bomb stops here, with what was found until then).
+pub const INFLATE_MAX: u64 = 2 << 30;
 
 /// Archive formats read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +186,18 @@ pub struct Listing {
     pub encrypted: u64,
     /// Members that lead out of the folder ([`Member::escapes`]).
     pub escaping: u64,
+    /// Why reading stopped before the end (a compressed tar): the counts
+    /// and sizes are then of what was read.
+    pub stopped: Option<Stop>,
+}
+
+/// Why a compressed tar was not read to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// More than [`Limits::members`] members.
+    Members,
+    /// [`Limits::inflate_max`] bytes were decompressed.
+    Inflated { max: u64 },
 }
 
 impl Listing {
@@ -185,6 +210,7 @@ impl Listing {
             unpacked: 0,
             encrypted: 0,
             escaping: 0,
+            stopped: None,
         }
     }
 
@@ -200,7 +226,7 @@ impl Listing {
 
     /// Whether members were left out ([`MAX_MEMBERS`]).
     pub fn truncated(&self) -> bool {
-        (self.members.len() as u64) < self.count
+        self.stopped.is_some() || (self.members.len() as u64) < self.count
     }
 }
 
@@ -209,9 +235,15 @@ impl Listing {
 pub struct Limits {
     /// Members kept ([`MAX_MEMBERS`]).
     pub members: usize,
-    /// Largest archive read from start to end (a compressed tar); `None`: any. Set
-    /// for an ssh host (`[preview] remote_max_size`).
+    /// Largest archive read from start to end (a tar, compressed or not);
+    /// `None`: any. Set for an ssh host (`[preview] remote_max_size`).
     pub stream_max: Option<u64>,
+    /// Largest zip table of contents ([`TOC_MAX`]).
+    pub toc_max: u64,
+    /// Most zip members ([`TOC_ENTRIES_MAX`]).
+    pub toc_entries_max: u64,
+    /// Most bytes decompressed for a compressed tar ([`INFLATE_MAX`]).
+    pub inflate_max: u64,
 }
 
 impl Default for Limits {
@@ -219,6 +251,9 @@ impl Default for Limits {
         Limits {
             members: MAX_MEMBERS,
             stream_max: None,
+            toc_max: TOC_MAX,
+            toc_entries_max: TOC_ENTRIES_MAX,
+            inflate_max: INFLATE_MAX,
         }
     }
 }
@@ -232,6 +267,9 @@ pub enum Error {
     Unreadable(String),
     /// Too large to read through on an ssh host.
     TooLarge { max: u64 },
+    /// The zip table of contents is too large or has too many members
+    /// ([`Limits::toc_max`], [`Limits::toc_entries_max`]); not read.
+    TocTooLarge { size: u64, entries: u64 },
 }
 
 impl Error {
@@ -243,6 +281,13 @@ impl Error {
                 "Cannot read the archive: {why}",
                 "アーカイブを読めない: {why}"
             ),
+            Error::TocTooLarge { size, entries } => {
+                let size = crate::columns::format_size(*size);
+                tf!(
+                    "The table of contents is too large to list ({entries} item(s), {size})",
+                    "目次が大きすぎて一覧にできない（{entries} 件、{size}）"
+                )
+            }
             Error::TooLarge { max } => {
                 let max = crate::columns::format_size(*max);
                 tf!(
@@ -277,28 +322,33 @@ pub fn list(
     let result = match kind {
         Kind::Zip => {
             let r = RangeReader::new(fs.clone(), path, packed, cancelled);
-            read_zip(r, packed, limits.members)
+            match read_zip(r, packed, &limits) {
+                Ok(Err(e)) => return Some(Err(e)),
+                Ok(Ok(listing)) => Ok(listing),
+                Err(e) => Err(e),
+            }
+        }
+        // On a host a tar is read through too (its headers are spread
+        // over all of it).
+        _ if limits.stream_max.is_some_and(|max| packed > max) => {
+            let max = limits.stream_max.unwrap_or_default();
+            return Some(Err(Error::TooLarge { max }));
         }
         Kind::Tar => {
             let r = RangeReader::new(fs.clone(), path, packed, cancelled);
             read_tar(r, packed, limits.members)
         }
-        Kind::TarGz | Kind::TarBz2 | Kind::TarXz | Kind::TarZst => {
-            if let Some(max) = limits.stream_max.filter(|&max| packed > max) {
-                return Some(Err(Error::TooLarge { max }));
+        Kind::TarGz | Kind::TarBz2 | Kind::TarXz | Kind::TarZst => match fs.open_read(path) {
+            Ok(r) => {
+                let r = Cancellable {
+                    inner: r,
+                    cancelled,
+                };
+                unpacked(kind, io::BufReader::new(r))
+                    .and_then(|r| read_tar_stream(r, kind, packed, &limits))
             }
-            match fs.open_read(path) {
-                Ok(r) => {
-                    let r = Cancellable {
-                        inner: r,
-                        cancelled,
-                    };
-                    unpacked(kind, io::BufReader::new(r))
-                        .and_then(|r| read_tar_stream(r, kind, packed, limits.members))
-                }
-                Err(e) => return Some(Err(Error::Io(e))),
-            }
-        }
+            Err(e) => return Some(Err(Error::Io(e))),
+        },
     };
     if cancelled() {
         return None;
@@ -341,8 +391,21 @@ fn is_connection(e: &io::Error) -> bool {
     )
 }
 
-/// Read the central directory of a zip archive.
-pub fn read_zip<R: Read + Seek>(r: R, packed: u64, max: usize) -> io::Result<Listing> {
+/// Read the central directory of a zip archive; `Ok(Err(_))` when it is
+/// too large to read ([`Error::TocTooLarge`]), told from the end record
+/// before anything is kept in memory.
+pub fn read_zip<R: Read + Seek>(
+    mut r: R,
+    packed: u64,
+    limits: &Limits,
+) -> io::Result<Result<Listing, Error>> {
+    if let Some((entries, size)) = zip_toc(&mut r)? {
+        if size > limits.toc_max || entries > limits.toc_entries_max {
+            return Ok(Err(Error::TocTooLarge { size, entries }));
+        }
+    }
+    r.seek(SeekFrom::Start(0))?;
+    let max = limits.members;
     let archive = zip::ZipArchive::new(r).map_err(zip_error)?;
     let mut listing = Listing::new(Kind::Zip, packed);
     for i in 0..archive.len() {
@@ -366,7 +429,54 @@ pub fn read_zip<R: Read + Seek>(r: R, packed: u64, max: usize) -> io::Result<Lis
         };
         listing.add(member, max);
     }
-    Ok(listing)
+    Ok(Ok(listing))
+}
+
+/// The number of members and the size of the table of contents, from the
+/// end of central directory record (the zip64 one when it says so).
+/// `None` when there is none (the zip crate then says what is wrong).
+fn zip_toc<R: Read + Seek>(r: &mut R) -> io::Result<Option<(u64, u64)>> {
+    const EOCD: [u8; 4] = 0x0605_4b50u32.to_le_bytes();
+    const LOCATOR: [u8; 4] = 0x0706_4b50u32.to_le_bytes();
+    const EOCD64: [u8; 4] = 0x0606_4b50u32.to_le_bytes();
+    let len = r.seek(SeekFrom::End(0))?;
+    // The record (22 bytes) ends in a comment of up to 64 KiB, and the
+    // zip64 locator (20 bytes) comes before it.
+    let tail_len = len.min(22 + 0xffff + 20);
+    let start = len - tail_len;
+    r.seek(SeekFrom::Start(start))?;
+    let mut tail = vec![0; tail_len as usize];
+    r.read_exact(&mut tail)?;
+    let Some(at) = (0..tail.len().saturating_sub(21))
+        .rev()
+        .find(|&i| tail[i..i + 4] == EOCD)
+    else {
+        return Ok(None);
+    };
+    let u16_at = |b: &[u8], i: usize| u64::from(u16::from_le_bytes([b[i], b[i + 1]]));
+    let u32_at =
+        |b: &[u8], i: usize| u64::from(u32::from_le_bytes(b[i..i + 4].try_into().unwrap()));
+    let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let entries = u16_at(&tail, at + 10);
+    let size = u32_at(&tail, at + 12);
+    if entries != 0xffff && size != 0xffff_ffff {
+        return Ok(Some((entries, size)));
+    }
+    // zip64: the locator just before tells where its record is.
+    let Some(loc) = at.checked_sub(20).filter(|&i| tail[i..i + 4] == LOCATOR) else {
+        return Ok(Some((entries, size)));
+    };
+    let record = u64_at(&tail, loc + 8);
+    if record.checked_add(56).is_none_or(|end| end > len) {
+        return Ok(Some((entries, size)));
+    }
+    r.seek(SeekFrom::Start(record))?;
+    let mut rec = [0; 56];
+    r.read_exact(&mut rec)?;
+    if rec[..4] != EOCD64 {
+        return Ok(Some((entries, size)));
+    }
+    Ok(Some((u64_at(&rec, 32), u64_at(&rec, 40))))
 }
 
 fn zip_error(e: zip::result::ZipError) -> io::Error {
@@ -379,14 +489,64 @@ fn zip_error(e: zip::result::ZipError) -> io::Error {
 /// Read the headers of a tar archive, skipping the contents by seeking.
 pub fn read_tar<R: Read + Seek>(r: R, packed: u64, max: usize) -> io::Result<Listing> {
     let mut archive = tar::Archive::new(r);
-    collect_tar(archive.entries_with_seek()?, Kind::Tar, packed, max)
+    collect_tar(archive.entries_with_seek()?, Kind::Tar, packed, max, None)
 }
 
-/// Read the headers of a tar stream (inflated on the way), reading
-/// through the contents.
-pub fn read_tar_stream<R: Read>(r: R, kind: Kind, packed: u64, max: usize) -> io::Result<Listing> {
-    let mut archive = tar::Archive::new(r);
-    collect_tar(archive.entries()?, kind, packed, max)
+/// Read the headers of a tar stream (decompressed on the way), reading
+/// through the contents. Stops past [`Limits::members`] members, or once
+/// [`Limits::inflate_max`] bytes were decompressed ([`Listing::stopped`]).
+pub fn read_tar_stream<R: Read>(
+    r: R,
+    kind: Kind,
+    packed: u64,
+    limits: &Limits,
+) -> io::Result<Listing> {
+    let hit = std::cell::Cell::new(false);
+    let capped = Capped {
+        inner: r,
+        left: limits.inflate_max,
+        hit: &hit,
+    };
+    let mut archive = tar::Archive::new(capped);
+    let stream = StreamStop {
+        hit: &hit,
+        inflate_max: limits.inflate_max,
+    };
+    collect_tar(
+        archive.entries()?,
+        kind,
+        packed,
+        limits.members,
+        Some(stream),
+    )
+}
+
+/// When a tar stream stops early.
+struct StreamStop<'a> {
+    hit: &'a std::cell::Cell<bool>,
+    inflate_max: u64,
+}
+
+/// A stream that ends with an error after `left` bytes, setting `hit`.
+struct Capped<'a, R> {
+    inner: R,
+    left: u64,
+    hit: &'a std::cell::Cell<bool>,
+}
+
+impl<R: Read> Read for Capped<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 {
+            self.hit.set(true);
+            return Err(io::Error::other("decompression limit"));
+        }
+        let want = buf
+            .len()
+            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let n = self.inner.read(&mut buf[..want])?;
+        self.left -= n as u64;
+        Ok(n)
+    }
 }
 
 fn collect_tar<R: Read>(
@@ -394,10 +554,23 @@ fn collect_tar<R: Read>(
     kind: Kind,
     packed: u64,
     max: usize,
+    stream: Option<StreamStop>,
 ) -> io::Result<Listing> {
     let mut listing = Listing::new(kind, packed);
     for entry in entries {
-        let entry = entry?;
+        let entry = match (entry, &stream) {
+            (Ok(entry), _) => entry,
+            (Err(_), Some(s)) if s.hit.get() => {
+                listing.stopped = Some(Stop::Inflated { max: s.inflate_max });
+                break;
+            }
+            (Err(e), _) => return Err(e),
+        };
+        // A stream is not read past the members listed.
+        if stream.is_some() && listing.members.len() >= max {
+            listing.stopped = Some(Stop::Members);
+            break;
+        }
         let header = entry.header();
         use tar::EntryType as T;
         let kind = match header.entry_type() {
@@ -623,9 +796,11 @@ pub fn render(listing: &Listing) -> String {
     use crate::columns::format_size;
     let mut out = String::new();
     let kind = listing.kind.label();
-    let count = listing.count;
+    // Of what was read, when not read to the end.
+    let more = if listing.stopped.is_some() { "+" } else { "" };
+    let count = format!("{}{more}", listing.count);
     let packed = format_size(listing.packed);
-    let unpacked = format_size(listing.unpacked);
+    let unpacked = format!("{}{more}", format_size(listing.unpacked));
     let heading = tf!(
         "{kind} archive: {count} item(s), {packed} packed, {unpacked} unpacked",
         "{kind} アーカイブ: {count} 件、圧縮後 {packed}、展開後 {unpacked}"
@@ -648,7 +823,23 @@ pub fn render(listing: &Listing) -> String {
         ));
         out.push('\n');
     }
-    if listing.truncated() {
+    if let Some(stop) = listing.stopped {
+        let shown = listing.members.len();
+        out.push_str(&match stop {
+            Stop::Members => tf!(
+                "Showing the first {shown} items; the rest were not read",
+                "先頭の {shown} 件だけを表示（残りは読んでいない）"
+            ),
+            Stop::Inflated { max } => {
+                let max = format_size(max);
+                tf!(
+                    "Partial: stopped after decompressing {max}; {shown} item(s) found until then",
+                    "途中まで: {max} を伸長したところで止めた（そこまでの {shown} 件）"
+                )
+            }
+        });
+        out.push('\n');
+    } else if listing.truncated() {
         let (shown, all) = (listing.members.len(), listing.count);
         out.push_str(&tf!(
             "Showing the first {shown} of {all} items; the rest are left out",
@@ -709,7 +900,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn zip_listing(bytes: &[u8], max: usize) -> io::Result<Listing> {
-        read_zip(io::Cursor::new(bytes), bytes.len() as u64, max)
+        let limits = Limits {
+            members: max,
+            ..Limits::default()
+        };
+        let listing = read_zip(io::Cursor::new(bytes), bytes.len() as u64, &limits)?;
+        Ok(listing.expect("a table of contents within the limits"))
     }
 
     fn names(listing: &Listing) -> Vec<&str> {
@@ -1184,6 +1380,175 @@ mod tests {
             let kind = kind(&path).unwrap();
             assert!(list(&fs, &path, kind, Limits::default(), &|| true).is_none());
         }
+    }
+
+    /// `bytes` (a zip from [`zip_bytes`]) with a zip64 end record saying
+    /// `entries` members in `size` bytes of table of contents.
+    fn as_zip64(bytes: &[u8], entries: u64, size: u64) -> Vec<u8> {
+        let eocd = bytes.len() - 22;
+        let mut out = bytes[..eocd].to_vec();
+        let record = out.len() as u64;
+        out.extend_from_slice(&0x0606_4b50u32.to_le_bytes());
+        out.extend_from_slice(&44u64.to_le_bytes());
+        out.extend_from_slice(&[45, 0, 45, 0]);
+        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(&entries.to_le_bytes());
+        out.extend_from_slice(&entries.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&bytes[eocd + 16..eocd + 20]); // offset, low
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&0x0706_4b50u32.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&record.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        let mut end = bytes[eocd..].to_vec();
+        end[8..12].copy_from_slice(&[0xff; 4]);
+        end[12..16].copy_from_slice(&[0xff; 4]);
+        out.extend_from_slice(&end);
+        out
+    }
+
+    #[test]
+    fn a_zip_table_of_contents_too_large_is_not_read() {
+        let bytes = zip_bytes(&[(b"a", 0, b"x"), (b"b", 0, b"y"), (b"c", 0, b"z")]);
+        let toc = zip_toc(&mut io::Cursor::new(&bytes)).unwrap().unwrap();
+        assert_eq!(toc.0, 3);
+        let read = |bytes: &[u8], limits: Limits| {
+            read_zip(io::Cursor::new(bytes), bytes.len() as u64, &limits).unwrap()
+        };
+        let few = Limits {
+            toc_entries_max: 2,
+            ..Limits::default()
+        };
+        let small = Limits {
+            toc_max: toc.1 - 1,
+            ..Limits::default()
+        };
+        for limits in [few, small] {
+            match read(&bytes, limits) {
+                Err(e @ Error::TocTooLarge { .. }) => assert!(
+                    e.message()
+                        .starts_with("The table of contents is too large to list (3 item(s), "),
+                    "{}",
+                    e.message()
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+        let within = Limits {
+            toc_entries_max: 3,
+            toc_max: toc.1,
+            ..Limits::default()
+        };
+        assert_eq!(names(&read(&bytes, within).unwrap()), ["a", "b", "c"]);
+
+        // A zip64 end record is followed; the absurd count is refused
+        // before the zip crate reads (and keeps) anything.
+        let big = as_zip64(&bytes, 50_000_000, 6 << 30);
+        assert_eq!(
+            zip_toc(&mut io::Cursor::new(&big)).unwrap(),
+            Some((50_000_000, 6 << 30))
+        );
+        assert!(matches!(
+            read(&big, Limits::default()),
+            Err(Error::TocTooLarge {
+                entries: 50_000_000,
+                ..
+            })
+        ));
+        // Not a zip: left to the zip crate to say.
+        assert_eq!(zip_toc(&mut io::Cursor::new(b"plain text")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_tar_on_a_host_is_read_up_to_the_limit_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar = tar_bytes(&[(b"a", tar::EntryType::Regular, &[1; 3000], None)]);
+        let path = tmp.path().join("t.tar");
+        std::fs::write(&path, &tar).unwrap();
+        let fs: Arc<dyn Fs> = Arc::new(LocalFs);
+        let limits = |max: u64| Limits {
+            stream_max: Some(max),
+            ..Limits::default()
+        };
+        let err = list_file(fs.clone(), &path, limits(tar.len() as u64 - 1)).unwrap_err();
+        assert!(matches!(err, Error::TooLarge { .. }), "{err:?}");
+        let listing = list_file(fs, &path, limits(tar.len() as u64)).unwrap();
+        assert_eq!(names(&listing), ["a"]);
+    }
+
+    #[test]
+    fn a_decompression_bomb_is_listed_up_to_the_limit() {
+        let tar = tar_bytes(&[
+            (b"first", tar::EntryType::Regular, b"x", None),
+            (b"bomb", tar::EntryType::Regular, &vec![0; 1 << 20], None),
+            (b"after", tar::EntryType::Regular, b"y", None),
+        ]);
+        let gz = gzip(&tar);
+        assert!(gz.len() < 10_000);
+        let limits = Limits {
+            inflate_max: 100_000,
+            ..Limits::default()
+        };
+        let listing = read_tar_stream(
+            flate2::read::GzDecoder::new(&gz[..]),
+            Kind::TarGz,
+            gz.len() as u64,
+            &limits,
+        )
+        .unwrap();
+        assert_eq!(names(&listing), ["first", "bomb"]);
+        assert_eq!(listing.stopped, Some(Stop::Inflated { max: 100_000 }));
+        let text = render(&listing);
+        assert!(text.starts_with("tar.gz archive: 2+ item(s), "), "{text}");
+        assert!(
+            text.contains("Partial: stopped after decompressing 98K; 2 item(s) found until then"),
+            "{text}"
+        );
+        // Within the limit: to the end.
+        let listing = read_tar_stream(
+            flate2::read::GzDecoder::new(&gz[..]),
+            Kind::TarGz,
+            gz.len() as u64,
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(names(&listing), ["first", "bomb", "after"]);
+        assert_eq!(listing.stopped, None);
+    }
+
+    #[test]
+    fn a_compressed_tar_stops_at_the_member_limit() {
+        // Past the 2 members kept comes 1 MiB that is never decompressed:
+        // with a 100 kB limit it would otherwise stop as a bomb.
+        let tar = tar_bytes(&[
+            (b"a", tar::EntryType::Regular, b"1", None),
+            (b"b", tar::EntryType::Regular, b"2", None),
+            (b"c", tar::EntryType::Regular, b"3", None),
+            (b"big", tar::EntryType::Regular, &vec![0; 1 << 20], None),
+        ]);
+        let gz = gzip(&tar);
+        let limits = Limits {
+            members: 2,
+            inflate_max: 100_000,
+            ..Limits::default()
+        };
+        let listing = read_tar_stream(
+            flate2::read::GzDecoder::new(&gz[..]),
+            Kind::TarGz,
+            gz.len() as u64,
+            &limits,
+        )
+        .unwrap();
+        assert_eq!(names(&listing), ["a", "b"]);
+        assert_eq!(listing.stopped, Some(Stop::Members));
+        let text = render(&listing);
+        assert!(text.starts_with("tar.gz archive: 2+ item(s), "), "{text}");
+        assert!(
+            text.contains("Showing the first 2 items; the rest were not read"),
+            "{text}"
+        );
+        assert!(!text.contains("of 2"), "{text}");
     }
 
     #[test]
