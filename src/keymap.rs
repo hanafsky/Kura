@@ -405,6 +405,22 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         ),
     ),
     (
+        "rotate_right",
+        Command::RotateRight,
+        Tr::new(
+            "Turn the image 90° clockwise (the file is not changed)",
+            "画像を右に 90° 回して見る（ファイルは変えない）",
+        ),
+    ),
+    (
+        "rotate_left",
+        Command::RotateLeft,
+        Tr::new(
+            "Turn the image 90° counterclockwise (the file is not changed)",
+            "画像を左に 90° 回して見る（ファイルは変えない）",
+        ),
+    ),
+    (
         "narrow_pane",
         Command::NarrowPane,
         Tr::new("Make this pane narrower", "このペインを狭める"),
@@ -1109,6 +1125,12 @@ mod tests {
         assert_eq!(row("history_back").unwrap().keys, "ctrl-o");
         assert!(rows.iter().any(|r| r.keys == "1-9"));
         assert!(row("sort_confirm").is_none());
+        assert!(row("rotate_right").is_none());
+
+        let rows = help_rows(KeyMode::Preview, &Keymap::default());
+        let row = |action: &str| rows.iter().find(|r| r.action == action).cloned();
+        assert_eq!(row("rotate_right").unwrap().keys, "r");
+        assert_eq!(row("rotate_left").unwrap().keys, "R");
     }
 
     #[test]

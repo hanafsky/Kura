@@ -304,6 +304,8 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Char('o'), Command::OpenExternal),
     (KeyCode::Char('a'), Command::Annotate),
     (KeyCode::Char('f'), Command::ToggleFullscreen),
+    (KeyCode::Char('r'), Command::RotateRight),
+    (KeyCode::Char('R'), Command::RotateLeft),
     (KeyCode::Char('{'), Command::NarrowPane),
     (KeyCode::Char('}'), Command::WidenPane),
     (KeyCode::Char('_'), Command::EqualPanes),
@@ -1521,6 +1523,15 @@ mod tests {
         assert_eq!(run(&v, &[ch('x'), KeyCode::Enter, ch('y')]), []);
         assert_eq!(run(&v, &[ch('V')]), [Command::Back]);
         assert_eq!(run(&v, &[KeyCode::Esc]), [Command::Back]);
+    }
+
+    #[test]
+    fn r_and_capital_r_rotate_in_the_preview_only() {
+        assert_eq!(run(&Mode::Preview, &[ch('r')]), [Command::RotateRight]);
+        assert_eq!(run(&Mode::Preview, &[ch('R')]), [Command::RotateLeft]);
+        // The file list keeps rename and refresh.
+        assert_eq!(run(&Mode::Filer, &[ch('r')]), [Command::RenameStart]);
+        assert_eq!(run(&Mode::Filer, &[ch('R')]), [Command::Refresh]);
     }
 
     #[test]

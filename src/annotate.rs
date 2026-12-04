@@ -798,18 +798,20 @@ impl App {
             self.notify_info(NOT_AN_IMAGE);
             return;
         }
-        let Some((source, page)) = self.preview.annotation_source() else {
+        let Some((source, page, turns)) = self.preview.annotation_source() else {
             self.notify_info(Tr::new(
                 "Wait until the image is shown",
                 "画像が表示されるまで待つ",
             ));
             return;
         };
+        // Marked up (and saved) turned as shown (`r` / `R`).
         let loaded = crate::media::load(&source, page, self.preview.cache_dir());
         let Some(image) = loaded.and_then(|l| l.image) else {
             self.notify_info(NOT_AN_IMAGE);
             return;
         };
+        let image = crate::media::rotate(image, turns);
         let remote = self.current_pane().local_dir().is_none();
         let page = crate::document::is_document(&path).then_some(page);
         self.annotation = Some(Box::new(Session::new(
@@ -1303,6 +1305,36 @@ mod tests {
         for cmd in cmds {
             let _ = app.apply(cmd.clone());
         }
+    }
+
+    #[test]
+    fn a_turned_image_is_marked_up_and_saved_turned() {
+        let (tmp, mut app) = app_on("a.png");
+        let _ = last_copy();
+        let _ = app.apply(Command::RotateRight);
+        app.preview.wait_idle();
+        let _ = app.apply(Command::Annotate);
+        assert_eq!(step_of(&app), AnnotateStep::Draw);
+        let size = app.annotation.as_ref().unwrap().size();
+        assert_eq!(size, (32, 64));
+        apply(
+            &mut app,
+            &[
+                Command::AnnotateConfirm,
+                Command::AnnotateConfirm,
+                Command::AnnotateConfirm,
+            ],
+        );
+        assert!(matches!(app.mode, Mode::Preview));
+        let saved = tmp.path().join("a.annotated.png");
+        let img = image::open(&saved).unwrap().to_rgba8();
+        assert_eq!(img.dimensions(), (32, 64));
+        assert!(img.pixels().any(|p| *p == RED));
+        // The original is untouched.
+        let original = image::open(tmp.path().join("a.png")).unwrap().to_rgba8();
+        assert_eq!(original.dimensions(), (64, 32));
+        // Back from the red pen, still turned.
+        assert_eq!(app.preview.turns(), 1);
     }
 
     #[test]

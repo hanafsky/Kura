@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::i18n::{tf, Tr};
-use image::{DynamicImage, ImageReader};
+use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageReader};
 
 use crate::document;
 
@@ -182,15 +182,44 @@ fn ffmpeg_frame(path: &Path, seek_secs: Option<f64>) -> io::Result<DynamicImage>
     image::load_from_memory(&out.stdout).map_err(io::Error::other)
 }
 
+/// Decode `path` with the `image` crate, turned upright as its EXIF
+/// Orientation says (a phone photo taken sideways is stored sideways).
+fn decode_native(path: &Path) -> io::Result<DynamicImage> {
+    let mut decoder = ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_decoder()
+        .map_err(io::Error::other)?;
+    // As `ImageReader::decode` does: an image too large for the default
+    // limits fails here (and goes to ffmpeg, which shrinks it) instead of
+    // being decoded whole.
+    let mut limits = image::Limits::default();
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(io::Error::other)?;
+    decoder.set_limits(limits).map_err(io::Error::other)?;
+    // An unreadable orientation is no reason not to show the image.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
+
 fn decode_image(path: &Path) -> io::Result<DynamicImage> {
-    let native = ImageReader::open(path)
-        .and_then(|r| r.with_guessed_format())
-        .map_err(io::Error::other)
-        .and_then(|r| r.decode().map_err(io::Error::other));
-    match native {
+    match decode_native(path) {
         Ok(img) => Ok(img),
-        // Fall back to ffmpeg for formats like HEIC/AVIF.
+        // Fall back to ffmpeg for formats like HEIC/AVIF. ffmpeg turns
+        // the frame upright itself (EXIF, HEIF `irot` / `imir`).
         Err(e) => ffmpeg_frame(path, None).map_err(|_| e),
+    }
+}
+
+/// Quarter turns clockwise (0–3) the preview is turned by (`r` / `R`).
+pub fn rotate(img: DynamicImage, turns: u8) -> DynamicImage {
+    match turns % 4 {
+        1 => img.rotate90(),
+        2 => img.rotate180(),
+        3 => img.rotate270(),
+        _ => img,
     }
 }
 
@@ -710,5 +739,109 @@ mod tests {
         );
         assert_eq!(parse_wslpath_output(b"C:\\a\r\n").unwrap(), r"C:\a");
         assert!(parse_wslpath_output(b"\n").is_err());
+    }
+
+    /// Where the corner mark of [`marked_jpeg`] is on a decoded image.
+    #[derive(Debug, PartialEq)]
+    enum Corner {
+        TopLeft,
+        TopRight,
+        BottomLeft,
+        BottomRight,
+    }
+
+    /// The red corner of `img` (the rest is white).
+    fn red_corner(img: &DynamicImage) -> Corner {
+        let img = img.to_rgb8();
+        let (w, h) = img.dimensions();
+        let red = |x: u32, y: u32| {
+            let p = img.get_pixel(x, y);
+            p[0] > 180 && p[1] < 90 && p[2] < 90
+        };
+        let corners = [
+            (Corner::TopLeft, 3, 3),
+            (Corner::TopRight, w - 4, 3),
+            (Corner::BottomLeft, 3, h - 4),
+            (Corner::BottomRight, w - 4, h - 4),
+        ];
+        let mut found = corners.into_iter().filter(|&(_, x, y)| red(x, y));
+        let (corner, _, _) = found.next().expect("no red corner");
+        assert!(found.next().is_none(), "more than one red corner");
+        corner
+    }
+
+    /// A 32x16 JPEG, white with a red 8x8 top-left corner as stored,
+    /// whose EXIF says `orientation` (1–8).
+    fn marked_jpeg(dir: &Path, orientation: u8) -> std::path::PathBuf {
+        use image::codecs::jpeg::JpegEncoder;
+        use image::{ImageEncoder, Rgb, RgbImage};
+        let img = RgbImage::from_fn(32, 16, |x, y| {
+            if x < 8 && y < 8 {
+                Rgb([255, 0, 0])
+            } else {
+                Rgb([255, 255, 255])
+            }
+        });
+        // A big-endian TIFF header with one IFD entry: Orientation
+        // (0x0112), SHORT, count 1.
+        let mut exif = b"MM\x00\x2a\x00\x00\x00\x08\x00\x01".to_vec();
+        exif.extend_from_slice(&[0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01]);
+        exif.extend_from_slice(&[0x00, orientation, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 95);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder
+            .write_image(img.as_raw(), 32, 16, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let path = dir.join(format!("o{orientation}.jpg"));
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn images_are_turned_upright_as_their_exif_orientation_says() {
+        use Corner::*;
+        let tmp = tempfile::tempdir().unwrap();
+        // EXIF orientation: where the stored top-left corner ends up, and
+        // whether width and height swap.
+        let expected = [
+            (1, TopLeft, false),
+            (2, TopRight, false),
+            (3, BottomRight, false),
+            (4, BottomLeft, false),
+            (5, TopLeft, true),
+            (6, TopRight, true),
+            (7, BottomRight, true),
+            (8, BottomLeft, true),
+        ];
+        for (orientation, corner, swapped) in expected {
+            let path = marked_jpeg(tmp.path(), orientation);
+            let loaded = load_image(&path);
+            let img = loaded.image.expect("decoded");
+            let size = if swapped { (16, 32) } else { (32, 16) };
+            assert_eq!(
+                (img.width(), img.height()),
+                size,
+                "orientation {orientation}"
+            );
+            assert_eq!(red_corner(&img), corner, "orientation {orientation}");
+            // The info line gives the size as shown.
+            let (w, h) = size;
+            assert!(loaded.info[0].starts_with(&format!("{w}x{h} ")));
+        }
+    }
+
+    #[test]
+    fn rotate_turns_clockwise_by_quarter_turns() {
+        use Corner::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let img = load_image(&marked_jpeg(tmp.path(), 1)).image.unwrap();
+        let turned = |turns| rotate(img.clone(), turns);
+        assert_eq!(red_corner(&turned(0)), TopLeft);
+        assert_eq!(red_corner(&turned(1)), TopRight);
+        assert_eq!(turned(1).width(), 16);
+        assert_eq!(red_corner(&turned(2)), BottomRight);
+        assert_eq!(red_corner(&turned(3)), BottomLeft);
+        assert_eq!(red_corner(&turned(4)), TopLeft);
     }
 }
