@@ -1,5 +1,6 @@
 //! The table of contents of an archive (zip, tar, tar.gz), read without
-//! unpacking anything (#204). The `P` pane preview and the `Enter` viewer
+//! unpacking anything (#204); also tar.bz2, tar.xz and tar.zst (pure Rust
+//! decoders, no C library). The `P` pane preview and the `Enter` viewer
 //! show it ([`crate::text_load`]); entering an archive as a read-only
 //! folder will build on [`Listing`] and [`RangeReader`].
 //!
@@ -7,8 +8,9 @@
 //!   [`RangeReader`] ([`Fs::open_read_at`]), so a large zip on an ssh host
 //!   costs a few round trips.
 //! - tar: the headers are read, the contents skipped by seeking.
-//! - tar.gz / tgz: the whole file has to be inflated; on an ssh host only
-//!   up to `[preview] remote_max_size` ([`Limits::stream_max`]).
+//! - compressed tar (tar.gz, tar.bz2, tar.xz, tar.zst): the whole file has
+//!   to be decompressed; on an ssh host only up to `[preview]
+//!   remote_max_size` ([`Limits::stream_max`]).
 //!
 //! Names are kept as they are stored ([`Member::raw_name`]); a zip name
 //! that is not UTF-8 is read as Shift_JIS (CP932), as Japanese Windows
@@ -33,6 +35,9 @@ pub enum Kind {
     Zip,
     Tar,
     TarGz,
+    TarBz2,
+    TarXz,
+    TarZst,
 }
 
 impl Kind {
@@ -41,6 +46,9 @@ impl Kind {
             Kind::Zip => "zip",
             Kind::Tar => "tar",
             Kind::TarGz => "tar.gz",
+            Kind::TarBz2 => "tar.bz2",
+            Kind::TarXz => "tar.xz",
+            Kind::TarZst => "tar.zst",
         }
     }
 }
@@ -53,8 +61,17 @@ pub fn kind(path: &Path) -> Option<Kind> {
         Some(Kind::Zip)
     } else if name.ends_with(".tar") {
         Some(Kind::Tar)
-    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+    } else if [".tar.gz", ".tgz"].iter().any(|e| name.ends_with(e)) {
         Some(Kind::TarGz)
+    } else if [".tar.bz2", ".tbz2", ".tbz"]
+        .iter()
+        .any(|e| name.ends_with(e))
+    {
+        Some(Kind::TarBz2)
+    } else if [".tar.xz", ".txz"].iter().any(|e| name.ends_with(e)) {
+        Some(Kind::TarXz)
+    } else if [".tar.zst", ".tzst"].iter().any(|e| name.ends_with(e)) {
+        Some(Kind::TarZst)
     } else {
         None
     }
@@ -90,22 +107,54 @@ pub struct Member {
 }
 
 impl Member {
-    /// Whether the name leads out of the folder the archive is unpacked
-    /// into: an absolute path, a drive (`C:`), or a `..` part. Such
-    /// entries are shown as they are, and marked.
+    /// Whether the member leads out of the folder the archive is unpacked
+    /// into: its name is an absolute path, a drive (`C:`) or has a `..`
+    /// part, or it is a link to such a place. Such members are shown as
+    /// they are, and marked.
     pub fn escapes(&self) -> bool {
         escapes(&self.name)
+            || match (self.kind, self.link.as_deref()) {
+                (MemberKind::Symlink, Some(target)) => link_escapes(&self.name, target),
+                // A hard link names another member.
+                (MemberKind::Link, Some(target)) => escapes(target),
+                _ => false,
+            }
     }
+}
+
+/// Whether a symbolic link `name` to `target` points out of the folder
+/// the archive is unpacked into: to an absolute path, or up past its top
+/// (`dir/link` to `../../x`).
+pub fn link_escapes(name: &str, target: &str) -> bool {
+    if absolute(target) {
+        return true;
+    }
+    let parts = |path: &str| -> Vec<String> {
+        path.split(['/', '\\'])
+            .filter(|p| !p.is_empty() && *p != ".")
+            .map(str::to_string)
+            .collect()
+    };
+    let mut depth = parts(name).len() as i64 - 1;
+    for part in parts(target) {
+        depth += if part == ".." { -1 } else { 1 };
+        if depth < 0 {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether the member name `name` leads out of the folder it is unpacked into.
 pub fn escapes(name: &str) -> bool {
+    absolute(name) || name.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// Whether `name` starts at a root: `/`, `\`, or a drive (`C:`).
+fn absolute(name: &str) -> bool {
     let bytes = name.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    name.starts_with('/')
-        || name.starts_with('\\')
-        || drive
-        || name.split(['/', '\\']).any(|part| part == "..")
+    name.starts_with('/') || name.starts_with('\\') || drive
 }
 
 /// The table of contents of an archive.
@@ -122,6 +171,8 @@ pub struct Listing {
     pub unpacked: u64,
     /// Members that are encrypted (zip).
     pub encrypted: u64,
+    /// Members that lead out of the folder ([`Member::escapes`]).
+    pub escaping: u64,
 }
 
 impl Listing {
@@ -133,6 +184,7 @@ impl Listing {
             packed,
             unpacked: 0,
             encrypted: 0,
+            escaping: 0,
         }
     }
 
@@ -140,6 +192,7 @@ impl Listing {
         self.count += 1;
         self.unpacked = self.unpacked.saturating_add(member.size);
         self.encrypted += u64::from(member.encrypted);
+        self.escaping += u64::from(member.escapes());
         if self.members.len() < max {
             self.members.push(member);
         }
@@ -156,7 +209,7 @@ impl Listing {
 pub struct Limits {
     /// Members kept ([`MAX_MEMBERS`]).
     pub members: usize,
-    /// Largest archive read from start to end (tar.gz); `None`: any. Set
+    /// Largest archive read from start to end (a compressed tar); `None`: any. Set
     /// for an ssh host (`[preview] remote_max_size`).
     pub stream_max: Option<u64>,
 }
@@ -230,7 +283,7 @@ pub fn list(
             let r = RangeReader::new(fs.clone(), path, packed, cancelled);
             read_tar(r, packed, limits.members)
         }
-        Kind::TarGz => {
+        Kind::TarGz | Kind::TarBz2 | Kind::TarXz | Kind::TarZst => {
             if let Some(max) = limits.stream_max.filter(|&max| packed > max) {
                 return Some(Err(Error::TooLarge { max }));
             }
@@ -240,8 +293,8 @@ pub fn list(
                         inner: r,
                         cancelled,
                     };
-                    let gz = flate2::read::MultiGzDecoder::new(io::BufReader::new(r));
-                    read_tar_stream(gz, Kind::TarGz, packed, limits.members)
+                    unpacked(kind, io::BufReader::new(r))
+                        .and_then(|r| read_tar_stream(r, kind, packed, limits.members))
                 }
                 Err(e) => return Some(Err(Error::Io(e))),
             }
@@ -257,6 +310,20 @@ pub fn list(
             Error::Unreadable(e.to_string())
         }
     }))
+}
+
+/// `r` decompressed as `kind` says.
+fn unpacked<'a, R: io::BufRead + 'a>(kind: Kind, r: R) -> io::Result<Box<dyn Read + 'a>> {
+    Ok(match kind {
+        Kind::TarGz => Box::new(flate2::bufread::MultiGzDecoder::new(r)),
+        Kind::TarBz2 => Box::new(bzip2::bufread::MultiBzDecoder::new(r)),
+        Kind::TarXz => Box::new(lzma_rust2::XzReader::new(r, true)),
+        Kind::TarZst => Box::new(
+            ruzstd::decoding::StreamingDecoder::new(r)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?,
+        ),
+        Kind::Zip | Kind::Tar => Box::new(r),
+    })
 }
 
 /// Whether `e` came from the file system rather than from the contents.
@@ -573,7 +640,7 @@ pub fn render(listing: &Listing) -> String {
         ));
         out.push('\n');
     }
-    let escaping = listing.members.iter().filter(|m| m.escapes()).count();
+    let escaping = listing.escaping;
     if escaping > 0 {
         out.push_str(&tf!(
             "Warning: {escaping} item(s) point outside the folder (marked !)",
@@ -735,15 +802,20 @@ mod tests {
         assert_eq!(k("a.tar"), Some(Kind::Tar));
         assert_eq!(k("a.tar.gz"), Some(Kind::TarGz));
         assert_eq!(k("a.tgz"), Some(Kind::TarGz));
+        for (name, kind) in [
+            ("a.tar.bz2", Kind::TarBz2),
+            ("a.tbz2", Kind::TarBz2),
+            ("a.tbz", Kind::TarBz2),
+            ("a.tar.xz", Kind::TarXz),
+            ("a.txz", Kind::TarXz),
+            ("a.tar.zst", Kind::TarZst),
+            ("a.tzst", Kind::TarZst),
+        ] {
+            assert_eq!(k(name), Some(kind), "{name}");
+        }
         // Zip files inside, but documents (shown by their own previews).
         for name in [
-            "a.docx",
-            "a.xlsx",
-            "a.epub",
-            "a.jar",
-            "a.gz",
-            "zip",
-            "a.tar.bz2",
+            "a.docx", "a.xlsx", "a.epub", "a.jar", "a.gz", "zip", "a.7z", "a.rar",
         ] {
             assert_eq!(k(name), None, "{name}");
         }
@@ -896,6 +968,42 @@ mod tests {
     }
 
     #[test]
+    fn links_out_of_the_folder_are_marked() {
+        let ok = |name, target| !link_escapes(name, target);
+        assert!(ok("dir/link", "../x"));
+        assert!(ok("dir/link", "./sub/../file"));
+        assert!(ok("a/b/link", "../../c"));
+        assert!(!ok("dir/link", "../../x"));
+        assert!(!ok("link", "../x"));
+        assert!(!ok("link", "/etc/passwd"));
+        assert!(!ok("link", "sub/../../x"));
+        let tar = tar_bytes(&[
+            (b"dir/in", tar::EntryType::Symlink, b"", Some("../top")),
+            (b"dir/out", tar::EntryType::Symlink, b"", Some("../../up")),
+            (b"abs", tar::EntryType::Symlink, b"", Some("/etc")),
+            (b"hard", tar::EntryType::Link, b"", Some("../x")),
+            (b"hard2", tar::EntryType::Link, b"", Some("dir/in")),
+        ]);
+        let listing = read_tar(io::Cursor::new(&tar), tar.len() as u64, MAX_MEMBERS).unwrap();
+        let marks: Vec<_> = listing.members.iter().map(Member::escapes).collect();
+        assert_eq!(marks, [false, true, true, true, false]);
+        assert_eq!(listing.escaping, 3);
+    }
+
+    #[test]
+    fn members_leading_outside_past_the_limit_are_still_warned_of() {
+        let bytes = zip_bytes(&[(b"a", 0, b"x"), (b"b", 0, b"x"), (b"../c", 0, b"x")]);
+        let listing = zip_listing(&bytes, 2).unwrap();
+        assert_eq!(names(&listing), ["a", "b"]);
+        assert_eq!(listing.escaping, 1);
+        let text = render(&listing);
+        assert!(
+            text.contains("Warning: 1 item(s) point outside the folder (marked !)"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn control_characters_in_names_are_made_harmless() {
         let bytes = zip_bytes(&[
             (b"a\x1b[2Jb\r\nc\x07.txt", 0, b"x"),
@@ -955,10 +1063,21 @@ mod tests {
         std::fs::write(tmp.path().join("t.tar"), &tar).unwrap();
         std::fs::write(tmp.path().join("t.tgz"), gzip(&tar)).unwrap();
         std::fs::write(tmp.path().join("t.tar.gz"), gzip(&tar)).unwrap();
+        std::fs::write(tmp.path().join("t.tar.bz2"), bzip(&tar)).unwrap();
+        std::fs::write(tmp.path().join("t.tar.xz"), xz(&tar)).unwrap();
+        std::fs::write(tmp.path().join("t.tar.zst"), zstd(&tar)).unwrap();
         let zip = zip_bytes(&[(b"z.txt", 0, b"zz")]);
         std::fs::write(tmp.path().join("t.zip"), &zip).unwrap();
         let fs: Arc<dyn Fs> = Arc::new(LocalFs);
-        for name in ["t.tar", "t.tgz", "t.tar.gz"] {
+        let all = [
+            "t.tar",
+            "t.tgz",
+            "t.tar.gz",
+            "t.tar.bz2",
+            "t.tar.xz",
+            "t.tar.zst",
+        ];
+        for name in all {
             let path = tmp.path().join(name);
             let listing = list_file(fs.clone(), &path, Limits::default()).unwrap();
             assert_eq!(names(&listing), ["a.txt", "b/"], "{name}");
@@ -1027,6 +1146,12 @@ mod tests {
             ("empty.zip", Vec::new()),
             ("text.tgz", b"not gzip".to_vec()),
             ("cut.tar.gz", gzip(&tar)[..20].to_vec()),
+            ("text.tar.bz2", b"not bzip2".to_vec()),
+            ("cut.tar.bz2", bzip(&tar)[..30].to_vec()),
+            ("text.tar.xz", b"not xz".to_vec()),
+            ("cut.tar.xz", xz(&tar)[..30].to_vec()),
+            ("text.tar.zst", b"not zstd".to_vec()),
+            ("cut.tar.zst", zstd(&tar)[..20].to_vec()),
             ("bad.tar", bad_header),
         ];
         let fs: Arc<dyn Fs> = Arc::new(LocalFs);
@@ -1176,6 +1301,24 @@ pub mod fixtures {
             builder.append(&header, data).unwrap();
         }
         builder.into_inner().unwrap()
+    }
+
+    pub fn bzip(bytes: &[u8]) -> Vec<u8> {
+        let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        bz.write_all(bytes).unwrap();
+        bz.finish().unwrap()
+    }
+
+    pub fn xz(bytes: &[u8]) -> Vec<u8> {
+        let options = lzma_rust2::XzOptions::with_preset(0);
+        let mut xz = lzma_rust2::XzWriter::new(Vec::new(), options).unwrap();
+        xz.write_all(bytes).unwrap();
+        xz.finish().unwrap()
+    }
+
+    pub fn zstd(bytes: &[u8]) -> Vec<u8> {
+        let level = ruzstd::encoding::CompressionLevel::Fastest;
+        ruzstd::encoding::compress_to_vec(bytes, level)
     }
 
     pub fn gzip(bytes: &[u8]) -> Vec<u8> {

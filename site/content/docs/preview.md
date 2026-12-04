@@ -47,7 +47,7 @@ The rendered view:
 
 ## Archives {#archives}
 
-`P` and `Enter` on a zip, tar or tar.gz (`.tgz`) file show what is in it, without unpacking anything:
+`P` and `Enter` on a zip, tar, tar.gz (`.tgz`), tar.bz2 (`.tbz2`), tar.xz (`.txz`) or tar.zst (`.tzst`) file show what is in it, without unpacking anything:
 
 ```
 zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
@@ -66,8 +66,8 @@ zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
 - Items whose path leads out of the folder they would be unpacked into (`../`, an absolute path such as `/etc/passwd`, `C:\`) are shown as they are, marked with `!` at the start of the line, with a warning on top.
 - Control characters in names (escape sequences, line breaks) and characters that turn the writing direction around are shown as `?`.
 - A file that is not a readable archive (cut short, or not the format its name says) says so in the preview.
-- On an ssh host, a zip is listed from its table of contents at the end of the file, so even a large zip costs only a few round trips. A tar is listed from its headers. A tar.gz has to be read through: only up to `[preview] remote_max_size` (64 MiB by default); a larger one says it is too large.
-- tar.bz2, tar.xz, tar.zst, 7z and rar are not listed (yet).
+- On an ssh host, a zip is listed from its table of contents at the end of the file, so even a large zip costs only a few round trips. A tar is listed from its headers. A compressed tar (tar.gz, tar.bz2, tar.xz, tar.zst) has to be read through: only up to `[preview] remote_max_size` (64 MiB by default); a larger one says it is too large.
+- 7z and rar are not listed.
 
 ## Image and video preview
 

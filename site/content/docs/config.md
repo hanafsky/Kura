@@ -330,7 +330,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `toggle_ignored` | Show / hide git-ignored files | filer |
 | `toggle_columns` | Size and date columns | filer |
 | `diff` | Diff | filer |
-| `toggle_text_preview` | Preview in the other pane | filer |
+| `toggle_text_preview` | Preview in the other pane (an archive: its contents) | filer |
 | `toggle_markdown` | Markdown: rendered / source | filer, viewer |
 | `refresh` | Reload | filer, changes, my_changes, worktrees |
 | `toggle_agent_changes` | Files the agent changed | filer, changes, my_changes |

@@ -272,7 +272,10 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
     (
         "toggle_text_preview",
         Command::ToggleTextPreview,
-        Tr::new("Preview in the other pane", "反対のペインにプレビュー"),
+        Tr::new(
+            "Preview in the other pane (an archive: its contents)",
+            "反対のペインにプレビュー（圧縮ファイルは中身の一覧）",
+        ),
     ),
     (
         "toggle_markdown",

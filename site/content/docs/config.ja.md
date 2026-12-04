@@ -330,7 +330,7 @@ mode = "background"
 | `toggle_ignored` | git が無視するファイルの表示／非表示 | filer |
 | `toggle_columns` | サイズと日時の列 | filer |
 | `diff` | 差分 | filer |
-| `toggle_text_preview` | 反対のペインにプレビュー | filer |
+| `toggle_text_preview` | 反対のペインにプレビュー（圧縮ファイルは中身の一覧） | filer |
 | `toggle_markdown` | Markdown の整形表示／ソース | filer, viewer |
 | `refresh` | 読み直す | filer, changes, my_changes, worktrees |
 | `toggle_agent_changes` | エージェントが変更したファイル | filer, changes, my_changes |

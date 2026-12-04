@@ -40,9 +40,14 @@ tar = { version = "0.4.46", default-features = false }
 zip = { version = "9.9.0", default-features = false }
 encoding_rs = { version = "0.8.44", default-features = false, features = ["alloc"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+bzip2 = "0.6.1"
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+# Writes .tar.xz files for the tests of the archive listing.
+lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz", "encoder"] }
