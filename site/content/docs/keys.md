@@ -291,7 +291,7 @@ Deleting and comparing run in the background the same way, in the same line of t
 
 ## Comparing contents in progress
 
-`=` by contents reads the files in the background (`Comparing 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`) and marks what differs once it is done. `Esc` in the file list stops it and leaves the marks as they were; if a pane went to another folder meanwhile, nothing is marked.
+`=` by contents reads the files in the background (`Comparing 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`) and marks what differs once it is done. `Esc` in the file list stops it and leaves the marks as they were; if a pane went to another folder meanwhile, nothing is marked. Meanwhile the two folders cannot be changed by deleting, renaming or moving what is in them (`Busy: a is being read for a comparison (=)`), and `u` and approving a plan wait (`Wait until the comparison (=) finishes`).
 
 ## Sort menu
 
