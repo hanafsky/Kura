@@ -371,6 +371,9 @@ pub struct Copier<'a> {
     /// What was copied from the source, folders before what is in them:
     /// a move removes exactly these, last first.
     pub copied: Vec<Copied>,
+    /// The last move by copying left entries in the source (new or
+    /// edited meanwhile): moved in part ([`crate::paste`]).
+    pub kept_in_source: bool,
     /// What a failed copy could not remove again (the connection went):
     /// unfinished, to be named in the message.
     pub left: Vec<PathBuf>,
@@ -393,6 +396,7 @@ impl<'a> Copier<'a> {
             local,
             made: Vec::new(),
             copied: Vec::new(),
+            kept_in_source: false,
             left: Vec::new(),
             item_dst: PathBuf::new(),
         }

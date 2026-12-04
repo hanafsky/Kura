@@ -934,6 +934,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             app.handle_fs_event(&fs_event);
             dirty = true;
         }
+        if app.reload_put_off(Instant::now()) {
+            dirty = true;
+        }
         if app.preview.poll() {
             dirty = true;
         }

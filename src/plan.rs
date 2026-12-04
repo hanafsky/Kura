@@ -729,6 +729,7 @@ impl App {
         let (chosen, refused, warned) = review.counts();
         let steps = review.rows.len();
         self.plan = Some(Box::new(review));
+        self.draw_cache.clear();
         self.mode = Mode::Plan;
         self.notify_info(tt!(
             "Plan from AI: {steps} step(s); y: run the chosen, n: reject",
@@ -824,6 +825,8 @@ impl App {
         let Some(i) = review.running else {
             return false;
         };
+        // A step changes what the "After" column shows.
+        self.draw_cache.clear();
         let Some(row) = review.rows.get(i) else {
             self.finish_plan();
             return true;

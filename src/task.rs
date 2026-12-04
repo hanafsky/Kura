@@ -234,6 +234,58 @@ pub struct Touches {
     pub writes: Vec<Location>,
 }
 
+/// The ways to name `place` that a busy check compares: as given, with
+/// the folders above it resolved (the entry itself, which may be a link,
+/// kept), and wholly resolved (where a link leads). On this machine only.
+/// A folder reached two ways is then one place, and a link is busy both
+/// in its folder and where it leads.
+pub fn forms(place: &Location) -> Vec<Location> {
+    let mut all = vec![place.clone(), normal(place)];
+    if let (Location::Local(path), Some(name)) = (place, place.path().file_name()) {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Location::Local(dir) = normal(&Location::Local(parent.to_path_buf())) {
+                all.push(Location::Local(dir.join(name)));
+            }
+        }
+    }
+    all.sort_by(|a, b| a.path().cmp(b.path()));
+    all.dedup();
+    all
+}
+
+/// `place` with its links resolved (on this machine; as far as it exists,
+/// the rest as it is).
+pub fn normal(place: &Location) -> Location {
+    let Location::Local(path) = place else {
+        return place.clone();
+    };
+    let mut rest = Vec::new();
+    let mut p = path.as_path();
+    loop {
+        if let Ok(mut real) = std::fs::canonicalize(p) {
+            real.extend(rest.iter().rev());
+            return Location::Local(real);
+        }
+        match (p.parent(), p.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                p = parent;
+            }
+            _ => return place.clone(),
+        }
+    }
+}
+
+impl Touches {
+    /// Each place in all its [`forms`].
+    fn normal(self) -> Touches {
+        Touches {
+            reads: self.reads.iter().flat_map(forms).collect(),
+            writes: self.writes.iter().flat_map(forms).collect(),
+        }
+    }
+}
+
 /// Whether one place is the other or contains it (on the same host).
 pub fn overlaps(a: &Location, b: &Location) -> bool {
     a.host() == b.host() && (a.path().starts_with(b.path()) || b.path().starts_with(a.path()))
@@ -310,7 +362,7 @@ impl Tasks {
             id: self.next_id,
             job,
             items,
-            touches,
+            touches: touches.normal(),
             dst_host: None,
             work: Some(work),
             reply: None,
@@ -357,13 +409,17 @@ impl Tasks {
     /// `writing`, also read by one), or the other way round, a folder
     /// holding such a place.
     pub fn busy(&self, place: &Location, writing: bool) -> bool {
+        if !self.active() {
+            return false;
+        }
+        let places = forms(place);
         self.all().any(|t| {
             let reads = t.touches.reads.iter().filter(|_| writing);
             t.touches
                 .writes
                 .iter()
                 .chain(reads)
-                .any(|p| overlaps(p, place))
+                .any(|p| places.iter().any(|place| overlaps(p, place)))
         })
     }
 
@@ -371,11 +427,16 @@ impl Tasks {
     /// or moved, or that place itself): what is put there could go with
     /// that task's clean-up.
     pub fn inside_writes(&self, place: &Location) -> bool {
+        if !self.active() {
+            return false;
+        }
+        let places = forms(place);
         self.all().any(|t| {
-            t.touches
-                .writes
-                .iter()
-                .any(|w| w.host() == place.host() && place.path().starts_with(w.path()))
+            t.touches.writes.iter().any(|w| {
+                places
+                    .iter()
+                    .any(|place| w.host() == place.host() && place.path().starts_with(w.path()))
+            })
         })
     }
 
@@ -394,7 +455,12 @@ impl Tasks {
     /// Whether a task is to write exactly `place` (a name that is taken,
     /// for planning another copy into the same folder).
     pub fn writes(&self, place: &Location) -> bool {
-        self.all().any(|t| t.touches.writes.contains(place))
+        if !self.active() {
+            return false;
+        }
+        let places = forms(place);
+        self.all()
+            .any(|t| places.iter().any(|p| t.touches.writes.contains(p)))
     }
 
     /// Set the running task's cancel flag; whether one runs.
@@ -1456,6 +1522,72 @@ mod threaded {
     }
 
     #[test]
+    fn the_watcher_re_reads_a_pane_a_task_writes_in_at_most_once_a_second() {
+        let mut w = world();
+        let app = &mut w.app;
+        app.bin = Arc::new(GatedBin {
+            open: w.gate.clone(),
+            dir: w.dst.join(".bin"),
+        });
+        mark(app, &["a", "b"]);
+        let _ = app.apply(Command::Delete(crate::delete_confirm::DeleteKind::Normal));
+        let _ = app.apply(Command::ConfirmDelete);
+        assert!(app.tasks.active());
+        let shown = |app: &App, name: &str| app.left.items.iter().any(|e| e.file_name() == name);
+        let event = |app: &mut App, name: &str| {
+            fs::write(w.src.join(name), "").unwrap();
+            app.handle_fs_event(&crate::watch::FsEvent::Changed(vec![w.src.join(name)]));
+        };
+        event(app, "new1");
+        assert!(shown(app, "new1"), "the first change is shown at once");
+        event(app, "new2");
+        assert!(!shown(app, "new2"), "the next waits");
+        assert!(!app.reload_put_off(Instant::now()));
+        assert!(app.reload_put_off(Instant::now() + Duration::from_millis(1100)));
+        assert!(shown(app, "new2"));
+        // Not a pane the task writes in: at once, as usual.
+        fs::write(w.dst.join("d1"), "").unwrap();
+        app.handle_fs_event(&crate::watch::FsEvent::Changed(vec![w.dst.join("d1")]));
+        assert!(app.right.items.iter().any(|e| e.file_name() == "d1"));
+        fs::write(&w.gate, "").unwrap();
+        finish(app);
+    }
+
+    #[test]
+    fn a_folder_reached_through_a_link_is_the_same_busy_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut tasks = Tasks::default();
+        // Written through the link (a name not there yet)...
+        tasks.hold_for_tests(vec![Location::Local(link.join("sub/new"))]);
+        // ...is busy by its real path, and the other way round.
+        assert!(tasks.busy(&Location::Local(real.join("sub")), false));
+        assert!(tasks.writes(&Location::Local(real.join("sub/new"))));
+        assert!(tasks.inside_writes(&Location::Local(real.join("sub/new/x"))));
+        assert!(!tasks.busy(&Location::Local(tmp.path().join("other")), false));
+        // A link being deleted keeps its own folder busy, not only where
+        // it leads.
+        let (p, elsewhere) = (tmp.path().join("p"), tmp.path().join("elsewhere"));
+        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, p.join("l")).unwrap();
+        let mut tasks = Tasks::default();
+        tasks.hold_for_tests(vec![Location::Local(p.join("l"))]);
+        assert!(tasks.busy(&Location::Local(p.clone()), false));
+        assert!(tasks.inside_writes(&Location::Local(p.join("l"))));
+        assert!(tasks.busy(&Location::Local(elsewhere.clone()), false));
+        // A host path is left as it is.
+        let host = |p: &str| Location::Remote {
+            host: "h".into(),
+            path: p.into(),
+        };
+        assert_eq!(normal(&host("/x/../y")), host("/x/../y"));
+    }
+
+    #[test]
     fn deleting_for_good_runs_in_the_background() {
         let mut w = world();
         let app = &mut w.app;
@@ -1510,8 +1642,11 @@ mod threaded {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(app.left.marked.is_empty(), "marked when done");
+        // A mark the user sets meanwhile stays.
+        app.right.marked.insert(w.dst.join("b"));
         fs::write(&w.gate, "").unwrap();
         finish(app);
+        assert!(app.right.marked.contains(&w.dst.join("b")));
         assert!(app.left.marked.contains(&w.src.join("a")));
         assert!(
             app.left.marked.contains(&w.src.join("c")),

@@ -590,7 +590,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
 
 /// What undo needs of each entry a paste did, taken by the worker as soon
 /// as the copy is done.
-fn paste_actions(
+pub(crate) fn paste_actions(
     report: &crate::paste::PasteReport,
     moving: bool,
     src_fs: &Arc<dyn Fs>,
@@ -598,6 +598,14 @@ fn paste_actions(
     same_fs: bool,
     dst_local: bool,
 ) -> Vec<Action> {
+    let partly = report.partly.iter().map(|(src, dst, replaced)| {
+        let a = Action::moved(src, dst, src_fs, dst_fs, same_fs).partly();
+        if *replaced {
+            a.replacing()
+        } else {
+            a
+        }
+    });
     report
         .done
         .iter()
@@ -609,6 +617,7 @@ fn paste_actions(
             };
             action.map(|a| if *replaced { a.replacing() } else { a })
         })
+        .chain(partly)
         .collect()
 }
 
@@ -993,6 +1002,8 @@ pub(crate) fn trash_context() -> trash::TrashContext {
 pub(crate) fn move_to_trash(ctx: &trash::TrashContext, path: &Path) -> Result<(), String> {
     // Report a missing / inaccessible entry the same way `X` does.
     std::fs::symlink_metadata(path).map_err(|e| fs_error_message(&e, path))?;
+    #[cfg(test)]
+    crate::undo::not_in_tests();
     ctx.delete(path).map_err(|e| trash_error_message(&e, path))
 }
 

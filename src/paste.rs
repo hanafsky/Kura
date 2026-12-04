@@ -307,6 +307,10 @@ pub struct PasteReport {
     /// What was done, for undo: the source, where it went and whether it
     /// replaced an entry there.
     pub done: Vec<(PathBuf, PathBuf, bool)>,
+    /// Moved in part (as in `done`): copied whole, but entries new or
+    /// edited meanwhile were left in the source. Failed, and undone by
+    /// putting back what went.
+    pub partly: Vec<(PathBuf, PathBuf, bool)>,
     /// Unfinished entries a failed copy could not remove (on
     /// [`PasteReport::left_host`]): the connection went.
     pub left: Vec<PathBuf>,
@@ -439,6 +443,7 @@ pub fn execute(
                 (src, dst, true, res)
             }
         };
+        let partly = std::mem::take(&mut copier.kept_in_source);
         match res {
             Ok(()) => {
                 report.pasted += 1;
@@ -448,7 +453,12 @@ pub fn execute(
                 report.cancelled = true;
                 break;
             }
-            Err(e) => failures.push((src, e)),
+            Err(e) => {
+                if partly {
+                    report.partly.push((src.clone(), dst, replaced));
+                }
+                failures.push((src, e))
+            }
         }
     }
     report.failures = failures;
@@ -508,6 +518,7 @@ fn remove_copied(copier: &mut Copier, src: &Path) -> io::Result<()> {
         copier.src.remove_file(&c.path)?;
     }
     if kept {
+        copier.kept_in_source = true;
         let name = src.file_name().unwrap_or_default().to_string_lossy();
         return Err(io::Error::other(format!(
             "copied, but {name} changed while it was moved (new or edited entries); they were left there"
@@ -809,10 +820,56 @@ mod tests {
         };
         let err = move_to_free(&mut copier, &src, &dst).unwrap_err();
         assert!(err.to_string().contains("new or edited entries"), "{err}");
+        assert!(copier.kept_in_source, "recorded as moved in part");
         assert_eq!(fs::read_to_string(dst.join("f1")).unwrap(), "1");
         assert_eq!(fs::read_to_string(dst.join("f2")).unwrap(), "2");
         assert!(!src.join("f1").exists() && !src.join("f2").exists());
         assert_eq!(fs::read_to_string(&new).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_paste_reports_a_move_done_in_part_for_undo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        let (d, e) = (tmp.path().join("d"), tmp.path().join("e"));
+        for dir in [&d, &e, &out] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("f"), "f").unwrap();
+        }
+        let new = d.join("new.txt");
+        let mut progress = Meddle {
+            n: 0,
+            stop: usize::MAX,
+            act: |n| {
+                if n == 1 {
+                    fs::write(&new, "new").unwrap();
+                }
+            },
+        };
+        let mut copier = Copier {
+            progress: Some(&mut progress),
+            moving: true,
+            ..Copier::new(&LocalFs, &LocalFs, false, false)
+        };
+        let steps = vec![
+            Step::Copy {
+                src: d.clone(),
+                dst: out.join("d"),
+            },
+            Step::Copy {
+                src: e.clone(),
+                dst: out.join("e"),
+            },
+        ];
+        let report = execute(&mut copier, steps, Vec::new(), true);
+        assert_eq!(report.partly, vec![(d.clone(), out.join("d"), false)]);
+        assert_eq!(report.done, vec![(e.clone(), out.join("e"), false)]);
+        assert_eq!(report.failures.len(), 1);
+        // The next item starts afresh.
+        assert!(!copier.kept_in_source);
+        let fs: std::sync::Arc<dyn Fs> = std::sync::Arc::new(LocalFs);
+        let actions = crate::actions::paste_actions(&report, true, &fs, &fs, false, true);
+        assert_eq!(actions.len(), 2);
     }
 
     #[test]
@@ -1060,6 +1117,7 @@ mod tests {
             )],
             cancelled: false,
             done: vec![],
+            partly: vec![],
             left: vec![],
             left_host: None,
         };
@@ -1076,6 +1134,7 @@ mod tests {
             failures: vec![],
             cancelled: false,
             done: vec![],
+            partly: vec![],
             left: vec![],
             left_host: None,
         };

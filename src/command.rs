@@ -1129,11 +1129,13 @@ impl App {
             reads: vec![left.clone(), right.clone()],
             writes: Vec::new(),
         };
+        // Marks there before go, like any `=`; those set meanwhile stay.
+        let before = (self.left.marked.clone(), self.right.marked.clone());
         let work: crate::task::Work = Box::new(move |progress| {
             let mut out = out;
             let res = crate::compare::compare_contents(&mut out, &*left_fs, &*right_fs, progress);
             crate::task::Outcome::Done(Box::new(move |app| {
-                app.finish_compare(out, res, (left, right), files)
+                app.finish_compare(out, res, (left, right), files, before)
             }))
         });
         let task = self
@@ -1150,6 +1152,10 @@ impl App {
         res: Result<(), crate::compare::ContentsError>,
         (left, right): (crate::vfs::Location, crate::vfs::Location),
         files: usize,
+        before: (
+            std::collections::HashSet<PathBuf>,
+            std::collections::HashSet<PathBuf>,
+        ),
     ) -> crate::task::Ended {
         match res {
             Ok(()) => {}
@@ -1169,7 +1175,20 @@ impl App {
             ));
             return crate::task::Ended::new(false, files, 0, 0);
         }
+        // Marks the user set while it ran stay: what differs is added.
+        let meanwhile = |now: &std::collections::HashSet<PathBuf>,
+                         then: &std::collections::HashSet<PathBuf>| {
+            now.difference(then).cloned().collect::<Vec<_>>()
+        };
+        let mine_left = meanwhile(&self.left.marked, &before.0);
+        let mine_right = meanwhile(&self.right.marked, &before.1);
+        // `Origin::User`: contents are never compared for an AI (not in
+        // `AI_ACTIONS`), so only the user starts this task. Were an AI to,
+        // its counts would have to leave out what the guard hides, as
+        // `mark_compared` does for the other comparisons.
         self.mark_compared(out, CompareBy::Contents, Origin::User);
+        self.left.marked.extend(mine_left);
+        self.right.marked.extend(mine_right);
         crate::task::Ended::new(false, files, 0, 0)
     }
 

@@ -1169,6 +1169,9 @@ impl Write for SftpWriter {
 
 impl Drop for SftpWriter {
     fn drop(&mut self) {
+        // A writer that is kept is flushed first ([`Fs::open_write`]), so
+        // that an error reaches its caller; one dropped unflushed is given
+        // up on after an error was returned already.
         let _ = self.send_buffered();
         self.fs.close_soon(std::mem::take(&mut self.handle));
     }

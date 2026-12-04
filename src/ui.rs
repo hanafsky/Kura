@@ -26,6 +26,7 @@ use unicode_width::UnicodeWidthStr;
 pub fn ui(f: &mut Frame, app: &mut App) {
     app.sync_text_preview();
     app.report_fetch_error();
+    fill_draw_cache(app);
     // What the mouse can point at, filled while drawing.
     let mut screen = ScreenMap::default();
     let size = f.area();
@@ -760,6 +761,37 @@ fn plan_path(path: Option<&std::path::Path>, app: &App) -> String {
 /// top, the steps on one side, the folder of the step under the cursor as
 /// it will be on the other.
 /// Returns the list of steps, for the mouse.
+/// Read from the disk what this frame shows outside the panes, unless it
+/// was read already ([`crate::draw_cache`]).
+fn fill_draw_cache(app: &mut App) {
+    if let Mode::Changes { items, .. } = &app.mode {
+        app.draw_cache.changes(items, crate::draw_cache::Stat::of);
+    }
+    let Some(review) = app.plan.as_deref() else {
+        return;
+    };
+    let Some(dir) = review.shown_dir() else {
+        return;
+    };
+    let guard = &app.guard;
+    // What is in it now, without what the AI guard keeps from AI (the
+    // screen can be read by an agent in the same terminal).
+    app.draw_cache.after(dir, review.selected, || {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .take(5000)
+                    .filter(|e| guard.check_local(&e.path()).is_ok())
+                    .map(|e| {
+                        let is_dir = e.path().is_dir();
+                        (e.file_name().to_string_lossy().into_owned(), is_dir)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+}
+
 fn draw_plan(f: &mut Frame, area: Rect, app: &App) -> Option<ListArea> {
     use crate::plan::{Change, Outcome2};
     let review = app.plan.as_deref()?;
@@ -919,22 +951,25 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) -> Option<ListArea> {
         f.render_widget(Paragraph::new(text).block(block), halves[1]);
         return steps;
     };
-    // What is in it now, without what the AI guard keeps from AI (the
-    // screen can be read by an agent in the same terminal).
-    let names: Vec<(String, bool)> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .take(5000)
-                .filter(|e| app.guard.check_local(&e.path()).is_ok())
-                .map(|e| {
-                    let is_dir = e.path().is_dir();
-                    (e.file_name().to_string_lossy().into_owned(), is_dir)
-                })
-                .collect()
-        })
+    // Read once ([`fill_draw_cache`]); what is in `dir` is answered from
+    // that too, only other places are looked at.
+    let names = app
+        .draw_cache
+        .after_of(dir, review.selected)
         .unwrap_or_default();
     let world = review.world();
-    let after = crate::plan::after_listing(dir, &names, &world, &crate::plan::on_disk);
+    let by_name: std::collections::HashMap<&str, bool> =
+        names.iter().map(|(n, d)| (n.as_str(), *d)).collect();
+    let known = |path: &std::path::Path| -> Option<bool> {
+        if path.parent() == Some(dir) {
+            let name = path.file_name()?.to_string_lossy();
+            if let Some(is_dir) = by_name.get(name.as_ref()) {
+                return Some(*is_dir);
+            }
+        }
+        crate::plan::on_disk(path)
+    };
+    let after = crate::plan::after_listing(dir, names, &world, &known);
     let step = &review.rows[review.selected].step;
     let involved = |name: &str| {
         [&step.src, &step.dst]
@@ -1389,24 +1424,26 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
         f.render_widget(Paragraph::new(text).block(block), area);
         return 0;
     }
+    // Looked at once ([`fill_draw_cache`]).
+    let stats = app.draw_cache.changes_of(items).unwrap_or_default();
     let rows: Vec<ListItem> = items
         .iter()
-        .map(|path| {
+        .enumerate()
+        .map(|(i, path)| {
             let shown = agent_changes::display_path(path, &roots);
-            let line = match std::fs::metadata(path) {
-                Ok(meta) => {
-                    let style = if meta.is_dir() {
+            let line = match stats.get(i).copied().flatten() {
+                Some(stat) => {
+                    let style = if stat.is_dir {
                         Style::default().fg(Color::Blue)
                     } else {
                         Style::default()
                     };
-                    let recency = meta
-                        .modified()
-                        .ok()
+                    let recency = stat
+                        .modified
                         .and_then(|m| watch::classify(m, now, app.session_start));
                     Line::from(Span::styled(shown, style.patch(recency_style(recency))))
                 }
-                Err(_) => Line::from(vec![
+                None => Line::from(vec![
                     Span::styled(shown, Style::default().fg(Color::DarkGray)),
                     Span::styled(
                         Tr::new(" (deleted)", " (削除済み)").get(),
@@ -2572,6 +2609,35 @@ mod tests {
         (0..h)
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect()
+    }
+
+    #[test]
+    fn drawing_the_agent_changes_reads_the_disk_only_until_told_it_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().to_path_buf(),
+        )
+        .unwrap();
+        let f = tmp.path().join("made.txt");
+        std::fs::write(&f, "x").unwrap();
+        app.mode = Mode::Changes {
+            items: vec![f.clone()],
+            selected: 0,
+        };
+        let deleted = |app: &mut App| full_screen(app, 100, 10).join("\n").contains("(deleted)");
+        assert!(!deleted(&mut app));
+        // Gone, but the screen is not re-read on every frame.
+        std::fs::remove_file(&f).unwrap();
+        assert!(!deleted(&mut app));
+        // The watcher tells...
+        app.handle_fs_event(&crate::watch::FsEvent::Changed(vec![f.clone()]));
+        assert!(deleted(&mut app));
+        // ...or `R`.
+        std::fs::write(&f, "x").unwrap();
+        assert!(deleted(&mut app));
+        let _ = app.apply(crate::command::Command::Refresh);
+        assert!(!deleted(&mut app));
     }
 
     #[test]
