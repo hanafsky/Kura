@@ -1699,6 +1699,7 @@ mod tests {
     use ratatui_image::picker::Picker;
     use std::fs;
     use std::path::Path;
+    use std::sync::Arc;
 
     fn app_in(dir: &Path) -> App {
         App::with_dir(Picker::halfblocks(), dir.to_path_buf()).unwrap()
@@ -3048,6 +3049,247 @@ mod tests {
         let _ = app.apply(Command::Open);
         let _ = app.apply(Command::ToggleTextPreview);
         assert!(app.text_preview.is_none());
+    }
+
+    /// An app on `dir` whose files named `slow…` open only once the
+    /// returned flag is set, read in the background as in kura.
+    fn slow_app(dir: &Path) -> (App, Arc<std::sync::atomic::AtomicBool>) {
+        let slow = crate::text_load::slow::SlowFs::default();
+        let open = slow.open.clone();
+        let fs: Arc<dyn crate::vfs::Fs> = Arc::new(slow);
+        let mut app = app_in(dir);
+        app.left = Pane::with_fs(fs, crate::vfs::Location::Local(dir.to_path_buf())).unwrap();
+        app.text_loads.threaded = true;
+        app.viewer_load.threaded = true;
+        (app, open)
+    }
+
+    fn select_name(app: &mut App, name: &str) {
+        let pane = app.current_pane_mut();
+        pane.selected = pane
+            .items
+            .iter()
+            .position(|e| e.file_name() == name)
+            .unwrap();
+    }
+
+    fn preview_text(app: &App) -> String {
+        match app.text_preview.as_ref().map(|p| &p.content) {
+            Some(PreviewContent::Text(doc)) => format!("{}: {}", doc.title, doc.lines[0]),
+            Some(PreviewContent::Message(m)) => m.clone(),
+            None => "off".into(),
+        }
+    }
+
+    /// Run the event loop's polling until `done` (at most 10 s).
+    fn poll_until(app: &mut App, done: impl Fn(&App) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(app) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            app.poll_text_loads();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_slow_file_does_not_hold_up_the_preview_and_a_late_one_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("fast.txt"), "fast\n").unwrap();
+        fs::write(tmp.path().join("slow.txt"), "slow\n").unwrap();
+        let (mut app, open) = slow_app(tmp.path());
+        select_name(&mut app, "slow.txt");
+        let start = std::time::Instant::now();
+        let _ = app.apply(Command::ToggleTextPreview);
+        app.sync_text_preview();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(preview_text(&app), "Loading…");
+        assert!(app.text_loading());
+        // Drawn again meanwhile: not asked for again.
+        app.sync_text_preview();
+        assert!(!app.poll_text_loads());
+        // The cursor moves on before the slow file is read.
+        select_name(&mut app, "fast.txt");
+        app.sync_text_preview();
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        poll_until(&mut app, |app| !app.text_loading());
+        assert_eq!(preview_text(&app), "fast.txt: fast");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!app.poll_text_loads());
+        assert_eq!(preview_text(&app), "fast.txt: fast");
+    }
+
+    #[test]
+    fn closing_the_preview_cancels_its_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("slow.txt"), "slow\n").unwrap();
+        let (mut app, open) = slow_app(tmp.path());
+        let _ = app.apply(Command::ToggleTextPreview);
+        app.sync_text_preview();
+        assert!(app.text_loading());
+        let _ = app.apply(Command::ToggleTextPreview);
+        assert!(!app.text_loading());
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!app.poll_text_loads());
+        // Opened again: read again.
+        let _ = app.apply(Command::ToggleTextPreview);
+        poll_until(&mut app, |app| !app.text_loading());
+        assert_eq!(preview_text(&app), "slow.txt: slow");
+    }
+
+    #[test]
+    fn a_changed_file_keeps_its_old_contents_until_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("slow.txt");
+        fs::write(&file, "old\n").unwrap();
+        let (mut app, open) = slow_app(tmp.path());
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = app.apply(Command::ToggleTextPreview);
+        poll_until(&mut app, |app| !app.text_loading());
+        assert_eq!(preview_text(&app), "slow.txt: old");
+        open.store(false, std::sync::atomic::Ordering::SeqCst);
+        fs::write(&file, "new\n").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        app.sync_text_preview();
+        assert!(app.text_loading());
+        assert_eq!(preview_text(&app), "slow.txt: old", "no Loading… flash");
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        poll_until(&mut app, |app| !app.text_loading());
+        assert_eq!(preview_text(&app), "slow.txt: new");
+    }
+
+    #[test]
+    fn a_host_in_use_by_a_copy_holds_the_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.txt"), "a\n").unwrap();
+        let busy = crate::text_load::slow::SlowFs {
+            busy: true,
+            ..Default::default()
+        };
+        let fs: Arc<dyn crate::vfs::Fs> = Arc::new(busy);
+        let mut app = app_in(tmp.path());
+        app.left =
+            Pane::with_fs(fs, crate::vfs::Location::Local(tmp.path().to_path_buf())).unwrap();
+        app.text_loads.threaded = true;
+        let _ = app.apply(Command::ToggleTextPreview);
+        poll_until(&mut app, |app| !app.text_loading());
+        assert_eq!(
+            preview_text(&app),
+            "Busy: a copy is using this host; the preview follows when it is done"
+        );
+        assert!(app.message.is_none(), "not an error");
+        // Read at the next sync (after the copy).
+        app.left = Pane::new(tmp.path().to_path_buf()).unwrap();
+        app.sync_text_preview();
+        poll_until(&mut app, |app| !app.text_loading());
+        assert_eq!(preview_text(&app), "a.txt: a");
+    }
+
+    #[test]
+    fn the_viewer_opens_at_once_and_shows_a_slow_file_when_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("slow.rs"), "fn slow() {}\n").unwrap();
+        fs::write(tmp.path().join("slow2.txt"), "two\n").unwrap();
+        let (mut app, open) = slow_app(tmp.path());
+        select_name(&mut app, "slow.rs");
+        let start = std::time::Instant::now();
+        let _ = app.apply(Command::Open);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        let doc = |app: &App| match &app.mode {
+            Mode::Viewer { doc, .. } => format!("{}: {}", doc.title, doc.lines[0]),
+            _ => "no viewer".into(),
+        };
+        assert_eq!(doc(&app), "slow.rs: Loading…");
+        let _ = app.apply(Command::MoveDown(3));
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        poll_until(&mut app, |app| !app.text_loading());
+        assert_eq!(doc(&app), "slow.rs: fn slow() {}");
+        assert!(matches!(
+            &app.mode,
+            Mode::Viewer { doc, offset: 0, .. } if doc.renderer == Renderer::Syntax("Rust".into())
+        ));
+
+        // Left before it was read: the result is not shown.
+        let _ = app.apply(Command::Back);
+        open.store(false, std::sync::atomic::Ordering::SeqCst);
+        select_name(&mut app, "slow2.txt");
+        let _ = app.apply(Command::Open);
+        assert_eq!(doc(&app), "slow2.txt: Loading…");
+        let _ = app.apply(Command::Back);
+        assert!(matches!(app.mode, Mode::Filer));
+        app.poll_text_loads();
+        assert!(!app.text_loading());
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!app.poll_text_loads());
+        assert!(matches!(app.mode, Mode::Filer));
+    }
+
+    #[test]
+    fn the_viewer_read_goes_on_under_the_key_help() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("slow.txt"), "slow\n").unwrap();
+        let (mut app, open) = slow_app(tmp.path());
+        let _ = app.apply(Command::Open);
+        let _ = app.apply(Command::Help);
+        assert!(matches!(app.mode, Mode::Help { .. }));
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!app.poll_text_loads(), "not shown under the help");
+        assert!(app.text_loading());
+        let _ = app.apply(Command::Back);
+        poll_until(&mut app, |app| !app.text_loading());
+        assert!(matches!(
+            &app.mode,
+            Mode::Viewer { doc, .. } if doc.lines[0].to_string() == "slow"
+        ));
+    }
+
+    #[test]
+    fn the_preview_reads_an_entry_once_until_it_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.rs"), "fn a() {}\n").unwrap();
+        fs::write(tmp.path().join("b.txt"), "b\n").unwrap();
+        fs::create_dir(tmp.path().join("empty")).unwrap();
+        let slow = crate::text_load::slow::SlowFs::default();
+        let opens = slow.opens.clone();
+        let fs: Arc<dyn crate::vfs::Fs> = Arc::new(slow);
+        let mut app = app_in(tmp.path());
+        app.left =
+            Pane::with_fs(fs, crate::vfs::Location::Local(tmp.path().to_path_buf())).unwrap();
+        let _ = app.apply(Command::ToggleTextPreview);
+        for name in ["a.rs", "a.rs", "b.txt", "b.txt", "a.rs"] {
+            select_name(&mut app, name);
+            app.sync_text_preview();
+            app.sync_text_preview();
+        }
+        assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(preview_text(&app), "a.rs: fn a() {}");
+        // An empty folder has no entry to show.
+        let _ = app.apply(Command::ChangeDir(tmp.path().join("empty")));
+        app.sync_text_preview();
+        assert_eq!(preview_text(&app), "");
+    }
+
+    #[test]
+    fn a_viewer_read_error_goes_back_to_the_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("slow.bin"), [0xffu8, 0xfe, 0]).unwrap();
+        let (mut app, open) = slow_app(tmp.path());
+        let _ = app.apply(Command::Open);
+        open.store(true, std::sync::atomic::Ordering::SeqCst);
+        poll_until(&mut app, |app| !app.text_loading());
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(
+            message(&app),
+            "stream did not contain valid UTF-8: slow.bin"
+        );
     }
 
     #[test]

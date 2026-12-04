@@ -31,7 +31,6 @@ use syntect::{
 use unicode_width::UnicodeWidthChar;
 
 use crate::diff::{self, LineKind};
-use crate::vfs::Fs;
 
 /// Only the first this many lines are highlighted; the rest is shown plain
 /// so that large files open without a noticeable pause.
@@ -630,21 +629,30 @@ pub enum PreviewContent {
 
 /// Text preview in the pane opposite to the active one (`P`). It follows
 /// the cursor; the last loaded file is cached until the cursor moves to
-/// another entry or the file changes on disk.
+/// another entry or the file changes on disk. Files are read in the
+/// background ([`crate::text_load`]); see [`App::sync_text_preview`].
+///
+/// [`App::sync_text_preview`]: crate::app::App::sync_text_preview
 pub struct PanePreview {
-    /// Entry the content was loaded for: its ssh host (`None`: local),
-    /// path and modification time.
-    source: Option<(Option<String>, PathBuf, Option<SystemTime>)>,
+    /// Entry the content was loaded for (see [`PreviewKey`]).
+    source: Option<PreviewKey>,
+    /// Entry being read in the background; its result replaces `content`.
+    wanted: Option<PreviewKey>,
     pub content: PreviewContent,
     /// Markdown files are shown as source instead of rendered (`m`); kept
     /// while the cursor moves to other files.
-    markdown_source: bool,
+    pub markdown_source: bool,
 }
+
+/// What the pane preview shows: the entry's ssh host (`None`: local),
+/// path and modification time.
+pub type PreviewKey = (Option<String>, PathBuf, Option<SystemTime>);
 
 impl PanePreview {
     pub fn new() -> Self {
         Self {
             source: None,
+            wanted: None,
             content: PreviewContent::Message(String::new()),
             markdown_source: false,
         }
@@ -664,42 +672,46 @@ impl PanePreview {
         Some(self.markdown_source)
     }
 
-    /// Show `path` on `fs` (`None`: empty pane), reloading only when it
-    /// changed. `load` reads the entry; it is a parameter so tests can
-    /// count calls. On an ssh `host` the modification time of the listing
-    /// (`listed_mtime`) is used, so that a draw costs no round trip.
     /// Show `text` instead of the file, and read the file at the next
-    /// [`PanePreview::sync`].
+    /// sync.
     pub fn hold(&mut self, text: String) {
         self.source = None;
+        self.wanted = None;
         self.content = PreviewContent::Message(text);
     }
 
-    pub fn sync(
-        &mut self,
-        fs: &dyn Fs,
-        host: Option<&str>,
-        path: Option<&Path>,
-        listed_mtime: Option<SystemTime>,
-        load: impl FnOnce(&Path) -> PreviewContent,
-    ) {
-        let Some(path) = path else {
-            self.source = None;
-            self.content = PreviewContent::Message(String::new());
-            return;
-        };
-        let mtime = match host {
-            Some(_) => listed_mtime,
-            None => fs.metadata(path).ok().and_then(|m| m.modified),
-        };
-        let key = (host.map(str::to_string), path.to_path_buf(), mtime);
-        if self.source.as_ref() != Some(&key) {
-            self.content = load(path);
-            if let PreviewContent::Text(doc) = &mut self.content {
-                doc.show_markdown_source(self.markdown_source);
-            }
-            self.source = Some(key);
+    /// Whether `key` is shown or being read (nothing to do for it).
+    pub fn has(&self, key: &PreviewKey) -> bool {
+        self.source.as_ref() == Some(key) || self.wanted.as_ref() == Some(key)
+    }
+
+    /// Show `content` for `key` (`None`: no entry).
+    pub fn show(&mut self, key: Option<PreviewKey>, mut content: PreviewContent) {
+        if let PreviewContent::Text(doc) = &mut content {
+            doc.show_markdown_source(self.markdown_source);
         }
+        self.content = content;
+        self.source = key;
+        self.wanted = None;
+    }
+
+    /// `key` is being read: show `loading` meanwhile, unless the same file
+    /// is shown (changed on disk; its old contents stay until the new).
+    pub fn wait_for(&mut self, key: PreviewKey, loading: &str) {
+        let same_file = self
+            .source
+            .as_ref()
+            .is_some_and(|(host, path, _)| *host == key.0 && *path == key.1);
+        if !same_file {
+            self.source = None;
+            self.content = PreviewContent::Message(loading.to_string());
+        }
+        self.wanted = Some(key);
+    }
+
+    /// The entry being read, whose result is to be shown ([`PanePreview::show`]).
+    pub fn wanted(&self) -> Option<&PreviewKey> {
+        self.wanted.as_ref()
     }
 }
 
@@ -717,41 +729,9 @@ pub fn decode_prefix(bytes: &[u8]) -> Option<&str> {
     (!looks_binary(text)).then_some(text)
 }
 
-/// Load the start of `path` for the pane preview. A read error is returned
-/// as `Err` with the status-line message.
-pub fn load_preview(fs: &dyn Fs, path: &Path) -> Result<PreviewContent, String> {
-    use std::io::Read;
-    let title = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if fs.is_dir(path) {
-        let text = crate::i18n::Tr::new("Directory", "フォルダ");
-        return Ok(PreviewContent::Message(text.get().to_string()));
-    }
-    let mut bytes = Vec::new();
-    let read = fs.open_read(path).and_then(|f| {
-        f.take(PREVIEW_MAX_BYTES as u64)
-            .read_to_end(&mut bytes)
-            .map(|_| ())
-    });
-    if let Err(e) = read {
-        return Err(crate::app::fs_error_message(&e, path));
-    }
-    Ok(match decode_prefix(&bytes) {
-        Some(text) => PreviewContent::Text(TextDoc::for_file(title, path, text)),
-        None => PreviewContent::Message(
-            crate::i18n::Tr::new("Binary file", "バイナリファイル")
-                .get()
-                .to_string(),
-        ),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vfs::LocalFs;
 
     fn name(path: &str, first: &str) -> Option<String> {
         detect_syntax(&PathBuf::from(path), first).map(|s| s.name.clone())
@@ -1116,47 +1096,6 @@ mod tests {
         // Scrolling past the end stops at the last full page.
         let rows = visible_rows(&doc, 10, 2, 99);
         assert_eq!(rows.iter().map(text_of).collect::<Vec<_>>(), ["0 c", "1 d"]);
-    }
-
-    #[test]
-    fn pane_preview_reloads_only_when_the_entry_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("a.rs");
-        let b = dir.path().join("b.txt");
-        std::fs::write(&a, "fn a() {}\n").unwrap();
-        std::fs::write(&b, "b\n").unwrap();
-        let mut p = PanePreview::new();
-        let mut loads = 0;
-        for path in [&a, &a, &b, &b, &a] {
-            p.sync(&LocalFs, None, Some(path), None, |path| {
-                loads += 1;
-                load_preview(&LocalFs, path).unwrap()
-            });
-        }
-        assert_eq!(loads, 3);
-        assert!(matches!(&p.content, PreviewContent::Text(d) if d.title == "a.rs"));
-        p.sync(&LocalFs, None, None, None, |_| unreachable!());
-        assert!(matches!(&p.content, PreviewContent::Message(m) if m.is_empty()));
-    }
-
-    #[test]
-    fn load_preview_reports_directories_and_binary_files() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(
-            matches!(load_preview(&LocalFs, dir.path()).unwrap(), PreviewContent::Message(m) if m == "Directory")
-        );
-        let bin = dir.path().join("x.bin");
-        std::fs::write(&bin, [0u8, 159, 146, 150]).unwrap();
-        assert!(
-            matches!(load_preview(&LocalFs, &bin).unwrap(), PreviewContent::Message(m) if m == "Binary file")
-        );
-        let py = dir.path().join("tool");
-        std::fs::write(&py, "#!/usr/bin/env python3\nprint(1)\n").unwrap();
-        assert!(load_preview(&LocalFs, &dir.path().join("missing")).is_err());
-        assert!(matches!(
-            load_preview(&LocalFs, &py).unwrap(),
-            PreviewContent::Text(d) if d.renderer == Renderer::Syntax("Python".into())
-        ));
     }
 
     #[test]

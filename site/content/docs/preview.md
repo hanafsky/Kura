@@ -12,6 +12,7 @@ weight = 4
 
 - Source code is highlighted. The language is detected from the file name / extension or the first line (a shebang such as `#!/usr/bin/env python3`) and shown at the bottom left of the frame.
 - Only the first 2000 lines are highlighted (the rest is plain), so large files open without a pause.
+- The file is read and highlighted in the background. A file that takes longer than a moment (a large file, an ssh host, a slow network drive) shows "Loading…" until it is ready; keys keep working, and `Esc` / `q` goes back without waiting.
 - Relative line numbers are shown beside each line: they tell you the count to type before `j` / `k`.
 - Files that are not valid UTF-8 cannot be opened; text containing NUL bytes is shown without highlighting.
 - Scroll with `j` / `k`, `PageDown` / `PageUp`, `Ctrl-f` / `Ctrl-b` (one screen), `Ctrl-d` / `Ctrl-u` (half a screen), all with counts, and `gg` / `G`. Scrolling stops at the last line. After `G` (or scrolling to the end) the last line stays on the bottom row when the terminal is resized.
@@ -35,7 +36,7 @@ The rendered view:
 
 `P` in the file list shows the entry under the cursor in the other pane and follows the cursor as you move (`j` / `k`, search, …). All file-list keys keep working; `P` again closes it.
 
-- Text files are highlighted; only the first 256 KiB is read.
+- Text files are highlighted; only the first 256 KiB is read. They are read in the background like images: moving the cursor quickly over large files or files on an ssh host never blocks keys, and only the file the cursor stops on is shown ("Loading…" while it takes longer than a moment). A file changed on disk keeps showing its old contents until the new ones are read.
 - Directories and binary files show a short note.
 - Images and videos are shown in place (a video as its thumbnail and info), and PDF / Office documents as their first page (see [PDF and Office documents](#pdf-and-office-documents)).
 - Images load in the background ("Loading…" meanwhile), so moving quickly never blocks keys. The images / videos before and after the cursor are loaded ahead, and up to 5 previews (about 128 MB, shared with the `Enter` preview) are kept until `P` is closed.

@@ -57,6 +57,7 @@ mod task;
 mod terminal;
 #[cfg(all(test, unix))]
 mod test_socket;
+mod text_load;
 mod text_view;
 mod ui;
 mod undo;
