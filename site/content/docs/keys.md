@@ -114,6 +114,12 @@ Pasted text counts as a drop only when every path in it exists (absolute paths o
 
 Terminals that paste the paths of dropped files: Ghostty, iTerm2, Terminal.app, kitty, WezTerm and most others. herdr passes the paste on to kura (checked with herdr 0.9.5). Checked in Herdr.app: dropping files and folders from Finder, and dragging between the panes. kura cannot tell where in its window the files were dropped: they go to the active pane unless you choose the other one in the menu. Dragging from kura to other apps is not possible yet.
 
+**With `herdr --remote <host>`.** The panes run on the host, and so does kura in them. Of what is dropped from Finder, herdr carries over a single image file only (png, jpg / jpeg, gif, webp or bmp, up to 16 MiB): it copies the file to the host and pastes the path of the copy there, which kura takes as a drop. The copy is named `client-…-clipboard-….png` (or `.jpg`, …), in the folder `herdr-clipboard-images-<uid>` of the host's temporary folder (usually `/tmp`), and herdr deletes it when you detach from the host: copy or move it into your project right away and rename it there. Other files, and several files dropped at once, arrive as their paths on your computer, which the host does not have, so kura does not take them as a drop (nor runs them as keys). To upload such files, use a kura on your computer instead: open the host in a pane with `S` (see [ssh hosts](@/docs/ssh.md)) and drop them on it. (Read from the source of herdr 0.9.5.)
+
+For Herdr.app, [a report in herdr's discussion #6137](https://github.com/herdrdev/herdr/discussions/6137) says that files dropped on a terminal of a remote machine are put in a hidden folder on that machine, in that report `~/.local/state/herdr-core/default/files/t1/`. If so, open that folder in kura to move them into the project.
+
+**A known herdr issue.** In a local herdr session on macOS, an image file dropped from Finder may not reach the pane at all, while other files do ([herdr issue #4315](https://github.com/herdrdev/herdr/issues/4315), open; reported with herdr 0.8.2 and 0.9.1). The workaround given there also works with kura: copy the file's path in Finder (`⌥⌘C`) and paste it into kura, where a pasted path that exists counts as a drop.
+
 ## Visual selection
 
 After `V` in the file list.

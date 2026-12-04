@@ -13,6 +13,10 @@ zola build && zola check
   Content is templated by Tera: do not write `{{`, `{%` or `{#` in it.
 - `content/docs/` — the docs, ordered by `weight`. The key reference follows `src/input.rs`.
 - `templates/` — layouts; `components.html` holds `screen` and `panel`, used from the Markdown.
+- The docs search: `templates/search-index.html` writes the index of the docs as JSON, one per language
+  (`content/search-index.md` and `.ja.md`, at `/search-index/` and `/ja/search-index/`; left out of the sitemap by
+  `templates/sitemap.xml`). `static/doc-search.mjs` fetches it the first time the box in the docs' left pane is used and
+  matches by substring on NFKC, lower-cased text (Japanese needs no word splitting); `tests/doc-search.test.mjs` tests it.
 - `static/screens/` — real kura screens (used by the docs).
 - `static/demo/kura-demo.json` — real kura sessions for the landing page's player.
 

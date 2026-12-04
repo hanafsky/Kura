@@ -1,0 +1,29 @@
+{#- The index of the docs search (static/doc-search.mjs), one per language:
+    content/search-index.md and .ja.md render it as JSON, at /search-index/
+    and /ja/search-index/. Zola writes every page as index.html, so the file
+    is served as text/html; the script reads it with fetch().json().
+
+    For each page of the docs in this language: its title, its link, and its
+    text with the headings marked. A heading with an id becomes a line
+    `⟦2 id⟧Title` (h2) or `⟦3 id⟧Title` (h3); the script splits the text
+    there and links each part to #id. Figures (screens, clips) are left out,
+    cells and blocks are kept apart, and the tags are stripped; entities such
+    as &amp; stay and the script decodes them. -#}
+{%- set docs = get_section(path="docs/_index.md", lang=lang) -%}
+{"lang":{{ lang | json_encode | safe }},"pages":[
+{%- for p in docs.pages %}
+{%- set text = p.content
+  | regex_replace(pattern=`(?s)<figure\\b.*?</figure>|<svg\\b.*?</svg>|<script\\b.*?</script>`, rep=" ")
+  | regex_replace(pattern=`<h([23]) id="([^"]+)"[^>]*>`, rep=`
+⟦${1} ${2}⟧`)
+  | regex_replace(pattern=`</t[dh]>`, rep=" ")
+  | regex_replace(pattern=`<br\\s*/?>|</(?:p|li|tr|h[1-6]|dt|dd|pre|blockquote|table|ul|ol|div|summary|details)>`, rep=`
+`)
+  | striptags
+  | regex_replace(pattern=`[ \\t]+`, rep=" ")
+  | regex_replace(pattern=`\\s*\\n\\s*`, rep=`
+`)
+  | trim %}
+{"title":{{ p.title | json_encode | safe }},"url":{{ p.permalink | json_encode | safe }},"text":{{ text | json_encode | safe }}}{% if not loop.last %},{% endif %}
+{%- endfor %}
+]}

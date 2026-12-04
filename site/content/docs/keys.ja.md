@@ -114,6 +114,12 @@ weight = 3
 
 ドロップしたファイルのパスを貼り付ける端末：Ghostty・iTerm2・Terminal.app・kitty・WezTerm など、ほとんどの端末。herdr は貼り付けをそのまま kura に渡します（herdr 0.9.5 で確認）。Herdr.app でも、Finder からのファイル・フォルダのドロップと、ペイン間のドラッグを確認しています。窓のどこに落としたかは kura には分からないので、メニューで反対のペインを選ばない限り、アクティブなペインに入ります。kura から他のアプリへのドラッグは、まだできません。
 
+**`herdr --remote <接続先>` のとき。** ペインは接続先で動くので、その中の kura も接続先で動きます。Finder から落としたもののうち、herdr が中継するのは画像ファイル 1 つだけのときです（png・jpg / jpeg・gif・webp・bmp、16 MiB まで）。herdr はファイルを接続先にコピーし、コピーのパスをそこで貼り付けるので、kura はドロップとして受け取ります。コピーの名前は `client-…-clipboard-….png`（`.jpg` など）で、接続先の一時フォルダ（ふつうは `/tmp`）の `herdr-clipboard-images-<uid>` に置かれ、接続先から切り離す（detach する）と herdr が消します。すぐにプロジェクトへコピーか移動して、そこで名前を変えてください。画像以外のファイルや、まとめて落とした複数のファイルは手元のパスのまま届き、接続先には無いので、kura はドロップとみなしません（キーとしても実行しません）。そうしたファイルをアップロードするには、手元の kura を使います：`S` で接続先をペインに開き（[ssh の接続先](@/docs/ssh.ja.md)を参照）、そこに落とします。（herdr 0.9.5 のソースで確認。）
+
+Herdr.app については、[herdr の discussion #6137 での報告](https://github.com/herdrdev/herdr/discussions/6137)によると、接続先（remote machines）の端末に落としたファイルは接続先の隠しフォルダに置かれます。その報告では `~/.local/state/herdr-core/default/files/t1/` でした。そうであれば、kura でそのフォルダを開いてプロジェクトへ移せます。
+
+**herdr の既知の不具合。** macOS の手元の herdr のセッションで、Finder から落とした画像ファイルがペインにまったく届かないことがあります。画像以外のファイルは届きます（[herdr の Issue #4315](https://github.com/herdrdev/herdr/issues/4315)、未解決。herdr 0.8.2 と 0.9.1 で報告）。そこで挙げられている回避策は kura でも使えます：Finder でファイルのパスをコピーし（`⌥⌘C`）、kura に貼り付けます。実在するパスの貼り付けはドロップとみなします。
+
 ## 範囲選択
 
 ファイル一覧で `V` を押したあと。
