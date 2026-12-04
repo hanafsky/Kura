@@ -45,7 +45,7 @@ command = "kura.open-popup"
 description = "open kura (popup)"
 ```
 
-You can also run an action from the shell: `herdr plugin action invoke kura.open`. Quitting kura (`q`) closes its pane. To try a local checkout, use `herdr plugin link /path/to/Kura` instead of `install`.
+You can also run an action from the shell: `herdr plugin action invoke kura.open`. Quitting kura (`q`) closes its pane. To try a local checkout, use `herdr plugin link /path/to/Kura` instead of `install`. If nothing opens, check `herdr plugin log list --plugin kura` (when `kura` is not on the server's `PATH`, the plugin also says so in a herdr notification).
 
 About the popup:
 
@@ -112,13 +112,13 @@ kura is a terminal program, so it needs no Herdr mod; `terminal.open` is enough.
 
 The red pen of the preview (`a`, see [Red pen](@/docs/preview.md#red-pen)) sends a marked-up image the same way, with a request to fix what is marked and its numbered notes.
 
-**Elsewhere** (and in Herdr.app), `Y` copies to the system clipboard. The text is sent with the OSC 52 escape sequence, which works through tmux, herdr and ssh. Because kura cannot tell whether the terminal accepted it, it also writes it with `pbcopy` (macOS), `wl-copy` / `xclip` (Linux) or `clip.exe` (WSL) — except over ssh, where only OSC 52 is used. Inside tmux, set `set -g set-clipboard on` in `~/.tmux.conf`. `KURA_CLIPBOARD` changes this (`auto`, `osc52`, `native`).
+**Elsewhere** (and in Herdr.app), `Y` copies to the system clipboard. The text is sent with the OSC 52 escape sequence, which works through tmux, herdr and ssh. Because kura cannot tell whether the terminal accepted it, it also writes it with `pbcopy` (macOS), `wl-copy` / `xclip` (Linux) or `clip.exe` (WSL) — except over ssh (`SSH_CONNECTION`, `SSH_TTY` or `SSH_CLIENT` set), where only OSC 52 is used. Inside tmux, set `set -g set-clipboard on` in `~/.tmux.conf`. `KURA_CLIPBOARD` changes this: `auto` (the default, as above), `osc52` (OSC 52 only) or `native` (the native tools only).
 
 ## Files changed by the agent
 
 `A` lists the files a Claude Code session edited, newest first, in the current pane. kura cannot see this by itself: a `PostToolUse` hook appends the absolute path of each file the agent edits (`Edit`, `Write`, `NotebookEdit`) to a log, one path per line, and kura reads that log.
 
-Add the hook to `~/.claude/settings.json` (all projects) or to a project's `.claude/settings.json`. It needs [`jq`](https://jqlang.org/) and a POSIX shell:
+Add the hook to `~/.claude/settings.json` (all projects) or to a project's `.claude/settings.json`. It needs [`jq`](https://jqlang.org/) (`brew install jq`, `apt install jq`; on Windows `winget install jqlang.jq`) and a POSIX shell:
 
 ```json
 {
@@ -141,11 +141,11 @@ Add the hook to `~/.claude/settings.json` (all projects) or to a project's `.cla
 - The log is `$XDG_STATE_HOME/kura/agent-changes.log`, by default `~/.local/state/kura/agent-changes.log`: one file for all projects, outside the project so it never shows up as an untracked file. `KURA_AGENT_LOG` uses another file; the hook and kura must see the same value.
 - Every agent with the hook adds to the same log. When an agent must be kept apart (for example one that runs on an in-house LLM only), give it and the kura you use with it their own `KURA_AGENT_LOG`; otherwise the paths it touched stay in the shared log for everyone to read.
 - kura lists only files under the directory it was started in, each once. Only the last 1 MiB of the log is read; delete the file to start over.
-- While the list is open, the log is watched (unless `KURA_WATCH=off`; then press `R`), so new edits show up by themselves, highlighted like in the file list.
+- While the list is open, the log is watched (unless `KURA_WATCH=off`; then press `R`), so new edits show up by themselves. As in the file list, files changed in the last 10 seconds, and those changed since kura started, are highlighted.
 - Files that no longer exist stay in the list, dimmed and marked `(deleted)`; `Enter` on one goes to the directory it was in.
 - Only edits made with the file tools are logged. Files changed by shell commands the agent runs (`mv`, `rm`, `sed -i`, formatters, …) are not.
 
-In the list: `j` / `k`, `gg` / `G` move, `Enter` goes to the file (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application), `Y` copies or sends it as `@path`, `R` re-reads the log, `Tab` shows what you did instead ([`kura log`](#what-you-did-kura-log)), and `A`, `q` or `Esc` closes the list.
+In the list: `j` / `k` or `↓` / `↑` (with a count such as `5j`), `gg` / `G` or `Home` / `End`, and `PageDown` / `PageUp` move, `Enter` goes to the file (closing the list), `e` opens it in your editor (Office documents and PDFs with the default application), `Y` copies or sends it as `@path`, `R` re-reads the log, `Tab` shows what you did instead ([`kura log`](#what-you-did-kura-log)), and `A`, `q` or `Esc` closes the list.
 
 ### When an agent finishes {#when-an-agent-finishes}
 
@@ -172,13 +172,13 @@ kura log --since 10m --under .    # the last 10 minutes, about this folder only
 kura log --since 2026-11-30T12:00:00Z --json   # one JSON object per line
 ```
 
-- `--since` takes `30s`, `10m`, `2h`, `3d` or a UTC time. The text shows times in local time; the file and `--json` keep UTC. `--under DIR` keeps the changes whose old or new path lies in `DIR` (`host:/path` for an ssh host): what happened in other projects stays out. To open a directory named `log`, write `kura ./log`.
+- `--since` takes `30s`, `10m`, `2h`, `3d` or a UTC time. The text prints one change per line — the time (local time), the operation, `old -> new` and which kura did it (`herdr w1 t2 p3`, `hc t5` or `pid 123`) — while the file and `--json` keep UTC. `--under DIR` keeps the changes whose old or new path lies in `DIR` (`host:/path` for an ssh host): what happened in other projects stays out. To open a directory named `log`, write `kura ./log`.
 - Each line: `time` (UTC, milliseconds), `seq` (a number per kura), `op` (`copy`, `move`, `rename`, `bulk_rename`, `mkdir`, `trash`, `delete`, `undo`, `plan_move`, `plan_copy`, …), `from` / `to` (real paths, `host:/path` on an ssh host; `null` for a new folder or a removal), `result` (`ok`, `failed`, `undone`), `group` (the files one key moved), `undoes` (for an undo: the group it took back), `by` (`user`, or `agent` for what an AI asked through `kura msg`) and `instance` (which kura: pid, start time, start folder, herdr workspace / tab / pane or hc terminal). Only paths are written: never the contents.
 - In kura, `Tab` in the `A` list shows the same changes under the start folder, newest first: `Enter` goes to the file, `p` switches private mode, `Tab` goes back to the agent's changes.
 
 ### Several kura
 
-All kura write to one log, `$XDG_STATE_HOME/kura/human-changes.log` (by default `~/.local/state/kura/human-changes.log`; folder `0700`, file `0600`). A file moved in the kura of one herdr tab reaches the agent of another tab: readers choose lines by place (`--under`), not by kura. Each write opens the file, takes a lock, writes and closes, so lines never mix; the kura that trims old lines (older than `[log] keep_days`, beyond `[log] keep_lines`) writes a new file and renames it, under the same lock, so no other kura's line is lost. Lines are sorted by time, and by `seq` within one kura. Undo stays inside the kura that did the operation.
+All kura write to one log, `$XDG_STATE_HOME/kura/human-changes.log` (by default `~/.local/state/kura/human-changes.log`; folder `0700`, file `0600`). A file moved in the kura of one herdr tab reaches the agent of another tab: readers choose lines by place (`--under`), not by kura. Each write opens the file, takes a lock, writes and closes, so lines never mix; the kura that trims old lines (older than `[log] keep_days`, 7 by default; beyond `[log] keep_lines`, 10000 by default) writes a new file and renames it, under the same lock, so no other kura's line is lost. Lines are sorted by time, and by `seq` within one kura. Undo stays inside the kura that did the operation. `[log] human_changes = false` turns the log off.
 
 ### Private places and private mode
 
@@ -197,7 +197,7 @@ The paths of private places are never written to the file, not even hashed: an a
 
 `W` lists the git worktrees of the current pane's repository (`git worktree list --porcelain`). Each row shows the branch (or `(detached …)`), the path and — inside herdr or Herdr.app — the agents whose working directory is in that worktree (with many agents, the first name and the number of the others, e.g. `claude +6`). `*` marks the worktree the pane is in.
 
-`Enter` opens the worktree in the current pane, `R` reads the list again, and `W`, `q` or `Esc` closes it. Outside a git repository the status line says `Not a git repository`.
+`j` / `k` or `↓` / `↑` (with a count), `gg` / `G` move, `Enter` opens the worktree in the current pane (closing the list), `R` reads the list again, and `W`, `q` or `Esc` closes it. Outside a git repository the status line says `Not a git repository`.
 
 In Herdr.app, `hc ls` reports the directory an agent was **started** in, so an agent that changed directory afterwards is shown under its start directory's worktree (or not at all).
 
@@ -231,7 +231,7 @@ The message goes to:
 
 When several kura run in the sender's workspace (`ambiguous`), or none runs there or the sender is in Herdr.app (`not_here`), nothing is sent: `kura msg` lists the kura as `candidates` and exits with status 2; choose one with `--pane` or `--terminal`. `kura msg list` shows every running kura with its process id, herdr pane and workspace, Herdr.app terminal and start folder (the folder only when the AI guard allows it). Each kura records these when it starts.
 
-Each kura listens on `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock` (or `<temp dir>/kura-<uid>/kura-<pid>.sock` without `XDG_RUNTIME_DIR`); the socket is removed on exit.
+Each kura listens on `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock` (or `<temp dir>/kura-<uid>/kura-<pid>.sock` when `XDG_RUNTIME_DIR` is unset or not an absolute path); the socket is removed on exit.
 
 ### Actions, commands and state
 

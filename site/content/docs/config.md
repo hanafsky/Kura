@@ -21,7 +21,7 @@ The file is read when kura starts. After editing it, press `Ctrl-r` in the file 
 `Ctrl-r` reads the file again without a restart:
 
 - A file with a mistake is **not used at all**: the status line shows the first mistake and the current config stays. Fix it (`kura config check` lists them all) and press `Ctrl-r` again.
-- Keys and settings change at once. `[startup]`, `[preview]`, `watch`, `input_source` and `send_confirm` are read when kura starts: restart kura for them.
+- Keys and settings change at once. `[startup]`, `[preview]` (but `herdr_zoom`), `watch`, `input_source`, `mouse` and `send_confirm` are read when kura starts: restart kura for them.
 - When `[ai]` changes (an `allow` or `deny` entry added or removed, `claude_settings`), a `[log] private` entry is removed or `[log] human_changes` is turned on, an external command is added or changed (its `name` and `run`) or `opener` (the program `o` runs) changes, kura lists the change first: `y` uses the new file, any other key keeps the current config. An AI that edits the file cannot widen what it may touch or slip in a command unseen. The AI guard (with Claude Code's settings) is read again only then.
 - Only your key reads it again: requests from an AI (`kura msg`) cannot.
 
@@ -226,7 +226,7 @@ The command runs in the active pane's folder. Afterwards both panes are read aga
 
 Quitting (`q`) while background commands still run asks first: `N command(s) still running. Quit anyway? (y/n)`. `y` quits and leaves them running; any other key cancels.
 
-Only your keys and the menu run commands; requests from an AI (`kura msg`) cannot run them.
+Only your keys and the menu run commands. Requests from an AI (`kura msg`) can run only a command with `ai = true`, with `kura msg run <name>` (see the field `ai` above).
 
 ## Keys
 
@@ -356,7 +356,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `narrow_pane` | Make this pane narrower (`{`) | filer, preview |
 | `widen_pane` | Make this pane wider (`}`) | filer, preview |
 | `equal_panes` | Make both panes equally wide (`_`) | filer, preview |
-| `cancel_task` | Cancel the copy or move running in the background (`Esc`) | filer |
+| `cancel_task` | Cancel the task running in the background (copy, move, delete, Trash, compare) (`Esc`) | filer |
 | `back` | Close / back | all but filer |
 | `help` | Key help (`?`) | all |
 

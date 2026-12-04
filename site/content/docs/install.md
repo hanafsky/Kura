@@ -40,11 +40,11 @@ curl -fsSL https://hanafsky.com/Kura/install.sh | sh
 wget -qO- https://hanafsky.com/Kura/install.sh | sh
 ```
 
-[install.sh](https://github.com/hanafsky/Kura/blob/main/install.sh) is a POSIX `sh` script. It picks the archive for your OS and CPU (`uname`), downloads it with curl or wget, checks it against its `.sha256` (with `sha256sum` or `shasum -a 256`) and stops if they differ, checks that the binary runs, and puts `kura` in `~/.local/bin`. It never uses sudo. If `~/.local/bin` is not on your `PATH`, it says how to add it. Running it again updates kura.
+[install.sh](https://github.com/hanafsky/Kura/blob/main/install.sh) is a POSIX `sh` script. It picks the archive for your OS and CPU (`uname`), downloads it with curl or wget, checks it against its `.sha256` (with `sha256sum`, `shasum -a 256` or `openssl`) and stops if they differ, checks that the binary runs, and puts `kura` in `~/.local/bin`. It never uses sudo. If `~/.local/bin` is not on your `PATH`, it says how to add it. Running it again updates kura.
 
 | Variable or option | Does |
 | --- | --- |
-| `KURA_VERSION=v1.5.0` | a given release instead of the latest |
+| `KURA_VERSION=v1.5.0` | a given release instead of the latest (`1.5.0` without the `v` works too) |
 | `KURA_INSTALL_DIR=DIR` | where to put `kura` (default `~/.local/bin`) |
 | `KURA_DOWNLOAD_URL=URL` | a mirror of the release files (`URL/latest/download/…`, `URL/download/v1.5.0/…`) |
 | `--file ARCHIVE` | install from an archive you downloaded yourself (below) |

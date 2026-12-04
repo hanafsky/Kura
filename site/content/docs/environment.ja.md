@@ -25,6 +25,7 @@ weight = 6
 | `KURA_MIGEMO` | `auto`（既定） · `kana` · `off` | `/` でローマ字で日本語の名前を探す。かなと、cmigemo があれば漢字も・かなだけ・使わない。[`[search]`](@/docs/config.ja.md#search) を参照。 |
 | `KURA_MIGEMO_DICT` | ファイルのパス | cmigemo の辞書。[`migemo_dict`](@/docs/config.ja.md#search) を参照。 |
 | `KURA_AGENT_LOG` | ファイルのパス | `A` が読む（フックが書く）、エージェントが編集したファイルのログ。既定は `$XDG_STATE_HOME/kura/agent-changes.log`、つまり `~/.local/state/kura/agent-changes.log`。 |
+| `KURA_LOG` | `off`（`false`、`0`、`no` も可） | プライベートモード：あなたの操作を何もログに書きません（`kura --private` と同じ）。[`kura log`](@/docs/agents.ja.md#what-you-did-kura-log) を参照。 |
 | `KURA_CONFIG` | ファイルのパス | `$XDG_CONFIG_HOME/kura/config.toml`（`~/.config/kura/config.toml`）の代わりに読む [設定ファイル](@/docs/config.ja.md)。 |
 | `KURA_SOCKET` | ソケットのパス | `kura msg` の送り先（`--socket`・`--pane`・`--terminal` がないとき）。kura は自分が起動するプログラム（`e` で開くエディタなど）にこれを設定するので、それらは自分の kura に届きます。 |
 
@@ -39,7 +40,7 @@ weight = 6
 | 変数 | 効果 |
 | --- | --- |
 | `XDG_CONFIG_HOME` | [設定ファイル](@/docs/config.ja.md) を置くフォルダの基点（`$XDG_CONFIG_HOME/kura/config.toml`）。未設定なら `~/.config`。 |
-| `XDG_STATE_HOME` | 既定のエージェントのログ（`$XDG_STATE_HOME/kura/agent-changes.log`）とお気に入り（`$XDG_STATE_HOME/kura/bookmarks`）の置き場所。未設定なら `~/.local/state`。 |
+| `XDG_STATE_HOME` | kura が状態を置くフォルダの基点。どれも `$XDG_STATE_HOME/kura/` に置きます：既定のエージェントのログ（`agent-changes.log`）、自分の操作のログ（`human-changes.log`。`kura log` が読む）、AI から頼まれた操作のログ（[`ai-actions.log`](@/docs/ai-safety.ja.md)）、お気に入り（`bookmarks`）。未設定なら `~/.local/state`。 |
 | `HOME`（なければ `USERPROFILE`） | 既定のエージェントのログの場所に使います。`HOME` は `W` の一覧でパスを `~` に縮めるのにも使います。 |
 | `XDG_RUNTIME_DIR` | `kura msg` のソケットの置き場所：`$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`。未設定なら `<一時フォルダ>/kura-<uid>/kura-<pid>.sock`（一時フォルダは `$TMPDIR`、なければ `/tmp`）。 |
 

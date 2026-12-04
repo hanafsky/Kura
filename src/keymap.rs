@@ -423,8 +423,8 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         "cancel_task",
         Command::CancelTask,
         Tr::new(
-            "Cancel the copy or move running in the background",
-            "バックグラウンドのコピー・移動を止める",
+            "Cancel the task running in the background (copy, move, delete, Trash, compare)",
+            "バックグラウンドの作業（コピー・移動・削除・ゴミ箱・比較）を止める",
         ),
     ),
     (

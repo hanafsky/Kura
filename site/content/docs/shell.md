@@ -9,13 +9,19 @@ weight = 5
 ```
 kura [OPTIONS] [LEFT] [RIGHT]
 kura msg [--socket <PATH> | --pane <ID> | --terminal <ID>] <reveal|cd> <PATH>
-kura msg [...] do <ACTION> [--count N] | run <NAME> | state | list
+kura msg [...] do <ACTION> [--count N] | run <NAME> | state | plan <FILE> [--no-wait] | list
+kura config check [FILE] [--json] | schema | path
+kura agent-guide [--install claude [--project] [--force]]
+kura log [--since WHEN] [--under DIR] [--json]
+kura mcp
 ```
 
 - `LEFT` / `RIGHT` — directories for the left / right pane. With one path it is used for the left pane; an omitted pane starts in the current directory. Relative paths are resolved against the current directory, and each must be a directory.
 - `--last-dir-path <FILE>` — on exit, write the active pane's directory to `FILE` (for [cd on exit](#cd-on-exit)).
+- `--private` — private mode: log nothing of what you do (see [What you did](@/docs/agents.md#what-you-did-kura-log)); `KURA_LOG=off` does the same.
 - `-h`, `--help` / `-V`, `--version`.
 - `kura msg …` — send a command to a running kura, see [Agent terminals](@/docs/agents.md#kura-msg). To open a directory that is called `msg`, write `kura ./msg`.
+- `kura config …` — check the [config file](@/docs/config.md) and print its schema or path; `kura agent-guide` — the guide for AI agents (see [Let an AI write it](@/docs/ai-config.md)); [`kura log`](@/docs/agents.md#what-you-did-kura-log) — what you did to files, for AI; [`kura mcp`](@/docs/agents.md#kura-mcp) — serve MCP for AI agents. A directory with one of these names is opened the same way: `kura ./config`, `kura ./log`, `kura ./mcp`.
 
 ## cd on exit
 

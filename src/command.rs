@@ -101,8 +101,9 @@ pub enum Command {
     /// Move the marked entries (or the one under the cursor) to the
     /// directory of the opposite pane (`m` / `F6`).
     MoveToOther,
-    /// Cancel the copy or move running in the background (`Esc` in the
-    /// file list); those waiting go on ([`crate::task`]).
+    /// Cancel the task running in the background: a copy, move, delete,
+    /// move to the Trash or comparison (`Esc` in the file list); those
+    /// waiting go on ([`crate::task`]).
     CancelTask,
     /// Open the opposite pane's directory in the active pane (`<`).
     SyncFromOther,

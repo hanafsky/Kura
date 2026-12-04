@@ -40,11 +40,11 @@ curl -fsSL https://hanafsky.com/Kura/install.sh | sh
 wget -qO- https://hanafsky.com/Kura/install.sh | sh
 ```
 
-[install.sh](https://github.com/hanafsky/Kura/blob/main/install.sh) は POSIX の `sh` スクリプトです。OS と CPU（`uname`）に合うアーカイブを選んで curl か wget で落とし、`.sha256` と照らし合わせ（`sha256sum` か `shasum -a 256`）、違えば中止します。バイナリが動くことを確かめてから `~/.local/bin` に `kura` を置きます。sudo は使いません。`~/.local/bin` が `PATH` に無ければ、足し方を案内します。もう一度実行すると kura を更新します。
+[install.sh](https://github.com/hanafsky/Kura/blob/main/install.sh) は POSIX の `sh` スクリプトです。OS と CPU（`uname`）に合うアーカイブを選んで curl か wget で落とし、`.sha256` と照らし合わせ（`sha256sum`・`shasum -a 256`・`openssl` のどれか）、違えば中止します。バイナリが動くことを確かめてから `~/.local/bin` に `kura` を置きます。sudo は使いません。`~/.local/bin` が `PATH` に無ければ、足し方を案内します。もう一度実行すると kura を更新します。
 
 | 変数・オプション | 働き |
 | --- | --- |
-| `KURA_VERSION=v1.5.0` | 最新ではなく、この版を入れる |
+| `KURA_VERSION=v1.5.0` | 最新ではなく、この版を入れる（`v` を付けない `1.5.0` でも可） |
 | `KURA_INSTALL_DIR=DIR` | `kura` を置くフォルダ（既定は `~/.local/bin`） |
 | `KURA_DOWNLOAD_URL=URL` | リリースのファイルのミラー（`URL/latest/download/…`、`URL/download/v1.5.0/…`） |
 | `--file ARCHIVE` | 自分で落としたアーカイブから入れる（下を参照） |
