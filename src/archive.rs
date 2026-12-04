@@ -202,8 +202,9 @@ pub enum Stop {
     /// The file ends early: cut in the middle, or without the blocks
     /// that end a tar.
     Cut,
-    /// A long name, link or pax header over [`EXT_HEADER_MAX`].
-    LongHeader,
+    /// A long name or link over [`NAME_HEADER_MAX`], or a pax header over
+    /// [`PAX_HEADER_MAX`] (`max`).
+    LongHeader { max: u64 },
     /// A pax header gives another size than the tar header.
     PaxSize,
     /// A sparse file with extension headers (not read).
@@ -625,9 +626,12 @@ fn zip_error(e: zip::result::ZipError) -> io::Error {
     }
 }
 
-/// Longest GNU long name / long link or pax header read: they are kept in
-/// memory (the tar crate would read any size).
-pub const EXT_HEADER_MAX: u64 = 64 * 1024;
+/// Longest GNU long name / long link read: it is kept in memory (the tar
+/// crate would read any size).
+pub const NAME_HEADER_MAX: u64 = 64 * 1024;
+/// Longest pax header read: larger than a name, as macOS `tar` puts
+/// extended attributes (resource forks too) in it.
+pub const PAX_HEADER_MAX: u64 = 1024 * 1024;
 
 /// Read the headers of a tar archive, skipping the contents by seeking.
 /// A tar that ends without its end-of-archive blocks is listed as cut
@@ -728,7 +732,7 @@ fn trim_nuls(mut v: Vec<u8>) -> Vec<u8> {
 }
 
 /// Go through the raw entries of a tar (extension headers are read here,
-/// at most [`EXT_HEADER_MAX`] each). Returns the listing and where the
+/// at most [`NAME_HEADER_MAX`] / [`PAX_HEADER_MAX`] each). Returns the listing and where the
 /// last entry ends. An error after some members ends the listing with
 /// what was read ([`Stop`]); before any, it is returned.
 fn collect_tar<R: Read>(
@@ -772,21 +776,21 @@ fn collect_tar<R: Read>(
             .saturating_add(stored.div_ceil(512).saturating_mul(512));
         let t = header.entry_type();
         let slot = if t.is_gnu_longname() {
-            Some(&mut ext.long_name)
+            Some((&mut ext.long_name, NAME_HEADER_MAX))
         } else if t.is_gnu_longlink() {
-            Some(&mut ext.long_link)
+            Some((&mut ext.long_link, NAME_HEADER_MAX))
         } else if t.is_pax_local_extensions() {
-            Some(&mut ext.pax)
+            Some((&mut ext.pax, PAX_HEADER_MAX))
         } else {
             None
         };
-        if let Some(slot) = slot {
-            if stored > EXT_HEADER_MAX {
-                listing.stopped = Some(Stop::LongHeader);
+        if let Some((slot, max)) = slot {
+            if stored > max {
+                listing.stopped = Some(Stop::LongHeader { max });
                 break;
             }
             let mut data = Vec::new();
-            if let Err(e) = (&mut entry).take(EXT_HEADER_MAX).read_to_end(&mut data) {
+            if let Err(e) = (&mut entry).take(max).read_to_end(&mut data) {
                 failed(&mut listing, e)?;
                 break;
             }
@@ -1131,10 +1135,13 @@ pub fn render(listing: &Listing) -> String {
                 "Partial: the archive is cut short; {shown} item(s) found until then",
                 "途中まで: アーカイブが途中で切れている（そこまでの {shown} 件）"
             ),
-            Stop::LongHeader => tf!(
-                "Partial: a name or header over 64K; {shown} item(s) found until then",
-                "途中まで: 64K を超える名前かヘッダーがあった（そこまでの {shown} 件）"
-            ),
+            Stop::LongHeader { max } => {
+                let max = format_size(*max);
+                tf!(
+                    "Partial: a name or header over {max}; {shown} item(s) found until then",
+                    "途中まで: {max} を超える名前かヘッダーがあった（そこまでの {shown} 件）"
+                )
+            }
             Stop::PaxSize => tf!(
                 "Partial: a pax header gives another size than the tar header; {shown} item(s) found until then",
                 "途中まで: pax ヘッダーの大きさが tar ヘッダーと違う（そこまでの {shown} 件）"
@@ -1967,13 +1974,25 @@ mod tests {
         );
 
         // Over the limit: not read into memory, the listing ends there.
-        // (512 MiB of zeros compresses to a few hundred KiB; 4 MiB will do.)
-        let big = vec![b'a'; 4 << 20];
-        for kind in [
-            tar::EntryType::GNULongName,
-            tar::EntryType::GNULongLink,
-            tar::EntryType::XHeader,
-        ] {
+        let name_max = NAME_HEADER_MAX as usize;
+        let pax_max = PAX_HEADER_MAX as usize;
+        let cases = [
+            (
+                tar::EntryType::GNULongName,
+                name_max + 1,
+                NAME_HEADER_MAX,
+                "64K",
+            ),
+            (
+                tar::EntryType::GNULongLink,
+                name_max + 1,
+                NAME_HEADER_MAX,
+                "64K",
+            ),
+            (tar::EntryType::XHeader, pax_max + 1, PAX_HEADER_MAX, "1.0M"),
+        ];
+        for (kind, len, max, label) in cases {
+            let big = vec![b'a'; len];
             let tar = raw_tar(&mut [
                 (gnu_header(b"first", tar::EntryType::Regular, 1), b"a"),
                 (gnu_header(b"././@LongLink", kind, big.len() as u64), &big),
@@ -1984,10 +2003,29 @@ mod tests {
                 stream(&gzip(&tar), Kind::TarGz, &Limits::default()).unwrap(),
             ] {
                 assert_eq!(names(&listing), ["first"], "{kind:?}");
-                assert_eq!(listing.stopped, Some(Stop::LongHeader));
-                assert!(render(&listing).contains("Partial: a name or header over 64K; 1 item(s)"));
+                assert_eq!(listing.stopped, Some(Stop::LongHeader { max }));
+                let text = render(&listing);
+                let said = format!("Partial: a name or header over {label}; 1 item(s)");
+                assert!(text.contains(&said), "{text}");
             }
         }
+
+        // A pax header over the name limit but within its own (extended
+        // attributes): read.
+        let mut x = pax(&[("path", "with-xattrs")]);
+        let xattr = "z".repeat(name_max * 2);
+        x.extend(pax(&[("LIBARCHIVE.xattr.com.apple.ResourceFork", &xattr)]));
+        let tar = raw_tar(&mut [
+            (
+                gnu_header(b"pax", tar::EntryType::XHeader, x.len() as u64),
+                &x,
+            ),
+            (gnu_header(b"plain", tar::EntryType::Regular, 1), b"a"),
+            (gnu_header(b"next", tar::EntryType::Regular, 1), b"b"),
+        ]);
+        let listing = seekable(&tar).unwrap();
+        assert_eq!(names(&listing), ["with-xattrs", "next"]);
+        assert_eq!(listing.stopped, None);
     }
 
     #[test]

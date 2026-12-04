@@ -63,7 +63,7 @@ zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
 - Limits against archives made to exhaust memory or time:
   - A zip whose table of contents is over 64 MiB or has over 1,000,000 items says `The table of contents is too large to list` and is not read. Reading stops there too when the zip turns out to need more than its end record said.
   - A compressed tar stops after 2 GiB has been decompressed and lists what it found until then (`Partial: …`). An xz file is not decompressed when it needs more than 256 MiB of memory.
-  - A long name, link or pax header over 64 KiB, a pax size that differs from the tar header, or a sparse file with extension headers ends the listing there (`Partial: …`).
+  - A long name or link over 64 KiB, a pax header over 1 MiB, a pax size that differs from the tar header, or a sparse file with extension headers ends the listing there (`Partial: …`).
 - A tar that ends early (cut in the middle, or without the blocks that end a tar) lists what was read (`Partial: …`). A zstd file cut short often shows nothing: a frame whose size is known is given out only at its end.
 - Reading happens in the background like for text ("Loading…" while it takes longer than a moment).
 - Zip names that are not UTF-8 (zip files made on Japanese Windows) are read as Shift_JIS.
