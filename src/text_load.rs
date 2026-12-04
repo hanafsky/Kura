@@ -1,13 +1,24 @@
 //! Reading text for the `P` pane preview and the `Enter` viewer off the
 //! event loop (#200), like images and documents ([`crate::preview`]).
+//! Only reading the file and rendering it (decoding, highlighting) move
+//! off; looking the entry up (its modification time for the preview,
+//! whether it is a folder for `Enter`) is still done on the event loop.
 //!
 //! A [`TextLoader`] has one worker thread (started at the first request)
 //! and keeps only the latest request: [`TextLoader::start`] replaces one
-//! that has not started yet, and one being read stops at its next chunk
-//! (the generation it was asked for is no longer the current one). So
+//! that has not started yet, and one being read stops at its next read
+//! (the generation it was asked for is no longer the current one): every
+//! 64 KiB, and on an ssh host every round trip, 64 KiB for the preview and
+//! up to 512 KiB for the viewer ([`crate::vfs::Fs::open_read_by`]). So
 //! moving the cursor quickly over files on a slow file system (an ssh
 //! host, NFS) reads the last one, and a late result never replaces what
 //! was asked for after it.
+//!
+//! A worker that panics answers with an error; one that has read a
+//! request for longer than [`STUCK`] (a frozen file system) is left to
+//! itself and the next request gets a new thread (at most [`MAX_LEFT`]
+//! are left at a time). FIFOs and devices are not read at all
+//! ([`is_special`]).
 //!
 //! The worker reads, decodes and highlights ([`TextDoc::for_file`]); the
 //! event loop takes the result with [`TextLoader::poll`]. A file read
@@ -34,6 +45,15 @@ pub const GRACE: Duration = Duration::from_millis(40);
 const CHUNK: usize = 64 * 1024;
 /// Shown while the file is read.
 pub const LOADING: Tr = Tr::new("Loading…", "読み込み中…");
+/// Shown instead of reading a FIFO, a device or a socket.
+pub const NOT_REGULAR: Tr = Tr::new("Not a regular file", "通常のファイルではない");
+
+/// Whether `meta` (followed links) is neither a file nor a folder: a FIFO,
+/// a device, a socket, whose reading may never end.
+pub fn is_special(meta: &std::fs::Metadata) -> bool {
+    let kind = meta.file_type();
+    !kind.is_file() && !kind.is_dir()
+}
 
 /// What to read.
 pub struct Request {
@@ -69,7 +89,7 @@ pub fn load(request: &Request, cancelled: &dyn Fn() -> bool) -> Option<Loaded> {
     }
     let bytes = match request
         .fs
-        .open_read(path)
+        .open_read_by(path, step(request.limit))
         .and_then(|mut r| read_up_to(&mut r, request.limit, cancelled))
     {
         Ok(Some(bytes)) => bytes,
@@ -102,6 +122,17 @@ pub fn load(request: &Request, cancelled: &dyn Fn() -> bool) -> Option<Loaded> {
     let mut doc = TextDoc::for_file(title, path, text);
     doc.show_markdown_source(request.markdown_source);
     Some(Loaded::Text(doc))
+}
+
+/// Bytes fetched per round trip from an ssh host ([`Fs::open_read_by`]):
+/// [`CHUNK`] for the preview, so that it reads no more than its limit and
+/// stops soon when no longer wanted; the most for the viewer, which reads
+/// the whole file (up to 512 KiB at a time, stopping between them).
+fn step(limit: Option<usize>) -> usize {
+    match limit {
+        Some(_) => CHUNK,
+        None => usize::MAX,
+    }
 }
 
 /// Read `r` to its end, or `limit` bytes. `None` when `cancelled`.
@@ -140,23 +171,74 @@ struct Slot {
     closed: bool,
 }
 
-struct Shared {
+/// One worker thread: its request slot and what it is doing.
+struct Worker {
     slot: Mutex<Slot>,
     ready: Condvar,
-    /// The generation wanted now; a load of another one stops.
-    current: AtomicU64,
+    /// Since when it reads a request (`None`: waiting for one).
+    since: Mutex<Option<Instant>>,
+    /// Cleared when the thread ends (also by a panic).
+    alive: std::sync::atomic::AtomicBool,
 }
 
-impl Shared {
+impl Worker {
+    fn new() -> Arc<Self> {
+        Arc::new(Worker {
+            slot: Mutex::default(),
+            ready: Condvar::new(),
+            since: Mutex::new(None),
+            alive: std::sync::atomic::AtomicBool::new(true),
+        })
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Slot> {
         self.slot.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Whether it has been reading one request for `stuck` or longer.
+    fn stuck(&self, stuck: Duration) -> bool {
+        let since = *self.since.lock().unwrap_or_else(|e| e.into_inner());
+        since.is_some_and(|t| t.elapsed() >= stuck)
+    }
+
+    /// Let it end after what it reads now.
+    fn close(&self) {
+        self.lock().closed = true;
+        self.ready.notify_all();
+    }
 }
 
-fn worker(shared: Arc<Shared>, tx: mpsc::Sender<Done>) {
+/// Clears [`Worker::alive`] when the thread ends, however it ends.
+struct Ending(Arc<Worker>);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.0.alive.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A worker reading one request for this long is left to itself (a read
+/// stuck on a frozen file system or a FIFO); the next request gets a new
+/// thread. Its late result has an old generation and is dropped.
+const STUCK: Duration = Duration::from_secs(3);
+/// At most this many workers left to themselves run at a time; past it a
+/// request waits for the current worker instead of starting another.
+const MAX_LEFT: usize = 4;
+
+/// Why there is no result: the worker panicked or ended.
+fn stopped() -> io::Error {
+    io::Error::other("the text could not be read (the reader stopped)")
+}
+
+fn worker(me: Arc<Worker>, current: Arc<AtomicU64>, tx: mpsc::Sender<Done>) {
+    let _ending = Ending(me.clone());
     loop {
         let (generation, request) = {
-            let mut slot = shared.lock();
+            let mut slot = me.lock();
             loop {
                 if slot.closed {
                     return;
@@ -164,11 +246,18 @@ fn worker(shared: Arc<Shared>, tx: mpsc::Sender<Done>) {
                 if let Some(next) = slot.request.take() {
                     break next;
                 }
-                slot = shared.ready.wait(slot).unwrap_or_else(|e| e.into_inner());
+                slot = me.ready.wait(slot).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let cancelled = || shared.current.load(Ordering::SeqCst) != generation;
-        if let Some(loaded) = load(&request, &cancelled) {
+        *me.since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        let cancelled = || current.load(Ordering::SeqCst) != generation;
+        // A panic (a bug, or in the highlighter) answers the request
+        // instead of leaving it "Loading…" for good (like `crate::task`).
+        let loaded =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&request, &cancelled)))
+                .unwrap_or_else(|_| Some(Loaded::Failed(stopped())));
+        *me.since.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(loaded) = loaded {
             if !cancelled() && tx.send(Done { generation, loaded }).is_err() {
                 return;
             }
@@ -178,10 +267,14 @@ fn worker(shared: Arc<Shared>, tx: mpsc::Sender<Done>) {
 
 /// See the module.
 pub struct TextLoader {
-    shared: Arc<Shared>,
+    /// The worker taking requests (`None` before the first).
+    worker: Option<Arc<Worker>>,
+    /// Workers left to themselves ([`STUCK`]), until they end.
+    left: Vec<Arc<Worker>>,
+    /// The generation wanted now; a load of another one stops.
+    current: Arc<AtomicU64>,
     tx: mpsc::Sender<Done>,
     results: mpsc::Receiver<Done>,
-    started: bool,
     /// Generation of the request whose result is awaited.
     pending: Option<u64>,
     next: u64,
@@ -189,24 +282,24 @@ pub struct TextLoader {
     pub threaded: bool,
     /// See [`GRACE`].
     pub grace: Duration,
+    /// See [`STUCK`].
+    pub stuck: Duration,
 }
 
 impl TextLoader {
     pub fn new() -> Self {
         let (tx, results) = mpsc::channel();
         TextLoader {
-            shared: Arc::new(Shared {
-                slot: Mutex::default(),
-                ready: Condvar::new(),
-                current: AtomicU64::new(0),
-            }),
+            worker: None,
+            left: Vec::new(),
+            current: Arc::new(AtomicU64::new(0)),
             tx,
             results,
-            started: false,
             pending: None,
             next: 0,
             threaded: !cfg!(test),
             grace: GRACE,
+            stuck: STUCK,
         }
     }
 
@@ -223,13 +316,9 @@ impl TextLoader {
             return load(&request, &|| false);
         }
         self.pending = Some(generation);
-        self.shared.lock().request = Some((generation, request));
-        self.shared.ready.notify_one();
-        if !self.started {
-            self.started = true;
-            let (shared, tx) = (self.shared.clone(), self.tx.clone());
-            std::thread::spawn(move || worker(shared, tx));
-        }
+        let worker = self.worker();
+        worker.lock().request = Some((generation, request));
+        worker.ready.notify_one();
         if !was_idle {
             return None;
         }
@@ -247,11 +336,37 @@ impl TextLoader {
         }
     }
 
+    /// The worker to give a request to: a new one when there is none, it
+    /// ended, or it is stuck (and not too many are stuck already).
+    fn worker(&mut self) -> Arc<Worker> {
+        self.left.retain(|w| w.alive());
+        let replace = match &self.worker {
+            None => true,
+            Some(w) if !w.alive() => true,
+            Some(w) => w.stuck(self.stuck) && self.left.len() < MAX_LEFT,
+        };
+        if replace {
+            if let Some(old) = self.worker.take() {
+                old.close();
+                if old.alive() {
+                    self.left.push(old);
+                }
+            }
+            let w = Worker::new();
+            let (me, current, tx) = (w.clone(), self.current.clone(), self.tx.clone());
+            std::thread::spawn(move || worker(me, current, tx));
+            self.worker = Some(w);
+        }
+        self.worker.clone().expect("a worker")
+    }
+
     /// Forget the pending request; a read of it stops at its next chunk.
     pub fn cancel(&mut self) {
         if self.pending.take().is_some() {
             self.bump();
-            self.shared.lock().request = None;
+            if let Some(w) = &self.worker {
+                w.lock().request = None;
+            }
         }
     }
 
@@ -263,6 +378,11 @@ impl TextLoader {
                 return Some(done.loaded);
             }
         }
+        // Its worker ended without answering.
+        if self.pending.is_some() && self.worker.as_ref().is_some_and(|w| !w.alive()) {
+            self.pending = None;
+            return Some(Loaded::Failed(stopped()));
+        }
         None
     }
 
@@ -273,18 +393,19 @@ impl TextLoader {
 
     fn bump(&mut self) -> u64 {
         self.next += 1;
-        self.shared.current.store(self.next, Ordering::SeqCst);
+        self.current.store(self.next, Ordering::SeqCst);
         self.next
     }
 }
 
 impl Drop for TextLoader {
-    /// The worker ends after what it reads now (a read stuck on a host is
-    /// not waited for).
+    /// The workers end after what they read now (a read stuck on a host
+    /// is not waited for).
     fn drop(&mut self) {
-        self.shared.current.store(u64::MAX, Ordering::SeqCst);
-        self.shared.lock().closed = true;
-        self.shared.ready.notify_all();
+        self.current.store(u64::MAX, Ordering::SeqCst);
+        for w in self.worker.iter().chain(&self.left) {
+            w.close();
+        }
     }
 }
 
@@ -310,6 +431,8 @@ pub mod slow {
         pub reads: Arc<AtomicUsize>,
         pub opens: Arc<AtomicUsize>,
         pub busy: bool,
+        /// Opening a file named `panic…` panics.
+        pub panics: bool,
     }
 
     struct Drip {
@@ -367,6 +490,9 @@ pub mod slow {
         }
         fn open_read(&self, p: &Path) -> io::Result<Box<dyn io::Read + Send>> {
             self.opens.fetch_add(1, Ordering::SeqCst);
+            if self.panics && starts(p, "panic") {
+                panic!("a bug while reading");
+            }
             if self.busy {
                 return Err(crate::sftp::busy());
             }
@@ -554,6 +680,65 @@ mod tests {
         open.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(50));
         assert!(loader.poll().is_none());
+    }
+
+    #[test]
+    fn a_panic_while_reading_is_an_error_and_the_next_file_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("panic.txt");
+        let good = dir.path().join("good.txt");
+        std::fs::write(&bad, "x\n").unwrap();
+        std::fs::write(&good, "good\n").unwrap();
+        let fs: Arc<dyn Fs> = Arc::new(SlowFs {
+            panics: true,
+            ..Default::default()
+        });
+        let mut loader = TextLoader::new();
+        loader.threaded = true;
+        loader.grace = Duration::ZERO;
+        let _ = loader.start(request(fs.clone(), &bad, Some(1024)));
+        assert!(title(&wait(&mut loader)).starts_with("failed: "));
+        assert!(!loader.busy());
+        let _ = loader.start(request(fs, &good, Some(1024)));
+        assert_eq!(title(&wait(&mut loader)), "good.txt");
+    }
+
+    #[test]
+    fn a_stuck_read_is_left_and_the_next_file_gets_a_new_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow_file = dir.path().join("slow.txt");
+        let fast_file = dir.path().join("fast.txt");
+        std::fs::write(&slow_file, "slow\n").unwrap();
+        std::fs::write(&fast_file, "fast\n").unwrap();
+        let slow = SlowFs::default();
+        let open = slow.open.clone();
+        let fs: Arc<dyn Fs> = Arc::new(slow);
+        let mut loader = TextLoader::new();
+        loader.threaded = true;
+        loader.grace = Duration::ZERO;
+        loader.stuck = Duration::from_millis(20);
+        // Stuck ones pile up only to the limit.
+        for _ in 0..MAX_LEFT + 3 {
+            let _ = loader.start(request(fs.clone(), &slow_file, Some(1024)));
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        assert_eq!(loader.left.len(), MAX_LEFT);
+        open.store(true, Ordering::SeqCst);
+        let _ = loader.start(request(fs.clone(), &fast_file, Some(1024)));
+        assert_eq!(title(&wait(&mut loader)), "fast.txt");
+        // Once they end, they are let go of.
+        let start = Instant::now();
+        while loader.left.iter().any(|w| w.alive()) {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        open.store(false, Ordering::SeqCst);
+        let _ = loader.start(request(fs.clone(), &slow_file, Some(1024)));
+        std::thread::sleep(Duration::from_millis(60));
+        let _ = loader.start(request(fs, &fast_file, Some(1024)));
+        assert_eq!(loader.left.len(), 1, "the ended ones are gone");
+        assert_eq!(title(&wait(&mut loader)), "fast.txt");
+        open.store(true, Ordering::SeqCst);
     }
 
     #[test]

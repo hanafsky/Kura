@@ -584,10 +584,15 @@ pub struct App {
     /// Text preview of the entry under the cursor in the opposite pane
     /// (`P`); `None` while it is off.
     pub text_preview: Option<PanePreview>,
-    /// Reads the files of the pane preview off the event loop.
+    /// Reads (and highlights) the files of the pane preview off the event
+    /// loop; the entry is still looked up on it ([`crate::text_load`]).
     pub text_loads: crate::text_load::TextLoader,
-    /// Reads the file of the text viewer (`Enter`) off the event loop.
+    /// Reads (and highlights) the file of the text viewer (`Enter`) off
+    /// the event loop; the entry is still looked up on it.
     pub viewer_load: crate::text_load::TextLoader,
+    /// What [`App::viewer_load`] brought while a view over the viewer
+    /// (`?`) was open; shown when back in the viewer.
+    pub viewer_ready: Option<crate::text_load::Loaded>,
     /// Width × height of the text viewer's text area at the last draw, so
     /// that scrolling can stop at the last wrapped row (`G`, `j`). `None`
     /// before the viewer was first drawn.
@@ -743,6 +748,7 @@ impl App {
             text_preview: None,
             text_loads: crate::text_load::TextLoader::new(),
             viewer_load: crate::text_load::TextLoader::new(),
+            viewer_ready: None,
             viewer_size: None,
             list_height: None,
             ade: crate::ade::Ade::None,
@@ -1298,10 +1304,14 @@ impl App {
             return;
         };
         // On an ssh host the modification time of the listing is used, so
-        // that a draw costs no round trip.
-        let mtime = match host {
-            Some(_) => listed_mtime,
-            None => fs.metadata(&path).ok().and_then(|m| m.modified),
+        // that a draw costs no round trip. Here the file is looked up on
+        // the event loop (only reading it is not).
+        let (mtime, special) = match host {
+            Some(_) => (listed_mtime, false),
+            None => match std::fs::metadata(&path) {
+                Ok(m) => (m.modified().ok(), crate::text_load::is_special(&m)),
+                Err(_) => (None, false),
+            },
         };
         let key = (host, path.clone(), mtime);
         let Some(preview) = self.text_preview.as_ref() else {
@@ -1314,6 +1324,9 @@ impl App {
         // Shown by `App::preview`, or the commands to install: nothing to read.
         let instead = if is_media {
             Some(String::new())
+        } else if special {
+            // A FIFO, a device: reading it may never end.
+            Some(crate::text_load::NOT_REGULAR.get().to_string())
         } else {
             self.missing_preview_hint(&path)
         };
@@ -1392,8 +1405,14 @@ impl App {
         // the viewer (`?`) it is kept and shown once back.
         if !returns_to_viewer(&self.mode) {
             self.viewer_load.cancel();
-        } else if matches!(self.mode, Mode::Viewer { .. }) {
-            if let Some(loaded) = self.viewer_load.poll() {
+            self.viewer_ready = None;
+            return changed;
+        }
+        if let Some(loaded) = self.viewer_load.poll() {
+            self.viewer_ready = Some(loaded);
+        }
+        if matches!(self.mode, Mode::Viewer { .. }) {
+            if let Some(loaded) = self.viewer_ready.take() {
                 self.show_in_viewer(loaded);
                 changed = true;
             }
@@ -1450,6 +1469,18 @@ impl App {
             }
             return;
         }
+        // A FIFO, a device: reading it may never end.
+        let special = pane.local_dir().is_some()
+            && std::fs::metadata(&path).is_ok_and(|m| crate::text_load::is_special(&m));
+        if special {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let text = tt!(
+                "Not a regular file: {name}",
+                "通常のファイルではない: {name}"
+            );
+            self.notify_info(text);
+            return;
+        }
         // The viewer reads the whole file; over ssh that could take long.
         let size = pane.items.get(pane.selected).map_or(0, Entry::len);
         if pane.local_dir().is_none() && size > REMOTE_VIEW_MAX {
@@ -1471,6 +1502,7 @@ impl App {
             limit: None,
             markdown_source: false,
         };
+        self.viewer_ready = None;
         match self.viewer_load.start(request) {
             Some(loaded) => {
                 // Read at once: no "Loading…" first.

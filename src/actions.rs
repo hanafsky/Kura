@@ -697,12 +697,20 @@ fn refuse_inside(app: &mut App, path: &Path) {
 
 /// [`refuse_busy`] for `paths` on the host of `location`.
 fn refuse_busy_at(app: &mut App, location: &Location, paths: &[PathBuf], writing: bool) -> bool {
-    let busy = paths.iter().find_map(|p| {
-        app.tasks
-            .busy_with(&location.with_path(p.to_path_buf()), writing)
-            .map(|job| (p, job))
-    });
-    let Some((path, job)) = busy else {
+    let busy: Vec<_> = paths
+        .iter()
+        .filter_map(|p| {
+            app.tasks
+                .busy_with(&location.with_path(p.to_path_buf()), writing)
+                .map(|job| (p, job))
+        })
+        .collect();
+    // A copy, move or deletion says more than a comparison.
+    let first = busy
+        .iter()
+        .find(|(_, job)| *job != crate::progress::Job::Compare)
+        .or(busy.first());
+    let Some(&(path, job)) = first else {
         return false;
     };
     app.notify_error(busy_text(&display_name(path), job));

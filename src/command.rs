@@ -3242,9 +3242,10 @@ mod tests {
         open.store(true, std::sync::atomic::Ordering::SeqCst);
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!app.poll_text_loads(), "not shown under the help");
-        assert!(app.text_loading());
+        assert!(!app.text_loading(), "kept, so the loop need not wake");
+        assert!(app.viewer_ready.is_some());
         let _ = app.apply(Command::Back);
-        poll_until(&mut app, |app| !app.text_loading());
+        assert!(app.poll_text_loads());
         assert!(matches!(
             &app.mode,
             Mode::Viewer { doc, .. } if doc.lines[0].to_string() == "slow"
@@ -3275,6 +3276,30 @@ mod tests {
         let _ = app.apply(Command::ChangeDir(tmp.path().join("empty")));
         app.sync_text_preview();
         assert_eq!(preview_text(&app), "");
+    }
+
+    #[test]
+    fn a_fifo_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            return; // no mkfifo here
+        }
+        let mut app = app_in(tmp.path());
+        app.text_loads.threaded = true;
+        app.viewer_load.threaded = true;
+        let _ = app.apply(Command::ToggleTextPreview);
+        assert_eq!(preview_text(&app), "Not a regular file");
+        assert!(!app.text_loading());
+        let _ = app.apply(Command::ToggleTextPreview);
+        let _ = app.apply(Command::Open);
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(message(&app), "Not a regular file: pipe");
+        assert!(!app.text_loading());
     }
 
     #[test]

@@ -1729,6 +1729,28 @@ mod threaded {
     }
 
     #[test]
+    fn a_copy_among_the_entries_says_more_than_the_comparison() {
+        let mut w = world();
+        let app = &mut w.app;
+        fs::write(w.dst.join("a"), "A").unwrap();
+        app.right.refresh().unwrap();
+        let _ = app.apply(Command::Compare(crate::compare::CompareBy::Contents));
+        assert!(app.tasks.active());
+        // `b` is copied too, `a` only compared.
+        app.tasks
+            .hold_for_tests(vec![Location::Local(w.src.join("b"))]);
+        for name in ["a", "b"] {
+            select(app, name);
+            let _ = app.apply(Command::ToggleMark);
+        }
+        let _ = app.apply(Command::Delete(crate::delete_confirm::DeleteKind::Normal));
+        assert!(matches!(app.mode, crate::mode::Mode::Filer));
+        assert_eq!(text(app), "Busy: b is being copied, moved or deleted");
+        fs::write(&w.gate, "").unwrap();
+        finish(app);
+    }
+
+    #[test]
     fn busy_text_names_the_comparison() {
         use crate::progress::Job;
         let compare = crate::actions::busy_text("x", Job::Compare);

@@ -37,7 +37,7 @@ The rendered view:
 `P` in the file list shows the entry under the cursor in the other pane and follows the cursor as you move (`j` / `k`, search, …). All file-list keys keep working; `P` again closes it.
 
 - Text files are highlighted; only the first 256 KiB is read. They are read in the background like images: moving the cursor quickly over large files or files on an ssh host never blocks keys, and only the file the cursor stops on is shown ("Loading…" while it takes longer than a moment). A file changed on disk keeps showing its old contents until the new ones are read.
-- Directories and binary files show a short note.
+- Directories and binary files show a short note. A FIFO, a device or anything else that is not a regular file is not read: it shows `Not a regular file` (and `Enter` does not open it).
 - Images and videos are shown in place (a video as its thumbnail and info), and PDF / Office documents as their first page (see [PDF and Office documents](#pdf-and-office-documents)).
 - Images load in the background ("Loading…" meanwhile), so moving quickly never blocks keys. The images / videos before and after the cursor are loaded ahead, and up to 5 previews (about 128 MB, shared with the `Enter` preview) are kept until `P` is closed.
 - `Enter` on an image switches to the `Enter` preview below; closing it returns to the `P` preview.
