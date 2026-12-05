@@ -91,7 +91,7 @@ zip アーカイブ: 3 件、圧縮後 1.2M、展開後 4.0M
 
 - mpv は kura がプレビューに使う画像のプロトコル（[画像プロトコル](#graphics-protocols) を参照）で描きます。Kitty → `mpv --vo=kitty --vo-kitty-use-shm=no`（herdr や ssh 越しでは共有メモリが使えないため）、Sixel → `--vo=sixel`、それ以外（iTerm2・ハーフブロック）→ `--vo=tct`（色付きの文字で描く）。パスは `--` の後ろに置くので、名前が `-` で始まるファイルでもオプションと誤解されません。シェルも通しません。
 - mpv は kura と一緒には入りません。無いときはステータスラインに `mpv が見つからない: 動画の再生には mpv が要る（brew install mpv / sudo apt install mpv で入る）`（英語の画面では `mpv not found: install it to play videos (brew install mpv / sudo apt install mpv)`）と出します。
-- mpv がエラーで終わったとき（再生できないファイルなど）は、ステータスラインに `mpv が終了コード 2 で終わった` のように出します。
+- mpv がエラーで終わったとき（再生できないファイルなど）は、ステータスラインに `mpv が終了コード 2 で終わった` のように出します。Ctrl-C で止めたときはエラーにしません。
 - [設定ファイル](@/docs/config.ja.md#preview) の `[preview] video_player` でコマンドごと差し替えられます。例 `video_player = "mpv --vo=tct --volume=50 -- {path}"`。外部コマンドの `run` と同じように単語に分け（シェルは通さない）、`{path}` が動画のパスになります。`{path}` だけの単語が無いときはパスを最後に足します。kura は `--vo` を足しません。
 - ssh の接続先のペインでは `ssh の接続先の動画はまだ再生できない`（英語の画面では `Videos on an ssh host cannot be played yet`）と出します。mpv は手元で動き、ファイルは接続先にあるためです。herdr --remote なら kura 自体が接続先で動くので、`w` は接続先の mpv で再生します（接続先に mpv を入れてください）。
 - 動画でないファイルでは `再生できるのは動画だけ`（英語の画面では `Only videos can be played`）と出します。動画として扱うのはプレビューと同じ拡張子です（mp4、m4v、mov、mkv、webm、avi、wmv、flv、mts、m2ts、3gp、mpg、mpeg）。

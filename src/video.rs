@@ -228,9 +228,14 @@ pub fn play<B: Backend<Error = io::Error>>(
     Ok(())
 }
 
+/// mpv's exit status when stopped by a signal (Ctrl-C) or another
+/// quit command than `q`: not a failure.
+const MPV_STOPPED: i32 = 4;
+
 /// The status line message for a player that did not end well.
 fn finished_message(name: &str, program: &Path, result: io::Result<ExitStatus>) -> Option<String> {
     match result {
+        Ok(status) if name == MPV && status.code() == Some(MPV_STOPPED) => None,
         Ok(status) => crate::editor::exit_message(name, status),
         Err(e) => Some(fs_error_message(&e, program)),
     }
@@ -364,16 +369,12 @@ mod tests {
     /// to `args` next to it.
     #[cfg(unix)]
     fn fake_player(dir: &Path, name: &str, exit: i32) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let script = dir.join(name);
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$(dirname \"$0\")/args\"\nexit {exit}\n"
+        crate::document::tests::write_script(
+            &dir.join(name),
+            &format!(
+                "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$(dirname \"$0\")/args\"\nexit {exit}"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         dir.join("args")
     }
 
@@ -449,6 +450,12 @@ mod tests {
         fake_player(bin.path(), "mpv", 0);
         let ok = run_isolated(&play, tmp.path());
         assert_eq!(finished_message("mpv", &play.program, Ok(ok)), None);
+
+        // Ctrl-C in mpv.
+        fake_player(bin.path(), "mpv", 4);
+        let stopped = run_isolated(&play, tmp.path());
+        assert_eq!(finished_message("mpv", &play.program, Ok(stopped)), None);
+        assert!(finished_message("vlc", &play.program, Ok(stopped)).is_some());
 
         let gone = io::Error::from(io::ErrorKind::NotFound);
         assert!(finished_message("mpv", &play.program, Err(gone)).is_some());

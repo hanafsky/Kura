@@ -52,6 +52,10 @@ pub enum Kind {
     WheelRows,
     /// A whole number above 0.
     Count,
+    /// A command: a string split into words like `run` of `[[commands]]`
+    /// ([`crate::external::split_words`]), or a list of words. Kept as
+    /// one string that splits back into the same words.
+    Command,
 }
 
 /// Range of [`Kind::Percent`].
@@ -197,7 +201,7 @@ pub const SETTINGS: &[Setting] = &[
     setting(
         "preview",
         "video_player",
-        Kind::Text,
+        Kind::Command,
         None,
         "Command `w` plays a video with, e.g. \"mpv --vo=tct -- {path}\" (split into words like `run` of [[commands]], no shell; `{path}` is the video, added at the end when missing). Default: mpv with --vo chosen from the image protocol",
     ),
@@ -748,12 +752,23 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
                 v,
             )),
             // Split like `run` of `[[commands]]`: an unclosed quote is a
-            // mistake now, not when `w` is pressed.
-            (_, DeValue::String(t)) if (s.section, s.key) == ("preview", "video_player") => {
-                check_text(s.kind, t)
-                    .and_then(|()| crate::external::split_words(t))
-                    .map(|_| Value::Text(t.to_string()))
-            }
+            // mistake now, not when the command is run.
+            (Kind::Command, DeValue::String(t)) => crate::external::split_words(t)
+                .and_then(command_words)
+                .map(|_| Value::Text(t.to_string())),
+            (Kind::Command, DeValue::Array(items)) => items
+                .iter()
+                .map(|i| match i.get_ref() {
+                    DeValue::String(t) => Ok(t.to_string()),
+                    v => Err(must_be_list_of_strings(v)),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(command_words)
+                .map(|words| Value::Text(crate::external::join_words(&words))),
+            (Kind::Command, v) => Err(must_be(
+                Tr::new("a string or a list of strings", "文字列か文字列のリスト"),
+                v,
+            )),
             (_, DeValue::String(t)) => check_text(s.kind, t).map(|()| Value::Text(t.to_string())),
             (_, v) => Err(must_be(A_STRING, v)),
         };
@@ -823,6 +838,18 @@ pub fn parse_size(t: &str) -> Result<u64, Text> {
         Some(0) => Err(SIZE_ABOVE_ZERO.into()),
         Some(bytes) => Ok(bytes),
         None => Err(tt!("\"{t}\" is too large", "\"{t}\" は大きすぎる")),
+    }
+}
+
+/// The words of a [`Kind::Command`], which must name a program.
+fn command_words(words: Vec<String>) -> Result<Vec<String>, Text> {
+    match words.first() {
+        Some(program) if !program.trim().is_empty() => Ok(words),
+        _ => Err(Tr::new(
+            "needs the program (and its arguments)",
+            "プログラム (とその引数) が要る",
+        )
+        .into()),
     }
 }
 
@@ -2084,7 +2111,22 @@ run = "tar --files={files}"
             ["mpv", "--vo=tct", "--title=a b", "--", "{path}"]
         );
         assert_eq!(Settings::default().video_player(), None);
-        for bad in ["\"mpv 'oops\"", "\" \"", "[\"mpv\"]", "1"] {
+        // A list, like `run`.
+        let (config, errs) =
+            parse("[preview]\nvideo_player = [\"mpv\", \"--title=a b\", \"{path}\"]\n");
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(
+            config.settings.video_player().unwrap(),
+            ["mpv", "--title=a b", "{path}"]
+        );
+        for bad in [
+            "\"mpv 'oops\"",
+            "\" \"",
+            "[]",
+            "[\"\"]",
+            "[\"mpv\", 1]",
+            "1",
+        ] {
             let (config, errs) = parse(&format!("[preview]\nvideo_player = {bad}\n"));
             assert_eq!(errs.len(), 1, "{bad}: {errs:?}");
             assert_eq!(errs[0].item, "preview.video_player");
