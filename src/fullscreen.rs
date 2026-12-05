@@ -115,6 +115,15 @@ impl App {
         self.zoom_pane(want, enabled);
     }
 
+    /// `w`: zoom kura's pane in herdr while a video plays, from the file
+    /// list and the half-screen preview too (`[preview] herdr_zoom`). The
+    /// next [`App::sync_pane_zoom`] unzooms it unless the full-screen
+    /// preview still covers the screen.
+    pub fn zoom_for_video(&mut self) {
+        let enabled = crate::config::settings().preview_herdr_zoom();
+        self.zoom_pane(true, enabled);
+    }
+
     /// Unzoom the pane if kura zoomed it (before quitting).
     pub fn release_pane_zoom(&mut self) {
         self.zoom_pane(false, false);
@@ -433,6 +442,66 @@ mod tests {
         app.release_pane_zoom();
         let on = json!(["pane.zoom", {"pane_id": "w1:p1", "mode": "on"}]);
         assert_eq!(sent(&fake), vec![on]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn herdr_zooms_kuras_pane_while_a_video_plays() {
+        let Some(fake) = fake_herdr(true) else {
+            return;
+        };
+        let (_dir, mut app) = app();
+        app.ade = Ade::Herdr(fake.env());
+        let on = json!(["pane.zoom", {"pane_id": "w1:p1", "mode": "on"}]);
+        let off = json!(["pane.zoom", {"pane_id": "w1:p1", "mode": "off"}]);
+        // From the file list (or the half-screen preview): zoomed while
+        // it plays, put back afterwards.
+        for mode in [Mode::Filer, Mode::Preview] {
+            app.mode = mode;
+            app.zoom_for_video();
+            app.sync_pane_zoom();
+        }
+        assert_eq!(
+            sent(&fake),
+            vec![on.clone(), off.clone(), on.clone(), off.clone()]
+        );
+        fake.requests.lock().unwrap().clear();
+        // From the full-screen preview: it stays zoomed for the preview.
+        app.preview_fullscreen = true;
+        app.sync_pane_zoom();
+        app.zoom_for_video();
+        app.sync_pane_zoom();
+        assert_eq!(sent(&fake), vec![on.clone()]);
+        // Closed later: unzoomed then.
+        let _ = app.apply(Command::Back);
+        app.sync_pane_zoom();
+        assert_eq!(sent(&fake), vec![on, off]);
+        assert!(app.message.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_zoomed_before_a_video_stays_zoomed() {
+        let Some(fake) = fake_herdr(false) else {
+            return;
+        };
+        let (_dir, mut app) = app();
+        app.ade = Ade::Herdr(fake.env());
+        app.zoom_for_video();
+        app.sync_pane_zoom();
+        let on = json!(["pane.zoom", {"pane_id": "w1:p1", "mode": "on"}]);
+        assert_eq!(sent(&fake), vec![on]);
+    }
+
+    #[test]
+    fn no_zoom_for_a_video_outside_the_tui_herdr() {
+        let (_dir, mut app) = app();
+        app.ade = Ade::HerdrCore {
+            terminal_id: "t1".into(),
+        };
+        app.zoom_for_video();
+        assert_eq!(app.pane_zoom, PaneZoom::default());
+        assert!(app.message.is_none());
     }
 
     #[test]

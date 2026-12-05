@@ -64,6 +64,47 @@ pub fn restore() {
     let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
 }
 
+/// The terminal settings (termios) after [`restore`], to put back after a
+/// program that was handed the terminal: one that dies with the terminal
+/// changed (no echo, the mouse reported) would otherwise leave that to
+/// the next [`enter`], which keeps it as the state to restore on exit.
+pub struct Saved {
+    #[cfg(unix)]
+    termios: Option<libc::termios>,
+}
+
+/// Save the terminal settings of stdin (after [`restore`]).
+pub fn save() -> Saved {
+    #[cfg(unix)]
+    {
+        // SAFETY: `termios` is plain data, filled in by `tcgetattr`.
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut t) } == 0;
+        Saved {
+            termios: ok.then_some(t),
+        }
+    }
+    #[cfg(not(unix))]
+    Saved {}
+}
+
+impl Saved {
+    /// Put the saved settings back and stop any mouse reporting the
+    /// program left on (before [`enter`]).
+    pub fn put_back(&self) {
+        #[cfg(unix)]
+        if let Some(t) = &self.termios {
+            // SAFETY: `t` came from `tcgetattr`.
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, t);
+            }
+        }
+        // Also the modes kura never uses (every movement, urxvt).
+        let _ = write_now(MOUSE_OFF);
+        let _ = write_now("\x1b[?1003l\x1b[?1015l");
+    }
+}
+
 /// Restore the terminal before the default panic message is printed, so the
 /// message is readable and the shell is not left in raw mode.
 ///

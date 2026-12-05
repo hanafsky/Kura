@@ -1008,6 +1008,7 @@ mod tests {
             "open",
             "open_editor",
             "open_external",
+            "play_video",
             "make_dir_start",
             "undo",
             "command_menu",

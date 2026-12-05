@@ -3,8 +3,12 @@
 //!
 //! mpv draws with the image protocol kura uses for its previews
 //! ([`vo_args`]): kitty graphics (without shared memory, which herdr and
-//! ssh do not pass on), sixel, or text (`tct`) otherwise. `[preview]
-//! video_player` replaces the whole command.
+//! ssh do not pass on), sixel, or text (`tct`) otherwise, also while the
+//! cell size is not known (a herdr plugin pane before its first resize).
+//! `[preview] video_player` replaces the whole command.
+//!
+//! Inside the TUI herdr, kura's pane is zoomed while the video plays and
+//! put back as it was afterwards ([`App::zoom_for_video`]).
 //!
 //! The path is one argument, never handed to a shell, after `--` in the
 //! default command so that a name starting with `-` is not an option.
@@ -38,30 +42,31 @@ pub const REMOTE_REFUSED: Tr = Tr::new(
     "ssh の接続先の動画はまだ再生できない（接続先で kura を動かせば、herdr --remote などで再生できる）",
 );
 
-/// mpv's `--vo` (and its options) for the image protocol kura uses.
-/// iTerm2's protocol has no video output in mpv: it draws with text, like
-/// a terminal without graphics.
-pub fn vo_args(protocol: ProtocolType) -> &'static [&'static str] {
+/// Oldest mpv with `--vo=kitty`.
+pub const MPV_KITTY_VERSION: &str = "0.36";
+
+/// mpv's `--vo` (and its options) for the image protocol kura uses;
+/// `tmux`: kura runs inside tmux. iTerm2's protocol has no video output
+/// in mpv: it draws with text, like a terminal without graphics.
+pub fn vo_args(protocol: ProtocolType, tmux: bool) -> Vec<&'static str> {
     match protocol {
-        // No shared memory: herdr and ssh do not pass it on.
-        ProtocolType::Kitty => &["--vo=kitty", "--vo-kitty-use-shm=no"],
-        ProtocolType::Sixel => &["--vo=sixel"],
-        ProtocolType::Iterm2 | ProtocolType::Halfblocks => &["--vo=tct"],
+        // No shared memory (mpv's default, said anyway): herdr and ssh do
+        // not pass it on.
+        ProtocolType::Kitty if tmux => vec![
+            "--vo=kitty",
+            "--vo-kitty-use-shm=no",
+            "--vo-kitty-auto-multiplexer-passthrough=yes",
+        ],
+        ProtocolType::Kitty => vec!["--vo=kitty", "--vo-kitty-use-shm=no"],
+        ProtocolType::Sixel => vec!["--vo=sixel"],
+        // tct does not keep in step with mpv's own lines on the terminal.
+        ProtocolType::Iterm2 | ProtocolType::Halfblocks => vec!["--vo=tct", "--really-quiet"],
     }
 }
 
-/// The image protocol of the terminal: the picker's, unless it is a
-/// stand-in while the cell size is not known yet ([`crate::graphics::Retry`],
-/// e.g. a herdr plugin pane before its first resize), then the one the
-/// terminal answered or the one forced by the config.
-pub fn terminal_protocol(
-    picker: ProtocolType,
-    retry: Option<&crate::graphics::Retry>,
-) -> ProtocolType {
-    match retry {
-        Some(r) => r.forced.map(|(p, _)| p).or(r.replied).unwrap_or(picker),
-        None => picker,
-    }
+/// Whether kura runs inside tmux (`$TMUX`).
+fn in_tmux() -> bool {
+    std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
 }
 
 /// The command to run, before the program is looked up: the words of
@@ -70,6 +75,7 @@ pub fn terminal_protocol(
 pub fn command_words(
     custom: Option<&[String]>,
     protocol: ProtocolType,
+    tmux: bool,
     path: &Path,
 ) -> (String, Vec<OsString>) {
     match custom.and_then(|w| w.split_first()) {
@@ -90,7 +96,10 @@ pub fn command_words(
             (program.clone(), args)
         }
         None => {
-            let mut args: Vec<OsString> = vo_args(protocol).iter().map(OsString::from).collect();
+            let mut args: Vec<OsString> = vo_args(protocol, tmux)
+                .into_iter()
+                .map(OsString::from)
+                .collect();
             args.push("--".into());
             args.push(path.as_os_str().to_os_string());
             (MPV.to_string(), args)
@@ -98,12 +107,13 @@ pub fn command_words(
     }
 }
 
-/// Where `program` is: itself when it names a path (has a `/`), else the
-/// first one in the directories of `path_var` (a `PATH` value).
+/// Where `program` is: itself when it names a path (has a `/`; relative
+/// to kura's working folder, no `~`), else the first one in the
+/// directories of `path_var` (a `PATH` value). Only an executable file.
 pub fn find(program: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
     if program.contains(std::path::MAIN_SEPARATOR) || program.contains('/') {
         let p = PathBuf::from(program);
-        return p.is_file().then_some(p);
+        return crate::document::is_executable(&p).then_some(p);
     }
     #[cfg(windows)]
     let exe = format!("{program}.exe");
@@ -135,6 +145,11 @@ pub struct Play {
     /// Where it was found.
     pub program: PathBuf,
     pub args: Vec<OsString>,
+    /// The video.
+    pub video: PathBuf,
+    /// The default command (mpv with [`vo_args`]), not `[preview]
+    /// video_player`.
+    pub default: bool,
 }
 
 impl Play {
@@ -146,12 +161,14 @@ impl Play {
         path: &Path,
         path_var: Option<&OsStr>,
     ) -> Result<Play, Text> {
-        let (name, args) = command_words(custom, protocol, path);
+        let (name, args) = command_words(custom, protocol, in_tmux(), path);
         match find(&name, path_var) {
             Some(program) => Ok(Play {
                 name,
                 program,
                 args,
+                video: path.to_path_buf(),
+                default: custom.is_none_or(|w| w.is_empty()),
             }),
             None => Err(not_found_message(&name)),
         }
@@ -163,14 +180,22 @@ impl Play {
         cmd
     }
 
-    /// Run the player and wait for it. Ctrl-C stops the player, not kura
-    /// (both are in the foreground process group while the terminal is
-    /// not in raw mode).
+    /// The default command drawn with `protocol` (it may have changed
+    /// since [`Play::prepare`]: the cell size became known).
+    pub fn draw_with(&mut self, protocol: ProtocolType) {
+        if self.default {
+            self.args = command_words(None, protocol, in_tmux(), &self.video).1;
+        }
+    }
+
+    /// Run the player and wait for it. Ctrl-C and Ctrl-\\ stop the player,
+    /// not kura (both are in the foreground process group while the
+    /// terminal is not in raw mode).
     pub fn run(&self) -> io::Result<ExitStatus> {
         let mut child = self.command().spawn()?;
         // After the spawn, so that the player keeps the default handling.
         #[cfg(unix)]
-        let _ignore = crate::ssh::IgnoreInterrupt::new();
+        let _ignore = crate::ssh::IgnoreInterrupt::signals(&[libc::SIGINT, libc::SIGQUIT]);
         child.wait()
     }
 }
@@ -193,8 +218,8 @@ impl App {
             self.notify_info(REMOTE_REFUSED);
             return;
         }
-        let picker = self.preview.picker().protocol_type();
-        let protocol = terminal_protocol(picker, self.graphics_retry.as_ref());
+        // A stand-in (half blocks) while the cell size is not known.
+        let protocol = self.preview.picker().protocol_type();
         let custom = crate::config::settings().video_player();
         match Play::prepare(
             custom.as_deref(),
@@ -212,17 +237,30 @@ impl App {
 /// scratch and load the preview images again (the player's kitty output
 /// may have deleted the ones kura sent). A failure goes to the status
 /// line.
+///
+/// Inside the TUI herdr the pane is zoomed first; zooming resizes it, so
+/// the cell size may become known then and the default command draws
+/// with the real protocol. Afterwards the pane goes back as it was (still
+/// zoomed for the full-screen preview).
 pub fn play<B: Backend<Error = io::Error>>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     p: &Play,
 ) -> io::Result<()> {
+    let mut p = p.clone();
+    app.zoom_for_video();
+    app.on_resize();
+    p.draw_with(app.preview.picker().protocol_type());
     crate::terminal::restore();
+    let saved = crate::terminal::save();
     let result = p.run();
+    saved.put_back();
     crate::terminal::enter()?;
+    app.sync_pane_zoom();
+    app.on_resize();
     terminal.clear()?;
     app.preview.set_picker(app.preview.picker());
-    if let Some(text) = finished_message(&p.name, &p.program, result) {
+    if let Some(text) = finished_message(&p, result) {
         app.notify_error(text);
     }
     Ok(())
@@ -232,12 +270,24 @@ pub fn play<B: Backend<Error = io::Error>>(
 /// quit command than `q`: not a failure.
 const MPV_STOPPED: i32 = 4;
 
+/// mpv's exit status when it could not start, e.g. a `--vo` it does not
+/// have (kitty before [`MPV_KITTY_VERSION`]).
+const MPV_FAILED: i32 = 1;
+
 /// The status line message for a player that did not end well.
-fn finished_message(name: &str, program: &Path, result: io::Result<ExitStatus>) -> Option<String> {
+fn finished_message(p: &Play, result: io::Result<ExitStatus>) -> Option<String> {
+    let mpv = p.name == MPV;
     match result {
-        Ok(status) if name == MPV && status.code() == Some(MPV_STOPPED) => None,
-        Ok(status) => crate::editor::exit_message(name, status),
-        Err(e) => Some(fs_error_message(&e, program)),
+        Ok(status) if mpv && status.code() == Some(MPV_STOPPED) => None,
+        Ok(status) if mpv && p.default && status.code() == Some(MPV_FAILED) => {
+            let exited = crate::editor::exit_message(&p.name, status)?;
+            Some(crate::i18n::tf!(
+                "{exited} (an mpv older than {MPV_KITTY_VERSION} has no --vo=kitty: [preview] video_player can use --vo=tct)",
+                "{exited}（{MPV_KITTY_VERSION} より古い mpv には --vo=kitty がない。[preview] video_player で --vo=tct に差し替えられる）"
+            ))
+        }
+        Ok(status) => crate::editor::exit_message(&p.name, status),
+        Err(e) => Some(fs_error_message(&e, &p.program)),
     }
 }
 
@@ -256,51 +306,56 @@ mod tests {
     #[test]
     fn the_video_output_follows_the_image_protocol() {
         assert_eq!(
-            vo_args(ProtocolType::Kitty),
+            vo_args(ProtocolType::Kitty, false),
             ["--vo=kitty", "--vo-kitty-use-shm=no"]
         );
-        assert_eq!(vo_args(ProtocolType::Sixel), ["--vo=sixel"]);
-        assert_eq!(vo_args(ProtocolType::Iterm2), ["--vo=tct"]);
-        assert_eq!(vo_args(ProtocolType::Halfblocks), ["--vo=tct"]);
+        assert_eq!(
+            vo_args(ProtocolType::Kitty, true),
+            [
+                "--vo=kitty",
+                "--vo-kitty-use-shm=no",
+                "--vo-kitty-auto-multiplexer-passthrough=yes"
+            ]
+        );
+        assert_eq!(vo_args(ProtocolType::Sixel, true), ["--vo=sixel"]);
+        assert_eq!(
+            vo_args(ProtocolType::Iterm2, false),
+            ["--vo=tct", "--really-quiet"]
+        );
+        // Also the stand-in while the cell size is not known.
+        assert_eq!(
+            vo_args(ProtocolType::Halfblocks, false),
+            ["--vo=tct", "--really-quiet"]
+        );
     }
 
     #[test]
-    fn a_stand_in_picker_gives_way_to_what_the_terminal_answered() {
-        use crate::graphics::Retry;
-        assert_eq!(
-            terminal_protocol(ProtocolType::Sixel, None),
-            ProtocolType::Sixel
-        );
-        let replied = Retry {
-            replied: Some(ProtocolType::Kitty),
-            forced: None,
+    fn the_default_command_follows_a_protocol_found_later() {
+        let path = Path::new("/v/a.mp4");
+        let (name, args) = command_words(None, ProtocolType::Halfblocks, false, path);
+        let mut play = Play {
+            name,
+            program: PathBuf::from("/bin/mpv"),
+            args,
+            video: path.to_path_buf(),
+            default: true,
         };
-        assert_eq!(
-            terminal_protocol(ProtocolType::Halfblocks, Some(&replied)),
-            ProtocolType::Kitty
-        );
-        let forced = Retry {
-            replied: Some(ProtocolType::Kitty),
-            forced: Some((ProtocolType::Sixel, crate::config::Origin::Env)),
+        play.draw_with(ProtocolType::Sixel);
+        assert_eq!(play.args, os(&["--vo=sixel", "--", "/v/a.mp4"]));
+        // `[preview] video_player` is left as written.
+        let mut custom = Play {
+            args: os(&["--vo=tct", "/v/a.mp4"]),
+            default: false,
+            ..play
         };
-        assert_eq!(
-            terminal_protocol(ProtocolType::Halfblocks, Some(&forced)),
-            ProtocolType::Sixel
-        );
-        let nothing = Retry {
-            replied: None,
-            forced: None,
-        };
-        assert_eq!(
-            terminal_protocol(ProtocolType::Halfblocks, Some(&nothing)),
-            ProtocolType::Halfblocks
-        );
+        custom.draw_with(ProtocolType::Kitty);
+        assert_eq!(custom.args, os(&["--vo=tct", "/v/a.mp4"]));
     }
 
     #[test]
     fn the_default_command_puts_the_path_after_dashes() {
         let path = Path::new("/v/-rf movie.mp4");
-        let (program, args) = command_words(None, ProtocolType::Kitty, path);
+        let (program, args) = command_words(None, ProtocolType::Kitty, false, path);
         assert_eq!(program, "mpv");
         assert_eq!(
             args,
@@ -311,8 +366,11 @@ mod tests {
                 "/v/-rf movie.mp4"
             ])
         );
-        let (_, args) = command_words(None, ProtocolType::Halfblocks, path);
-        assert_eq!(args, os(&["--vo=tct", "--", "/v/-rf movie.mp4"]));
+        let (_, args) = command_words(None, ProtocolType::Halfblocks, false, path);
+        assert_eq!(
+            args,
+            os(&["--vo=tct", "--really-quiet", "--", "/v/-rf movie.mp4"])
+        );
     }
 
     #[test]
@@ -321,21 +379,35 @@ mod tests {
         let words: Vec<String> = ["mpv", "--vo=tct", "--mute=yes", "--", "{path}"]
             .map(String::from)
             .to_vec();
-        let (program, args) = command_words(Some(&words), ProtocolType::Kitty, path);
+        let (program, args) = command_words(Some(&words), ProtocolType::Kitty, true, path);
         assert_eq!(program, "mpv");
         // No `--vo` of kura's own.
         assert_eq!(args, os(&["--vo=tct", "--mute=yes", "--", "/v/a b.mkv"]));
 
         // Without `{path}`, the path is the last argument.
         let words: Vec<String> = ["vlc", "-I", "ncurses"].map(String::from).to_vec();
-        let (program, args) = command_words(Some(&words), ProtocolType::Sixel, path);
+        let (program, args) = command_words(Some(&words), ProtocolType::Sixel, false, path);
         assert_eq!(program, "vlc");
         assert_eq!(args, os(&["-I", "ncurses", "/v/a b.mkv"]));
 
         // Only a whole word is replaced.
         let words: Vec<String> = ["p", "x{path}"].map(String::from).to_vec();
-        let (_, args) = command_words(Some(&words), ProtocolType::Sixel, path);
+        let (_, args) = command_words(Some(&words), ProtocolType::Sixel, false, path);
         assert_eq!(args, os(&["x{path}", "/v/a b.mkv"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_player_given_by_path_must_be_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain");
+        fs::write(&plain, "").unwrap();
+        assert_eq!(find(plain.to_str().unwrap(), None), None);
+        fake_player(dir.path(), "player", 0);
+        let player = dir.path().join("player");
+        assert_eq!(find(player.to_str().unwrap(), None), Some(player.clone()));
+        // Not looked up in PATH by its name only when it has a `/`.
+        assert_eq!(find("player", Some(dir.path().as_os_str())), Some(player));
     }
 
     #[test]
@@ -444,21 +516,38 @@ mod tests {
         )
         .unwrap();
         let status = run_isolated(&play, tmp.path());
-        let msg = finished_message(&play.name, &play.program, Ok(status)).unwrap();
+        let msg = finished_message(&play, Ok(status)).unwrap();
         assert!(msg.contains("mpv") && msg.contains('2'), "{msg}");
+        assert!(!msg.contains("video_player"), "{msg}");
+
+        // Status 1: maybe too old for --vo=kitty.
+        fake_player(bin.path(), "mpv", 1);
+        let failed = run_isolated(&play, tmp.path());
+        let msg = finished_message(&play, Ok(failed)).unwrap();
+        assert!(msg.contains("0.36") && msg.contains("--vo=tct"), "{msg}");
+        let custom = Play {
+            default: false,
+            ..play.clone()
+        };
+        let msg = finished_message(&custom, Ok(failed)).unwrap();
+        assert!(!msg.contains("0.36"), "{msg}");
 
         fake_player(bin.path(), "mpv", 0);
         let ok = run_isolated(&play, tmp.path());
-        assert_eq!(finished_message("mpv", &play.program, Ok(ok)), None);
+        assert_eq!(finished_message(&play, Ok(ok)), None);
 
         // Ctrl-C in mpv.
         fake_player(bin.path(), "mpv", 4);
         let stopped = run_isolated(&play, tmp.path());
-        assert_eq!(finished_message("mpv", &play.program, Ok(stopped)), None);
-        assert!(finished_message("vlc", &play.program, Ok(stopped)).is_some());
+        assert_eq!(finished_message(&play, Ok(stopped)), None);
+        let vlc = Play {
+            name: "vlc".into(),
+            ..play.clone()
+        };
+        assert!(finished_message(&vlc, Ok(stopped)).is_some());
 
         let gone = io::Error::from(io::ErrorKind::NotFound);
-        assert!(finished_message("mpv", &play.program, Err(gone)).is_some());
+        assert!(finished_message(&play, Err(gone)).is_some());
     }
 
     fn app_in(dir: &Path) -> App {
@@ -495,6 +584,7 @@ mod tests {
             play.args,
             vec![
                 OsString::from("--vo=tct"),
+                OsString::from("--really-quiet"),
                 OsString::from("--"),
                 video.into_os_string()
             ]

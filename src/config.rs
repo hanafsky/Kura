@@ -196,7 +196,7 @@ pub const SETTINGS: &[Setting] = &[
         "herdr_zoom",
         Kind::Bool,
         None,
-        "Inside herdr, also zoom kura's pane while the preview covers the screen, and unzoom it afterwards unless it was zoomed before (default true)",
+        "Inside herdr, also zoom kura's pane while the preview covers the screen or a video plays (`w`), and unzoom it afterwards unless it was zoomed before (default true)",
     ),
     setting(
         "preview",

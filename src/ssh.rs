@@ -124,21 +124,33 @@ pub fn connect(program: &OsStr, host: &str) -> Result<(SftpFs, PathBuf), String>
     })
 }
 
-/// Ignores `SIGINT` in kura until dropped.
-pub(crate) struct IgnoreInterrupt(libc::sighandler_t);
+/// Ignores signals (`SIGINT` by default) in kura until dropped.
+pub(crate) struct IgnoreInterrupt(Vec<(libc::c_int, libc::sighandler_t)>);
 
 impl IgnoreInterrupt {
     pub(crate) fn new() -> Self {
-        // SAFETY: setting a signal disposition has no memory effects.
-        IgnoreInterrupt(unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) })
+        Self::signals(&[libc::SIGINT])
+    }
+
+    /// Ignore each of `signals`.
+    pub(crate) fn signals(signals: &[libc::c_int]) -> Self {
+        IgnoreInterrupt(
+            signals
+                .iter()
+                // SAFETY: setting a signal disposition has no memory effects.
+                .map(|&sig| (sig, unsafe { libc::signal(sig, libc::SIG_IGN) }))
+                .collect(),
+        )
     }
 }
 
 impl Drop for IgnoreInterrupt {
     fn drop(&mut self) {
-        // SAFETY: restores the disposition saved by `new`.
-        unsafe {
-            libc::signal(libc::SIGINT, self.0);
+        for &(sig, saved) in self.0.iter().rev() {
+            // SAFETY: restores the disposition saved by `signals`.
+            unsafe {
+                libc::signal(sig, saved);
+            }
         }
     }
 }
@@ -194,6 +206,31 @@ fn shorten(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The disposition of `sig`, read without changing it.
+    fn disposition(sig: libc::c_int) -> libc::sighandler_t {
+        // SAFETY: a null new action only reads the current one.
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(sig, std::ptr::null(), &mut old);
+            old.sa_sigaction
+        }
+    }
+
+    #[test]
+    fn signals_are_ignored_until_dropped() {
+        // SIGQUIT: no other test changes it.
+        let before = disposition(libc::SIGQUIT);
+        {
+            let _ignore = IgnoreInterrupt::signals(&[libc::SIGQUIT]);
+            assert_eq!(disposition(libc::SIGQUIT), libc::SIG_IGN);
+            // SAFETY: ignored here, so it does nothing.
+            unsafe {
+                libc::raise(libc::SIGQUIT);
+            }
+        }
+        assert_eq!(disposition(libc::SIGQUIT), before);
+    }
     use std::path::Path;
 
     fn lines(text: &[&str]) -> Vec<String> {
