@@ -45,6 +45,36 @@ The rendered view:
 
 {{ <clip name="preview" lang="en" /> }}
 
+## Archives {#archives}
+
+`P` and `Enter` on a zip, tar, tar.gz (`.tgz`), tar.bz2 (`.tbz2`), tar.xz (`.txz`) or tar.zst (`.tzst`) file show what is in it, without unpacking anything:
+
+```
+zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
+
+      -  2025-03-14 09:56  docs/
+   3.9M  2025-03-14 09:56  docs/report.pdf
+    12K  2025-03-14 09:57  notes.txt
+```
+
+- The first line gives the number of items, the size of the archive and the size of everything unpacked. Then one line per item: its size, its modified time and its path inside the archive (folders end in `/`, links show their target after `->`, hard links after `=>`).
+- Only the file name tells an archive: `.docx`, `.xlsx`, `.epub` and other files that are zip files inside keep their own previews.
+- A name or link target longer than 4 KiB is cut and ends in `…` (whether it points outside the folder is told from all of it). The names kept take at most 16 MiB; past that, as past 10,000 items, the rest are only counted.
+- At most 10,000 items are listed; past that the first line still counts all of them, and a line says how many were left out. A compressed tar stops reading there (the first line then says `10000+`).
+- Limits against archives made to exhaust memory or time:
+  - A zip whose table of contents is over 64 MiB or has over 1,000,000 items says `The table of contents is too large to list` and is not read. Only about as much as its end record says the table of contents takes is read (on an ssh host too); a zip that turns out to need more stops there with the same message.
+  - A compressed tar stops after 2 GiB has been decompressed and lists what it found until then (`Partial: …`). An xz file is not decompressed when it needs more than 256 MiB of memory.
+  - A long name or link over 64 KiB, a pax header over 1 MiB, a pax size that differs from the tar header, or a sparse file with extension headers ends the listing there (`Partial: …`).
+- A tar that ends early (cut in the middle, or without the blocks that end a tar) lists what was read (`Partial: …`). A zstd file cut short often shows nothing: a frame whose size is known is given out only at its end.
+- Reading happens in the background like for text ("Loading…" while it takes longer than a moment).
+- Zip names that are not UTF-8 (zip files made on Japanese Windows) are read as Shift_JIS.
+- Encrypted zip items are marked `[encrypted]`; their names and sizes are listed, their contents are not read.
+- Items whose path leads out of the folder they would be unpacked into (`../`, an absolute path such as `/etc/passwd`, `C:\`) are shown as they are, marked with `!` at the start of the line, with a warning on top.
+- Control characters in names (escape sequences, line breaks) and characters that turn the writing direction around are shown as `?`.
+- A file that is not a readable archive (not the format its name says, or broken before its first item) says so in the preview.
+- On an ssh host, a zip is listed from its table of contents at the end of the file, so even a large zip costs only a few round trips. A tar, compressed (tar.gz, tar.bz2, tar.xz, tar.zst) or not, has to be read through: only up to `[preview] remote_max_size` (64 MiB by default); a larger one says it is too large.
+- 7z and rar are not listed.
+
 ## Image and video preview
 
 `Enter` on an image or video shows it in the other pane.

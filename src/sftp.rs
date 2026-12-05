@@ -1002,6 +1002,16 @@ impl Fs for SftpFs {
     }
 
     fn open_read_by(&self, path: &Path, step: usize) -> io::Result<Box<dyn Read + Send>> {
+        self.open_read_at(path, 0, step)
+    }
+
+    /// READ requests carry their offset: nothing before it is fetched.
+    fn open_read_at(
+        &self,
+        path: &Path,
+        offset: u64,
+        step: usize,
+    ) -> io::Result<Box<dyn Read + Send>> {
         let reply = self.lock()?.call(fxp::OPEN, |b| {
             put_path(b, path);
             put_u32(b, open::READ);
@@ -1011,7 +1021,7 @@ impl Fs for SftpFs {
         Ok(Box::new(SftpReader {
             fs: self.clone(),
             handle,
-            offset: 0,
+            offset,
             buf: Vec::new(),
             pos: 0,
             eof: false,

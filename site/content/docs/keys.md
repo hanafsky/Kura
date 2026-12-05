@@ -25,7 +25,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `l`, `→` | Left pane: switch to the right pane · right pane: parent directory |
 | `Home` / `End` | Top / bottom (like `gg` / `G`) |
 | `PageDown` / `PageUp` | Move one screen down / up |
-| `Enter` | Enter the directory, open a text file in the viewer, or preview an image / video / PDF / Office document in the other pane |
+| `Enter` | Enter the directory, open a text file in the viewer (an archive: [the list of its contents](@/docs/preview.md#archives)), or preview an image / video / PDF / Office document in the other pane |
 | `o` | Open with the default application (`KURA_OPENER` overrides it) |
 | `e` | Open in your editor (`$VISUAL`, `$EDITOR`, `vi`); Office documents and PDFs with the default application |
 | `v` | Mark / unmark the entry |
@@ -51,7 +51,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `/` | Search |
 | `n` / `N` | Next / previous match of the last search |
 | `s` | Sort menu |
-| `P` | Toggle the preview of the entry under the cursor in the other pane |
+| `P` | Toggle the preview of the entry under the cursor in the other pane (an archive: the list of its contents) |
 | `T` | Switch a Markdown preview (`P`) between rendered and source (was `m`) |
 | `.` | Toggle hidden entries |
 | `i` | Toggle entries ignored by git |

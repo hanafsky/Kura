@@ -65,6 +65,9 @@ pub struct Request {
     pub limit: Option<usize>,
     /// A Markdown file is shown as its source (`T` / `m`).
     pub markdown_source: bool,
+    /// Largest archive read from start to end to list it (a tar on an
+    /// ssh host, `[preview] remote_max_size`); `None`: any.
+    pub stream_max: Option<u64>,
 }
 
 /// What was read.
@@ -86,6 +89,11 @@ pub fn load(request: &Request, cancelled: &dyn Fn() -> bool) -> Option<Loaded> {
     if request.limit.is_some() && request.fs.is_dir(path) {
         let text = Tr::new("Directory", "フォルダ");
         return Some(Loaded::Message(text.get().to_string()));
+    }
+    // A folder named like an archive was caught above (the preview) or
+    // entered (`Enter`).
+    if let Some(kind) = crate::archive::kind(path) {
+        return load_archive(request, kind, title, cancelled);
     }
     let bytes = match request
         .fs
@@ -122,6 +130,29 @@ pub fn load(request: &Request, cancelled: &dyn Fn() -> bool) -> Option<Loaded> {
     let mut doc = TextDoc::for_file(title, path, text);
     doc.show_markdown_source(request.markdown_source);
     Some(Loaded::Text(doc))
+}
+
+/// The table of contents of an archive ([`crate::archive`]), in place
+/// of its bytes.
+fn load_archive(
+    request: &Request,
+    kind: crate::archive::Kind,
+    title: String,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Loaded> {
+    use crate::archive::{self, Error, Limits};
+    let limits = Limits {
+        stream_max: request.stream_max,
+        ..Limits::default()
+    };
+    match archive::list(&request.fs, &request.path, kind, limits, cancelled)? {
+        Ok(listing) => Some(Loaded::Text(TextDoc::plain(
+            title,
+            &archive::render(&listing),
+        ))),
+        Err(Error::Io(e)) => Some(Loaded::Failed(e)),
+        Err(e) => Some(Loaded::Message(e.message())),
+    }
 }
 
 /// Bytes fetched per round trip from an ssh host ([`Fs::open_read_by`]):
@@ -532,6 +563,7 @@ mod tests {
     fn request(fs: Arc<dyn Fs>, path: &Path, limit: Option<usize>) -> Request {
         Request {
             fs,
+            stream_max: None,
             path: path.to_path_buf(),
             limit,
             markdown_source: false,

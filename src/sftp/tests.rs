@@ -80,6 +80,14 @@ fn real_server_lists_reads_and_writes() {
     assert_eq!(std::fs::read(root.join("d/big")).unwrap(), big);
     assert_eq!(read_all(&fs, &root.join("d/big")).unwrap(), big);
     assert_eq!(read_all(&fs, &root.join("a.txt")).unwrap(), b"hello");
+    // From an offset on: only the rest is fetched.
+    let at = (CHUNK * PIPELINE + 17) as u64;
+    let mut tail = Vec::new();
+    fs.open_read_at(&root.join("d/big"), at, CHUNK)
+        .unwrap()
+        .read_to_end(&mut tail)
+        .unwrap();
+    assert_eq!(tail, big[at as usize..]);
     write_all(&fs, &root.join("empty"), b"").unwrap();
     assert_eq!(read_all(&fs, &root.join("empty")).unwrap(), b"");
 
