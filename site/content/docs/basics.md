@@ -95,7 +95,7 @@ These toggle per pane and can be combined. Marks on entries a filter hides are c
 
 ## Size and date columns
 
-`L` shows the size and the modified time of each entry on the right of the pane, and hides them again (per pane, off by default). Sizes are short, such as `4.2K` or `13M`; directories show `-`. Times are `11-30 09:56` for this year and `2025-03-14` for earlier ones. In a narrow pane the name comes first: the time is left out, then the size. On an ssh host the values are those read with the listing. Handy for checking a sort order (`s`).
+`L` shows the size and the modified time of each entry on the right of the pane, and hides them again (per pane, shown by default; `[startup] columns = false` starts without them). Sizes are short, such as `4.2K` or `13M`; directories show `-`. Times are `11-30 09:56` for this year and `2025-03-14` for earlier ones. In a narrow pane the name comes first: the time is left out, then the size. On an ssh host the values are those read with the listing. Handy for checking a sort order (`s`).
 
 ## Sorting
 

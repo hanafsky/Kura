@@ -43,7 +43,7 @@ pub struct Pane {
     pub show_hidden: bool,
     /// Hide entries ignored by git (toggled with `i`; only inside a repository).
     pub hide_ignored: bool,
-    /// Show the size and modified-time columns (toggled with `L`; off by default).
+    /// Show the size and modified-time columns (toggled with `L`; on by default).
     pub show_columns: bool,
     /// List only the entries whose name matches, and every folder (`|`).
     /// Kept when the pane moves to another folder, like the filters.
@@ -153,7 +153,7 @@ impl Pane {
             git_filter: false,
             show_hidden: true,
             hide_ignored: false,
-            show_columns: false,
+            show_columns: true,
             mask: None,
             last_local: location.local_path().map(Path::to_path_buf),
             history: DirHistory::new(location.clone()),

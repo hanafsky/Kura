@@ -59,7 +59,7 @@ deny = ["~/.ssh", "*.pem", ".env"]
 sort = "mtime"
 reverse = true
 hidden = false
-columns = true
+columns = false
 
 [keys.filer]
 "Q" = "quit"          # ファイル一覧では Q で終了し……
@@ -151,7 +151,7 @@ AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と
 | `reverse` | `true` · `false`（既定） | 並べ替えを逆順にする。 |
 | `dirs_first` | `true`（既定） · `false` | フォルダをファイルより先に並べる。 |
 | `hidden` | `true`（既定） · `false` | 隠しファイル（`.` で始まる名前）を表示する。 |
-| `columns` | `true` · `false`（既定） | サイズと日時の列を表示する。 |
+| `columns` | `true`（既定） · `false` | サイズと日時の列を表示する。 |
 | `pane_ratio` | `10` から `90` までの整数（既定 `50`） | 左ペインの幅（画面の何パーセントか）。起動中は `{` / `}` / `_` と境界のドラッグで変えられる（保存はしない）。 |
 
 ## 外部コマンド {#external-commands}

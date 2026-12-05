@@ -3981,23 +3981,23 @@ mod tests {
         let tmp = abcd();
         fs::create_dir(tmp.path().join("sub")).unwrap();
         let mut app = app_in(tmp.path());
-        assert!(!app.current_pane().show_columns); // off by default
+        assert!(app.current_pane().show_columns); // on by default (#205)
         let _ = app.apply(Command::ToggleColumns);
-        assert!(app.current_pane().show_columns);
-        assert_eq!(app.message.as_ref().unwrap().text, "Showing size and date");
+        assert!(!app.current_pane().show_columns);
+        assert_eq!(app.message.as_ref().unwrap().text, "Hiding size and date");
         // Kept when changing directory; the other pane is not affected.
         app.current_pane_mut()
             .change_dir(tmp.path().join("sub"))
             .unwrap();
-        assert!(app.current_pane().show_columns);
-        assert!(!(app.left.show_columns && app.right.show_columns));
-        let _ = app.apply(Command::ToggleColumns);
         assert!(!app.current_pane().show_columns);
-        assert_eq!(app.message.as_ref().unwrap().text, "Hiding size and date");
+        assert!(app.left.show_columns != app.right.show_columns);
+        let _ = app.apply(Command::ToggleColumns);
+        assert!(app.current_pane().show_columns);
+        assert_eq!(app.message.as_ref().unwrap().text, "Showing size and date");
         // Ignored outside the file list.
         let _ = app.apply(Command::SortMenu);
         let _ = app.apply(Command::ToggleColumns);
-        assert!(!app.current_pane().show_columns);
+        assert!(app.current_pane().show_columns);
     }
 
     #[test]
