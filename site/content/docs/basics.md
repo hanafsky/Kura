@@ -95,7 +95,20 @@ These toggle per pane and can be combined. Marks on entries a filter hides are c
 
 ## Size and date columns
 
-`L` shows the size and the modified time of each entry on the right of the pane, and hides them again (per pane, shown by default; `[startup] columns = false` starts without them). Sizes are short, such as `4.2K` or `13M`; directories show `-`. Times are `11-30 09:56` for this year and `2025-03-14` for earlier ones. In a narrow pane the name comes first: the time is left out, then the size. On an ssh host the values are those read with the listing. Handy for checking a sort order (`s`).
+`L` shows the size and the modified time of each entry on the right of the pane, and hides them again (per pane, shown by default; `[startup] columns = false` starts without them). Sizes are short, such as `4.2K` or `13M` (powers of 1024, like `ls -h`); directories show `-` until they are added up (`I`, below). Times are `11-30 09:56` for this year and `2025-03-14` for earlier ones. In a narrow pane the name comes first: the time is left out, then the size. On an ssh host the values are those read with the listing. Handy for checking a sort order (`s`).
+
+The status line shows the size of the entry under the cursor next to the position (`4.2K  5/20`), also when the columns are hidden. With marks it shows their number and total instead: `3 selected 12M`, or `3 selected 12M (2 folders not counted)` when marked folders were not added up yet. When the status line is narrow these are shortened (`12M+`) or left out, so that a message keeps its room.
+
+`I` adds up what the folder under the cursor holds (with marks: every marked folder) in the background. The status line shows how far it got (`Counting node_modules: 12034 files, 230M…  Esc: cancel`) and `Esc` in the file list stops it; kura keeps working meanwhile, also on an ssh host. Once done, the size column and the status line show the folder's total, and the status line says it: `node_modules: 230M in 12034 files`.
+
+- Symlinks are not followed: a link counts as itself. A link to a folder given to `I` itself (under the cursor or marked) is followed.
+- On this machine, a file with several hard links counts once, and folders on another disk (mount points) are left out, like `du -x`; the message then says `other disks not counted`.
+- Folders that cannot be read are left out, and the message says how many (`2 could not be read`).
+- Sizes are the sizes of the files (as listed), not the space they take on the disk.
+- A total is forgotten when kura sees the folder change: the file watcher, a copy, move or deletion by kura, a folder whose modified time changed, and `R` or `Ctrl-r`. A change deep inside a folder made by another program is not seen; press `I` again (or `R`) to count again. A total that changed while it was being added up is not kept (`press I again`).
+- On an ssh host, a copy using the same host makes it stop with `Busy: …`; `Esc` stops between folders, not inside the listing of one.
+
+The pane's bottom border shows the free space of its disk (`120G free`), asked again when the pane goes to another folder and every 30 seconds. On an ssh host it is shown when the server supports the `statvfs@openssh.com` extension (OpenSSH does), asked when the pane moves and at `R`.
 
 ## Sorting
 

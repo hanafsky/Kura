@@ -298,6 +298,14 @@ pub trait Fs: Send + Sync {
         true
     }
 
+    /// Bytes free for the user on the disk holding `path`; `None` where
+    /// the backend cannot tell (an ssh server without the
+    /// `statvfs@openssh.com` extension).
+    fn free_space(&self, path: &Path) -> io::Result<Option<u64>> {
+        let _ = path;
+        Ok(None)
+    }
+
     /// Set the Unix permission bits of `path` (used to keep them when a
     /// file is copied from another filesystem). Backends without them
     /// ignore it.
@@ -455,6 +463,10 @@ impl Fs for LocalFs {
         Ok(Box::new(file))
     }
 
+    fn free_space(&self, path: &Path) -> io::Result<Option<u64>> {
+        local_free_space(path).map(Some)
+    }
+
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o7777))
@@ -463,6 +475,33 @@ impl Fs for LocalFs {
     fn copy_file(&self, src: &Path, dst: &Path) -> io::Result<()> {
         // Keeps permissions (and uses clonefile on macOS).
         fs::copy(src, dst).map(|_| ())
+    }
+}
+
+/// Bytes free for the user on the disk holding `path` (`statfs` on macOS,
+/// whose `statvfs` counts blocks in 32 bits; `statvfs` elsewhere).
+#[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+fn local_free_space(path: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: `statfs` only writes to `s`; all-zero is a valid `statfs`.
+        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c.as_ptr(), &mut s) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((s.f_bavail as u64).saturating_mul(s.f_bsize as u64))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // SAFETY: `statvfs` only writes to `s`; all-zero is a valid `statvfs`.
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
     }
 }
 

@@ -268,6 +268,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         Command::ToggleColumns,
         Tr::new("Size and date columns", "サイズと日時の列"),
     ),
+    (
+        "count_sizes",
+        Command::CountSizes,
+        Tr::new(
+            "Add up the size of the folder (or the marked folders)",
+            "フォルダ（印があれば印の付いたフォルダ）の中身の合計を計算",
+        ),
+    ),
     ("diff", Command::Diff, Tr::new("Diff", "差分")),
     (
         "toggle_text_preview",
@@ -442,8 +450,8 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         "cancel_task",
         Command::CancelTask,
         Tr::new(
-            "Cancel the task running in the background (copy, move, delete, Trash, compare)",
-            "バックグラウンドの作業（コピー・移動・削除・ゴミ箱・比較）を止める",
+            "Cancel the task running in the background (folder size, copy, move, delete, Trash, compare)",
+            "バックグラウンドの作業（フォルダの合計・コピー・移動・削除・ゴミ箱・比較）を止める",
         ),
     ),
     (

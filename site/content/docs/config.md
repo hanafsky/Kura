@@ -329,6 +329,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `toggle_hidden` | Show / hide hidden files | filer |
 | `toggle_ignored` | Show / hide git-ignored files | filer |
 | `toggle_columns` | Size and date columns | filer |
+| `count_sizes` | Add up the size of the folder (or the marked folders) (`I`) | filer |
 | `diff` | Diff | filer |
 | `toggle_text_preview` | Preview in the other pane (an archive: its contents) | filer |
 | `toggle_markdown` | Markdown: rendered / source | filer, viewer |
@@ -358,7 +359,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `narrow_pane` | Make this pane narrower (`{`) | filer, preview |
 | `widen_pane` | Make this pane wider (`}`) | filer, preview |
 | `equal_panes` | Make both panes equally wide (`_`) | filer, preview |
-| `cancel_task` | Cancel the task running in the background (copy, move, delete, Trash, compare) (`Esc`) | filer |
+| `cancel_task` | Cancel the task running in the background (folder size, copy, move, delete, Trash, compare) (`Esc`) | filer |
 | `back` | Close / back | all but filer |
 | `help` | Key help (`?`) | all |
 

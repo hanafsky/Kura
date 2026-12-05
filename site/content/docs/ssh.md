@@ -33,6 +33,8 @@ A server that stops answering, or stops taking what kura sends, for 30 seconds e
 | --- | --- |
 | Moving around, sorting, search, hidden files (`.`) | yes |
 | Size and date columns (`L`), as read with the listing | yes |
+| Folder totals (`I`) | yes, in the background (no hard links or disks there) |
+| Free space in the pane's border | yes, if the server has `statvfs@openssh.com` |
 | Text viewer (`Enter`, files up to 8 MiB) and preview (`P`) | yes, read in the background |
 | Image, video, PDF and Office previews (`Enter` and `P`, files up to 64 MiB by default) | yes, fetched first (see below) |
 | [Archive contents](@/docs/preview.md#archives) (`Enter` and `P`): zip of any size, tar (also tar.gz, …) up to 64 MiB by default | yes, only the table of contents of a zip is read |

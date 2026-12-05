@@ -44,11 +44,13 @@ mod fxp {
     pub const RENAME: u8 = 18;
     pub const READLINK: u8 = 19;
     pub const SYMLINK: u8 = 20;
+    pub const EXTENDED: u8 = 200;
     pub const STATUS: u8 = 101;
     pub const HANDLE: u8 = 102;
     pub const DATA: u8 = 103;
     pub const NAME: u8 = 104;
     pub const ATTRS: u8 = 105;
+    pub const EXTENDED_REPLY: u8 = 201;
 }
 
 /// Status codes of `SSH_FXP_STATUS`.
@@ -164,6 +166,8 @@ enum Reply {
     Data(Vec<u8>),
     Name(Vec<(Vec<u8>, Attrs)>),
     Attrs(Attrs),
+    /// The data of an `SSH_FXP_EXTENDED_REPLY`.
+    Extended(Vec<u8>),
 }
 
 /// The attributes kura uses. Missing fields are `None`.
@@ -273,6 +277,34 @@ fn put_path(buf: &mut Vec<u8>, p: &Path) {
     put_bytes(buf, p.as_os_str().as_bytes());
 }
 
+/// The extension that tells the free space of a disk (OpenSSH's
+/// `PROTOCOL`, section "statvfs@openssh.com").
+const STATVFS: &str = "statvfs@openssh.com";
+
+/// The (name, version) pairs at the end of `SSH_FXP_VERSION`; stops at the
+/// first one cut short.
+fn extensions(mut c: Cursor<'_>) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        if c.buf.is_empty() {
+            return None;
+        }
+        Some((c.string().ok()?, c.string().ok()?))
+    })
+}
+
+/// Bytes free for the user in a `statvfs@openssh.com` reply: `f_bavail`
+/// blocks of `f_frsize` bytes (of the eleven 64-bit fields `f_bsize`,
+/// `f_frsize`, `f_blocks`, `f_bfree`, `f_bavail`, ...).
+fn statvfs_free(data: &[u8]) -> io::Result<u64> {
+    let mut c = Cursor { buf: data };
+    let _bsize = c.u64()?;
+    let frsize = c.u64()?;
+    let _blocks = c.u64()?;
+    let _bfree = c.u64()?;
+    let bavail = c.u64()?;
+    Ok(bavail.saturating_mul(frsize))
+}
+
 /// Parse a reply packet (type, id, payload) into its id and contents.
 fn parse_reply(packet: &[u8]) -> io::Result<(u32, Reply)> {
     let mut c = Cursor { buf: packet };
@@ -298,6 +330,7 @@ fn parse_reply(packet: &[u8]) -> io::Result<(u32, Reply)> {
             Reply::Name(names)
         }
         fxp::ATTRS => Reply::Attrs(c.attrs()?),
+        fxp::EXTENDED_REPLY => Reply::Extended(c.buf.to_vec()),
         _ => return Err(protocol_error("Unexpected reply from the server")),
     };
     Ok((id, reply))
@@ -600,6 +633,8 @@ fn closed() -> io::Error {
 
 struct Inner {
     session: Mutex<Session>,
+    /// The server answers `statvfs@openssh.com` ([`Fs::free_space`]).
+    statvfs: bool,
     /// A task's thread holds [`Inner::session`] ([`Held`]).
     task_holds: AtomicBool,
     /// Requests off a task's thread waiting for [`Inner::session`]: a
@@ -758,12 +793,15 @@ impl SftpFs {
         if c.u32()? < 3 {
             return Err(session.fail(protocol_error("The server's SFTP version is too old")));
         }
+        let statvfs = extensions(Cursor { buf: c.buf })
+            .any(|(name, version)| name == STATVFS.as_bytes() && version == b"2");
         session.timeout = Some(timeout);
         let home = session.call(fxp::REALPATH, |b| put_bytes(b, b"."))?;
         let home = expect_one_name(home)?;
         let fs = SftpFs {
             inner: Arc::new(Inner {
                 session: Mutex::new(session),
+                statvfs,
                 task_holds: AtomicBool::new(false),
                 waiting: AtomicUsize::new(0),
             }),
@@ -871,6 +909,21 @@ impl Fs for SftpFs {
             .as_mut()
             .is_some_and(|c| !matches!(c.try_wait(), Ok(None)));
         s.broken.is_none() && !exited
+    }
+
+    fn free_space(&self, path: &Path) -> io::Result<Option<u64>> {
+        if !self.inner.statvfs {
+            return Ok(None);
+        }
+        let reply = self.lock()?.call(fxp::EXTENDED, |b| {
+            put_bytes(b, STATVFS.as_bytes());
+            put_path(b, path);
+        })?;
+        match reply {
+            Reply::Extended(data) => statvfs_free(&data).map(Some),
+            Reply::Status(code, msg) => Err(status_error(code, &msg)),
+            _ => Err(unexpected()),
+        }
     }
 
     fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {

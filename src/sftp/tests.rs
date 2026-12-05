@@ -911,3 +911,91 @@ fn a_reader_by_steps_asks_for_no_more_than_a_step_at_a_time() {
     r.read_exact(&mut buf[..1]).unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), PIPELINE);
 }
+
+/// VERSION with `statvfs@openssh.com`, then `/home/u` for `.`.
+fn handshake_with_statvfs(s: &mut UnixStream) {
+    request(s).unwrap();
+    let mut b = Vec::new();
+    put_u32(&mut b, 3);
+    put_bytes(&mut b, b"posix-rename@openssh.com");
+    put_bytes(&mut b, b"1");
+    put_bytes(&mut b, STATVFS.as_bytes());
+    put_bytes(&mut b, b"2");
+    s.write_all(&packet(fxp::VERSION, &b)).unwrap();
+    let (ty, id) = request(s).unwrap();
+    assert_eq!(ty, fxp::REALPATH);
+    s.write_all(&name_reply(id, b"/home/u")).unwrap();
+}
+
+#[test]
+fn a_server_without_statvfs_is_not_asked_for_the_free_space() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            // Anything asked now would get no answer and time out.
+            let _ = request(s);
+        },
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    assert_eq!(fs.free_space(Path::new("/home/u")).unwrap(), None);
+}
+
+#[test]
+fn the_free_space_is_the_available_blocks_of_statvfs() {
+    let (fs, _) = fake(
+        |s| {
+            handshake_with_statvfs(s);
+            let p = read_packet(s).unwrap().unwrap();
+            let mut c = Cursor { buf: &p };
+            assert_eq!(c.u8().unwrap(), fxp::EXTENDED);
+            let id = c.u32().unwrap();
+            assert_eq!(c.string().unwrap(), STATVFS.as_bytes());
+            assert_eq!(c.string().unwrap(), b"/home/u");
+            let mut b = Vec::new();
+            put_u32(&mut b, id);
+            // bsize, frsize, blocks, bfree, bavail, files, ffree, favail,
+            // fsid, flag, namemax
+            for v in [4096, 512, 1000, 900, 800, 10, 9, 8, 1, 0, 255] {
+                put_u64(&mut b, v);
+            }
+            s.write_all(&packet(fxp::EXTENDED_REPLY, &b)).unwrap();
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    assert_eq!(
+        fs.free_space(Path::new("/home/u")).unwrap(),
+        Some(800 * 512)
+    );
+}
+
+#[test]
+fn real_server_tells_the_free_space_and_folders_add_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("d/e")).unwrap();
+    std::fs::write(tmp.path().join("d/a"), [0; 10]).unwrap();
+    std::fs::write(tmp.path().join("d/e/b"), [0; 20]).unwrap();
+    std::os::unix::fs::symlink(tmp.path(), tmp.path().join("d/loop")).unwrap();
+    let Some((fs, _)) = real_server(tmp.path()) else {
+        return;
+    };
+    let free = fs.free_space(tmp.path()).unwrap();
+    assert!(free.is_some_and(|b| b > 0), "{free:?}");
+    let counter = crate::dir_size::Counter::default();
+    let walked = crate::dir_size::walk(
+        &crate::dir_size::OnFs(&fs),
+        &tmp.path().join("d"),
+        &|| false,
+        &counter,
+    );
+    let crate::dir_size::Walked::Done(total) = walked else {
+        panic!("{walked:?}");
+    };
+    // The link to the folder holding it is not followed.
+    let link = std::fs::symlink_metadata(tmp.path().join("d/loop"))
+        .unwrap()
+        .len();
+    assert_eq!(total.bytes, 30 + link);
+    assert_eq!((total.files, total.dirs), (3, 1));
+}
