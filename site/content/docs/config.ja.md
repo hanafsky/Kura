@@ -21,8 +21,8 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 `Ctrl-r` で、再起動せずにファイルを読み直します。
 
 - 誤りのあるファイルは**まったく使いません**。最初の誤りをステータスラインに出し、今の設定のままにします。直して（`kura config check` で全部の誤りを出せます）もう一度 `Ctrl-r` を押してください。
-- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`herdr_zoom` を除く）・`watch`・`input_source`・`mouse`・`send_confirm` は起動時に読むので、kura の再起動が要ります。
-- `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、`[log] private` の項目が消える・`[log] human_changes` が有効になるか、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
+- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`herdr_zoom` と `video_player` を除く）・`watch`・`input_source`・`mouse`・`send_confirm` は起動時に読むので、kura の再起動が要ります。
+- `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、`[log] private` の項目が消える・`[log] human_changes` が有効になるか、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）・`video_player`（`w` で起動するプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
 - 読み直せるのはあなたのキーだけです。AI から届いた操作（`kura msg`）では読み直せません。
 
 ## 誤りの扱い
@@ -98,6 +98,7 @@ columns = false
 | `remote_max_size` | 大きさ：`"64MiB"`（既定）、`"200MB"` など（単位は `B`・`KB`・`MB`・`GB`・`KiB`・`MiB`・`GiB`。`MB` は 1000²、`MiB` は 1024²）、またはバイト数の整数 | — | 画像・動画・文書のプレビューのために ssh の接続先から取ってくるファイルの上限（[ssh の接続先](@/docs/ssh.ja.md) を参照）。0 より大きい値にします。「無制限」の書き方はないので、大きな値を書いてください。 |
 | `fullscreen` | `false`（既定） · `true` | — | 画像・動画・文書のプレビューを全画面で開く。kura の実行中は `f` で切り替えられ、次のプレビューは前回の状態で開きます（[全画面](@/docs/preview.ja.md#full-screen) を参照）。起動時に読みます。 |
 | `herdr_zoom` | `true`（既定） · `false` | — | herdr の中で、全画面のプレビューの間は kura のペインを拡大し、終わったら元に戻す（もともと拡大していたらそのまま）。Herdr.app や herdr の外では何もしません。`Ctrl-r` で反映します。 |
+| `video_player` | コマンド。例 `"mpv --vo=tct -- {path}"` | — | `w` で動画を再生するコマンド（[動画の再生](@/docs/preview.ja.md#play) を参照）。指定しないと、端末に合った `--vo` を付けた `mpv` で再生します。[外部コマンド](#external-commands) の `run` と同じように単語に分け、シェルは通しません。`{path}` が動画のパスになり、`{path}` だけの単語が無いときはパスを最後に足します。kura はほかに何も足さないので、`{path}` の前の `--` は自分で書いてください。`Ctrl-r` で反映します（先に変更点を出して確かめます）。 |
 
 ### `[agent]`
 
@@ -299,6 +300,7 @@ mode = "background"
 | `open` | 開く（コマンドのメニューでは実行、比較のメニューでは比べる） | filer, changes, my_changes, worktrees, hosts, history, bookmarks, commands, compare |
 | `open_external` | 既定のアプリで開く | filer, preview |
 | `open_editor` | エディタで開く | filer, changes |
+| `play_video` | 動画を端末の中で mpv で再生（q で戻る） | filer, preview |
 | `toggle_mark` | マーク／解除 | filer |
 | `mark_pattern` | パターンでファイルに印を付ける（末尾に / でフォルダ） | filer |
 | `unmark_pattern` | パターンでファイルの印を外す（末尾に / でフォルダ） | filer |

@@ -80,6 +80,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         Tr::new("Open in the editor", "エディタで開く"),
     ),
     (
+        "play_video",
+        Command::PlayVideo,
+        Tr::new(
+            "Play the video in the terminal with mpv (q to come back)",
+            "動画を端末の中で mpv で再生（q で戻る）",
+        ),
+    ),
+    (
         "toggle_mark",
         Command::ToggleMark,
         Tr::new("Mark / unmark", "マーク／解除"),

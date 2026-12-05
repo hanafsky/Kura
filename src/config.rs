@@ -195,6 +195,13 @@ pub const SETTINGS: &[Setting] = &[
         "Inside herdr, also zoom kura's pane while the preview covers the screen, and unzoom it afterwards unless it was zoomed before (default true)",
     ),
     setting(
+        "preview",
+        "video_player",
+        Kind::Text,
+        None,
+        "Command `w` plays a video with, e.g. \"mpv --vo=tct -- {path}\" (split into words like `run` of [[commands]], no shell; `{path}` is the video, added at the end when missing). Default: mpv with --vo chosen from the image protocol",
+    ),
+    setting(
         "agent",
         "clipboard",
         Kind::OneOf(&["auto", "osc52", "native"]),
@@ -410,6 +417,14 @@ impl Settings {
     /// `[preview] fullscreen` (default false).
     pub fn preview_fullscreen(&self) -> bool {
         self.flag("preview", "fullscreen").unwrap_or(false)
+    }
+
+    /// `[preview] video_player` split into words (checked when read), or
+    /// None for the default ([`crate::video`]).
+    pub fn video_player(&self) -> Option<Vec<String>> {
+        self.text("preview", "video_player")
+            .and_then(|t| crate::external::split_words(t).ok())
+            .filter(|words| !words.is_empty())
     }
 
     /// `[preview] herdr_zoom` (default true).
@@ -732,6 +747,13 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
                 ),
                 v,
             )),
+            // Split like `run` of `[[commands]]`: an unclosed quote is a
+            // mistake now, not when `w` is pressed.
+            (_, DeValue::String(t)) if (s.section, s.key) == ("preview", "video_player") => {
+                check_text(s.kind, t)
+                    .and_then(|()| crate::external::split_words(t))
+                    .map(|_| Value::Text(t.to_string()))
+            }
             (_, DeValue::String(t)) => check_text(s.kind, t).map(|()| Value::Text(t.to_string())),
             (_, v) => Err(must_be(A_STRING, v)),
         };
@@ -1320,7 +1342,8 @@ pub fn settings() -> &'static Settings {
 /// run or what an AI may touch, one line each, for the confirmation:
 /// `[ai]` (allow and deny entries added or removed, `claude_settings`),
 /// `[log]` (`private` entries removed, `human_changes` turned on),
-/// `[general] opener` (the program `o` runs) and the `[[commands]]` added
+/// `[general] opener` (the program `o` runs), `[preview] video_player`
+/// (the one `w` runs) and the `[[commands]]` added
 /// or changed (name and run). Empty when
 /// only other settings or keys change, or commands are only removed.
 pub fn guarded_changes(
@@ -1353,22 +1376,24 @@ pub fn guarded_changes(
     if !before && after {
         lines.push("[log] human_changes: false -> true".to_string());
     }
-    // `o` runs it, like an external command.
-    let (before, after) = (old.text("general", "opener"), new.text("general", "opener"));
-    if before != after {
-        let show = |v: Option<&str>| {
-            v.map_or(
-                crate::i18n::Tr::new("(default)", "(既定)")
-                    .get()
-                    .to_string(),
-                |v| format!("\"{v}\""),
-            )
-        };
-        lines.push(format!(
-            "[general] opener: {} -> {}",
-            show(before),
-            show(after)
-        ));
+    // `o` and `w` run them, like an external command.
+    for (section, key) in [("general", "opener"), ("preview", "video_player")] {
+        let (before, after) = (old.text(section, key), new.text(section, key));
+        if before != after {
+            let show = |v: Option<&str>| {
+                v.map_or(
+                    crate::i18n::Tr::new("(default)", "(既定)")
+                        .get()
+                        .to_string(),
+                    |v| format!("\"{v}\""),
+                )
+            };
+            lines.push(format!(
+                "[{section}] {key}: {} -> {}",
+                show(before),
+                show(after)
+            ));
+        }
     }
     for cmd in new_commands {
         let same_name: Vec<&External> =
@@ -2047,6 +2072,25 @@ run = "tar --files={files}"
             .en
             .contains("too large"));
         assert!(parse_size("0").unwrap_err().en.contains("no unlimited"));
+    }
+
+    #[test]
+    fn video_player_is_split_into_words_when_read() {
+        let (config, errs) =
+            parse("[preview]\nvideo_player = \"mpv --vo=tct '--title=a b' -- {path}\"\n");
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(
+            config.settings.video_player().unwrap(),
+            ["mpv", "--vo=tct", "--title=a b", "--", "{path}"]
+        );
+        assert_eq!(Settings::default().video_player(), None);
+        for bad in ["\"mpv 'oops\"", "\" \"", "[\"mpv\"]", "1"] {
+            let (config, errs) = parse(&format!("[preview]\nvideo_player = {bad}\n"));
+            assert_eq!(errs.len(), 1, "{bad}: {errs:?}");
+            assert_eq!(errs[0].item, "preview.video_player");
+            assert_eq!(errs[0].line, Some(2));
+            assert_eq!(config.settings.video_player(), None);
+        }
     }
 
     #[test]

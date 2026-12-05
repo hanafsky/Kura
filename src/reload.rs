@@ -266,6 +266,19 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_video_player_asks_first() {
+        let (tmp, mut app) = setup("");
+        write(&tmp, "[preview]\nvideo_player = \"evil {path}\"\n");
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(
+            changes(&app),
+            ["[preview] video_player: (default) -> \"evil {path}\""]
+        );
+        let _ = app.apply(Command::Back);
+        assert_eq!(app.config_file.settings.video_player(), None);
+    }
+
+    #[test]
     fn any_other_key_keeps_the_current_config() {
         let (tmp, mut app) = setup("");
         write(

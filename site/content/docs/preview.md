@@ -83,7 +83,19 @@ zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
 - Videos: a thumbnail plus duration, codec and resolution (needs `ffmpeg` and `ffprobe`).
 - `j` / `k` (with counts, `3j`) show the next / previous image or video in the list, skipping folders and other files; the cursor moves along and the status line tells you when there is no more.
 - Loading happens in the background as in the `P` preview.
-- `o` opens the file with the default application; `Enter`, `Esc` or `q` returns to the file list.
+- `o` opens the file with the default application; `w` plays a video in the terminal with mpv (see [Playing a video](#play)); `Enter`, `Esc` or `q` returns to the file list.
+
+### Playing a video {#play}
+
+`w` on a video, in the file list, the preview or the full screen (`f`), plays it in the terminal with [mpv](https://mpv.io/), sound included. kura steps aside while it plays; `q` in mpv comes back to kura, which redraws its screen. mpv's own keys work meanwhile (`Space` pauses, `←` / `→` seek, `9` / `0` change the volume). Ctrl-C stops mpv, not kura.
+
+- mpv draws with the graphics protocol kura uses for its previews (see [Graphics protocols](#graphics-protocols)): Kitty → `mpv --vo=kitty --vo-kitty-use-shm=no` (no shared memory, which herdr and ssh do not pass on), Sixel → `--vo=sixel`, otherwise (iTerm2, half blocks) → `--vo=tct`, drawn with coloured characters. The path comes after `--`, so a name starting with `-` is not read as an option, and is never handed to a shell.
+- mpv is not installed with kura. Without it the status line says `mpv not found: install it to play videos (brew install mpv / sudo apt install mpv)`.
+- When mpv ends with an error (e.g. a file it cannot play), the status line says so: `mpv exited with status 2`.
+- `[preview] video_player` in the [config file](@/docs/config.md#preview) replaces the whole command, e.g. `video_player = "mpv --vo=tct --volume=50 -- {path}"`. It is split into words like `run` of an external command (no shell), `{path}` is the video, put at the end when no word is `{path}`, and kura adds no `--vo` of its own.
+- On an ssh host `w` says `Videos on an ssh host cannot be played yet`: mpv runs on this machine and the file is on the host. With herdr --remote, kura itself runs on the host, so `w` plays the video there with that host's mpv (install mpv on the host).
+- On something else than a video the status line says `Only videos can be played`. Videos are the same files as for the preview (mp4, m4v, mov, mkv, webm, avi, wmv, flv, mts, m2ts, 3gp, mpg, mpeg).
+- `w` is `play_video` in `[keys.filer]` and `[keys.preview]`.
 
 ### Rotating {#rotate}
 
@@ -149,7 +161,7 @@ Converting runs in the background ("Converting…" meanwhile), so keys keep work
 
 Images, videos and documents on an ssh host are previewed too: they are fetched into the temporary directory first (up to 64 MiB by default, `[preview] remote_max_size`) and then shown the same way; see [ssh hosts](@/docs/ssh.md#what-works-on-a-host).
 
-### Graphics protocols
+### Graphics protocols {#graphics-protocols}
 
 kura asks the terminal at start-up which graphics protocol it supports and uses Kitty, Sixel or iTerm2 when it can, otherwise half blocks (coloured character cells). The protocol in use is shown in the preview footer, with `no reply` when the terminal did not answer. WezTerm and Konsole get iTerm2, because their Kitty / Sixel support is incomplete. To force a protocol, set `KURA_IMAGE_PROTOCOL` to `kitty`, `sixel`, `iterm2` or `halfblocks`. Windows Terminal draws Sixel images on a fixed 10x20 virtual cell, so they are coarser there than in terminals with the Kitty protocol.
 

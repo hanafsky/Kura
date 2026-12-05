@@ -83,7 +83,19 @@ zip アーカイブ: 3 件、圧縮後 1.2M、展開後 4.0M
 - 動画：サムネイルと再生時間・コーデック・解像度（`ffmpeg` と `ffprobe` が必要）。
 - `j` / `k`（回数付き: `3j`）で一覧の次／前の画像・動画に移ります。フォルダやその他のファイルは飛ばし、一覧のカーソルも一緒に動きます。端に達するとステータスラインで知らせます。
 - 読み込みは `P` のプレビューと同じく裏で行います。
-- `o` で既定のアプリで開き、`Enter`・`Esc`・`q` でファイル一覧に戻ります。
+- `o` で既定のアプリで開き、`w` で動画を端末の中で mpv で再生し（[動画の再生](#play) を参照）、`Enter`・`Esc`・`q` でファイル一覧に戻ります。
+
+### 動画の再生 {#play}
+
+動画の上で `w` を押すと（ファイル一覧・プレビュー・全画面（`f`）のどこでも）、端末の中で [mpv](https://mpv.io/) で再生します。音も出ます。再生の間 kura は画面を明け渡し、mpv で `q` を押すと kura に戻って画面を描き直します。再生中は mpv のキーが使えます（`Space` で一時停止、`←` / `→` で早戻し／早送り、`9` / `0` で音量）。Ctrl-C は mpv を止め、kura は止めません。
+
+- mpv は kura がプレビューに使う画像のプロトコル（[画像プロトコル](#graphics-protocols) を参照）で描きます。Kitty → `mpv --vo=kitty --vo-kitty-use-shm=no`（herdr や ssh 越しでは共有メモリが使えないため）、Sixel → `--vo=sixel`、それ以外（iTerm2・ハーフブロック）→ `--vo=tct`（色付きの文字で描く）。パスは `--` の後ろに置くので、名前が `-` で始まるファイルでもオプションと誤解されません。シェルも通しません。
+- mpv は kura と一緒には入りません。無いときはステータスラインに `mpv が見つからない: 動画の再生には mpv が要る（brew install mpv / sudo apt install mpv で入る）`（英語の画面では `mpv not found: install it to play videos (brew install mpv / sudo apt install mpv)`）と出します。
+- mpv がエラーで終わったとき（再生できないファイルなど）は、ステータスラインに `mpv が終了コード 2 で終わった` のように出します。
+- [設定ファイル](@/docs/config.ja.md#preview) の `[preview] video_player` でコマンドごと差し替えられます。例 `video_player = "mpv --vo=tct --volume=50 -- {path}"`。外部コマンドの `run` と同じように単語に分け（シェルは通さない）、`{path}` が動画のパスになります。`{path}` だけの単語が無いときはパスを最後に足します。kura は `--vo` を足しません。
+- ssh の接続先のペインでは `ssh の接続先の動画はまだ再生できない`（英語の画面では `Videos on an ssh host cannot be played yet`）と出します。mpv は手元で動き、ファイルは接続先にあるためです。herdr --remote なら kura 自体が接続先で動くので、`w` は接続先の mpv で再生します（接続先に mpv を入れてください）。
+- 動画でないファイルでは `再生できるのは動画だけ`（英語の画面では `Only videos can be played`）と出します。動画として扱うのはプレビューと同じ拡張子です（mp4、m4v、mov、mkv、webm、avi、wmv、flv、mts、m2ts、3gp、mpg、mpeg）。
+- `w` は `[keys.filer]` と `[keys.preview]` の `play_video` で変えられます。
 
 ### 回転 {#rotate}
 
@@ -149,7 +161,7 @@ PDF や Office 文書（pptx、ppt、docx、doc、xlsx、xls、odp、odt、ods �
 
 ssh の接続先の画像・動画・文書もプレビューできます。先に一時フォルダへ取ってきて（既定で 64 MiB まで。`[preview] remote_max_size` で変えられます）、同じように表示します。[ssh の接続先](@/docs/ssh.ja.md) を参照してください。
 
-### 画像プロトコル
+### 画像プロトコル {#graphics-protocols}
 
 kura は起動時に、端末が対応している画像プロトコルを問い合わせ、使えるなら Kitty・Sixel・iTerm2 を、使えなければハーフブロック（色を付けた文字のセル）を使います。使っているプロトコルはプレビューの下の枠に出て、端末が答えなかったときは `応答なし` と出ます。WezTerm と Konsole は Kitty / Sixel の対応が不完全なので iTerm2 を使います。プロトコルを固定するには、`KURA_IMAGE_PROTOCOL` に `kitty`・`sixel`・`iterm2`・`halfblocks` のどれかを設定します。Windows Terminal では Sixel の画像を 10x20 の仮想セルで描くため、Kitty の画像プロトコルの端末より粗くなります。
 

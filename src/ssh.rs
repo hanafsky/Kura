@@ -125,10 +125,10 @@ pub fn connect(program: &OsStr, host: &str) -> Result<(SftpFs, PathBuf), String>
 }
 
 /// Ignores `SIGINT` in kura until dropped.
-struct IgnoreInterrupt(libc::sighandler_t);
+pub(crate) struct IgnoreInterrupt(libc::sighandler_t);
 
 impl IgnoreInterrupt {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // SAFETY: setting a signal disposition has no memory effects.
         IgnoreInterrupt(unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) })
     }

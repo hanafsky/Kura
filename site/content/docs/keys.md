@@ -28,6 +28,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `Enter` | Enter the directory, open a text file in the viewer (an archive: [the list of its contents](@/docs/preview.md#archives)), or preview an image / video / PDF / Office document in the other pane |
 | `o` | Open with the default application (`KURA_OPENER` overrides it) |
 | `e` | Open in your editor (`$VISUAL`, `$EDITOR`, `vi`); Office documents and PDFs with the default application |
+| `w` | Play the video in the terminal with mpv; `q` in mpv comes back to kura (see [Playing a video](@/docs/preview.md#play)) |
 | `v` | Mark / unmark the entry |
 | `+` / `-` | Mark / unmark the files matching a pattern (`*.jpg`; `*` for all files; `2024-*/` for folders; see [Marking](@/docs/basics.md#marking)) |
 | `*` | Invert the marks |
@@ -162,6 +163,7 @@ After `Enter` on an image, a video or a document.
 | `gg` / `G`, `Home` / `End` | First / last image, video or document in the list |
 | `]` / `[`, `PageDown` / `PageUp` | Next / previous page of a PDF or Office document (with a count: `3]`) |
 | `o` | Open with the default application |
+| `w` | Play the video in the terminal with mpv (see [Playing a video](@/docs/preview.md#play)) |
 | `a` | Red pen: mark up the image or page and send it to the agent (see [Red pen](@/docs/preview.md#red-pen)) |
 | `f` | Over the whole screen / back in the pane (see [Full screen](@/docs/preview.md#full-screen)) |
 | `r` / `R` | Turn the image 90° clockwise / counterclockwise; the file is not changed (see [Rotating](@/docs/preview.md#rotate)) |
