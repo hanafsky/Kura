@@ -36,6 +36,7 @@ pub fn edit<B: Backend<Error = io::Error>>(
     run(terminal, app, path)?;
     let _ = app.left.refresh();
     let _ = app.right.refresh();
+    // `e` works on local files only (refused on an ssh host).
     app.sizes
         .invalidate(&crate::vfs::Location::Local(path.to_path_buf()));
     app.panes_reread();

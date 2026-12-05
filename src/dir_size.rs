@@ -184,8 +184,14 @@ impl Source for OnFs<'_> {
 
 /// A walk that panicked.
 fn stopped() -> io::Error {
-    io::Error::other("Counting stopped unexpectedly")
+    io::Error::other(STOPPED_UNEXPECTEDLY.en)
 }
+
+/// Why a walk ended without a total: it panicked (a bug).
+pub const STOPPED_UNEXPECTEDLY: Tr = Tr::new(
+    "Counting stopped unexpectedly",
+    "合計の計算が予期せず止まった",
+);
 
 fn not_a_folder() -> io::Error {
     io::Error::new(io::ErrorKind::NotADirectory, "Not a directory")
@@ -203,7 +209,9 @@ impl Counter {
         self.files.fetch_add(files, Ordering::Relaxed);
         // Saturating: a total past 16 EiB (a sparse file, a lying server)
         // stays at the most rather than wrapping round.
-        // Only the walking thread writes it.
+        // A load and a store, not one atomic step: only the walking
+        // thread writes it (the status line only reads it), so nothing
+        // is lost in between.
         let b = self.bytes.load(Ordering::Relaxed);
         self.bytes.store(b.saturating_add(bytes), Ordering::Relaxed);
     }
@@ -578,7 +586,9 @@ impl Sizes {
                 // The thread is gone without saying how it ended.
                 Err(mpsc::TryRecvError::Disconnected) => {
                     if !ended && job.failed.is_none() {
-                        let path = job.roots[0].place.path().to_path_buf();
+                        // The folder it was adding up.
+                        let at = job.at.load(Ordering::Relaxed).min(job.roots.len() - 1);
+                        let path = job.roots[at].place.path().to_path_buf();
                         job.failed = Some((stopped(), path));
                     }
                     ended = true;
@@ -793,9 +803,13 @@ impl crate::app::App {
                 }
             }
             Some(Finished::Failed(e, path)) => {
-                let text = match crate::sftp::localized(&e.to_string()) {
-                    Some(reason) => reason.to_string(),
-                    None => crate::app::fs_error_message(&e, &path),
+                let reason = e.to_string();
+                let text = if reason == STOPPED_UNEXPECTEDLY.en {
+                    STOPPED_UNEXPECTEDLY.get().to_string()
+                } else if let Some(reason) = crate::sftp::localized(&reason) {
+                    reason.to_string()
+                } else {
+                    crate::app::fs_error_message(&e, &path)
                 };
                 self.notify_error(text);
             }

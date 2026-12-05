@@ -1094,3 +1094,96 @@ fn adding_up_a_folder_on_a_slow_host_lets_other_requests_in() {
     assert_eq!(total.files, (BATCHES * PER) as u64);
     assert_eq!(total.bytes, (BATCHES * PER * 10) as u64);
 }
+
+/// A server listing `/d` as `batches` READDIR answers of 50 files, each
+/// `delay` late; `None`: READDIR is never answered.
+fn dir_server(delay: Option<Duration>, batches: usize) -> impl FnOnce(&mut UnixStream) + Send {
+    move |s| {
+        handshake(s);
+        let mut sent = 0;
+        while let Some(p) = read_packet(s).ok().flatten() {
+            let mut c = Cursor { buf: &p };
+            let (ty, id) = (c.u8().unwrap(), c.u32().unwrap());
+            let reply = match ty {
+                fxp::OPENDIR => handle_reply(id, b"d"),
+                fxp::READDIR => match delay {
+                    None => continue,
+                    Some(_) if sent >= batches => status_reply(id, status::EOF, "eof"),
+                    Some(delay) => {
+                        std::thread::sleep(delay);
+                        sent += 1;
+                        files_reply(id, (sent - 1) * 50, 50)
+                    }
+                },
+                fxp::CLOSE => status_reply(id, status::OK, ""),
+                fxp::STAT | fxp::LSTAT => dir_attrs_reply(id),
+                _ => status_reply(id, status::OP_UNSUPPORTED, "no"),
+            };
+            if s.write_all(&reply).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn walk_in_background(fs: &SftpFs) -> std::thread::JoinHandle<crate::dir_size::Walked> {
+    let fs = fs.clone();
+    std::thread::spawn(move || {
+        crate::dir_size::walk(
+            &crate::dir_size::OnFs(&fs),
+            Path::new("/d"),
+            &|| false,
+            &crate::dir_size::Counter::default(),
+        )
+    })
+}
+
+/// Requests one after another (the event loop drawing a preview, ...) do
+/// not starve the walk, and still get through quickly: the two take turns.
+#[test]
+fn a_walk_and_requests_one_after_another_take_turns() {
+    let (fs, _) = fake(
+        dir_server(Some(Duration::from_millis(5)), 40),
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let walk = walk_in_background(&fs);
+    let start = Instant::now();
+    let mut slowest = Duration::ZERO;
+    while !walk.is_finished() && start.elapsed() < Duration::from_secs(10) {
+        let t = Instant::now();
+        fs.metadata(Path::new("/x")).unwrap();
+        slowest = slowest.max(t.elapsed());
+    }
+    // 40 batches of 5 ms, with a request between each: well under a second.
+    assert!(walk.is_finished(), "the walk starved");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(slowest < Duration::from_millis(300), "{slowest:?}");
+    let crate::dir_size::Walked::Done(total) = walk.join().unwrap() else {
+        panic!("not done");
+    };
+    assert_eq!(total.files, 2000);
+}
+
+/// A walk waiting for a host that stopped answering does not hold up the
+/// event loop for the whole reply timeout: its requests are refused soon.
+#[test]
+fn a_walk_stuck_on_a_silent_host_makes_requests_busy_soon() {
+    let (fs, _) = fake(dir_server(None, 0), REPLY_TIMEOUT).unwrap();
+    let _walk = walk_in_background(&fs);
+    std::thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    let err = fs.metadata(Path::new("/x")).unwrap_err();
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(err.to_string(), BUSY_COUNTING.en);
+    assert!(!is_busy(&err), "not a copy");
+    assert_eq!(localized(&err.to_string()), Some(BUSY_COUNTING.get()));
+}

@@ -17,7 +17,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -121,6 +121,15 @@ pub const BUSY: Tr = Tr::new(
 /// in between: long enough for that at 256 KiB/s, so that browsing during
 /// an ordinary upload is not refused, short of [`CANCEL_AFTER`].
 const BUSY_AFTER: Duration = Duration::from_secs(2);
+/// Longest a request and the walk of `I` wait for each other's turn
+/// ([`Inner::lock_yielding`]).
+const WALK_TURN: Duration = Duration::from_millis(100);
+/// Why an ssh host is not used now: adding up a folder (`I`) is in a
+/// request to it that has not been answered for a while.
+pub const BUSY_COUNTING: Tr = Tr::new(
+    "Busy: adding up a folder (I) on this host; the server is not answering",
+    "使用中: この接続先でフォルダの合計（I）を計算している。サーバーが応答しない",
+);
 /// Why a connection was closed: `Esc` while the server was not answering.
 pub const CANCELLED: Tr = Tr::new(
     "Cancelled while the server was not responding; disconnected (S to reconnect)",
@@ -134,13 +143,18 @@ pub fn busy() -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, BUSY.en)
 }
 
+/// The error for [`BUSY_COUNTING`].
+fn busy_counting() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, BUSY_COUNTING.en)
+}
+
 /// Whether `e` is [`BUSY`]: an ssh host in use by a copy, not an answer.
 pub fn is_busy(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::WouldBlock && e.to_string() == BUSY.en
 }
 
 pub fn localized(reason: &str) -> Option<&'static str> {
-    [STALLED, CANCELLED, BUSY]
+    [STALLED, CANCELLED, BUSY, BUSY_COUNTING]
         .into_iter()
         .find(|t| t.en == reason)
         .map(Tr::get)
@@ -642,6 +656,15 @@ struct Inner {
     /// Requests off a task's thread waiting for [`Inner::session`]: a
     /// task lets them in before taking it again.
     waiting: AtomicUsize,
+    /// A walk adding up a folder (`I`) holds [`Inner::session`]
+    /// ([`Inner::lock_yielding`]).
+    walk_holds: AtomicBool,
+    /// The walk let a request in and now waits for its turn: the next
+    /// request lets it go first ([`Inner::lock_off_task`]).
+    walk_turn: AtomicBool,
+    /// Requests off a task's thread served so far (how the walk knows
+    /// one went in).
+    served: AtomicU64,
 }
 
 /// The connection, held for a request; says when a task's thread lets go.
@@ -710,27 +733,34 @@ impl Inner {
     }
 
     fn lock_off_task(&self) -> io::Result<Held<'_>> {
-        let mut task_since = None;
+        // The walk of `I` took its turn after this side's last request:
+        // it goes first (one batch), so that both get on.
+        let start = Instant::now();
+        while self.walk_turn.load(Ordering::SeqCst) && start.elapsed() < WALK_TURN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut held_since = None;
         loop {
-            match self.session.try_lock() {
-                Ok(session) => {
-                    return Ok(Held {
-                        session,
-                        task_holds: None,
-                    })
-                }
-                Err(TryLockError::Poisoned(e)) => {
-                    return Ok(Held {
-                        session: e.into_inner(),
-                        task_holds: None,
-                    })
-                }
-                Err(TryLockError::WouldBlock) => {}
+            let session = match self.session.try_lock() {
+                Ok(session) => Some(session),
+                Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
+            if let Some(session) = session {
+                self.served.fetch_add(1, Ordering::SeqCst);
+                return Ok(Held {
+                    session,
+                    task_holds: None,
+                });
             }
-            if !self.task_holds.load(Ordering::SeqCst) {
-                task_since = None;
-            } else if task_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_AFTER {
-                return Err(busy());
+            // A task or a walk in a request to a host that may have
+            // stopped answering: given up on after a while.
+            let task = self.task_holds.load(Ordering::SeqCst);
+            let walk = self.walk_holds.load(Ordering::SeqCst);
+            if !task && !walk {
+                held_since = None;
+            } else if held_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_AFTER {
+                return Err(if task { busy() } else { busy_counting() });
             }
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -740,17 +770,45 @@ impl Inner {
     /// ([`Fs::read_dir_each`]): a request waiting for it goes first, so
     /// that the event loop is not held up behind the walk (a mutex does
     /// not take turns by itself).
+    ///
+    /// The two take turns: the walk lets one waiting request in, then
+    /// marks that it is its turn ([`Inner::walk_turn`]), which the next
+    /// request waits for. A task holding the connection makes the walk
+    /// [`BUSY`] like any other request.
     fn lock_yielding(&self) -> io::Result<Held<'_>> {
         if crate::progress::on_task_thread() {
             return Ok(self.lock_for_task());
         }
         let start = Instant::now();
+        let served = self.served.load(Ordering::SeqCst);
         while self.waiting.load(Ordering::SeqCst) > 0
-            && start.elapsed() < Duration::from_millis(100)
+            && self.served.load(Ordering::SeqCst) == served
+            && start.elapsed() < WALK_TURN
         {
             std::thread::sleep(Duration::from_millis(1));
         }
-        self.lock_off_task()
+        self.walk_turn.store(true, Ordering::SeqCst);
+        let mut task_since = None;
+        let session = loop {
+            match self.session.try_lock() {
+                Ok(session) => break session,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if !self.task_holds.load(Ordering::SeqCst) {
+                task_since = None;
+            } else if task_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_AFTER {
+                self.walk_turn.store(false, Ordering::SeqCst);
+                return Err(busy());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        self.walk_turn.store(false, Ordering::SeqCst);
+        self.walk_holds.store(true, Ordering::SeqCst);
+        Ok(Held {
+            session,
+            task_holds: Some(&self.walk_holds),
+        })
     }
 
     /// The connection, however long it takes (closing a handle).
@@ -823,6 +881,9 @@ impl SftpFs {
                 statvfs,
                 task_holds: AtomicBool::new(false),
                 waiting: AtomicUsize::new(0),
+                walk_holds: AtomicBool::new(false),
+                walk_turn: AtomicBool::new(false),
+                served: AtomicU64::new(0),
             }),
         };
         Ok((fs, home))
@@ -916,8 +977,10 @@ impl SftpFs {
 
 impl Fs for SftpFs {
     fn is_alive(&self) -> bool {
-        // In use by a copy: alive as far as anyone knows, without waiting.
-        if self.inner.task_holds() && !crate::progress::on_task_thread() {
+        // In use by a copy (or `I`): alive as far as anyone knows, without
+        // waiting.
+        let walking = self.inner.walk_holds.load(Ordering::SeqCst);
+        if (self.inner.task_holds() || walking) && !crate::progress::on_task_thread() {
             return true;
         }
         let Ok(mut s) = self.lock() else {
