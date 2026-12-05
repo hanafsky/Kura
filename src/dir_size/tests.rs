@@ -334,7 +334,7 @@ fn marked_entries_add_up_and_say_which_folders_are_not_counted() {
     );
     assert_eq!(
         marked_text(&sum, false),
-        "3 selected 3.0K (1 folders not counted)"
+        "3 selected 3.0K (1 folder(s) not counted)"
     );
     assert_eq!(marked_text(&sum, true), "3 selected 3.0K+");
     let all = marked_sum([(false, Some(5))].into_iter());
@@ -365,10 +365,10 @@ fn the_message_at_the_end_says_what_was_left_out() {
     };
     assert_eq!(
         done_text(1, "src", &total, 0),
-        "src: 2.0K in 3 files; 2 could not be read; other disks not counted"
+        "src: 2.0K in 3 file(s); 2 could not be read; other disks not counted"
     );
     assert_eq!(
         done_text(2, "src", &Total::default(), 1),
-        "2 folders: 0 in 0 files; 1 changed meanwhile, press I again"
+        "2 folders: 0 in 0 file(s); 1 changed meanwhile, press I again"
     );
 }

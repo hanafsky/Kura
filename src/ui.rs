@@ -1304,11 +1304,11 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         .message
         .as_ref()
         .filter(|m| m.level == MessageLevel::Error);
-    // Adding up folders (`I`) too.
+    // Adding up folders (`I`) first: `Esc` stops that first.
     let task = app
-        .tasks
+        .sizes
         .line()
-        .or_else(|| app.sizes.line())
+        .or_else(|| app.tasks.line())
         .filter(|_| error.is_none());
     if let Some(line) = task {
         let style = Style::default()
@@ -2757,7 +2757,7 @@ mod tests {
         let wide = status_info(Some("main"), 3, Some(&sum), Some("4.2K"), "5/20", 80);
         assert_eq!(
             wide,
-            "git:main  3 selected 3.0M (1 folders not counted)  5/20"
+            "git:main  3 selected 3.0M (1 folder(s) not counted)  5/20"
         );
         let mid = status_info(Some("main"), 3, Some(&sum), Some("4.2K"), "5/20", 32);
         assert_eq!(mid, "git:main  3 selected 3.0M+  5/20");

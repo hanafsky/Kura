@@ -1042,7 +1042,17 @@ impl App {
         match event {
             FsEvent::Changed(paths) => {
                 for p in paths {
-                    self.sizes.invalidate(&Location::Local(p.clone()));
+                    let place = Location::Local(p.clone());
+                    // The watched folder itself: something in it changed,
+                    // not (necessarily) the folders in it.
+                    if [&self.left, &self.right]
+                        .iter()
+                        .any(|pane| pane.location == place)
+                    {
+                        self.sizes.touched(&place);
+                    } else {
+                        self.sizes.invalidate(&place);
+                    }
                 }
             }
             _ => self.sizes.clear(),

@@ -7,8 +7,9 @@
 //! several hard links counts once ([`MAX_SEEN`] of them are remembered,
 //! so that memory stays bounded). A folder that cannot be read is skipped
 //! and counted ([`Total::unreadable`]). Only the folders still to be read
-//! are kept, never the files, so hundreds of thousands of files take
-//! little memory.
+//! are kept, not the files: a local folder is read entry by entry, so
+//! hundreds of thousands of files take little memory (on an ssh host the
+//! listing of one folder is held while it is added up).
 //!
 //! [`Sizes`] runs one [`walk`] at a time on a thread of its own (on the
 //! spot in tests, [`Sizes::threaded`] off), reports how far it got for the
@@ -71,7 +72,8 @@ pub enum Walked {
 
 /// One entry of a listed folder.
 pub struct Item {
-    pub path: PathBuf,
+    /// Only for a folder (to read it next): files need none.
+    pub path: Option<PathBuf>,
     pub kind: FileKind,
     pub len: u64,
     /// The disk it is on (local only).
@@ -85,8 +87,9 @@ pub trait Source {
     /// Check that `root` is a folder (following a link: the folder asked
     /// for); its disk, where known.
     fn root(&self, root: &Path) -> io::Result<Option<u64>>;
-    /// The entries of `dir`, or why it could not be read.
-    fn list(&self, dir: &Path) -> io::Result<Vec<io::Result<Item>>>;
+    /// Hand each entry of `dir` (or why it could not be read) to `each`,
+    /// until it says to stop; or why `dir` could not be read.
+    fn list(&self, dir: &Path, each: &mut dyn FnMut(io::Result<Item>) -> bool) -> io::Result<()>;
     /// Whether `e` ends the whole walk (a busy or broken connection),
     /// rather than just leaving a folder out.
     fn fatal(&self, e: &io::Error) -> bool {
@@ -95,7 +98,8 @@ pub trait Source {
     }
 }
 
-/// The local disk, with disks and hard links.
+/// The local disk, with disks and hard links. A folder is read entry by
+/// entry, never held whole.
 pub struct Local;
 
 impl Source for Local {
@@ -108,11 +112,10 @@ impl Source for Local {
         Ok(Some(meta.dev()))
     }
 
-    fn list(&self, dir: &Path) -> io::Result<Vec<io::Result<Item>>> {
+    fn list(&self, dir: &Path, each: &mut dyn FnMut(io::Result<Item>) -> bool) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
-        Ok(std::fs::read_dir(dir)?
-            .map(|e| {
-                let e = e?;
+        for e in std::fs::read_dir(dir)? {
+            let item = e.and_then(|e| {
                 // Not followed: `DirEntry::metadata` is `lstat`'s.
                 let meta = e.metadata()?;
                 let kind = if meta.file_type().is_symlink() {
@@ -125,18 +128,23 @@ impl Source for Local {
                 let link =
                     (kind != FileKind::Dir && meta.nlink() > 1).then(|| (meta.dev(), meta.ino()));
                 Ok(Item {
-                    path: e.path(),
+                    path: (kind == FileKind::Dir).then(|| e.path()),
                     kind,
                     len: meta.len(),
                     dev: Some(meta.dev()),
                     link,
                 })
-            })
-            .collect())
+            });
+            if !each(item) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
-/// Any [`Fs`] (an ssh host): no disks, no hard links.
+/// Any [`Fs`] (an ssh host): no disks, no hard links. A folder is listed
+/// whole first ([`Fs::read_dir_all`]).
 pub struct OnFs<'a>(pub &'a dyn Fs);
 
 impl Source for OnFs<'_> {
@@ -147,26 +155,26 @@ impl Source for OnFs<'_> {
         Ok(None)
     }
 
-    fn list(&self, dir: &Path) -> io::Result<Vec<io::Result<Item>>> {
-        Ok(self
-            .0
-            .read_dir_all(dir)?
-            .into_iter()
-            .map(|e| {
-                let e = e?;
+    fn list(&self, dir: &Path, each: &mut dyn FnMut(io::Result<Item>) -> bool) -> io::Result<()> {
+        for e in self.0.read_dir_all(dir)? {
+            let item = e.and_then(|e| {
                 let meta = e
                     .meta
                     .as_ref()
                     .ok_or_else(|| io::Error::other("no metadata"))?;
                 Ok(Item {
-                    path: e.path().to_path_buf(),
+                    path: (meta.kind == FileKind::Dir).then(|| e.path().to_path_buf()),
                     kind: meta.kind,
                     len: meta.len,
                     dev: None,
                     link: None,
                 })
-            })
-            .collect())
+            });
+            if !each(item) {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn fatal(&self, e: &io::Error) -> bool {
@@ -218,38 +226,37 @@ pub fn walk(
         if cancelled() {
             return Walked::Cancelled;
         }
-        let items = match src.list(&dir) {
-            Ok(items) => items,
-            Err(e) if dir == root || src.fatal(&e) => return Walked::Failed(e),
-            Err(_) => {
-                total.unreadable += 1;
-                continue;
-            }
-        };
-        for (n, item) in items.into_iter().enumerate() {
-            if n % CHECK_EVERY == CHECK_EVERY - 1 && cancelled() {
-                return Walked::Cancelled;
+        let mut end = None;
+        let mut n = 0usize;
+        let mut each = |item: io::Result<Item>| {
+            n += 1;
+            if n.is_multiple_of(CHECK_EVERY) && cancelled() {
+                end = Some(Walked::Cancelled);
+                return false;
             }
             let item = match item {
                 Ok(item) => item,
-                Err(e) if src.fatal(&e) => return Walked::Failed(e),
+                Err(e) if src.fatal(&e) => {
+                    end = Some(Walked::Failed(e));
+                    return false;
+                }
                 Err(_) => {
                     total.unreadable += 1;
-                    continue;
+                    return true;
                 }
             };
             if item.kind == FileKind::Dir {
                 if root_dev.is_some() && item.dev != root_dev {
                     total.other_disks += 1;
-                    continue;
+                } else if let Some(path) = item.path {
+                    total.dirs += 1;
+                    stack.push(path);
                 }
-                total.dirs += 1;
-                stack.push(item.path);
-                continue;
+                return true;
             }
             if let Some(key) = item.link {
                 if seen.contains(&key) {
-                    continue;
+                    return true;
                 }
                 if seen.len() < MAX_SEEN {
                     seen.insert(key);
@@ -258,6 +265,16 @@ pub fn walk(
             total.files += 1;
             total.bytes += item.len;
             counter.add(1, item.len);
+            true
+        };
+        let listed = src.list(&dir, &mut each);
+        if let Some(end) = end {
+            return end;
+        }
+        match listed {
+            Ok(()) => {}
+            Err(e) if dir == root || src.fatal(&e) => return Walked::Failed(e),
+            Err(_) => total.unreadable += 1,
         }
     }
     Walked::Done(total)
@@ -393,6 +410,23 @@ impl Sizes {
         if let Some(job) = &mut self.job {
             for (root, stale) in job.roots.iter().zip(&mut job.stale) {
                 if root.place.host() == place.host() && related(root.place.path(), path) {
+                    *stale = true;
+                }
+            }
+        }
+    }
+
+    /// Something in the folder `place` changed: forget the totals of it
+    /// and of the folders holding it, not of those in it.
+    pub fn touched(&mut self, place: &Location) {
+        let path = place.path();
+        let host = place.host().map(str::to_string);
+        if let Some(map) = self.cache.get_mut(&host) {
+            map.retain(|k, _| !path.starts_with(k));
+        }
+        if let Some(job) = &mut self.job {
+            for (root, stale) in job.roots.iter().zip(&mut job.stale) {
+                if root.place.host() == place.host() && path.starts_with(root.place.path()) {
                     *stale = true;
                 }
             }
@@ -565,12 +599,12 @@ impl Sizes {
         let line = if job.roots.len() > 1 {
             let (i, n) = (at + 1, job.roots.len());
             tf!(
-                "Counting {name} ({i}/{n}): {files} files, {size}…  Esc: cancel",
+                "Counting {name} ({i}/{n}): {files} file(s), {size}…  Esc: cancel",
                 "{name} を計算中（{i}/{n}）: {files} 件、{size}…  Esc: 止める"
             )
         } else {
             tf!(
-                "Counting {name}: {files} files, {size}…  Esc: cancel",
+                "Counting {name}: {files} file(s), {size}…  Esc: cancel",
                 "{name} を計算中: {files} 件、{size}…  Esc: 止める"
             )
         };
@@ -592,12 +626,12 @@ pub fn done_text(n: usize, name: &str, total: &Total, changed: usize) -> String 
     let files = total.files;
     let mut text = if n == 1 {
         tf!(
-            "{name}: {size} in {files} files",
+            "{name}: {size} in {files} file(s)",
             "{name}: {size}（{files} 件）"
         )
     } else {
         tf!(
-            "{n} folders: {size} in {files} files",
+            "{n} folders: {size} in {files} file(s)",
             "フォルダ {n} 件: {size}（{files} 件）"
         )
     };
@@ -659,7 +693,7 @@ pub fn marked_text(sum: &MarkedSum, short: bool) -> String {
     }
     let k = sum.uncounted;
     tf!(
-        "{n} selected {size} ({k} folders not counted)",
+        "{n} selected {size} ({k} folder(s) not counted)",
         "{n} 件選択 {size}（フォルダ {k} 件は未計算）"
     )
 }

@@ -4033,7 +4033,7 @@ mod tests {
         assert_eq!(sub_total(&app), None);
         let _ = app.apply(Command::CountSizes);
         assert_eq!(sub_total(&app), Some(3072));
-        assert_eq!(app.message.as_ref().unwrap().text, "sub: 3.0K in 2 files");
+        assert_eq!(app.message.as_ref().unwrap().text, "sub: 3.0K in 2 file(s)");
         // Re-reading by hand (`R`) forgets it.
         let _ = app.apply(Command::Refresh);
         assert_eq!(sub_total(&app), None);
@@ -4062,7 +4062,7 @@ mod tests {
         let _ = app.apply(Command::CountSizes);
         assert_eq!(
             app.message.as_ref().unwrap().text,
-            "2 folders: 3.1K in 3 files"
+            "2 folders: 3.1K in 3 file(s)"
         );
         assert_eq!(app.sizes.get(None, &sub).unwrap().total.bytes, 3072);
         assert_eq!(app.sizes.get(None, &two).unwrap().total.bytes, 100);
@@ -4077,18 +4077,25 @@ mod tests {
             .path()
             .join("sub/g")]));
         assert_eq!(sub_total(&app), None);
+        // A change reported for the pane's own folder keeps the totals of
+        // the folders in it.
+        let _ = app.apply(Command::CountSizes);
+        app.handle_fs_event(&crate::watch::FsEvent::Changed(vec![tmp
+            .path()
+            .to_path_buf()]));
+        assert_eq!(sub_total(&app), Some(3072));
     }
 
     #[test]
     fn esc_stops_adding_up_before_it_cancels_a_task() {
-        let (_tmp, mut app) = with_sub();
+        let (tmp, mut app) = with_sub();
         app.sizes.threaded = true;
         app.tasks.hold_for_tests(Vec::new());
-        // A walk that has not answered yet.
+        // A walk not polled yet: it runs until then.
         app.sizes.start(
             Arc::new(crate::vfs::LocalFs),
             vec![crate::dir_size::Root {
-                place: crate::vfs::Location::Local("/".into()),
+                place: crate::vfs::Location::Local(tmp.path().join("sub")),
                 stamp: None,
             }],
         );

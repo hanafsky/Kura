@@ -716,6 +716,8 @@ impl App {
         for place in &task.touches.writes {
             self.sizes.invalidate(place);
         }
+        // And the free space of the disks.
+        self.free_space.forget();
         let mut entry = json!({ "id": task.id, "job": job_name(task.job), "items": task.items });
         match outcome {
             Outcome::Done(finish) => {
