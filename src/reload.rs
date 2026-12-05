@@ -5,13 +5,13 @@
 //! for it. A file with a mistake is not used at all (the current config
 //! stays). So that an AI that edits the file cannot widen what it may
 //! touch or what runs behind the user's back, a change of `[ai]` or an
-//! added or changed external command (or `opener`, the program `o` runs)
-//! is shown first and used only on `y`
+//! added or changed external command (or `opener`, the program `o` runs,
+//! or `[preview] video_player`, the one `w` runs) is shown first and used only on `y`
 //! ([`crate::config::guarded_changes`]); other changes (keys, settings)
 //! are used at once.
 //!
-//! Settings that kura reads at startup only (`[startup]`, `[preview]`,
-//! `watch`, `input_source`, `mouse`, `send_confirm`) take effect at the next
+//! Settings that kura reads at startup only (`[startup]`, `[preview]`
+//! but `herdr_zoom` and `video_player`, `watch`, `input_source`, `mouse`, `send_confirm`) take effect at the next
 //! start.
 
 use crate::app::App;
@@ -263,6 +263,19 @@ mod tests {
             app.config_file.settings.env_value("KURA_OPENER", None),
             Some("zed".into())
         );
+    }
+
+    #[test]
+    fn a_changed_video_player_asks_first() {
+        let (tmp, mut app) = setup("");
+        write(&tmp, "[preview]\nvideo_player = \"evil {path}\"\n");
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(
+            changes(&app),
+            ["[preview] video_player: (default) -> \"evil {path}\""]
+        );
+        let _ = app.apply(Command::Back);
+        assert_eq!(app.config_file.settings.video_player(), None);
     }
 
     #[test]

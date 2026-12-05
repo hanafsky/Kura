@@ -93,13 +93,13 @@ $ kura config check
 
 誤りがある間は終了コード 1、`<ファイル>: ok` と出れば 0 です。`--json` では `{"file", "exists", "ok", "errors": [{"line", "item", "reason"}]}` を出します。
 
-そのあと kura のファイル一覧で **`Ctrl-r`** を押してファイルを読み直します（[読み直し](@/docs/config.ja.md#reading-it-again)）。誤りのあるファイルは使いません。`[startup]`・`[preview]`（`herdr_zoom` を除く）・`watch`・`input_source`・`mouse`・`send_confirm` は再起動が要ります。
+そのあと kura のファイル一覧で **`Ctrl-r`** を押してファイルを読み直します（[読み直し](@/docs/config.ja.md#reading-it-again)）。誤りのあるファイルは使いません。`[startup]`・`[preview]`（`herdr_zoom` と `video_player` を除く）・`watch`・`input_source`・`mouse`・`send_confirm` は再起動が要ります。
 
 ## 安全のために
 
 エージェントが書くのは、kura が何を実行するか、AI が kura を通して何に触れてよいかを決めるファイルです。そのため：
 
-- **`[ai]`・外部コマンド・`opener` の変更は、先にあなたに確認します。** `Ctrl-r` を押すと、追加・削除された `[ai]` の項目、追加・変更されたコマンド（名前と実行する内容）、新しい `opener`、AI 向けのログに書くものを増やす `[log]` の変更（`private` の項目の削除、`human_changes` を有効にする）を一覧にします。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。`y` を押す前に一覧を読んでください。
+- **`[ai]`・外部コマンド・`opener`・`video_player` の変更は、先にあなたに確認します。** `Ctrl-r` を押すと、追加・削除された `[ai]` の項目、追加・変更されたコマンド（名前と実行する内容）、新しい `opener`・`video_player`、AI 向けのログに書くものを増やす `[log]` の変更（`private` の項目の削除、`human_changes` を有効にする）を一覧にします。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。`y` を押す前に一覧を読んでください。
 - 設定の読み直しはあなたのキーでしかできません。エージェントが `kura msg run` で外部コマンドを実行できるのは、そのコマンドに `ai = true` があるときだけです。`ai = true` を新しく付けると `Ctrl-r` の一覧に出ます。望まないなら付けさせないでください。
 - `[ai] deny` が抜けたかもしれない誤りがあると、直すまで AI からの操作をすべて断ります。これも `kura config check` を実行する理由です。
 

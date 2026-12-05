@@ -572,6 +572,12 @@ pub struct App {
     /// File to open in `$EDITOR` once the event loop gets control back
     /// (set by `e`; the loop owns the terminal, so it runs the editor).
     pub pending_edit: Option<PathBuf>,
+    /// Video to play once the event loop gets control back (set by `w`,
+    /// see [`crate::video`]; the loop owns the terminal).
+    pub pending_play: Option<crate::video::Play>,
+    /// `PATH` the video player is looked up in (the environment's; tests
+    /// set their own).
+    pub video_path_var: Option<std::ffi::OsString>,
     /// Names to edit in `$EDITOR` once the event loop gets control back
     /// (set by `E`, see [`crate::bulk_rename`]).
     pub pending_bulk_rename: Option<crate::bulk_rename::Request>,
@@ -746,6 +752,8 @@ impl App {
             launch_dir: launch_dir.clone(),
             last_search: None,
             pending_edit: None,
+            pending_play: None,
+            video_path_var: std::env::var_os("PATH"),
             pending_bulk_rename: None,
             open_external: crate::media::open_external,
             session_start: SystemTime::now(),
