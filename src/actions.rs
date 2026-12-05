@@ -103,6 +103,7 @@ pub fn rename_selected(app: &mut App, new_name: &str) {
         )
     };
     app.record_done(crate::human_log::Op::Rename, what, actions, hosts, failed);
+    app.panes_reread();
     match result {
         Ok(()) => app.notify_info(tt!("Renamed to {new_name}", "{new_name} に名前を変更")),
         Err((e, path)) => app.notify_error(fs_error_message(&e, &path)),
@@ -648,6 +649,7 @@ pub fn finish_paste(
     // The user may have gone elsewhere meanwhile: both are re-read.
     let _ = app.left.refresh();
     let _ = app.right.refresh();
+    app.panes_reread();
     match report.message_text(&done.transfer) {
         (true, text) => app.notify_info(text),
         (false, text) => app.notify_error(text),
@@ -848,6 +850,7 @@ fn finish_trash(
     app.record_done(op, what, actions, hosts, other);
     let _ = app.left.refresh();
     let _ = app.right.refresh();
+    app.panes_reread();
     let (ok, text) = match trashed.cancelled {
         true => (
             false,
@@ -967,6 +970,7 @@ fn finish_removal(
     app.record_done(op, what, Vec::new(), hosts, changes);
     let _ = app.left.refresh();
     let _ = app.right.refresh();
+    app.panes_reread();
     let (ok, text) = if removal.cancelled {
         (false, host_cancel_message(&removal, done, failed))
     } else {

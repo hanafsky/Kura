@@ -1305,11 +1305,11 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         .as_ref()
         .filter(|m| m.level == MessageLevel::Error);
     // Adding up folders (`I`) first: `Esc` stops that first.
-    let task = app
-        .sizes
-        .line()
-        .or_else(|| app.tasks.line())
-        .filter(|_| error.is_none());
+    let task = match (app.sizes.line(), app.tasks.line()) {
+        (Some(sizes), Some(task)) => Some(format!("{sizes}  |  {task}")),
+        (sizes, task) => sizes.or(task),
+    }
+    .filter(|_| error.is_none());
     if let Some(line) = task {
         let style = Style::default()
             .fg(Color::Yellow)

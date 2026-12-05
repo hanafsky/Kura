@@ -106,7 +106,7 @@ The status line shows the size of the entry under the cursor next to the positio
 - Folders that cannot be read are left out, and the message says how many (`2 could not be read`).
 - Sizes are the sizes of the files (as listed), not the space they take on the disk.
 - A total is forgotten when kura sees the folder change: the file watcher, a copy, move or deletion by kura, a folder whose modified time changed, and `R` or `Ctrl-r`. A change deep inside a folder made by another program is not seen; press `I` again (or `R`) to count again. A total that changed while it was being added up is not kept (`press I again`).
-- On an ssh host, a copy using the same host makes it stop with `Busy: …`; `Esc` stops between folders, not inside the listing of one.
+- On an ssh host the listing is read a batch at a time, and kura's other requests to the host go in between, so browsing stays responsive; `Esc` stops after the batch being fetched. A copy using the same host makes it stop with `Busy: …`.
 
 The pane's bottom border shows the free space of its disk (`120G free`), asked again when the pane goes to another folder, after a copy, move or deletion, at `R`, and every 30 seconds. On an ssh host it is shown when the server supports the `statvfs@openssh.com` extension (OpenSSH does), and asked every 2 minutes instead; while a copy is using the host, the last value stays.
 

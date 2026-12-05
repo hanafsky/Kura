@@ -999,3 +999,98 @@ fn real_server_tells_the_free_space_and_folders_add_up() {
     assert_eq!(total.bytes, 30 + link);
     assert_eq!((total.files, total.dirs), (3, 1));
 }
+
+#[test]
+fn statvfs_without_a_fragment_size_uses_the_block_size() {
+    let mut b = Vec::new();
+    for v in [4096, 0, 1000, 900, 800, 10, 9, 8, 1, 0, 255] {
+        put_u64(&mut b, v);
+    }
+    assert_eq!(statvfs_free(&b).unwrap(), 800 * 4096);
+}
+
+/// A NAME reply with `n` files `f0`.. of 10 bytes each.
+fn files_reply(id: u32, start: usize, n: usize) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_u32(&mut b, id);
+    put_u32(&mut b, n as u32);
+    for k in start..start + n {
+        let name = format!("f{k}");
+        put_bytes(&mut b, name.as_bytes());
+        put_bytes(&mut b, name.as_bytes());
+        put_u32(&mut b, attr::SIZE | attr::PERMISSIONS);
+        put_u64(&mut b, 10);
+        put_u32(&mut b, 0o100644);
+    }
+    packet(fxp::NAME, &b)
+}
+
+fn dir_attrs_reply(id: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_u32(&mut b, id);
+    put_u32(&mut b, attr::PERMISSIONS);
+    put_u32(&mut b, 0o040755);
+    packet(fxp::ATTRS, &b)
+}
+
+/// While a folder on a slow host is added up, the event loop's requests
+/// get the connection between two batches of the listing, not after it.
+#[test]
+fn adding_up_a_folder_on_a_slow_host_lets_other_requests_in() {
+    const BATCHES: usize = 40;
+    const PER: usize = 50;
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            let mut sent = 0;
+            while let Some(p) = read_packet(s).ok().flatten() {
+                let mut c = Cursor { buf: &p };
+                let (ty, id) = (c.u8().unwrap(), c.u32().unwrap());
+                let reply = match ty {
+                    fxp::OPENDIR => handle_reply(id, b"d"),
+                    fxp::READDIR if sent < BATCHES => {
+                        std::thread::sleep(Duration::from_millis(20));
+                        sent += 1;
+                        files_reply(id, (sent - 1) * PER, PER)
+                    }
+                    fxp::READDIR => status_reply(id, status::EOF, "eof"),
+                    fxp::CLOSE => status_reply(id, status::OK, ""),
+                    fxp::STAT | fxp::LSTAT => dir_attrs_reply(id),
+                    _ => status_reply(id, status::OP_UNSUPPORTED, "no"),
+                };
+                if s.write_all(&reply).is_err() {
+                    return;
+                }
+            }
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let walker = fs.clone();
+    let counter = Arc::new(crate::dir_size::Counter::default());
+    let seen = counter.clone();
+    let walk = std::thread::spawn(move || {
+        crate::dir_size::walk(
+            &crate::dir_size::OnFs(&walker),
+            Path::new("/d"),
+            &|| false,
+            &seen,
+        )
+    });
+    // The listing is under way (a few batches in).
+    std::thread::sleep(Duration::from_millis(60));
+    let mut slowest = Duration::ZERO;
+    for _ in 0..5 {
+        let start = Instant::now();
+        fs.metadata(Path::new("/x")).unwrap();
+        slowest = slowest.max(start.elapsed());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // The whole listing takes 40 × 20 ms; a request waits for one batch.
+    assert!(slowest < Duration::from_millis(300), "{slowest:?}");
+    let crate::dir_size::Walked::Done(total) = walk.join().unwrap() else {
+        panic!("not done");
+    };
+    assert_eq!(total.files, (BATCHES * PER) as u64);
+    assert_eq!(total.bytes, (BATCHES * PER * 10) as u64);
+}

@@ -9,7 +9,7 @@
 //! and counted ([`Total::unreadable`]). Only the folders still to be read
 //! are kept, not the files: a local folder is read entry by entry, so
 //! hundreds of thousands of files take little memory (on an ssh host the
-//! listing of one folder is held while it is added up).
+//! listing is read a batch at a time too, [`Fs::read_dir_each`]).
 //!
 //! [`Sizes`] runs one [`walk`] at a time on a thread of its own (on the
 //! spot in tests, [`Sizes::threaded`] off), reports how far it got for the
@@ -18,9 +18,11 @@
 //! [`Sizes::listed`]); a change deep inside it made by another program is
 //! not seen until `R` or `I` again.
 //!
-//! On an ssh host the walk shares the connection with the event loop: a
-//! copy holding it makes the walk stop with [`crate::sftp::BUSY`], and it
-//! stops at `Esc` between folders (not inside the listing of one).
+//! On an ssh host the walk shares the connection with the event loop: it
+//! takes it for one batch of a listing at a time and lets a waiting
+//! request go first, so browsing is not held up; `Esc` stops it after the
+//! batch being fetched. A copy holding the connection makes the walk stop
+//! with [`crate::sftp::BUSY`].
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -143,8 +145,9 @@ impl Source for Local {
     }
 }
 
-/// Any [`Fs`] (an ssh host): no disks, no hard links. A folder is listed
-/// whole first ([`Fs::read_dir_all`]).
+/// Any [`Fs`] (an ssh host): no disks, no hard links. A folder is read a
+/// batch at a time ([`Fs::read_dir_each`]), the connection taken for one
+/// batch only.
 pub struct OnFs<'a>(pub &'a dyn Fs);
 
 impl Source for OnFs<'_> {
@@ -156,7 +159,7 @@ impl Source for OnFs<'_> {
     }
 
     fn list(&self, dir: &Path, each: &mut dyn FnMut(io::Result<Item>) -> bool) -> io::Result<()> {
-        for e in self.0.read_dir_all(dir)? {
+        self.0.read_dir_each(dir, &mut |e| {
             let item = e.and_then(|e| {
                 let meta = e
                     .meta
@@ -170,16 +173,18 @@ impl Source for OnFs<'_> {
                     link: None,
                 })
             });
-            if !each(item) {
-                break;
-            }
-        }
-        Ok(())
+            each(item)
+        })
     }
 
     fn fatal(&self, e: &io::Error) -> bool {
         crate::sftp::is_busy(e) || !self.0.is_alive()
     }
+}
+
+/// A walk that panicked.
+fn stopped() -> io::Error {
+    io::Error::other("Counting stopped unexpectedly")
 }
 
 fn not_a_folder() -> io::Error {
@@ -196,7 +201,11 @@ pub struct Counter {
 impl Counter {
     fn add(&self, files: u64, bytes: u64) {
         self.files.fetch_add(files, Ordering::Relaxed);
-        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        // Saturating: a total past 16 EiB (a sparse file, a lying server)
+        // stays at the most rather than wrapping round.
+        // Only the walking thread writes it.
+        let b = self.bytes.load(Ordering::Relaxed);
+        self.bytes.store(b.saturating_add(bytes), Ordering::Relaxed);
     }
 
     fn reset(&self) {
@@ -204,9 +213,6 @@ impl Counter {
         self.bytes.store(0, Ordering::Relaxed);
     }
 }
-
-/// Entries looked at between checks of `cancelled` inside a folder.
-const CHECK_EVERY: usize = 1024;
 
 /// Add up what `root` holds ([module docs](self)).
 pub fn walk(
@@ -227,10 +233,8 @@ pub fn walk(
             return Walked::Cancelled;
         }
         let mut end = None;
-        let mut n = 0usize;
         let mut each = |item: io::Result<Item>| {
-            n += 1;
-            if n.is_multiple_of(CHECK_EVERY) && cancelled() {
+            if cancelled() {
                 end = Some(Walked::Cancelled);
                 return false;
             }
@@ -263,7 +267,7 @@ pub fn walk(
                 }
             }
             total.files += 1;
-            total.bytes += item.len;
+            total.bytes = total.bytes.saturating_add(item.len);
             counter.add(1, item.len);
             true
         };
@@ -483,15 +487,23 @@ impl Sizes {
             failed: None,
             roots: roots.clone(),
         };
+        // `fs` (an ssh connection) is held by the walk until it stops: at
+        // the next entry once cancelled.
         let work = move || {
             for (i, root) in roots.iter().enumerate() {
                 at.store(i, Ordering::Relaxed);
                 counter.reset();
                 let cancelled = || cancel.load(Ordering::Relaxed);
-                let walked = match root.place.local_path() {
+                // A panic (a bug) ends the walk with an error instead of
+                // leaving it "Counting…" for good.
+                let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match root
+                    .place
+                    .local_path()
+                {
                     Some(path) => walk(&Local, path, &cancelled, &counter),
                     None => walk(&OnFs(&*fs), root.place.path(), &cancelled, &counter),
-                };
+                }))
+                .unwrap_or_else(|_| Walked::Failed(stopped()));
                 let fatal = match &walked {
                     Walked::Failed(e) => OnFs(&*fs).fatal(e),
                     _ => false,
@@ -520,6 +532,8 @@ impl Sizes {
 
     /// Stop the walk that runs; whether one ran. What was added up is kept.
     pub fn cancel(&mut self) -> bool {
+        // Keep the folders added up already.
+        self.take_answers();
         match self.job.take() {
             Some(job) => {
                 job.cancel.store(true, Ordering::Relaxed);
@@ -531,20 +545,58 @@ impl Sizes {
 
     /// Keep what the walk brought; once it is done, how it ended.
     pub fn poll(&mut self) -> Option<Finished> {
-        let job = self.job.as_mut()?;
+        if !self.take_answers() {
+            return None;
+        }
+        let job = self.job.take()?;
+        if let Some((e, path)) = job.failed {
+            return Some(Finished::Failed(e, path));
+        }
+        let name = job
+            .roots
+            .first()
+            .map(|r| name_of(r.place.path()))
+            .unwrap_or_default();
+        Some(Finished::Done {
+            n: job.done,
+            name,
+            total: job.sum,
+            changed: job.stale.iter().filter(|s| **s).count(),
+        })
+    }
+
+    /// Keep the totals the walk sent; whether it ended.
+    fn take_answers(&mut self) -> bool {
+        let Some(job) = self.job.as_mut() else {
+            return false;
+        };
         let mut ended = job.answered >= job.roots.len();
-        while let Ok((i, walked, fatal)) = job.rx.try_recv() {
+        loop {
+            let (i, walked, fatal) = match job.rx.try_recv() {
+                Ok(answer) => answer,
+                Err(mpsc::TryRecvError::Empty) => break,
+                // The thread is gone without saying how it ended.
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if !ended && job.failed.is_none() {
+                        let path = job.roots[0].place.path().to_path_buf();
+                        job.failed = Some((stopped(), path));
+                    }
+                    ended = true;
+                    break;
+                }
+            };
             job.answered += 1;
             let root = &job.roots[i];
             match walked {
                 Walked::Done(_) if job.stale[i] => {}
                 Walked::Done(total) => {
                     job.done += 1;
-                    job.sum.bytes += total.bytes;
-                    job.sum.files += total.files;
-                    job.sum.dirs += total.dirs;
-                    job.sum.unreadable += total.unreadable;
-                    job.sum.other_disks += total.other_disks;
+                    let sum = &mut job.sum;
+                    sum.bytes = sum.bytes.saturating_add(total.bytes);
+                    sum.files = sum.files.saturating_add(total.files);
+                    sum.dirs = sum.dirs.saturating_add(total.dirs);
+                    sum.unreadable = sum.unreadable.saturating_add(total.unreadable);
+                    sum.other_disks = sum.other_disks.saturating_add(total.other_disks);
                     self.cache
                         .entry(root.place.host().map(str::to_string))
                         .or_default()
@@ -568,24 +620,7 @@ impl Sizes {
                 ended = true;
             }
         }
-        if !ended {
-            return None;
-        }
-        let job = self.job.take()?;
-        if let Some((e, path)) = job.failed {
-            return Some(Finished::Failed(e, path));
-        }
-        let name = job
-            .roots
-            .first()
-            .map(|r| name_of(r.place.path()))
-            .unwrap_or_default();
-        Some(Finished::Done {
-            n: job.done,
-            name,
-            total: job.sum,
-            changed: job.stale.iter().filter(|s| **s).count(),
-        })
+        ended
     }
 
     /// The status line while a walk runs: `Counting src (2/3): 1234 files,
@@ -672,7 +707,7 @@ pub fn marked_sum(marked: impl Iterator<Item = (bool, Option<u64>)>) -> MarkedSu
     for (is_dir, size) in marked {
         sum.count += 1;
         match size {
-            Some(b) => sum.bytes += b,
+            Some(b) => sum.bytes = sum.bytes.saturating_add(b),
             None if is_dir => sum.uncounted += 1,
             None => {}
         }
@@ -767,6 +802,15 @@ impl crate::app::App {
             None => {}
         }
         running
+    }
+
+    /// Both panes were re-read outside [`App::refresh_panes`]: forget the
+    /// totals that what they list says changed ([`Sizes::listed`]).
+    ///
+    /// [`App::refresh_panes`]: crate::app::App::refresh_panes
+    pub fn panes_reread(&mut self) {
+        self.sizes.listed(&self.left.location, &self.left.items);
+        self.sizes.listed(&self.right.location, &self.right.items);
     }
 
     /// The total kept for the folder `e` of `pane`, unless the folder

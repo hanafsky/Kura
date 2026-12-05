@@ -362,6 +362,9 @@ pub fn edit<B: ratatui::backend::Backend<Error = std::io::Error>>(
     let after = stamp(&path);
     let _ = app.left.refresh();
     let _ = app.right.refresh();
+    app.sizes
+        .invalidate(&crate::vfs::Location::Local(path.to_path_buf()));
+    app.panes_reread();
     app.finish_ask_edit(finished(ok, &before, &after));
     Ok(())
 }

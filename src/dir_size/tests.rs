@@ -131,10 +131,11 @@ fn on_a_host_a_broken_connection_ends_the_walk() {
 fn a_walk_stops_when_cancelled() {
     let fs = MemFs::with(&[], &[("/r/a/1", "x"), ("/r/b/2", "y"), ("/r/c/3", "z")]);
     let calls = Cell::new(0);
-    // Cancelled once it has read the root and one folder.
+    // Asked before each folder and each entry: the root, its three
+    // folders, the last folder, its file; then cancelled.
     let cancelled = || {
         calls.set(calls.get() + 1);
-        calls.get() > 2
+        calls.get() > 6
     };
     let counter = Counter::default();
     let w = walk(&OnFs(&*fs), Path::new("/r"), &cancelled, &counter);
@@ -371,4 +372,50 @@ fn the_message_at_the_end_says_what_was_left_out() {
         done_text(2, "src", &Total::default(), 1),
         "2 folders: 0 in 0 file(s); 1 changed meanwhile, press I again"
     );
+}
+
+#[test]
+fn cancelling_keeps_the_folders_added_up_already() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir(tmp.path().join("a")).unwrap();
+    fs::write(tmp.path().join("a/f"), "12").unwrap();
+    let mut sizes = Sizes::default();
+    // On the spot: the answer waits in the channel.
+    sizes.start(
+        Arc::new(crate::vfs::LocalFs),
+        vec![root(&tmp.path().join("a"))],
+    );
+    assert!(sizes.cancel());
+    assert_eq!(bytes(&sizes, &tmp.path().join("a")), Some(2));
+}
+
+#[test]
+fn a_walk_whose_thread_is_gone_ends_with_an_error() {
+    let mut sizes = Sizes::default();
+    let (tx, rx) = mpsc::channel();
+    drop(tx);
+    sizes.job = Some(Job {
+        roots: vec![root(Path::new("/x"))],
+        stale: vec![false],
+        answered: 0,
+        cancel: Arc::default(),
+        counter: Arc::default(),
+        at: Arc::default(),
+        rx,
+        sum: Total::default(),
+        done: 0,
+        failed: None,
+    });
+    assert!(matches!(sizes.poll(), Some(Finished::Failed(..))));
+    assert!(!sizes.active());
+}
+
+#[test]
+fn sums_stay_at_the_most_instead_of_wrapping() {
+    let sum = marked_sum([(false, Some(u64::MAX)), (false, Some(5))].into_iter());
+    assert_eq!(sum.bytes, u64::MAX);
+    let counter = Counter::default();
+    counter.add(1, u64::MAX);
+    counter.add(1, 5);
+    assert_eq!(counter.bytes.load(Ordering::Relaxed), u64::MAX);
 }

@@ -210,6 +210,24 @@ pub trait Fs: Send + Sync {
             .collect())
     }
 
+    /// Hand each entry of `dir` (or why it could not be read) to `each`
+    /// until it says to stop, without holding the whole listing (adding
+    /// up a folder, [`crate::dir_size`]). A symlink's `is_dir` is not
+    /// looked up (`false`). On an ssh host the connection is taken for
+    /// one batch of entries at a time, letting other requests in between.
+    fn read_dir_each(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(io::Result<Entry>) -> bool,
+    ) -> io::Result<()> {
+        for e in self.read_dir_all(dir)? {
+            if !each(e) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Metadata of `path`, following symlinks.
     fn metadata(&self, path: &Path) -> io::Result<Metadata>;
 

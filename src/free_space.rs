@@ -32,8 +32,10 @@ pub struct FreeSpace {
     known: [Option<(Location, Option<u64>)>; 2],
     /// Per pane: the place last asked for, and when.
     asked: [Option<(Location, Instant)>; 2],
-    /// Per pane: a question not answered yet.
-    pending: [bool; 2],
+    /// Per pane: the place of a question not answered yet. Moving to
+    /// another folder asks again without waiting for it (a disk that does
+    /// not answer keeps its thread).
+    pending: [Option<Location>; 2],
     tx: Sender<Answer>,
     rx: Receiver<Answer>,
     /// Ask on a thread of its own (off in tests: on the spot).
@@ -46,7 +48,7 @@ impl Default for FreeSpace {
         FreeSpace {
             known: [None, None],
             asked: [None, None],
-            pending: [false; 2],
+            pending: [None, None],
             tx,
             rx,
             threaded: !cfg!(test),
@@ -66,7 +68,7 @@ impl FreeSpace {
 
     /// Whether pane `i` showing `place` should be asked about now.
     pub fn due(&self, i: usize, place: &Location, now: Instant) -> bool {
-        if self.pending[i] {
+        if self.pending[i].as_ref() == Some(place) {
             return false;
         }
         match &self.asked[i] {
@@ -84,7 +86,7 @@ impl FreeSpace {
     /// Ask for the free space of `place` (pane `i`) on `fs`.
     pub fn ask(&mut self, i: usize, fs: Arc<dyn Fs>, place: Location, now: Instant) {
         self.asked[i] = Some((place.clone(), now));
-        self.pending[i] = true;
+        self.pending[i] = Some(place.clone());
         let tx = self.tx.clone();
         let work = move || {
             let path: PathBuf = place.path().to_path_buf();
@@ -99,7 +101,7 @@ impl FreeSpace {
             .name("kura-free-space".into())
             .spawn(work);
         if spawned.is_err() {
-            self.pending[i] = false;
+            self.pending[i] = None;
         }
     }
 
@@ -107,7 +109,16 @@ impl FreeSpace {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok((i, place, free)) = self.rx.try_recv() {
-            self.pending[i] = false;
+            if self.pending[i].as_ref() == Some(&place) {
+                self.pending[i] = None;
+            }
+            // An answer for a folder the pane has left since.
+            if self.asked[i]
+                .as_ref()
+                .is_none_or(|(asked, _)| *asked != place)
+            {
+                continue;
+            }
             // Busy or broken: what is shown stays; asked again in a while.
             let Ok(free) = free else {
                 continue;
@@ -171,6 +182,8 @@ mod tests {
         assert!(free.due(0, &here, now));
         free.ask(0, Arc::new(LocalFs), here.clone(), now);
         assert!(!free.due(0, &here, now), "answer not taken yet");
+        // Moving on does not wait for it (a disk that does not answer).
+        assert!(free.due(0, &Location::Local(tmp.path().join("x")), now));
         assert!(free.poll());
         assert!(free.of(&here).is_some());
         assert!(!free.due(0, &here, now));

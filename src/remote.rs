@@ -173,6 +173,7 @@ impl App {
         if let Some(pos) = pane.items.iter().position(|e| e.path() == path) {
             pane.selected = pos;
         }
+        self.panes_reread();
         match result {
             Ok(()) => self.notify_info(tt!("Created {name}", "{name} を作成")),
             Err(e) => self.notify_error(fs_error_message(&e, &path)),

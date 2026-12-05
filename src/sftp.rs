@@ -297,8 +297,10 @@ fn extensions(mut c: Cursor<'_>) -> impl Iterator<Item = (&[u8], &[u8])> {
 /// `f_frsize`, `f_blocks`, `f_bfree`, `f_bavail`, ...).
 fn statvfs_free(data: &[u8]) -> io::Result<u64> {
     let mut c = Cursor { buf: data };
-    let _bsize = c.u64()?;
+    let bsize = c.u64()?;
     let frsize = c.u64()?;
+    // Some servers leave the fragment size out.
+    let frsize = if frsize == 0 { bsize } else { frsize };
     let _blocks = c.u64()?;
     let _bfree = c.u64()?;
     let bavail = c.u64()?;
@@ -734,6 +736,23 @@ impl Inner {
         }
     }
 
+    /// The connection for one request of a long walk off a task's thread
+    /// ([`Fs::read_dir_each`]): a request waiting for it goes first, so
+    /// that the event loop is not held up behind the walk (a mutex does
+    /// not take turns by itself).
+    fn lock_yielding(&self) -> io::Result<Held<'_>> {
+        if crate::progress::on_task_thread() {
+            return Ok(self.lock_for_task());
+        }
+        let start = Instant::now();
+        while self.waiting.load(Ordering::SeqCst) > 0
+            && start.elapsed() < Duration::from_millis(100)
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.lock_off_task()
+    }
+
     /// The connection, however long it takes (closing a handle).
     fn lock_waiting(&self) -> MutexGuard<'_, Session> {
         // A panic while holding the lock leaves the session as it was;
@@ -924,6 +943,47 @@ impl Fs for SftpFs {
             Reply::Status(code, msg) => Err(status_error(code, &msg)),
             _ => Err(unexpected()),
         }
+    }
+
+    /// One `READDIR` (a batch of entries, with the attributes of `lstat`)
+    /// per turn on the connection ([`Inner::lock_yielding`]); a symlink is
+    /// not looked up.
+    fn read_dir_each(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(io::Result<Entry>) -> bool,
+    ) -> io::Result<()> {
+        let reply = self
+            .inner
+            .lock_yielding()?
+            .call(fxp::OPENDIR, |b| put_path(b, dir))?;
+        let handle = expect_handle(reply)?;
+        let result = 'read: loop {
+            let reply = self
+                .inner
+                .lock_yielding()
+                .and_then(|mut s| s.call(fxp::READDIR, |b| put_bytes(b, &handle)));
+            match reply {
+                Ok(Reply::Name(batch)) => {
+                    for (name, a) in batch {
+                        if name == b"." || name == b".." {
+                            continue;
+                        }
+                        let path = dir.join(OsStr::from_bytes(&name));
+                        let is_dir = a.kind() == FileKind::Dir;
+                        if !each(Ok(Entry::new(path, Some(a.metadata()), is_dir))) {
+                            break 'read Ok(());
+                        }
+                    }
+                }
+                Ok(Reply::Status(status::EOF, _)) => break Ok(()),
+                Ok(Reply::Status(code, msg)) => break Err(status_error(code, &msg)),
+                Ok(_) => break Err(unexpected()),
+                Err(e) => break Err(e),
+            }
+        };
+        self.close_soon(handle);
+        result
     }
 
     fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {
