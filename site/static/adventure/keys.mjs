@@ -162,6 +162,7 @@ export const NOT_IN_GAME = {
     ".": ["toggles hidden files", "隠しファイルの表示を切り替える"],
     i: ["toggles files ignored by git", "無視されたファイルの表示を切り替える"],
     L: ["toggles the size and date columns", "サイズと日時の列を切り替える"],
+    I: ["adds up the size of the folder", "フォルダの中身の合計を計算する"],
     R: ["reloads both panes", "両方のペインを読み直す"],
     A: ["lists the files an agent changed", "エージェントの変更を一覧にする"],
     W: ["lists the git worktrees", "git の worktree を一覧にする"],

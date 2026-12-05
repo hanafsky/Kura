@@ -1072,6 +1072,8 @@ impl crate::app::App {
     pub fn undo_last(&mut self) -> Option<(bool, String)> {
         let (record, tag) = self.undo.pop_tagged()?;
         let (said, each) = record.undo_each(&*self.bin);
+        // What it put back may be deep in a folder added up (`I`).
+        self.sizes.clear();
         // An operation of which nothing was written (private mode, or
         // only private places) is not written when taken back either.
         if let Some(tag) = tag.filter(|t| t.logged) {

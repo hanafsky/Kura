@@ -40,6 +40,8 @@ impl App {
     /// (see [`Mode::ConfirmReload`]) or keeps the current one when it has
     /// a mistake.
     pub fn reload_config(&mut self) {
+        // Read again from scratch, like `R`.
+        self.sizes.clear();
         let Some((path, explicit)) = self.config_file.path.clone() else {
             self.notify_error(Tr::new(
                 "No config file: cannot reload",

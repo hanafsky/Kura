@@ -58,6 +58,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `M` | Toggle "changed only" (git) |
 | `\|` | Show only the names matching a pattern, and the folders (empty: show all; see [Filters](@/docs/basics.md#filters)) |
 | `L` | Toggle the size and modified-time columns |
+| `I` | Add up the size of the folder under the cursor, or of the marked folders, in the background (see [Size and date columns](@/docs/basics.md#size-and-date-columns)); `Esc` stops it |
 | `D` | Diff the files under the two cursors (or one file against `HEAD`) |
 | `R` | Reload both panes |
 | `A` | List the files the coding agent changed |
@@ -293,6 +294,8 @@ Deleting and comparing run in the background the same way, in the same line of t
 ## Comparing contents in progress
 
 `=` by contents reads the files in the background (`Comparing 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`) and marks what differs once it is done. `Esc` in the file list stops it and leaves the marks as they were; if a pane went to another folder meanwhile, nothing is marked. Meanwhile the two folders cannot be changed by deleting, renaming or moving what is in them (`Busy: a is being read for a comparison (=)`), and `u` and approving a plan wait (`Wait until the comparison (=) finishes`).
+
+Adding up folders (`I`) runs in the background too, but on its own, outside this line of tasks, and changes nothing: `Esc` stops it first, and a second `Esc` cancels the running task.
 
 ## Sort menu
 

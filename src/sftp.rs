@@ -17,7 +17,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -44,11 +44,13 @@ mod fxp {
     pub const RENAME: u8 = 18;
     pub const READLINK: u8 = 19;
     pub const SYMLINK: u8 = 20;
+    pub const EXTENDED: u8 = 200;
     pub const STATUS: u8 = 101;
     pub const HANDLE: u8 = 102;
     pub const DATA: u8 = 103;
     pub const NAME: u8 = 104;
     pub const ATTRS: u8 = 105;
+    pub const EXTENDED_REPLY: u8 = 201;
 }
 
 /// Status codes of `SSH_FXP_STATUS`.
@@ -119,6 +121,15 @@ pub const BUSY: Tr = Tr::new(
 /// in between: long enough for that at 256 KiB/s, so that browsing during
 /// an ordinary upload is not refused, short of [`CANCEL_AFTER`].
 const BUSY_AFTER: Duration = Duration::from_secs(2);
+/// Longest a request and the walk of `I` wait for each other's turn
+/// ([`Inner::lock_yielding`]).
+const WALK_TURN: Duration = Duration::from_millis(100);
+/// Why an ssh host is not used now: adding up a folder (`I`) is in a
+/// request to it that has not been answered for a while.
+pub const BUSY_COUNTING: Tr = Tr::new(
+    "Busy: adding up a folder (I) on this host; the server is not answering",
+    "使用中: この接続先でフォルダの合計（I）を計算している。サーバーが応答しない",
+);
 /// Why a connection was closed: `Esc` while the server was not answering.
 pub const CANCELLED: Tr = Tr::new(
     "Cancelled while the server was not responding; disconnected (S to reconnect)",
@@ -132,13 +143,18 @@ pub fn busy() -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, BUSY.en)
 }
 
+/// The error for [`BUSY_COUNTING`].
+fn busy_counting() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, BUSY_COUNTING.en)
+}
+
 /// Whether `e` is [`BUSY`]: an ssh host in use by a copy, not an answer.
 pub fn is_busy(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::WouldBlock && e.to_string() == BUSY.en
 }
 
 pub fn localized(reason: &str) -> Option<&'static str> {
-    [STALLED, CANCELLED, BUSY]
+    [STALLED, CANCELLED, BUSY, BUSY_COUNTING]
         .into_iter()
         .find(|t| t.en == reason)
         .map(Tr::get)
@@ -164,6 +180,8 @@ enum Reply {
     Data(Vec<u8>),
     Name(Vec<(Vec<u8>, Attrs)>),
     Attrs(Attrs),
+    /// The data of an `SSH_FXP_EXTENDED_REPLY`.
+    Extended(Vec<u8>),
 }
 
 /// The attributes kura uses. Missing fields are `None`.
@@ -273,6 +291,36 @@ fn put_path(buf: &mut Vec<u8>, p: &Path) {
     put_bytes(buf, p.as_os_str().as_bytes());
 }
 
+/// The extension that tells the free space of a disk (OpenSSH's
+/// `PROTOCOL`, section "statvfs@openssh.com").
+const STATVFS: &str = "statvfs@openssh.com";
+
+/// The (name, version) pairs at the end of `SSH_FXP_VERSION`; stops at the
+/// first one cut short.
+fn extensions(mut c: Cursor<'_>) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        if c.buf.is_empty() {
+            return None;
+        }
+        Some((c.string().ok()?, c.string().ok()?))
+    })
+}
+
+/// Bytes free for the user in a `statvfs@openssh.com` reply: `f_bavail`
+/// blocks of `f_frsize` bytes (of the eleven 64-bit fields `f_bsize`,
+/// `f_frsize`, `f_blocks`, `f_bfree`, `f_bavail`, ...).
+fn statvfs_free(data: &[u8]) -> io::Result<u64> {
+    let mut c = Cursor { buf: data };
+    let bsize = c.u64()?;
+    let frsize = c.u64()?;
+    // Some servers leave the fragment size out.
+    let frsize = if frsize == 0 { bsize } else { frsize };
+    let _blocks = c.u64()?;
+    let _bfree = c.u64()?;
+    let bavail = c.u64()?;
+    Ok(bavail.saturating_mul(frsize))
+}
+
 /// Parse a reply packet (type, id, payload) into its id and contents.
 fn parse_reply(packet: &[u8]) -> io::Result<(u32, Reply)> {
     let mut c = Cursor { buf: packet };
@@ -298,6 +346,7 @@ fn parse_reply(packet: &[u8]) -> io::Result<(u32, Reply)> {
             Reply::Name(names)
         }
         fxp::ATTRS => Reply::Attrs(c.attrs()?),
+        fxp::EXTENDED_REPLY => Reply::Extended(c.buf.to_vec()),
         _ => return Err(protocol_error("Unexpected reply from the server")),
     };
     Ok((id, reply))
@@ -600,11 +649,22 @@ fn closed() -> io::Error {
 
 struct Inner {
     session: Mutex<Session>,
+    /// The server answers `statvfs@openssh.com` ([`Fs::free_space`]).
+    statvfs: bool,
     /// A task's thread holds [`Inner::session`] ([`Held`]).
     task_holds: AtomicBool,
     /// Requests off a task's thread waiting for [`Inner::session`]: a
     /// task lets them in before taking it again.
     waiting: AtomicUsize,
+    /// A walk adding up a folder (`I`) holds [`Inner::session`]
+    /// ([`Inner::lock_yielding`]).
+    walk_holds: AtomicBool,
+    /// The walk let a request in and now waits for its turn: the next
+    /// request lets it go first ([`Inner::lock_off_task`]).
+    walk_turn: AtomicBool,
+    /// Requests off a task's thread served so far (how the walk knows
+    /// one went in).
+    served: AtomicU64,
 }
 
 /// The connection, held for a request; says when a task's thread lets go.
@@ -673,30 +733,82 @@ impl Inner {
     }
 
     fn lock_off_task(&self) -> io::Result<Held<'_>> {
-        let mut task_since = None;
+        // The walk of `I` took its turn after this side's last request:
+        // it goes first (one batch), so that both get on.
+        let start = Instant::now();
+        while self.walk_turn.load(Ordering::SeqCst) && start.elapsed() < WALK_TURN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut held_since = None;
         loop {
+            let session = match self.session.try_lock() {
+                Ok(session) => Some(session),
+                Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
+            if let Some(session) = session {
+                self.served.fetch_add(1, Ordering::SeqCst);
+                return Ok(Held {
+                    session,
+                    task_holds: None,
+                });
+            }
+            // A task or a walk in a request to a host that may have
+            // stopped answering: given up on after a while.
+            let task = self.task_holds.load(Ordering::SeqCst);
+            let walk = self.walk_holds.load(Ordering::SeqCst);
+            if !task && !walk {
+                held_since = None;
+            } else if held_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_AFTER {
+                return Err(if task { busy() } else { busy_counting() });
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The connection for one request of a long walk off a task's thread
+    /// ([`Fs::read_dir_each`]): a request waiting for it goes first, so
+    /// that the event loop is not held up behind the walk (a mutex does
+    /// not take turns by itself).
+    ///
+    /// The two take turns: the walk lets one waiting request in, then
+    /// marks that it is its turn ([`Inner::walk_turn`]), which the next
+    /// request waits for. A task holding the connection makes the walk
+    /// [`BUSY`] like any other request.
+    fn lock_yielding(&self) -> io::Result<Held<'_>> {
+        if crate::progress::on_task_thread() {
+            return Ok(self.lock_for_task());
+        }
+        let start = Instant::now();
+        let served = self.served.load(Ordering::SeqCst);
+        while self.waiting.load(Ordering::SeqCst) > 0
+            && self.served.load(Ordering::SeqCst) == served
+            && start.elapsed() < WALK_TURN
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.walk_turn.store(true, Ordering::SeqCst);
+        let mut task_since = None;
+        let session = loop {
             match self.session.try_lock() {
-                Ok(session) => {
-                    return Ok(Held {
-                        session,
-                        task_holds: None,
-                    })
-                }
-                Err(TryLockError::Poisoned(e)) => {
-                    return Ok(Held {
-                        session: e.into_inner(),
-                        task_holds: None,
-                    })
-                }
+                Ok(session) => break session,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
                 Err(TryLockError::WouldBlock) => {}
             }
             if !self.task_holds.load(Ordering::SeqCst) {
                 task_since = None;
             } else if task_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_AFTER {
+                self.walk_turn.store(false, Ordering::SeqCst);
                 return Err(busy());
             }
             std::thread::sleep(Duration::from_millis(1));
-        }
+        };
+        self.walk_turn.store(false, Ordering::SeqCst);
+        self.walk_holds.store(true, Ordering::SeqCst);
+        Ok(Held {
+            session,
+            task_holds: Some(&self.walk_holds),
+        })
     }
 
     /// The connection, however long it takes (closing a handle).
@@ -758,14 +870,20 @@ impl SftpFs {
         if c.u32()? < 3 {
             return Err(session.fail(protocol_error("The server's SFTP version is too old")));
         }
+        let statvfs = extensions(Cursor { buf: c.buf })
+            .any(|(name, version)| name == STATVFS.as_bytes() && version == b"2");
         session.timeout = Some(timeout);
         let home = session.call(fxp::REALPATH, |b| put_bytes(b, b"."))?;
         let home = expect_one_name(home)?;
         let fs = SftpFs {
             inner: Arc::new(Inner {
                 session: Mutex::new(session),
+                statvfs,
                 task_holds: AtomicBool::new(false),
                 waiting: AtomicUsize::new(0),
+                walk_holds: AtomicBool::new(false),
+                walk_turn: AtomicBool::new(false),
+                served: AtomicU64::new(0),
             }),
         };
         Ok((fs, home))
@@ -859,8 +977,10 @@ impl SftpFs {
 
 impl Fs for SftpFs {
     fn is_alive(&self) -> bool {
-        // In use by a copy: alive as far as anyone knows, without waiting.
-        if self.inner.task_holds() && !crate::progress::on_task_thread() {
+        // In use by a copy (or `I`): alive as far as anyone knows, without
+        // waiting.
+        let walking = self.inner.walk_holds.load(Ordering::SeqCst);
+        if (self.inner.task_holds() || walking) && !crate::progress::on_task_thread() {
             return true;
         }
         let Ok(mut s) = self.lock() else {
@@ -871,6 +991,62 @@ impl Fs for SftpFs {
             .as_mut()
             .is_some_and(|c| !matches!(c.try_wait(), Ok(None)));
         s.broken.is_none() && !exited
+    }
+
+    fn free_space(&self, path: &Path) -> io::Result<Option<u64>> {
+        if !self.inner.statvfs {
+            return Ok(None);
+        }
+        let reply = self.lock()?.call(fxp::EXTENDED, |b| {
+            put_bytes(b, STATVFS.as_bytes());
+            put_path(b, path);
+        })?;
+        match reply {
+            Reply::Extended(data) => statvfs_free(&data).map(Some),
+            Reply::Status(code, msg) => Err(status_error(code, &msg)),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// One `READDIR` (a batch of entries, with the attributes of `lstat`)
+    /// per turn on the connection ([`Inner::lock_yielding`]); a symlink is
+    /// not looked up.
+    fn read_dir_each(
+        &self,
+        dir: &Path,
+        each: &mut dyn FnMut(io::Result<Entry>) -> bool,
+    ) -> io::Result<()> {
+        let reply = self
+            .inner
+            .lock_yielding()?
+            .call(fxp::OPENDIR, |b| put_path(b, dir))?;
+        let handle = expect_handle(reply)?;
+        let result = 'read: loop {
+            let reply = self
+                .inner
+                .lock_yielding()
+                .and_then(|mut s| s.call(fxp::READDIR, |b| put_bytes(b, &handle)));
+            match reply {
+                Ok(Reply::Name(batch)) => {
+                    for (name, a) in batch {
+                        if name == b"." || name == b".." {
+                            continue;
+                        }
+                        let path = dir.join(OsStr::from_bytes(&name));
+                        let is_dir = a.kind() == FileKind::Dir;
+                        if !each(Ok(Entry::new(path, Some(a.metadata()), is_dir))) {
+                            break 'read Ok(());
+                        }
+                    }
+                }
+                Ok(Reply::Status(status::EOF, _)) => break Ok(()),
+                Ok(Reply::Status(code, msg)) => break Err(status_error(code, &msg)),
+                Ok(_) => break Err(unexpected()),
+                Err(e) => break Err(e),
+            }
+        };
+        self.close_soon(handle);
+        result
     }
 
     fn read_dir_all(&self, dir: &Path) -> io::Result<Vec<io::Result<Entry>>> {

@@ -131,7 +131,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let pane = if left_active { &app.left } else { &app.right };
-                let offset = draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    pane,
+                    true,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, pane),
+                );
                 set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
                 app.preview.draw(f, preview_area);
                 screen.preview = Some(preview_area);
@@ -144,7 +152,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let pane = if left_active { &app.left } else { &app.right };
-                let offset = draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    pane,
+                    true,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, pane),
+                );
                 set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
                 screen.annotate = draw_annotation(f, preview_area, app);
             }
@@ -158,7 +174,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 let other = if left_active { &app.right } else { &app.left };
                 let offset = draw_changes(f, list_area, app, items, *selected);
                 screen.list = mode_list(list_area, offset, items.len());
-                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    other,
+                    false,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, other),
+                );
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // What the user did (`Tab` in the agent changes) replaces the
@@ -172,7 +196,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 let other = if left_active { &app.right } else { &app.left };
                 let offset = draw_my_changes(f, list_area, app, items, *selected);
                 screen.list = mode_list(list_area, offset, items.len());
-                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    other,
+                    false,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, other),
+                );
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // Worktrees (`W`) replace the active pane.
@@ -185,7 +217,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 let other = if left_active { &app.right } else { &app.left };
                 let offset = draw_worktrees(f, list_area, app, items, *selected);
                 screen.list = mode_list(list_area, offset, items.len());
-                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    other,
+                    false,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, other),
+                );
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // The host list (`S`) replaces the active pane.
@@ -198,7 +238,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 let other = if left_active { &app.right } else { &app.left };
                 let offset = draw_hosts(f, list_area, app, items, *selected);
                 screen.list = mode_list(list_area, offset, items.len() + 1);
-                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    other,
+                    false,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, other),
+                );
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // Directory lists (`H`, `B`, `z`) replace the active pane.
@@ -215,7 +263,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 let other = if left_active { &app.right } else { &app.left };
                 let offset = draw_dirs(f, list_area, app, *kind, items, *selected);
                 screen.list = mode_list(list_area, offset, items.len());
-                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    other,
+                    false,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, other),
+                );
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // The command menu (`:`) replaces the active pane.
@@ -228,7 +284,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 let other = if left_active { &app.right } else { &app.left };
                 let offset = draw_commands(f, list_area, &app.externals, &app.keymap, *selected);
                 screen.list = mode_list(list_area, offset, app.externals.len());
-                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    other,
+                    false,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, other),
+                );
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // The compare menu (`=`) replaces the active pane.
@@ -241,7 +305,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 let other = if left_active { &app.right } else { &app.left };
                 let offset = draw_compare(f, list_area, &app.keymap, *selected);
                 screen.list = mode_list(list_area, offset, crate::compare::CompareBy::ALL.len());
-                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    other,
+                    false,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, other),
+                );
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // The key help (`?`) replaces the active pane.
@@ -255,7 +327,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 };
                 let other = if left_active { &app.right } else { &app.left };
                 draw_help(f, list_area, *of, rows, *selected);
-                let offset = draw_pane(f, pane_area, other, false, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    other,
+                    false,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, other),
+                );
                 set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
             }
             // Text preview (`P`) of the entry under the cursor.
@@ -266,7 +346,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     (panes[1], panes[0])
                 };
                 let pane = if left_active { &app.left } else { &app.right };
-                let offset = draw_pane(f, pane_area, pane, true, app.session_start, &app.homes);
+                let offset = draw_pane(
+                    f,
+                    pane_area,
+                    pane,
+                    true,
+                    app.session_start,
+                    &app.homes,
+                    pane_extras(app, pane),
+                );
                 set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
                 screen.preview = Some(preview_area);
                 if app.pane_preview_shows_media() {
@@ -283,6 +371,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     left_active,
                     app.session_start,
                     &app.homes,
+                    pane_extras(app, &app.left),
                 );
                 screen.left = Some(pane_list(&app.left, panes[0], offset));
                 let offset = draw_pane(
@@ -292,6 +381,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     !left_active,
                     app.session_start,
                     &app.homes,
+                    pane_extras(app, &app.right),
                 );
                 screen.right = Some(pane_list(&app.right, panes[1], offset));
                 // An entry dragged with the mouse would be dropped here, or
@@ -1152,25 +1242,56 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
             .map_or((0, 0), |r| (r.selected, r.rows.len())),
         _ => (pane.selected, pane.items.len()),
     };
-    let mut info = if len == 0 {
+    let mut tail = if len == 0 {
         "0/0".to_string()
     } else {
         format!("{}/{}", selected + 1, len)
     };
     // Whether what the user does is being logged for AI.
     if app.journal.is_private() {
-        info = tf!("🔒 private  {info}", "🔒 記録しない  {info}");
+        tail = tf!("🔒 private  {tail}", "🔒 記録しない  {tail}");
     } else if app.journal.error.is_some() {
-        info = tf!("log failed  {info}", "記録に失敗  {info}");
+        tail = tf!("log failed  {tail}", "記録に失敗  {tail}");
     }
+    let filer = matches!(app.mode, Mode::Filer | Mode::Visual { .. });
+    // The size of the entry under the cursor (a folder once added up, `I`).
+    let cursor = pane
+        .items
+        .get(pane.selected)
+        .filter(|_| filer)
+        .and_then(|e| match &e.meta {
+            Some(m) if !e.is_dir => Some(m.len),
+            _ => app.dir_size(pane, e).map(|t| t.bytes),
+        })
+        .map(crate::columns::format_size);
     let marked = pane.marked_count();
-    if marked > 0 {
-        info = tf!("{marked} selected  {info}", "{marked} 件選択  {info}");
-    }
-    if let Some(git) = &pane.git {
-        let branch = git.branch.as_deref().unwrap_or("(detached)");
-        info = format!("git:{branch}  {info}");
-    }
+    let sum = (marked > 0).then(|| {
+        crate::dir_size::marked_sum(
+            pane.items
+                .iter()
+                .filter(|e| pane.marked.contains(e.path()))
+                .map(|e| {
+                    let size = if e.is_dir {
+                        app.dir_size(pane, e).map(|t| t.bytes)
+                    } else {
+                        e.meta.as_ref().map(|m| m.len)
+                    };
+                    (e.is_dir, size)
+                }),
+        )
+    });
+    let git = pane
+        .git
+        .as_ref()
+        .map(|g| g.branch.as_deref().unwrap_or("(detached)"));
+    let info = status_info(
+        git,
+        marked,
+        sum.as_ref(),
+        cursor.as_deref(),
+        &tail,
+        (area.width / 2) as usize,
+    );
     let info_width = (UnicodeWidthStr::width(info.as_str()) as u16).min(area.width);
     let parts = Layout::default()
         .direction(Direction::Horizontal)
@@ -1183,7 +1304,12 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         .message
         .as_ref()
         .filter(|m| m.level == MessageLevel::Error);
-    let task = app.tasks.line().filter(|_| error.is_none());
+    // Adding up folders (`I`) first: `Esc` stops that first.
+    let task = match (app.sizes.line(), app.tasks.line()) {
+        (Some(sizes), Some(task)) => Some(format!("{sizes}  |  {task}")),
+        (sizes, task) => sizes.or(task),
+    }
+    .filter(|_| error.is_none());
     if let Some(line) = task {
         let style = Style::default()
             .fg(Color::Yellow)
@@ -1204,6 +1330,47 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
             .alignment(Alignment::Right),
         parts[1],
     );
+}
+
+/// The right part of the status line: `git:main  3 selected 12M  4.2K
+/// 5/20` (the branch, the marks and their total size, the size of the
+/// entry under the cursor, `tail`: the position and more). Past `budget`
+/// cells the sizes are left out, the details first, so that a narrow
+/// status line keeps room for its message.
+fn status_info(
+    git: Option<&str>,
+    marked: usize,
+    sum: Option<&crate::dir_size::MarkedSum>,
+    cursor: Option<&str>,
+    tail: &str,
+    budget: usize,
+) -> String {
+    let build = |marks: Option<String>, cursor: Option<&str>| {
+        let mut info = tail.to_string();
+        if let Some(size) = cursor {
+            info = format!("{size}  {info}");
+        }
+        if let Some(marks) = marks {
+            info = format!("{marks}  {info}");
+        }
+        if let Some(branch) = git {
+            info = format!("git:{branch}  {info}");
+        }
+        info
+    };
+    let plain = (marked > 0).then(|| tf!("{marked} selected", "{marked} 件選択"));
+    // With marks, their total says more than the cursor's size.
+    let candidates = match sum {
+        Some(sum) => vec![
+            build(Some(crate::dir_size::marked_text(sum, false)), None),
+            build(Some(crate::dir_size::marked_text(sum, true)), None),
+        ],
+        None => vec![build(plain.clone(), cursor)],
+    };
+    candidates
+        .into_iter()
+        .find(|info| UnicodeWidthStr::width(info.as_str()) <= budget)
+        .unwrap_or_else(|| build(plain, None))
 }
 
 /// Color of a git status symbol.
@@ -1230,6 +1397,21 @@ fn recency_style(recency: Option<Recency>) -> Style {
     }
 }
 
+/// What a pane shows besides its listing: the folder totals (`I`) and
+/// the free space of its disk.
+#[derive(Clone, Copy, Default)]
+struct PaneExtras<'a> {
+    sizes: Option<&'a crate::dir_size::Sizes>,
+    free: Option<u64>,
+}
+
+fn pane_extras<'a>(app: &'a App, pane: &Pane) -> PaneExtras<'a> {
+    PaneExtras {
+        sizes: Some(&app.sizes),
+        free: app.free_space.of(&pane.location),
+    }
+}
+
 fn draw_pane(
     f: &mut Frame,
     area: Rect,
@@ -1237,6 +1419,7 @@ fn draw_pane(
     active: bool,
     session_start: SystemTime,
     homes: &[PathBuf],
+    extras: PaneExtras,
 ) -> usize {
     let now = SystemTime::now();
     let mut title = format!(" {} ", pane.location.display(homes));
@@ -1261,10 +1444,15 @@ fn draw_pane(
         " {} ",
         crate::fs_utils::sort_indicator(pane.sort, pane.reverse)
     );
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(title, title_style))
         .title(Line::from(Span::styled(order, title_style)).right_aligned());
+    if let Some(free) = extras.free {
+        let free = format!(" {} ", crate::dir_size::free_text(free));
+        let style = Style::default().fg(Color::DarkGray);
+        block = block.title_bottom(Line::from(Span::styled(free, style)).right_aligned());
+    }
     // Cells left for the name: the borders, `>> `, the marker and the git
     // status column (inside a repository) are fixed.
     let fixed = 2 + 3 + 2 + if pane.git.is_some() { 2 } else { 0 };
@@ -1328,7 +1516,10 @@ fn draw_pane(
             if columns.size {
                 let size = match &e.meta {
                     Some(m) if !e.is_dir => columns::format_size(m.len),
-                    _ => "-".to_string(),
+                    _ => match extras.sizes.and_then(|s| s.fresh(pane.location.host(), e)) {
+                        Some(total) => columns::format_size(total.bytes),
+                        None => "-".to_string(),
+                    },
                 };
                 spans.push(Span::raw(format!(" {size:>w$}", w = columns::SIZE_WIDTH)));
             }
@@ -2371,7 +2562,15 @@ mod tests {
         let title = |pane: &Pane| {
             let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
             term.draw(|f| {
-                draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]);
+                draw_pane(
+                    f,
+                    f.area(),
+                    pane,
+                    true,
+                    SystemTime::now(),
+                    &[],
+                    PaneExtras::default(),
+                );
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -2436,7 +2635,15 @@ mod tests {
         let h = pane.items.len() as u16 + 2;
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| {
-            draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]);
+            draw_pane(
+                f,
+                f.area(),
+                pane,
+                true,
+                SystemTime::now(),
+                &[],
+                PaneExtras::default(),
+            );
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -2490,6 +2697,82 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_added_up_shows_its_total_until_it_changes() {
+        let (_tmp, mut pane, t) = columns_pane();
+        let sub = pane.items[0].path().to_path_buf();
+        let mut sizes = crate::dir_size::Sizes::default();
+        let total = crate::dir_size::Total {
+            bytes: 5 << 20,
+            ..Default::default()
+        };
+        sizes.keep(
+            &pane.location.with_path(sub.clone()),
+            crate::dir_size::Sized {
+                total,
+                stamp: Some(t),
+            },
+        );
+        let w = 60u16;
+        let size_x = w as usize - 1 - 11 - 1 - 5;
+        let draw = |pane: &Pane, free: Option<u64>| {
+            let h = pane.items.len() as u16 + 2;
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let extras = PaneExtras {
+                sizes: Some(&sizes),
+                free,
+            };
+            term.draw(|f| {
+                draw_pane(f, f.area(), pane, true, SystemTime::now(), &[], extras);
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            (0..h)
+                .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
+                .collect::<Vec<Vec<String>>>()
+        };
+        let rows = draw(&pane, None);
+        assert_eq!(rows[1][size_x - 1..size_x + 5].concat(), "  5.0M");
+        // The free space of the disk, in the bottom border.
+        let rows = draw(&pane, Some(120 << 30));
+        let bottom = rows.last().unwrap().concat();
+        assert!(bottom.contains(" 120G free "), "{bottom}");
+        // Changed since (another modified time): not shown.
+        let later = t + std::time::Duration::from_secs(60);
+        let meta = pane.items[0].meta.clone().map(|mut m| {
+            m.modified = Some(later);
+            m
+        });
+        pane.items[0] = crate::vfs::Entry::new(sub, meta, true);
+        let rows = draw(&pane, None);
+        assert_eq!(rows[1][size_x - 1..size_x + 5].concat(), "     -");
+    }
+
+    #[test]
+    fn the_status_line_gives_sizes_room_only_when_it_has_it() {
+        let sum = crate::dir_size::MarkedSum {
+            count: 3,
+            bytes: 3 << 20,
+            uncounted: 1,
+        };
+        let wide = status_info(Some("main"), 3, Some(&sum), Some("4.2K"), "5/20", 80);
+        assert_eq!(
+            wide,
+            "git:main  3 selected 3.0M (1 folder(s) not counted)  5/20"
+        );
+        let mid = status_info(Some("main"), 3, Some(&sum), Some("4.2K"), "5/20", 32);
+        assert_eq!(mid, "git:main  3 selected 3.0M+  5/20");
+        let narrow = status_info(Some("main"), 3, Some(&sum), Some("4.2K"), "5/20", 10);
+        assert_eq!(narrow, "git:main  3 selected  5/20");
+        // Without marks: the size under the cursor.
+        assert_eq!(
+            status_info(None, 0, None, Some("4.2K"), "5/20", 40),
+            "4.2K  5/20"
+        );
+        assert_eq!(status_info(None, 0, None, Some("4.2K"), "5/20", 5), "5/20");
+        assert_eq!(status_info(None, 0, None, None, "5/20", 40), "5/20");
+    }
+
+    #[test]
     fn columns_are_dropped_date_first_when_the_pane_is_narrow() {
         let (_tmp, mut pane, t) = columns_pane();
         let this_year = columns::local_time(SystemTime::now()).unwrap().year;
@@ -2524,7 +2807,15 @@ mod tests {
         for w in [size_only - 1, size_only, both] {
             let mut term = Terminal::new(TestBackend::new(w, 6)).unwrap();
             term.draw(|f| {
-                draw_pane(f, f.area(), &pane, true, SystemTime::now(), &[]);
+                draw_pane(
+                    f,
+                    f.area(),
+                    &pane,
+                    true,
+                    SystemTime::now(),
+                    &[],
+                    PaneExtras::default(),
+                );
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -2549,7 +2840,15 @@ mod tests {
         let title = |pane: &Pane| {
             let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
             term.draw(|f| {
-                draw_pane(f, f.area(), pane, true, SystemTime::now(), &[]);
+                draw_pane(
+                    f,
+                    f.area(),
+                    pane,
+                    true,
+                    SystemTime::now(),
+                    &[],
+                    PaneExtras::default(),
+                );
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -2566,7 +2865,15 @@ mod tests {
         // A path longer than the pane does not hide it.
         let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
         term.draw(|f| {
-            draw_pane(f, f.area(), &pane, true, SystemTime::now(), &[]);
+            draw_pane(
+                f,
+                f.area(),
+                &pane,
+                true,
+                SystemTime::now(),
+                &[],
+                PaneExtras::default(),
+            );
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -2586,7 +2893,15 @@ mod tests {
         let title = |pane: &Pane| {
             let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
             term.draw(|f| {
-                draw_pane(f, f.area(), pane, true, SystemTime::now(), &homes);
+                draw_pane(
+                    f,
+                    f.area(),
+                    pane,
+                    true,
+                    SystemTime::now(),
+                    &homes,
+                    PaneExtras::default(),
+                );
             })
             .unwrap();
             let buf = term.backend().buffer();

@@ -68,6 +68,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('.'), Command::ToggleHidden),
     (KeyCode::Char('i'), Command::ToggleIgnored),
     (KeyCode::Char('L'), Command::ToggleColumns),
+    (KeyCode::Char('I'), Command::CountSizes),
     (KeyCode::Char('n'), Command::SearchNext),
     (KeyCode::Char('N'), Command::SearchPrev),
     (KeyCode::Char('D'), Command::Diff),
@@ -881,7 +882,7 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         let started = Instant::now();
         let wait = if app.plan_running() {
             Duration::ZERO
-        } else if app.tasks.active() {
+        } else if app.tasks.active() || app.sizes.active() {
             // Its progress is redrawn; an AI waiting for it is answered.
             poll_timeout(expiry, loading(app)).min(crate::task::TICK)
         } else {
@@ -932,6 +933,12 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.collect_tasks() {
+            dirty = true;
+        }
+        if app.poll_sizes() {
+            dirty = true;
+        }
+        if app.poll_free_space() {
             dirty = true;
         }
         if app.poll_agent_done() {
@@ -1273,6 +1280,7 @@ mod tests {
         assert_eq!(run(&search(), &[ch('M')]), [Command::InsertChar('M')]);
         assert_eq!(run(&f, &[ch('.')]), [Command::ToggleHidden]);
         assert_eq!(run(&f, &[ch('L')]), [Command::ToggleColumns]);
+        assert_eq!(run(&f, &[ch('I')]), [Command::CountSizes]);
         assert_eq!(run(&f, &[ch('i')]), [Command::ToggleIgnored]);
         assert_eq!(run(&f, &[ch('n')]), [Command::SearchNext]);
         assert_eq!(run(&f, &[ch('N')]), [Command::SearchPrev]);

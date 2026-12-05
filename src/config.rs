@@ -262,7 +262,7 @@ pub const SETTINGS: &[Setting] = &[
         "columns",
         Kind::Bool,
         None,
-        "Show the size and date columns (default false)",
+        "Show the size and date columns (default true)",
     ),
     setting(
         "startup",
@@ -2002,11 +2002,11 @@ run = "tar --files={files}"
         let mut pane = crate::app::Pane::new(tmp.path().to_path_buf()).unwrap();
         assert_eq!(pane.items.len(), 3);
         let (config, errs) =
-            parse("[startup]\nsort = \"ext\"\nreverse = true\nhidden = false\ncolumns = true\n");
+            parse("[startup]\nsort = \"ext\"\nreverse = true\nhidden = false\ncolumns = false\n");
         assert_eq!(errs, []);
         config.settings.apply_startup(&mut pane).unwrap();
         assert_eq!(pane.sort, Some(SortBy::Extension));
-        assert!(pane.reverse && !pane.show_hidden && pane.show_columns);
+        assert!(pane.reverse && !pane.show_hidden && !pane.show_columns);
         let names: Vec<String> = pane
             .items
             .iter()
@@ -2021,7 +2021,8 @@ run = "tar --files={files}"
         let mut pane = crate::app::Pane::new(tmp.path().to_path_buf()).unwrap();
         Settings::default().apply_startup(&mut pane).unwrap();
         assert_eq!(pane.sort, None);
-        assert!(pane.show_hidden && pane.dirs_first && !pane.show_columns && !pane.reverse);
+        // The columns are shown by default (#205).
+        assert!(pane.show_hidden && pane.dirs_first && pane.show_columns && !pane.reverse);
     }
 
     #[test]

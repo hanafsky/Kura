@@ -59,7 +59,7 @@ deny = ["~/.ssh", "*.pem", ".env"]
 sort = "mtime"
 reverse = true
 hidden = false
-columns = true
+columns = false
 
 [keys.filer]
 "Q" = "quit"          # in the file list, quit with Q ...
@@ -151,7 +151,7 @@ How both panes start. The keys still change them afterwards (`s`, `.`, `L`).
 | `reverse` | `true` · `false` (default) | Reverse the sort order. |
 | `dirs_first` | `true` (default) · `false` | List folders before files. |
 | `hidden` | `true` (default) · `false` | Show hidden (dot) files. |
-| `columns` | `true` · `false` (default) | Show the size and date columns. |
+| `columns` | `true` (default) · `false` | Show the size and date columns. |
 | `pane_ratio` | a whole number from `10` to `90` (default `50`) | Width of the left pane in percent of the screen. `{` / `}` / `_` and dragging the border change it while kura runs (not saved). |
 
 ## External commands
@@ -329,6 +329,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `toggle_hidden` | Show / hide hidden files | filer |
 | `toggle_ignored` | Show / hide git-ignored files | filer |
 | `toggle_columns` | Size and date columns | filer |
+| `count_sizes` | Add up the size of the folder (or the marked folders) (`I`) | filer |
 | `diff` | Diff | filer |
 | `toggle_text_preview` | Preview in the other pane (an archive: its contents) | filer |
 | `toggle_markdown` | Markdown: rendered / source | filer, viewer |
@@ -358,7 +359,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `narrow_pane` | Make this pane narrower (`{`) | filer, preview |
 | `widen_pane` | Make this pane wider (`}`) | filer, preview |
 | `equal_panes` | Make both panes equally wide (`_`) | filer, preview |
-| `cancel_task` | Cancel the task running in the background (copy, move, delete, Trash, compare) (`Esc`) | filer |
+| `cancel_task` | Cancel the task running in the background (folder size, copy, move, delete, Trash, compare) (`Esc`) | filer |
 | `back` | Close / back | all but filer |
 | `help` | Key help (`?`) | all |
 

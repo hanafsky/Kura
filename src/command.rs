@@ -189,6 +189,9 @@ pub enum Command {
     ToggleIgnored,
     /// Show or hide the size and modified-time columns in the current pane.
     ToggleColumns,
+    /// Add up what the folder under the cursor (or the marked folders)
+    /// holds, in the background ([`crate::dir_size`]).
+    CountSizes,
     /// Show the diff between the files under the cursors of both panes
     /// (or of the active file against HEAD).
     Diff,
@@ -683,6 +686,7 @@ impl App {
             Command::ToggleHidden if filer => self.toggle_hidden(),
             Command::ToggleIgnored if filer => self.toggle_ignored(),
             Command::ToggleColumns if filer => self.toggle_columns(),
+            Command::CountSizes if filer => self.count_sizes(),
             // The preview hides the other pane's cursor, so diffing against
             // it would be a surprise.
             Command::Diff if filer && self.text_preview.is_some() => {
@@ -3981,23 +3985,126 @@ mod tests {
         let tmp = abcd();
         fs::create_dir(tmp.path().join("sub")).unwrap();
         let mut app = app_in(tmp.path());
-        assert!(!app.current_pane().show_columns); // off by default
+        assert!(app.current_pane().show_columns); // on by default (#205)
         let _ = app.apply(Command::ToggleColumns);
-        assert!(app.current_pane().show_columns);
-        assert_eq!(app.message.as_ref().unwrap().text, "Showing size and date");
+        assert!(!app.current_pane().show_columns);
+        assert_eq!(app.message.as_ref().unwrap().text, "Hiding size and date");
         // Kept when changing directory; the other pane is not affected.
         app.current_pane_mut()
             .change_dir(tmp.path().join("sub"))
             .unwrap();
-        assert!(app.current_pane().show_columns);
-        assert!(!(app.left.show_columns && app.right.show_columns));
-        let _ = app.apply(Command::ToggleColumns);
         assert!(!app.current_pane().show_columns);
-        assert_eq!(app.message.as_ref().unwrap().text, "Hiding size and date");
+        assert!(app.left.show_columns != app.right.show_columns);
+        let _ = app.apply(Command::ToggleColumns);
+        assert!(app.current_pane().show_columns);
+        assert_eq!(app.message.as_ref().unwrap().text, "Showing size and date");
         // Ignored outside the file list.
         let _ = app.apply(Command::SortMenu);
         let _ = app.apply(Command::ToggleColumns);
-        assert!(!app.current_pane().show_columns);
+        assert!(app.current_pane().show_columns);
+    }
+
+    /// A folder `sub` (with `deep/f`, 2 KiB and `g`, 1 KiB) next to `a`..`d`,
+    /// the cursor on `sub`.
+    fn with_sub() -> (tempfile::TempDir, App) {
+        let tmp = abcd();
+        fs::create_dir_all(tmp.path().join("sub/deep")).unwrap();
+        fs::write(tmp.path().join("sub/deep/f"), [0; 2048]).unwrap();
+        fs::write(tmp.path().join("sub/g"), [0; 1024]).unwrap();
+        let mut app = app_in(tmp.path());
+        let pane = app.current_pane_mut();
+        pane.selected = pane
+            .items
+            .iter()
+            .position(|e| e.file_name() == "sub")
+            .unwrap();
+        (tmp, app)
+    }
+
+    fn sub_total(app: &App) -> Option<u64> {
+        let pane = app.current_pane();
+        let e = &pane.items[pane.selected];
+        app.dir_size(pane, e).map(|t| t.bytes)
+    }
+
+    #[test]
+    fn shift_i_adds_up_the_folder_under_the_cursor() {
+        let (_tmp, mut app) = with_sub();
+        assert_eq!(sub_total(&app), None);
+        let _ = app.apply(Command::CountSizes);
+        assert_eq!(sub_total(&app), Some(3072));
+        assert_eq!(app.message.as_ref().unwrap().text, "sub: 3.0K in 2 file(s)");
+        // Re-reading by hand (`R`) forgets it.
+        let _ = app.apply(Command::Refresh);
+        assert_eq!(sub_total(&app), None);
+    }
+
+    #[test]
+    fn shift_i_on_a_file_says_there_is_no_folder() {
+        let tmp = abcd();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::CountSizes);
+        assert_eq!(app.message.as_ref().unwrap().text, "No folder to count");
+        assert!(!app.sizes.active());
+    }
+
+    #[test]
+    fn shift_i_adds_up_the_marked_folders_only() {
+        let (tmp, mut app) = with_sub();
+        fs::create_dir(tmp.path().join("two")).unwrap();
+        fs::write(tmp.path().join("two/h"), [0; 100]).unwrap();
+        app.refresh_all();
+        let sub = tmp.path().join("sub");
+        let two = tmp.path().join("two");
+        let pane = app.current_pane_mut();
+        pane.marked
+            .extend([sub.clone(), two.clone(), tmp.path().join("a")]);
+        let _ = app.apply(Command::CountSizes);
+        assert_eq!(
+            app.message.as_ref().unwrap().text,
+            "2 folders: 3.1K in 3 file(s)"
+        );
+        assert_eq!(app.sizes.get(None, &sub).unwrap().total.bytes, 3072);
+        assert_eq!(app.sizes.get(None, &two).unwrap().total.bytes, 100);
+    }
+
+    #[test]
+    fn a_change_seen_by_the_watcher_forgets_the_total() {
+        let (tmp, mut app) = with_sub();
+        let _ = app.apply(Command::CountSizes);
+        assert_eq!(sub_total(&app), Some(3072));
+        app.handle_fs_event(&crate::watch::FsEvent::Changed(vec![tmp
+            .path()
+            .join("sub/g")]));
+        assert_eq!(sub_total(&app), None);
+        // A change reported for the pane's own folder keeps the totals of
+        // the folders in it.
+        let _ = app.apply(Command::CountSizes);
+        app.handle_fs_event(&crate::watch::FsEvent::Changed(vec![tmp
+            .path()
+            .to_path_buf()]));
+        assert_eq!(sub_total(&app), Some(3072));
+    }
+
+    #[test]
+    fn esc_stops_adding_up_before_it_cancels_a_task() {
+        let (tmp, mut app) = with_sub();
+        app.sizes.threaded = true;
+        app.tasks.hold_for_tests(Vec::new());
+        // A walk not polled yet: it runs until then.
+        app.sizes.start(
+            Arc::new(crate::vfs::LocalFs),
+            vec![crate::dir_size::Root {
+                place: crate::vfs::Location::Local(tmp.path().join("sub")),
+                stamp: None,
+            }],
+        );
+        assert!(app.sizes.active());
+        assert!(app.sizes.line().unwrap().contains("Counting"));
+        let _ = app.apply(Command::CancelTask);
+        assert!(!app.sizes.active());
+        assert_eq!(app.message.as_ref().unwrap().text, "Stopped counting");
+        assert!(app.tasks.active(), "the task waits on");
     }
 
     #[test]

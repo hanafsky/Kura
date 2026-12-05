@@ -712,6 +712,12 @@ impl App {
     /// Record and report a task that is done, and answer the AI that
     /// started it.
     fn finish_task(&mut self, mut task: Task, outcome: Outcome) {
+        // The folder totals (`I`) holding what it wrote are out of date.
+        for place in &task.touches.writes {
+            self.sizes.invalidate(place);
+        }
+        // And the free space of the disks.
+        self.free_space.forget();
         let mut entry = json!({ "id": task.id, "job": job_name(task.job), "items": task.items });
         match outcome {
             Outcome::Done(finish) => {
@@ -753,9 +759,14 @@ impl App {
             .map(|m| m.text.clone());
     }
 
-    /// `Esc` in the file list: cancel the running task. What was copied
-    /// stays (and is recorded); the tasks waiting go on.
+    /// `Esc` in the file list: stop adding up folders (`I`) if that runs,
+    /// else cancel the running task. What was copied stays (and is
+    /// recorded); the tasks waiting go on.
     pub fn cancel_task(&mut self) {
+        if self.sizes.cancel() {
+            self.notify_info(crate::dir_size::STOPPED);
+            return;
+        }
         self.tasks.cancel();
     }
 

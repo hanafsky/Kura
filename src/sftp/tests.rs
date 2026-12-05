@@ -911,3 +911,279 @@ fn a_reader_by_steps_asks_for_no_more_than_a_step_at_a_time() {
     r.read_exact(&mut buf[..1]).unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), PIPELINE);
 }
+
+/// VERSION with `statvfs@openssh.com`, then `/home/u` for `.`.
+fn handshake_with_statvfs(s: &mut UnixStream) {
+    request(s).unwrap();
+    let mut b = Vec::new();
+    put_u32(&mut b, 3);
+    put_bytes(&mut b, b"posix-rename@openssh.com");
+    put_bytes(&mut b, b"1");
+    put_bytes(&mut b, STATVFS.as_bytes());
+    put_bytes(&mut b, b"2");
+    s.write_all(&packet(fxp::VERSION, &b)).unwrap();
+    let (ty, id) = request(s).unwrap();
+    assert_eq!(ty, fxp::REALPATH);
+    s.write_all(&name_reply(id, b"/home/u")).unwrap();
+}
+
+#[test]
+fn a_server_without_statvfs_is_not_asked_for_the_free_space() {
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            // Anything asked now would get no answer and time out.
+            let _ = request(s);
+        },
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    assert_eq!(fs.free_space(Path::new("/home/u")).unwrap(), None);
+}
+
+#[test]
+fn the_free_space_is_the_available_blocks_of_statvfs() {
+    let (fs, _) = fake(
+        |s| {
+            handshake_with_statvfs(s);
+            let p = read_packet(s).unwrap().unwrap();
+            let mut c = Cursor { buf: &p };
+            assert_eq!(c.u8().unwrap(), fxp::EXTENDED);
+            let id = c.u32().unwrap();
+            assert_eq!(c.string().unwrap(), STATVFS.as_bytes());
+            assert_eq!(c.string().unwrap(), b"/home/u");
+            let mut b = Vec::new();
+            put_u32(&mut b, id);
+            // bsize, frsize, blocks, bfree, bavail, files, ffree, favail,
+            // fsid, flag, namemax
+            for v in [4096, 512, 1000, 900, 800, 10, 9, 8, 1, 0, 255] {
+                put_u64(&mut b, v);
+            }
+            s.write_all(&packet(fxp::EXTENDED_REPLY, &b)).unwrap();
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    assert_eq!(
+        fs.free_space(Path::new("/home/u")).unwrap(),
+        Some(800 * 512)
+    );
+}
+
+#[test]
+fn real_server_tells_the_free_space_and_folders_add_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("d/e")).unwrap();
+    std::fs::write(tmp.path().join("d/a"), [0; 10]).unwrap();
+    std::fs::write(tmp.path().join("d/e/b"), [0; 20]).unwrap();
+    std::os::unix::fs::symlink(tmp.path(), tmp.path().join("d/loop")).unwrap();
+    let Some((fs, _)) = real_server(tmp.path()) else {
+        return;
+    };
+    let free = fs.free_space(tmp.path()).unwrap();
+    assert!(free.is_some_and(|b| b > 0), "{free:?}");
+    let counter = crate::dir_size::Counter::default();
+    let walked = crate::dir_size::walk(
+        &crate::dir_size::OnFs(&fs),
+        &tmp.path().join("d"),
+        &|| false,
+        &counter,
+    );
+    let crate::dir_size::Walked::Done(total) = walked else {
+        panic!("{walked:?}");
+    };
+    // The link to the folder holding it is not followed.
+    let link = std::fs::symlink_metadata(tmp.path().join("d/loop"))
+        .unwrap()
+        .len();
+    assert_eq!(total.bytes, 30 + link);
+    assert_eq!((total.files, total.dirs), (3, 1));
+}
+
+#[test]
+fn statvfs_without_a_fragment_size_uses_the_block_size() {
+    let mut b = Vec::new();
+    for v in [4096, 0, 1000, 900, 800, 10, 9, 8, 1, 0, 255] {
+        put_u64(&mut b, v);
+    }
+    assert_eq!(statvfs_free(&b).unwrap(), 800 * 4096);
+}
+
+/// A NAME reply with `n` files `f0`.. of 10 bytes each.
+fn files_reply(id: u32, start: usize, n: usize) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_u32(&mut b, id);
+    put_u32(&mut b, n as u32);
+    for k in start..start + n {
+        let name = format!("f{k}");
+        put_bytes(&mut b, name.as_bytes());
+        put_bytes(&mut b, name.as_bytes());
+        put_u32(&mut b, attr::SIZE | attr::PERMISSIONS);
+        put_u64(&mut b, 10);
+        put_u32(&mut b, 0o100644);
+    }
+    packet(fxp::NAME, &b)
+}
+
+fn dir_attrs_reply(id: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    put_u32(&mut b, id);
+    put_u32(&mut b, attr::PERMISSIONS);
+    put_u32(&mut b, 0o040755);
+    packet(fxp::ATTRS, &b)
+}
+
+/// While a folder on a slow host is added up, the event loop's requests
+/// get the connection between two batches of the listing, not after it.
+#[test]
+fn adding_up_a_folder_on_a_slow_host_lets_other_requests_in() {
+    const BATCHES: usize = 40;
+    const PER: usize = 50;
+    let (fs, _) = fake(
+        |s| {
+            handshake(s);
+            let mut sent = 0;
+            while let Some(p) = read_packet(s).ok().flatten() {
+                let mut c = Cursor { buf: &p };
+                let (ty, id) = (c.u8().unwrap(), c.u32().unwrap());
+                let reply = match ty {
+                    fxp::OPENDIR => handle_reply(id, b"d"),
+                    fxp::READDIR if sent < BATCHES => {
+                        std::thread::sleep(Duration::from_millis(20));
+                        sent += 1;
+                        files_reply(id, (sent - 1) * PER, PER)
+                    }
+                    fxp::READDIR => status_reply(id, status::EOF, "eof"),
+                    fxp::CLOSE => status_reply(id, status::OK, ""),
+                    fxp::STAT | fxp::LSTAT => dir_attrs_reply(id),
+                    _ => status_reply(id, status::OP_UNSUPPORTED, "no"),
+                };
+                if s.write_all(&reply).is_err() {
+                    return;
+                }
+            }
+        },
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let walker = fs.clone();
+    let counter = Arc::new(crate::dir_size::Counter::default());
+    let seen = counter.clone();
+    let walk = std::thread::spawn(move || {
+        crate::dir_size::walk(
+            &crate::dir_size::OnFs(&walker),
+            Path::new("/d"),
+            &|| false,
+            &seen,
+        )
+    });
+    // The listing is under way (a few batches in).
+    std::thread::sleep(Duration::from_millis(60));
+    let mut slowest = Duration::ZERO;
+    for _ in 0..5 {
+        let start = Instant::now();
+        fs.metadata(Path::new("/x")).unwrap();
+        slowest = slowest.max(start.elapsed());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // The whole listing takes 40 × 20 ms; a request waits for one batch.
+    assert!(slowest < Duration::from_millis(300), "{slowest:?}");
+    let crate::dir_size::Walked::Done(total) = walk.join().unwrap() else {
+        panic!("not done");
+    };
+    assert_eq!(total.files, (BATCHES * PER) as u64);
+    assert_eq!(total.bytes, (BATCHES * PER * 10) as u64);
+}
+
+/// A server listing `/d` as `batches` READDIR answers of 50 files, each
+/// `delay` late; `None`: READDIR is never answered.
+fn dir_server(delay: Option<Duration>, batches: usize) -> impl FnOnce(&mut UnixStream) + Send {
+    move |s| {
+        handshake(s);
+        let mut sent = 0;
+        while let Some(p) = read_packet(s).ok().flatten() {
+            let mut c = Cursor { buf: &p };
+            let (ty, id) = (c.u8().unwrap(), c.u32().unwrap());
+            let reply = match ty {
+                fxp::OPENDIR => handle_reply(id, b"d"),
+                fxp::READDIR => match delay {
+                    None => continue,
+                    Some(_) if sent >= batches => status_reply(id, status::EOF, "eof"),
+                    Some(delay) => {
+                        std::thread::sleep(delay);
+                        sent += 1;
+                        files_reply(id, (sent - 1) * 50, 50)
+                    }
+                },
+                fxp::CLOSE => status_reply(id, status::OK, ""),
+                fxp::STAT | fxp::LSTAT => dir_attrs_reply(id),
+                _ => status_reply(id, status::OP_UNSUPPORTED, "no"),
+            };
+            if s.write_all(&reply).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn walk_in_background(fs: &SftpFs) -> std::thread::JoinHandle<crate::dir_size::Walked> {
+    let fs = fs.clone();
+    std::thread::spawn(move || {
+        crate::dir_size::walk(
+            &crate::dir_size::OnFs(&fs),
+            Path::new("/d"),
+            &|| false,
+            &crate::dir_size::Counter::default(),
+        )
+    })
+}
+
+/// Requests one after another (the event loop drawing a preview, ...) do
+/// not starve the walk, and still get through quickly: the two take turns.
+#[test]
+fn a_walk_and_requests_one_after_another_take_turns() {
+    let (fs, _) = fake(
+        dir_server(Some(Duration::from_millis(5)), 40),
+        REPLY_TIMEOUT,
+    )
+    .unwrap();
+    let walk = walk_in_background(&fs);
+    let start = Instant::now();
+    let mut slowest = Duration::ZERO;
+    while !walk.is_finished() && start.elapsed() < Duration::from_secs(10) {
+        let t = Instant::now();
+        fs.metadata(Path::new("/x")).unwrap();
+        slowest = slowest.max(t.elapsed());
+    }
+    // 40 batches of 5 ms, with a request between each: well under a second.
+    assert!(walk.is_finished(), "the walk starved");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(slowest < Duration::from_millis(300), "{slowest:?}");
+    let crate::dir_size::Walked::Done(total) = walk.join().unwrap() else {
+        panic!("not done");
+    };
+    assert_eq!(total.files, 2000);
+}
+
+/// A walk waiting for a host that stopped answering does not hold up the
+/// event loop for the whole reply timeout: its requests are refused soon.
+#[test]
+fn a_walk_stuck_on_a_silent_host_makes_requests_busy_soon() {
+    let (fs, _) = fake(dir_server(None, 0), REPLY_TIMEOUT).unwrap();
+    let _walk = walk_in_background(&fs);
+    std::thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    let err = fs.metadata(Path::new("/x")).unwrap_err();
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(err.to_string(), BUSY_COUNTING.en);
+    assert!(!is_busy(&err), "not a copy");
+    assert_eq!(localized(&err.to_string()), Some(BUSY_COUNTING.get()));
+}

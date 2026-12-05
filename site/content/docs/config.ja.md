@@ -59,7 +59,7 @@ deny = ["~/.ssh", "*.pem", ".env"]
 sort = "mtime"
 reverse = true
 hidden = false
-columns = true
+columns = false
 
 [keys.filer]
 "Q" = "quit"          # ファイル一覧では Q で終了し……
@@ -151,7 +151,7 @@ AI から届いた操作（`kura msg`）が触れてよい範囲です。[AI と
 | `reverse` | `true` · `false`（既定） | 並べ替えを逆順にする。 |
 | `dirs_first` | `true`（既定） · `false` | フォルダをファイルより先に並べる。 |
 | `hidden` | `true`（既定） · `false` | 隠しファイル（`.` で始まる名前）を表示する。 |
-| `columns` | `true` · `false`（既定） | サイズと日時の列を表示する。 |
+| `columns` | `true`（既定） · `false` | サイズと日時の列を表示する。 |
 | `pane_ratio` | `10` から `90` までの整数（既定 `50`） | 左ペインの幅（画面の何パーセントか）。起動中は `{` / `}` / `_` と境界のドラッグで変えられる（保存はしない）。 |
 
 ## 外部コマンド {#external-commands}
@@ -329,6 +329,7 @@ mode = "background"
 | `toggle_hidden` | 隠しファイルの表示／非表示 | filer |
 | `toggle_ignored` | git が無視するファイルの表示／非表示 | filer |
 | `toggle_columns` | サイズと日時の列 | filer |
+| `count_sizes` | フォルダ（印があれば印の付いたフォルダ）の中身の合計を計算（`I`） | filer |
 | `diff` | 差分 | filer |
 | `toggle_text_preview` | 反対のペインにプレビュー（圧縮ファイルは中身の一覧） | filer |
 | `toggle_markdown` | Markdown の整形表示／ソース | filer, viewer |
@@ -358,7 +359,7 @@ mode = "background"
 | `narrow_pane` | このペインを狭める（`{`） | filer, preview |
 | `widen_pane` | このペインを広げる（`}`） | filer, preview |
 | `equal_panes` | 左右のペインを同じ幅に戻す（`_`） | filer, preview |
-| `cancel_task` | バックグラウンドの作業（コピー・移動・削除・ゴミ箱・比較）を止める（`Esc`） | filer |
+| `cancel_task` | バックグラウンドの作業（フォルダの合計・コピー・移動・削除・ゴミ箱・比較）を止める（`Esc`） | filer |
 | `back` | 閉じる／戻る | filer 以外 |
 | `help` | キーのヘルプ（`?`） | すべて |
 

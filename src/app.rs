@@ -43,7 +43,7 @@ pub struct Pane {
     pub show_hidden: bool,
     /// Hide entries ignored by git (toggled with `i`; only inside a repository).
     pub hide_ignored: bool,
-    /// Show the size and modified-time columns (toggled with `L`; off by default).
+    /// Show the size and modified-time columns (toggled with `L`; on by default).
     pub show_columns: bool,
     /// List only the entries whose name matches, and every folder (`|`).
     /// Kept when the pane moves to another folder, like the filters.
@@ -153,7 +153,7 @@ impl Pane {
             git_filter: false,
             show_hidden: true,
             hide_ignored: false,
-            show_columns: false,
+            show_columns: true,
             mask: None,
             last_local: location.local_path().map(Path::to_path_buf),
             history: DirHistory::new(location.clone()),
@@ -631,6 +631,10 @@ pub struct App {
     /// Copies and moves running in the background, and those waiting
     /// ([`crate::task`]).
     pub tasks: crate::task::Tasks,
+    /// Folder totals (`I`) and the walk adding one up ([`crate::dir_size`]).
+    pub sizes: crate::dir_size::Sizes,
+    /// The free space of the panes' disks ([`crate::free_space`]).
+    pub free_space: crate::free_space::FreeSpace,
     /// Watcher reloads of the panes a task writes in ([`TaskReloads`]).
     pub task_reloads: TaskReloads,
     /// Keys changed by the config file, shown by the key help (`?`); the
@@ -766,6 +770,8 @@ impl App {
             ssh_config: SshConfig::from_env(),
             progress: Box::new(crate::progress::Silent),
             tasks: crate::task::Tasks::default(),
+            sizes: crate::dir_size::Sizes::default(),
+            free_space: crate::free_space::FreeSpace::default(),
             task_reloads: TaskReloads::default(),
             keymap: crate::keymap::Keymap::default(),
             guard: crate::guard::Policy::only(&launch_dir),
@@ -1033,6 +1039,24 @@ impl App {
         };
         // Whatever changed may be shown outside the panes too.
         self.draw_cache.clear();
+        match event {
+            FsEvent::Changed(paths) => {
+                for p in paths {
+                    let place = Location::Local(p.clone());
+                    // The watched folder itself: something in it changed,
+                    // not (necessarily) the folders in it.
+                    if [&self.left, &self.right]
+                        .iter()
+                        .any(|pane| pane.location == place)
+                    {
+                        self.sizes.touched(&place);
+                    } else {
+                        self.sizes.invalidate(&place);
+                    }
+                }
+            }
+            _ => self.sizes.clear(),
+        }
         let log = match event {
             FsEvent::Changed(paths) => self.touches_agent_log(paths),
             _ => true,
@@ -1066,7 +1090,9 @@ impl App {
         } else {
             &mut self.right
         };
-        if let Err(e) = pane.reload() {
+        let reloaded = pane.reload();
+        self.sizes.listed(&pane.location, &pane.items);
+        if let Err(e) = reloaded {
             let msg = fs_error_message(&e, pane.current_dir());
             self.notify_error(msg);
         }
@@ -1099,6 +1125,8 @@ impl App {
     /// Re-read both panes by hand (`R`), e.g. with `KURA_WATCH=off`.
     pub fn refresh_all(&mut self) {
         self.draw_cache.clear();
+        self.sizes.clear();
+        self.free_space.forget();
         if self.refresh_panes(true, true) {
             self.notify_info(Tr::new("Refreshed", "読み直した"));
         }
@@ -1114,6 +1142,7 @@ impl App {
                 if let Err(e) = pane.refresh() {
                     first_err.get_or_insert_with(|| fs_error_message(&e, pane.current_dir()));
                 }
+                self.sizes.listed(&pane.location, &pane.items);
             }
         }
         let ok = first_err.is_none();
