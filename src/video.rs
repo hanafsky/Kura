@@ -42,6 +42,9 @@ pub const REMOTE_REFUSED: Tr = Tr::new(
     "ssh の接続先の動画はまだ再生できない（接続先で kura を動かせば、herdr --remote などで再生できる）",
 );
 
+/// Added to the default command: mpv stays on the last frame at the end.
+pub const KEEP_OPEN: &str = "--keep-open=yes";
+
 /// Oldest mpv with `--vo=kitty`.
 pub const MPV_KITTY_VERSION: &str = "0.36";
 
@@ -71,7 +74,8 @@ fn in_tmux() -> bool {
 
 /// The command to run, before the program is looked up: the words of
 /// `[preview] video_player` with `{path}` filled in (the path added at the
-/// end when no word is `{path}`), or mpv with [`vo_args`].
+/// end when no word is `{path}`), or mpv with [`vo_args`] and
+/// [`KEEP_OPEN`].
 pub fn command_words(
     custom: Option<&[String]>,
     protocol: ProtocolType,
@@ -100,6 +104,9 @@ pub fn command_words(
                 .into_iter()
                 .map(OsString::from)
                 .collect();
+            // Stops on the last frame (← goes back) instead of ending at
+            // the end: only q comes back to kura.
+            args.push(KEEP_OPEN.into());
             args.push("--".into());
             args.push(path.as_os_str().to_os_string());
             (MPV.to_string(), args)
@@ -341,7 +348,7 @@ mod tests {
             default: true,
         };
         play.draw_with(ProtocolType::Sixel);
-        assert_eq!(play.args, os(&["--vo=sixel", "--", "/v/a.mp4"]));
+        assert_eq!(play.args, os(&["--vo=sixel", KEEP_OPEN, "--", "/v/a.mp4"]));
         // `[preview] video_player` is left as written.
         let mut custom = Play {
             args: os(&["--vo=tct", "/v/a.mp4"]),
@@ -362,6 +369,7 @@ mod tests {
             os(&[
                 "--vo=kitty",
                 "--vo-kitty-use-shm=no",
+                KEEP_OPEN,
                 "--",
                 "/v/-rf movie.mp4"
             ])
@@ -369,7 +377,13 @@ mod tests {
         let (_, args) = command_words(None, ProtocolType::Halfblocks, false, path);
         assert_eq!(
             args,
-            os(&["--vo=tct", "--really-quiet", "--", "/v/-rf movie.mp4"])
+            os(&[
+                "--vo=tct",
+                "--really-quiet",
+                KEEP_OPEN,
+                "--",
+                "/v/-rf movie.mp4"
+            ])
         );
     }
 
@@ -482,10 +496,10 @@ mod tests {
         assert!(run_isolated(&play, tmp.path()).success());
         assert_eq!(
             fs::read_to_string(&args_file).unwrap(),
-            "--vo=sixel\n--\n/videos/--help me.mp4\n"
+            "--vo=sixel\n--keep-open=yes\n--\n/videos/--help me.mp4\n"
         );
 
-        // `[preview] video_player`.
+        // `[preview] video_player`: no --keep-open of kura's.
         let words: Vec<String> =
             crate::external::split_words("mpv --vo=tct '{path}' --loop").unwrap();
         let play = Play::prepare(
@@ -585,6 +599,7 @@ mod tests {
             vec![
                 OsString::from("--vo=tct"),
                 OsString::from("--really-quiet"),
+                OsString::from(KEEP_OPEN),
                 OsString::from("--"),
                 video.into_os_string()
             ]
