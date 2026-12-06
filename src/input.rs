@@ -1736,7 +1736,7 @@ mod tests {
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
                 clear_marks: true,
-                hosts: Default::default(),
+                hosts: crate::human_log::Hosts::default(),
             },
             reason: "secret is denied".into(),
         };
@@ -1835,7 +1835,7 @@ mod tests {
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
                 clear_marks: true,
-                hosts: Default::default(),
+                hosts: crate::human_log::Hosts::default(),
             },
         };
         assert_eq!(run(&p, &[ch('q')]), []);

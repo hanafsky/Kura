@@ -1032,7 +1032,7 @@ mod tests {
             assert_eq!(
                 tasks.line().unwrap(),
                 "コピー中 2/5 IMG_0123.jpg  Esc: 止める（ほか 2 件待ち）・済: 2 件を ~/b へコピー"
-            )
+            );
         };
         // Cancelled: the next report stops the worker.
         assert!(tasks.cancel());

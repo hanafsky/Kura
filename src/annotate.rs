@@ -1210,11 +1210,11 @@ mod tests {
         let img = compose(&white(IMG.0, IMG.1), &marks, None, 1.0);
         let f = Frame::centered(IMG);
         // The badge sits on the top left corner of the frame.
-        let r = badge_radius(IMG) as i64;
+        let r = i64::from(badge_radius(IMG));
         let around = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)));
         let (mut red, mut whites) = (0, 0);
         for (dx, dy) in around.filter(|(dx, dy)| dx * dx + dy * dy <= r * r) {
-            let p = img.get_pixel((f.x as i64 + dx) as u32, (f.y as i64 + dy) as u32);
+            let p = img.get_pixel((i64::from(f.x) + dx) as u32, (i64::from(f.y) + dy) as u32);
             if *p == RED {
                 red += 1;
             } else if *p == WHITE {

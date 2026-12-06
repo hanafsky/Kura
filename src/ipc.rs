@@ -1491,12 +1491,9 @@ mod tests {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        let Some(server) = crate::test_socket::bound(Server::start_at(
-            path.clone(),
-            tx,
-            |r| r,
-            Default::default(),
-        )) else {
+        let Some(server) =
+            crate::test_socket::bound(Server::start_at(path.clone(), tx, |r| r, Arc::default()))
+        else {
             return;
         };
         let seen = answer_requests(rx);
@@ -1569,12 +1566,9 @@ mod tests {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        let Some(_server) = crate::test_socket::bound(Server::start_at(
-            path.clone(),
-            tx,
-            |r| r,
-            Default::default(),
-        )) else {
+        let Some(_server) =
+            crate::test_socket::bound(Server::start_at(path.clone(), tx, |r| r, Arc::default()))
+        else {
             return;
         };
         let req = Request::Cd { path: "/".into() };
@@ -1632,7 +1626,7 @@ mod tests {
         assert!(connect_latest(&dir).is_err());
 
         let (tx, rx) = mpsc::channel();
-        let live = Server::start_at(dir.join(socket_name(1)), tx, |r| r, Default::default());
+        let live = Server::start_at(dir.join(socket_name(1)), tx, |r| r, Arc::default());
         let Some(live) = crate::test_socket::bound(live) else {
             return;
         };

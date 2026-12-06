@@ -95,7 +95,7 @@ impl Watch {
     pub fn from_channel(rx: Receiver<Done>) -> Self {
         Watch {
             rx,
-            child: Default::default(),
+            child: std::sync::Arc::default(),
         }
     }
 }

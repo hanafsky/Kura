@@ -2271,7 +2271,7 @@ exit 1",
         q.set_loads(loads(&paths), cache);
         {
             let jobs = q.lock();
-            assert_eq!((jobs.loads.len(), jobs.converts.len()), (2, 2))
+            assert_eq!((jobs.loads.len(), jobs.converts.len()), (2, 2));
         };
         // The cursor left b.pptx before its conversion started.
         q.set_loads(loads(&paths[2..]), cache);
