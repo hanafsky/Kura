@@ -264,13 +264,13 @@ mod tests {
     #[test]
     fn names_are_cut_and_padded_by_display_width() {
         assert_eq!(fit_name("abc", 5), ("abc".into(), "  ".into()));
-        assert_eq!(fit_name("abcdef", 5), ("abcd…".into(), "".into()));
-        assert_eq!(fit_name("abcde", 5), ("abcde".into(), "".into()));
+        assert_eq!(fit_name("abcdef", 5), ("abcd…".into(), String::new()));
+        assert_eq!(fit_name("abcde", 5), ("abcde".into(), String::new()));
         // `あ` is two cells: `ああ` + `…` is 5; `あああ…` would be 7.
         assert_eq!(fit_name("あいうえ", 6), ("あい…".into(), " ".into()));
-        assert_eq!(fit_name("あいうえ", 5), ("あい…".into(), "".into()));
-        assert_eq!(fit_name("あいう", 6), ("あいう".into(), "".into()));
-        assert_eq!(fit_name("abc", 0), ("".into(), "".into()));
+        assert_eq!(fit_name("あいうえ", 5), ("あい…".into(), String::new()));
+        assert_eq!(fit_name("あいう", 6), ("あいう".into(), String::new()));
+        assert_eq!(fit_name("abc", 0), (String::new(), String::new()));
         for w in 1..10 {
             let (name, pad) = fit_name("aあbいcう", w);
             assert_eq!(name.width() + pad.len(), w, "{w}");
