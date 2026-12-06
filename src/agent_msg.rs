@@ -543,6 +543,9 @@ impl App {
             "hidden": false,
             "dir": pane.current_dir().to_string_lossy(),
             "host": pane.location.host(),
+            // Inside an archive (#204): the archive file; `dir` goes on
+            // through it and is not a folder on the disk.
+            "archive": pane.location.archive().map(|outer| outer.path().to_string_lossy()),
             "cursor": cursor,
             "marked": marked,
         })
@@ -1055,6 +1058,24 @@ mod tests {
         );
     }
 
+    /// Inside an archive (#204), `dir` goes on through it: `archive` says
+    /// which file it is.
+    #[test]
+    fn state_says_the_archive_a_pane_is_in() {
+        let mut s = setup();
+        let zip = crate::archive::fixtures::zip_bytes(&[(b"d/f", 0, b"")]);
+        std::fs::write(s.proj.join("a.zip"), zip).unwrap();
+        s.app.left.refresh().unwrap();
+        select(&mut s.app, "a.zip");
+        let _ = s.app.apply(Command::Open);
+        let data = s.app.handle_request(Request::State).unwrap();
+        let left = &data["state"]["left"];
+        let zip = s.proj.join("a.zip");
+        assert_eq!(left["archive"], zip.to_string_lossy().as_ref());
+        assert_eq!(left["dir"], zip.to_string_lossy().as_ref());
+        assert_eq!(left["cursor"], "d");
+    }
+
     #[test]
     fn state_hides_what_ai_may_not_see() {
         let mut s = setup();
@@ -1071,6 +1092,7 @@ mod tests {
         assert_eq!(state["left"]["dir"], s.proj.to_string_lossy().as_ref());
         assert_eq!(state["left"]["cursor"], "a.txt");
         assert_eq!(state["left"]["marked"], json!(["a.txt"]));
+        assert_eq!(state["left"]["archive"], Value::Null);
         assert_eq!(state["right"], json!({ "hidden": true }));
         let text = data.get("state").unwrap().to_string();
         assert!(!text.contains("out") && !text.contains(".env"), "{text}");

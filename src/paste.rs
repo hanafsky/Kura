@@ -449,7 +449,12 @@ pub fn execute(
                 report.pasted += 1;
                 report.done.push((src, dst, replaced));
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+            // Also what failed because the task was cancelled (reading on
+            // in a compressed archive stops with its own error, #204).
+            Err(e)
+                if e.kind() == io::ErrorKind::Interrupted
+                    || crate::progress::cancel_while_waiting() =>
+            {
                 report.cancelled = true;
                 break;
             }

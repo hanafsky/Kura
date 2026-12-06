@@ -600,12 +600,16 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
     let work: crate::task::Work = Box::new(move |progress| {
         // Out of an archive: what it unpacks to must fit (a zip bomb
         // states its size too; more than that is never written).
-        let steps = match crate::archive_fs::refuse_no_space(&*src_fs, &*dst_fs, &dst_dir, &steps) {
-            Some(failure) => {
+        // Links in folders out of one are left out: said, not hidden.
+        let steps = match crate::archive_fs::copy_out_check(&*src_fs, &*dst_fs, &dst_dir, &steps) {
+            Err(failure) => {
                 failures.push(failure);
                 Vec::new()
             }
-            None => steps,
+            Ok(links) => {
+                failures.extend(links);
+                steps
+            }
         };
         let mut copier = Copier {
             progress: Some(progress),
@@ -613,6 +617,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
             ..Copier::new(&*src_fs, &*dst_fs, same_fs, local)
         };
         let mut report = execute(&mut copier, steps, failures, moving);
+        src_fs.release_readers();
         report.left_host = left_host;
         // For undo, what each entry is like now, before anyone changes it.
         let actions = paste_actions(&report, moving, &src_fs, &dst_fs, same_fs, dst_local);

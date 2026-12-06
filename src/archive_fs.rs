@@ -129,6 +129,8 @@ pub fn localized(reason: &str) -> Option<&'static str> {
         TOO_DEEP,
         BROKEN,
         NO_SPACE,
+        CHANGED,
+        STOPPED,
     ]
     .into_iter()
     .find(|t| t.en == reason)
@@ -151,44 +153,43 @@ pub fn is_read_only(e: &io::Error) -> bool {
 }
 
 /// The parts of the member name `name` as names in the tree: split at `/`
-/// and `\`, empty and `.` parts dropped, `..` shown as `!..`, a drive
-/// (`C:`) as `!C:`, an absolute name put under [`ROOT_NAME`], control
-/// characters and those that turn the writing around as `?`
-/// ([`archive::shown`]). Every part is [`is_safe_part`]; a name with none
+/// and `\`, empty and `.` parts dropped, an absolute name put under
+/// [`ROOT_NAME`], control characters and those that turn the writing
+/// around as `?` ([`archive::shown`]). A part that is not kept as it is
+/// starts with `!`: only dots and spaces (`..`, `.. `, which Windows
+/// reads as `..`) as `!..`, a drive (`C:`) or another `:` (an alternate
+/// stream on Windows) as `!C：` with a full-width colon; a name that
+/// starts with `!` itself is shown as `!!…`, so that none of them is
+/// taken for another. Every part is [`is_safe_part`]; a name with none
 /// (`/`, `./`) has no place in the tree.
 pub fn safe_parts(name: &str) -> Vec<String> {
     let mut parts = Vec::new();
     if name.starts_with(['/', '\\']) {
         parts.push(ROOT_NAME.to_string());
     }
-    for (i, part) in name.split(['/', '\\']).enumerate() {
+    for part in name.split(['/', '\\']) {
         if part.is_empty() || part == "." {
             continue;
         }
-        let drive = {
-            let b = part.as_bytes();
-            i == 0 && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
-        };
-        let part = if part == ".." || drive {
-            format!("!{part}")
-        } else {
-            part.to_string()
-        };
-        parts.push(archive::shown(&part));
+        let dots = part.chars().all(|c| c == '.' || c == ' ');
+        let mut safe = part.replace(':', "\u{ff1a}");
+        if dots || part.starts_with('!') || part.contains(':') {
+            safe.insert(0, '!');
+        }
+        parts.push(archive::shown(&safe));
     }
     debug_assert!(parts.iter().all(|p| is_safe_part(p)));
     parts
 }
 
 /// Whether `part` is one plain name that stays in the folder it is joined
-/// to: not empty, not `.` or `..`, without `/`, `\` or NUL, and one
-/// normal path component.
+/// to: not empty, not only dots and spaces (`..`, or `.. ` on Windows),
+/// without `/`, `\`, `:` or NUL, and one normal path component.
 pub fn is_safe_part(part: &str) -> bool {
     let mut parts = Path::new(part).components();
     !part.is_empty()
-        && part != "."
-        && part != ".."
-        && !part.contains(['/', '\\', '\0'])
+        && !part.chars().all(|c| c == '.' || c == ' ')
+        && !part.contains(['/', '\\', ':', '\0'])
         && matches!(parts.next(), Some(Component::Normal(_)))
         && parts.next().is_none()
 }
@@ -421,6 +422,9 @@ pub struct ArchiveFs {
     xz_mem_kib: u32,
     /// Where the last read of a compressed tar stopped, to go on from.
     cursor: Arc<Mutex<Option<TarCursor>>>,
+    /// The time and size of the archive when `tree` was read: each member
+    /// opened checks it is still the same file ([`CHANGED`]).
+    stamp: Option<Stamp>,
 }
 
 impl ArchiveFs {
@@ -433,7 +437,14 @@ impl ArchiveFs {
             inflate_max: limits.inflate_max,
             xz_mem_kib: limits.xz_mem_kib,
             cursor: Arc::new(Mutex::new(None)),
+            stamp: None,
         }
+    }
+
+    /// Members are read only while the archive still has `stamp`.
+    pub fn checked_against(mut self, stamp: Stamp) -> Self {
+        self.stamp = Some(stamp);
+        self
     }
 
     #[cfg(test)]
@@ -493,6 +504,14 @@ impl ArchiveFs {
         if member.encrypted {
             return Err(error(io::ErrorKind::PermissionDenied, ENCRYPTED));
         }
+        // Another file now: the places in the table of contents would read
+        // something else (a tar has no checksum to tell).
+        if let Some(stamp) = self.stamp {
+            let now = self.base.metadata(&self.root)?;
+            if (now.modified, now.len) != stamp {
+                return Err(error(io::ErrorKind::InvalidData, CHANGED));
+            }
+        }
         let size = member.size;
         match member.data {
             Some(Data::Zip {
@@ -520,6 +539,7 @@ impl ArchiveFs {
                 }
                 let cursor = self.tar_cursor(at, step)?;
                 let reader = TarMember {
+                    stopped: false,
                     cursor: Some(cursor),
                     skip_to: at,
                     left: size,
@@ -578,6 +598,9 @@ impl ArchiveFs {
 /// its end the stream is kept for the next read ([`ArchiveFs::cursor`]).
 struct TarMember {
     cursor: Option<TarCursor>,
+    /// Stopped ([`crate::progress::stop_requested`]): every read fails,
+    /// so that a reader retrying [`io::ErrorKind::Interrupted`] ends.
+    stopped: bool,
     skip_to: u64,
     left: u64,
     slot: Arc<Mutex<Option<TarCursor>>>,
@@ -585,6 +608,9 @@ struct TarMember {
 
 impl Read for TarMember {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.stopped {
+            return Err(error(io::ErrorKind::Other, STOPPED));
+        }
         let Some(cursor) = self.cursor.as_mut() else {
             return Ok(0);
         };
@@ -595,8 +621,9 @@ impl Read for TarMember {
         if cursor.pos < self.skip_to {
             let mut scratch = vec![0u8; 64 * 1024];
             while cursor.pos < self.skip_to {
-                if crate::progress::cancel_while_waiting() {
-                    return failed(self, crate::progress::cancelled());
+                if crate::progress::stop_requested() {
+                    self.stopped = true;
+                    return failed(self, error(io::ErrorKind::Other, STOPPED));
                 }
                 let want = (self.skip_to - cursor.pos).min(scratch.len() as u64) as usize;
                 match cursor.reader.read(&mut scratch[..want]) {
@@ -792,6 +819,13 @@ impl Fs for ArchiveFs {
     fn archive_base(&self) -> Option<Arc<dyn Fs>> {
         Some(self.base.clone())
     }
+
+    /// The clipboard or a preview may keep this filesystem long after;
+    /// the decompressor (up to 256 MiB for xz) or the connection's file
+    /// handle is not kept with it.
+    fn release_readers(&self) {
+        self.cursor.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
 }
 
 /// Why a copy out of an archive was not started.
@@ -802,19 +836,21 @@ pub const NO_SPACE: Tr = Tr::new(
 
 /// The stated sizes of the files at and under `path` on `fs` (in the
 /// memory of an [`ArchiveFs`]: no file is read) added up.
-fn stated_size(fs: &dyn Fs, path: &Path) -> u64 {
+/// What `path` unpacks to as stated, and the links in it (a folder's),
+/// which a copy leaves out.
+fn stated_size(fs: &dyn Fs, path: &Path, links: &mut Vec<PathBuf>) -> u64 {
     let mut sum = 0u64;
     let mut todo = vec![path.to_path_buf()];
     while let Some(p) = todo.pop() {
         match fs.symlink_metadata(&p) {
             Ok(m) if m.is_dir() => {
-                let entries = fs.read_dir_all(&p).unwrap_or_default();
-                todo.extend(
-                    entries
-                        .into_iter()
-                        .flatten()
-                        .map(|e| e.path().to_path_buf()),
-                );
+                let entries = fs.read_dir(&p).unwrap_or_default();
+                for e in entries {
+                    match e.meta.as_ref().map(|m| m.kind) {
+                        Some(FileKind::Symlink) => links.push(e.path().to_path_buf()),
+                        _ => todo.push(e.path().to_path_buf()),
+                    }
+                }
             }
             Ok(m) if m.kind == FileKind::File => sum = sum.saturating_add(m.len),
             _ => {}
@@ -823,20 +859,25 @@ fn stated_size(fs: &dyn Fs, path: &Path) -> u64 {
     sum
 }
 
-/// For a copy out of an archive (`src`) into `dst_dir` on `dst`: the
-/// failure to report instead of copying `steps` when what they unpack to
-/// (as stated) is more than the free space there. Asked on the copy's
-/// thread (on an ssh host it is a round trip); a disk that cannot tell
-/// lets the copy go on.
-pub fn refuse_no_space(
+/// For a copy out of an archive (`src`) into `dst_dir` on `dst`, before
+/// it starts: `Err` with the failure to report instead of copying `steps`
+/// when what they unpack to (as stated) is more than the free space
+/// there; else the links in the folders copied, which are left out (each
+/// a failure to report). Asked on the copy's thread (on an ssh host it is
+/// a round trip); a disk that cannot tell its free space lets the copy go
+/// on.
+pub fn copy_out_check(
     src: &dyn Fs,
     dst: &dyn Fs,
     dst_dir: &Path,
     steps: &[crate::paste::Step],
-) -> Option<(PathBuf, io::Error)> {
-    src.archive_base()?;
+) -> Result<Vec<(PathBuf, io::Error)>, (PathBuf, io::Error)> {
+    if src.archive_base().is_none() {
+        return Ok(Vec::new());
+    }
     let mut first = None;
     let mut needed = 0u64;
+    let mut links = Vec::new();
     for step in steps {
         let (crate::paste::Step::Copy { src: p, .. }
         | crate::paste::Step::Overwrite { src: p, .. }) = step
@@ -844,13 +885,15 @@ pub fn refuse_no_space(
             continue;
         };
         first.get_or_insert_with(|| p.clone());
-        needed = needed.saturating_add(stated_size(src, p));
+        needed = needed.saturating_add(stated_size(src, p, &mut links));
     }
-    let free = dst.free_space(dst_dir).ok().flatten()?;
-    (needed > free).then(|| {
+    let free = dst.free_space(dst_dir).ok().flatten();
+    if free.is_some_and(|free| needed > free) {
         let e = io::Error::new(io::ErrorKind::StorageFull, NO_SPACE.en);
-        (first.unwrap_or_default(), e)
-    })
+        return Err((first.unwrap_or_default(), e));
+    }
+    let not_followed = |p| (p, error(io::ErrorKind::Unsupported, LINK_NOT_FOLLOWED));
+    Ok(links.into_iter().map(not_followed).collect())
 }
 
 /// The table of contents of the archive at `path` on `base` as a tree;
@@ -883,10 +926,10 @@ pub struct Opening {
     from: Location,
     /// The archive (on the same filesystem as `from`).
     outer: Location,
-    stamp: Stamp,
     base: Arc<dyn Fs>,
     cancel: Arc<AtomicBool>,
-    rx: mpsc::Receiver<Option<Result<Tree, archive::Error>>>,
+    /// The tree and the time and size of the archive when it was read.
+    rx: mpsc::Receiver<Option<Result<(Stamp, Tree), archive::Error>>>,
     name: String,
 }
 
@@ -925,7 +968,7 @@ impl Archives {
         ))
     }
 
-    fn cached(&mut self, outer: &Location, stamp: Stamp) -> Option<Arc<Tree>> {
+    fn cached(&mut self, outer: &Location, stamp: Stamp) -> Option<(Stamp, Arc<Tree>)> {
         let i = self
             .cache
             .iter()
@@ -933,7 +976,7 @@ impl Archives {
         let kept = self.cache.remove(i);
         let tree = kept.2.clone();
         self.cache.push(kept);
-        Some(tree)
+        Some((stamp, tree))
     }
 
     fn keep(&mut self, outer: Location, stamp: Stamp, tree: Arc<Tree>) {
@@ -955,6 +998,12 @@ impl Archives {
         }
     }
 }
+
+/// A member opened after the archive changed on disk.
+pub const CHANGED: Tr = Tr::new(
+    "The archive changed since it was read; leave it and enter it again",
+    "読んだ後で圧縮ファイルが変わった。出てから入り直す",
+);
 
 /// Said when reading a table of contents was stopped (`Esc`).
 pub const STOPPED: Tr = Tr::new(
@@ -986,8 +1035,10 @@ impl crate::app::App {
         let base = pane.fs.clone();
         let from = pane.location.clone();
         let left = self.active == crate::mode::PaneType::Left;
-        if let Some(tree) = self.archives.cached(&outer, stamp) {
-            self.open_archive(base, outer, tree);
+        // Kept when the listing says the archive is the same; opening a
+        // member checks it again ([`CHANGED`]).
+        if let Some((stamp, tree)) = self.archives.cached(&outer, stamp) {
+            self.open_archive(base, outer, stamp, tree);
             return true;
         }
         // A copy holds the host's only connection.
@@ -1009,7 +1060,6 @@ impl crate::app::App {
             left,
             from,
             outer,
-            stamp,
             base: base.clone(),
             cancel: cancel.clone(),
             rx,
@@ -1019,7 +1069,13 @@ impl crate::app::App {
         let work = move || {
             let cancelled = || cancel.load(Ordering::Relaxed);
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Its time and size now, not as listed (maybe a while ago).
+                let stamp = match base.metadata(&path) {
+                    Ok(m) => (m.modified, m.len),
+                    Err(e) => return Some(Err(archive::Error::Io(e))),
+                };
                 read_tree(&base, &path, kind, stream_max, &cancelled)
+                    .map(|r| r.map(|tree| (stamp, tree)))
             }))
             .unwrap_or_else(|_| {
                 Some(Err(archive::Error::Unreadable(
@@ -1045,10 +1101,11 @@ impl crate::app::App {
     }
 
     /// List the archive `outer` read as `tree` in the active pane.
-    fn open_archive(&mut self, base: Arc<dyn Fs>, outer: Location, tree: Arc<Tree>) {
+    fn open_archive(&mut self, base: Arc<dyn Fs>, outer: Location, stamp: Stamp, tree: Arc<Tree>) {
         let note = tree.note();
         let root = outer.path().to_path_buf();
-        let fs: Arc<dyn Fs> = Arc::new(ArchiveFs::new(base, root.clone(), tree));
+        let fs = ArchiveFs::new(base, root.clone(), tree).checked_against(stamp);
+        let fs: Arc<dyn Fs> = Arc::new(fs);
         let location = Location::Archive {
             outer: Box::new(outer),
             path: root.clone(),
@@ -1087,16 +1144,27 @@ impl crate::app::App {
                 self.notify_error(why);
                 return true;
             }
-            Some(Ok(tree)) => Arc::new(tree),
+            Some(Ok((stamp, tree))) => (stamp, Arc::new(tree)),
         };
+        let (stamp, tree) = tree;
         self.archives
-            .keep(opening.outer.clone(), opening.stamp, tree.clone());
+            .keep(opening.outer.clone(), stamp, tree.clone());
         // The pane moved on meanwhile: kept for the next time only.
         let left = self.active == crate::mode::PaneType::Left;
         if left != opening.left || self.current_pane().location != opening.from {
             return true;
         }
-        self.open_archive(opening.base, opening.outer, tree);
+        // A dialog, a preview or typing was started meanwhile: not taken
+        // from under it; `Enter` goes in at once later.
+        if !matches!(self.mode, crate::mode::Mode::Filer) {
+            let name = &opening.name;
+            self.notify_info(tf!(
+                "{name} was read: Enter goes into it",
+                "{name} を読んだ: Enter で中に入る"
+            ));
+            return true;
+        }
+        self.open_archive(opening.base, opening.outer, stamp, tree);
         true
     }
 

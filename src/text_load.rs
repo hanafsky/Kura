@@ -287,6 +287,10 @@ fn worker(me: Arc<Worker>, current: Arc<AtomicU64>, tx: mpsc::Sender<Done>) {
         };
         *me.since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let cancelled = || current.load(Ordering::SeqCst) != generation;
+        // Reading on in a compressed tar to a member stops too (#204).
+        let now = current.clone();
+        let _stop =
+            crate::progress::watch_stop(Box::new(move || now.load(Ordering::SeqCst) != generation));
         // A panic (a bug, or in the highlighter) answers the request
         // instead of leaving it "Loading…" for good (like `crate::task`).
         let loaded =

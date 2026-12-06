@@ -345,6 +345,9 @@ impl Pane {
         if let Some(dir) = location.local_path() {
             self.last_local = Some(dir.to_path_buf());
         }
+        if !Arc::ptr_eq(&self.fs, &fs) {
+            self.fs.release_readers();
+        }
         self.fs = fs;
         self.history.record(&location);
         self.location = location;
@@ -1534,6 +1537,19 @@ impl App {
         let Some(path) = self.current_pane().selected_path() else {
             return;
         };
+        // A FIFO, a device: reading it may never end (not even to enter
+        // it as an archive).
+        let special = self.current_pane().local_dir().is_some()
+            && std::fs::metadata(&path).is_ok_and(|m| crate::text_load::is_special(&m));
+        if special {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let text = tt!(
+                "Not a regular file: {name}",
+                "通常のファイルではない: {name}"
+            );
+            self.notify_info(text);
+            return;
+        }
         // Into an archive, like into a folder.
         if self.enter_archive(&path) {
             return;
@@ -1543,18 +1559,6 @@ impl App {
             if let Err(e) = pane.change_dir(path.clone()) {
                 self.notify_error(fs_error_message(&e, &path));
             }
-            return;
-        }
-        // A FIFO, a device: reading it may never end.
-        let special = pane.local_dir().is_some()
-            && std::fs::metadata(&path).is_ok_and(|m| crate::text_load::is_special(&m));
-        if special {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let text = tt!(
-                "Not a regular file: {name}",
-                "通常のファイルではない: {name}"
-            );
-            self.notify_info(text);
             return;
         }
         // The viewer reads the whole file; over ssh that could take long.

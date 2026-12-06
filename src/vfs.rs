@@ -386,6 +386,11 @@ pub trait Fs: Send + Sync {
         None
     }
 
+    /// Let go of what is kept open between reads (a compressed archive's
+    /// decompressor, [`crate::archive_fs`]) when no more reads follow for
+    /// now: the pane left it, a copy out of it ended. Still readable.
+    fn release_readers(&self) {}
+
     /// Whether `path` is a directory (following symlinks).
     fn is_dir(&self, path: &Path) -> bool {
         self.metadata(path).is_ok_and(|m| m.is_dir())

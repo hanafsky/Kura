@@ -152,8 +152,16 @@ fn hostile_names_become_plain_parts_that_stay_inside() {
         ("../evil", &["!..", "evil"]),
         ("a/../../b", &["a", "!..", "!..", "b"]),
         ("/etc/passwd", &["!root", "etc", "passwd"]),
-        ("C:\\Windows\\x", &["!C:", "Windows", "x"]),
-        ("C:x", &["!C:x"]),
+        ("C:\\Windows\\x", &["!C\u{ff1a}", "Windows", "x"]),
+        ("C:x", &["!C\u{ff1a}x"]),
+        // An alternate stream on Windows, `..` there.
+        ("a/b:c", &["a", "!b\u{ff1a}c"]),
+        (".. /x", &["!.. ", "x"]),
+        ("...", &["!..."]),
+        // A name of its own starting with `!` is not taken for a changed one.
+        ("!../e", &["!!..", "e"]),
+        ("!root/x", &["!!root", "x"]),
+        ("!a:b", &["!!a\u{ff1a}b"]),
         ("\\\\server\\share", &["!root", "server", "share"]),
         ("a\\..\\b", &["a", "!..", "b"]),
         ("./a/./b//c/", &["a", "b", "c"]),
@@ -174,7 +182,9 @@ fn hostile_names_become_plain_parts_that_stay_inside() {
         let to = unpacked_into(dst, &rel).expect("inside");
         assert!(to.starts_with(dst) && to != dst || parts.is_empty());
     }
-    for bad in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+    for bad in [
+        "", ".", "..", "...", ".. ", " ", "a:b", "a/b", "a\\b", "a\0b",
+    ] {
         assert!(!is_safe_part(bad), "{bad:?}");
     }
     // The check itself refuses what would leave.
@@ -632,7 +642,7 @@ fn a_zip_slip_archive_copied_out_stays_in_the_destination() {
     app.right.change_dir(work.join("out")).unwrap();
     select(&mut app, "slip.zip");
     let _ = app.apply(Command::Open);
-    assert_eq!(listed(&app), ["!..", "!C:", "!root", "link", "ok"]);
+    assert_eq!(listed(&app), ["!..", "!C\u{ff1a}", "!root", "link", "ok"]);
     // Everything at the top, the link too (it fails alone).
     let pane = app.current_pane_mut();
     for i in 0..pane.items.len() {
@@ -660,7 +670,7 @@ fn a_zip_slip_archive_copied_out_stays_in_the_destination() {
     assert!(out.join("!../escaped.txt").is_file());
     assert!(out.join("!root/abs.txt").is_file());
     assert!(out.join("!../!../win.txt").is_file());
-    assert!(out.join("!C:/drive.txt").is_file());
+    assert!(out.join("!C\u{ff1a}/drive.txt").is_file());
     assert!(out.join("ok/!../!../up.txt").is_file());
     assert!(!out.join("link").exists());
     assert!(
@@ -685,6 +695,38 @@ fn a_changed_archive_is_read_again() {
     select(&mut app, "c.zip");
     let _ = app.apply(Command::Open);
     assert_eq!(listed(&app), ["one", "two"]);
+}
+
+/// A tar has no checksum: a member opened after the archive changed would
+/// read other bytes, so it is refused.
+#[test]
+fn a_member_of_an_archive_changed_since_it_was_read_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("a.tar");
+    let tar = |data: &[u8]| tar_bytes(&[(b"f", tar::EntryType::Regular, data, None)]);
+    fs::write(&path, tar(b"old")).unwrap();
+    let mut app = app_in(tmp.path());
+    select(&mut app, "a.tar");
+    let _ = app.apply(Command::Open);
+    let inside = path.join("f");
+    assert_eq!(read_all(&*app.left.fs, &inside).unwrap(), b"old");
+    // Same size, another time.
+    fs::write(&path, tar(b"new")).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let e = read_all(&*app.left.fs, &inside).unwrap_err();
+    assert_eq!(e.to_string(), CHANGED.en);
+    // Entered again: read anew.
+    let _ = app.apply(Command::MoveLeft);
+    app.current_pane_mut().refresh().unwrap();
+    select(&mut app, "a.tar");
+    let _ = app.apply(Command::Open);
+    assert_eq!(read_all(&*app.left.fs, &inside).unwrap(), b"new");
 }
 
 /// [`LocalFs`] whose archive reads wait until `gate` is opened.
@@ -787,6 +829,37 @@ fn a_slow_archive_is_read_off_the_event_loop() {
     }
     assert_eq!(app.current_pane().current_dir(), tmp.path().join("a.zip"));
     assert_eq!(listed(&app), ["docs", "inner.zip", "top.txt"]);
+}
+
+#[test]
+fn a_dialog_opened_while_reading_is_not_left() {
+    let tmp = world();
+    let (mut app, gate) = slow_app(tmp.path());
+    select(&mut app, "a.zip");
+    let _ = app.apply(Command::Open);
+    assert!(app.archives.active());
+    let _ = app.apply(Command::MakeDirStart);
+    assert!(matches!(app.mode, Mode::MakeDir { .. }));
+    open_gate(&gate);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.archives.active() && std::time::Instant::now() < deadline {
+        app.poll_archive();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Still typing the name, in the folder.
+    assert!(matches!(app.mode, Mode::MakeDir { .. }));
+    assert_eq!(app.current_pane().current_dir(), tmp.path());
+    assert!(
+        message(&app).contains("Enter goes into it"),
+        "{}",
+        message(&app)
+    );
+    // Kept: `Enter` later goes in at once.
+    let _ = app.apply(Command::Back);
+    select(&mut app, "a.zip");
+    let _ = app.apply(Command::Open);
+    assert!(!app.archives.active());
+    assert_eq!(app.current_pane().current_dir(), tmp.path().join("a.zip"));
 }
 
 #[test]
@@ -996,4 +1069,139 @@ fn the_right_pane_leaves_with_l_and_a_yank_inside_is_pasted_outside() {
     let _ = app.apply(Command::Open);
     let _ = app.apply(Command::Paste);
     assert_eq!(fs::read(tmp.path().join("out/top.txt")).unwrap(), b"top\n");
+}
+
+/// A red pen copy of an image inside an archive in a folder denied to AI
+/// is warned about like the archive (#204).
+#[test]
+fn a_red_pen_copy_inside_a_denied_archive_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let secret = tmp.path().join("secret");
+    let project = tmp.path().join("project");
+    fs::create_dir(&secret).unwrap();
+    fs::create_dir(&project).unwrap();
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 255, 255, 255]))
+        .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    fs::write(secret.join("s.zip"), zip(&[z("a.png", 0, &png)])).unwrap();
+    let mut app = app_in(&secret);
+    app.launch_dir = project.clone();
+    app.guard = crate::guard::Policy::build(&crate::guard::Sources {
+        launch_dir: project.clone(),
+        deny: vec![secret.display().to_string()],
+        ..Default::default()
+    })
+    .0;
+    select(&mut app, "s.zip");
+    let _ = app.apply(Command::Open);
+    select(&mut app, "a.png");
+    let _ = app.apply(Command::Open);
+    app.preview.wait_idle();
+    for cmd in [
+        Command::Annotate,
+        Command::AnnotateConfirm,
+        Command::Back,
+        Command::AnnotateSave,
+    ] {
+        let _ = app.apply(cmd);
+    }
+    assert!(
+        message(&app).contains(crate::ade::DENIED_WARNING.en),
+        "{}",
+        message(&app)
+    );
+}
+
+/// Reading on to a member deep in a compressed tar stops once its result
+/// is no longer wanted, also outside a task (the text loader).
+#[test]
+fn reading_on_in_a_compressed_tar_stops_when_not_wanted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let big = vec![0u8; 8 << 20];
+    let tar = tar_bytes(&[
+        (b"big", tar::EntryType::Regular, &big, None),
+        (b"last", tar::EntryType::Regular, b"last", None),
+    ]);
+    let (root, fs) = archive_at(tmp.path(), "t.tar.gz", &gzip(&tar));
+    let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = checks.clone();
+    let _stop = crate::progress::watch_stop(Box::new(move || {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3
+    }));
+    let e = read_all(&fs, &root.join("last")).unwrap_err();
+    assert_eq!(e.to_string(), STOPPED.en);
+    // Stopped after a few chunks, not at the member.
+    assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 4);
+}
+
+/// A FIFO named like an archive is not opened: reading it would wait for
+/// good (#204).
+#[cfg(unix)]
+#[test]
+fn a_fifo_named_like_an_archive_is_not_entered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fifo = tmp.path().join("x.tar");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut app = app_in(tmp.path());
+    select(&mut app, "x.tar");
+    // On the spot in tests: it would hang here if it were opened.
+    let _ = app.apply(Command::Open);
+    assert!(!app.archives.active());
+    assert!(
+        message(&app).starts_with("Not a regular file"),
+        "{}",
+        message(&app)
+    );
+    assert_eq!(app.left.location, Location::Local(tmp.path().to_path_buf()));
+}
+
+/// What a compressed tar keeps open between reads is let go of when no
+/// more reads follow (the pane left, a copy ended), and reading still
+/// works after.
+#[test]
+fn the_kept_decompressor_is_let_go_of() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tar = tar_bytes(&[
+        (b"a", tar::EntryType::Regular, b"aa", None),
+        (b"b", tar::EntryType::Regular, b"bb", None),
+    ]);
+    let (root, afs) = archive_at(tmp.path(), "t.tar.xz", &crate::archive::fixtures::xz(&tar));
+    assert_eq!(read_all(&afs, &root.join("a")).unwrap(), b"aa");
+    assert!(afs.cursor.lock().unwrap().is_some());
+    afs.release_readers();
+    assert!(afs.cursor.lock().unwrap().is_none());
+    assert_eq!(read_all(&afs, &root.join("b")).unwrap(), b"bb");
+}
+
+/// A folder copied out with a link in it: the rest is copied, the link is
+/// said to be left out.
+#[test]
+fn links_left_out_of_a_folder_copy_are_told() {
+    let tmp = tempfile::tempdir().unwrap();
+    let link = Z {
+        mode: Some(0o120777),
+        ..z("d/l", 0, b"f")
+    };
+    let bytes = zip(&[z("d/", 0, b""), z("d/f", 0, b"file"), link]);
+    fs::write(tmp.path().join("a.zip"), bytes).unwrap();
+    fs::create_dir(tmp.path().join("out")).unwrap();
+    let mut app = app_in(tmp.path());
+    app.right.change_dir(tmp.path().join("out")).unwrap();
+    select(&mut app, "a.zip");
+    let _ = app.apply(Command::Open);
+    select(&mut app, "d");
+    let _ = app.apply(Command::CopyToOther);
+    let out = tmp.path().join("out/d");
+    assert_eq!(fs::read(out.join("f")).unwrap(), b"file");
+    assert!(out.join("l").symlink_metadata().is_err());
+    assert!(
+        message(&app).contains(LINK_NOT_FOLLOWED.en),
+        "{}",
+        message(&app)
+    );
 }

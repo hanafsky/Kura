@@ -518,6 +518,9 @@ pub struct Session {
     /// The file as listed (on an ssh host for `remote`).
     pub path: PathBuf,
     pub remote: bool,
+    /// Inside an archive the AI guard denies (judged by the archive file,
+    /// #204): sent only after asking, like a denied file.
+    pub denied: bool,
     /// The page (0-based) of a document.
     pub page: Option<usize>,
     /// The decoded image the marks are drawn on.
@@ -559,6 +562,7 @@ impl Session {
         Session {
             path,
             remote,
+            denied: false,
             page,
             base,
             marks: Vec::new(),
@@ -813,14 +817,19 @@ impl App {
         };
         let image = crate::media::rotate(image, turns);
         let remote = self.current_pane().local_dir().is_none();
+        let denied = self
+            .current_pane()
+            .location
+            .archive()
+            .is_some_and(|outer| match outer {
+                crate::vfs::Location::Local(p) => self.guard.denied(p).is_some(),
+                crate::vfs::Location::Remote { host, path } => self.guard.denied_remote(host, path),
+                crate::vfs::Location::Archive { .. } => true,
+            });
         let page = crate::document::is_document(&path).then_some(page);
-        self.annotation = Some(Box::new(Session::new(
-            path,
-            remote,
-            page,
-            image,
-            self.preview.picker(),
-        )));
+        let mut session = Session::new(path, remote, page, image, self.preview.picker());
+        session.denied = denied;
+        self.annotation = Some(Box::new(session));
         self.mode = Mode::Annotate {
             step: AnnotateStep::Draw,
         };
@@ -905,7 +914,8 @@ impl App {
         let notes = notes(&session.marks);
         // A copy of a file denied to AI is asked about like the file,
         // wherever it is saved (`.kura/annotations/` may be allowed).
-        let denied = !session.remote && self.guard.denied(&session.path).is_some();
+        let denied =
+            session.denied || (!session.remote && self.guard.denied(&session.path).is_some());
         let saved = save(
             &img,
             &session.path,

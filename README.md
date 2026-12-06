@@ -53,7 +53,7 @@ kura ~/src ~/Downloads
 | --- | --- |
 | `j` / `k` | Move down / up (`4j`: four rows) |
 | `h` / `l` | Parent directory, or switch to the other pane |
-| `Enter` | Open a folder, view a file, preview an image / video / document |
+| `Enter` | Open a folder or an archive (zip, tar, …; read-only), view a file, preview an image / video / document |
 | `P` | Preview the entry under the cursor in the other pane |
 | `v` | Mark / unmark |
 | `c` / `m` | Copy / move to the other pane's directory |

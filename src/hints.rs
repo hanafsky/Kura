@@ -158,7 +158,20 @@ fn framed(mode: KeyMode, keymap: &Keymap, hints: &[&Hint]) -> String {
 
 /// The full-screen image / video / document preview; `pages` for a
 /// document with more than one page, `video` for a video (`w` plays it).
+#[cfg(test)]
 pub fn preview(keymap: &Keymap, pages: bool, fullscreen: bool, video: bool) -> String {
+    preview_of(keymap, pages, fullscreen, video, true)
+}
+
+/// [`preview`] of a file `on_disk` or not (inside an archive, #204: no
+/// `o` and `w`, which need one).
+pub fn preview_of(
+    keymap: &Keymap,
+    pages: bool,
+    fullscreen: bool,
+    video: bool,
+    on_disk: bool,
+) -> String {
     const MOVE: Hint = Hint {
         actions: &[("move_down", &[ch('j')]), ("move_up", &[ch('k')])],
         text: Text::Each(&[Tr::new("next", "次"), Tr::new("prev", "前")]),
@@ -192,13 +205,16 @@ pub fn preview(keymap: &Keymap, pages: bool, fullscreen: bool, video: bool) -> S
         text: Text::Shared(Tr::new("play", "再生")),
     };
     let size = if fullscreen { &HALF } else { &FULL };
-    let hints: Vec<&Hint> = if pages {
-        vec![&MOVE, &PAGE, &CLOSE, size, &PEN, &OPEN]
-    } else if video {
-        vec![&MOVE, &CLOSE, &PLAY, size, &PEN, &OPEN]
+    let mut hints: Vec<&Hint> = if pages {
+        vec![&MOVE, &PAGE, &CLOSE, size, &PEN]
+    } else if video && on_disk {
+        vec![&MOVE, &CLOSE, &PLAY, size, &PEN]
     } else {
-        vec![&MOVE, &CLOSE, size, &PEN, &OPEN]
+        vec![&MOVE, &CLOSE, size, &PEN]
     };
+    if on_disk {
+        hints.push(&OPEN);
+    }
     line(KeyMode::Preview, keymap, &hints, "   ")
 }
 
@@ -335,6 +351,13 @@ mod tests {
             preview(&km, true, false, false),
             "j/k: next/prev   ]/[: page   Enter/Esc/q: close preview   f: full screen   a: red pen   o: open in default app"
         );
+        // Inside an archive: no `o`, no `w`.
+        let inside = preview_of(&km, false, false, true, false);
+        assert!(
+            !inside.contains("o: ") && !inside.contains("w: "),
+            "{inside}"
+        );
+        assert!(inside.contains("a: red pen"), "{inside}");
         assert!(preview(&km, false, true, false)
             .contains("close preview   f: half screen   a: red pen   o: "));
         assert_eq!(pane_preview(&km), " P: close preview ");

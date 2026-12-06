@@ -595,7 +595,15 @@ fn swap_size(line: &str) -> String {
 
 fn worker(queue: Arc<Queue>, lane: Lane, cache: PathBuf, tx: mpsc::Sender<Done>) {
     while let Some(job) = queue.take(lane) {
-        let (target, done) = run_job(job, &queue, &cache);
+        let asked = match &job {
+            Job::Load(target, _) | Job::Encode { target, .. } => target.clone(),
+        };
+        // A panic (a bug, or in a decoder or decompressor) ends the job,
+        // not the lane: the other previews of the session go on.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_job(job, &queue, &cache)
+        }));
+        let (target, done) = ran.unwrap_or((asked, None));
         match done {
             // Finished by the receiver, so the job counts as busy until
             // its result can be picked up.

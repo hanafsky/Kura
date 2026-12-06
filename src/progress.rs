@@ -207,9 +207,60 @@ pub fn cancel_while_waiting() -> bool {
     })
 }
 
+thread_local! {
+    /// Whether the work on this thread is no longer wanted, for a worker
+    /// that is not a task ([`watch_stop`]).
+    static STOP: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+}
+
+/// While the returned guard lives, [`stop_requested`] on this thread asks
+/// `wanted_no_more`: for a worker that is not a task (the text loader),
+/// whose result is no longer wanted. Unlike [`watch_flag`], waits on an
+/// ssh host do not give up for it (the connection stays).
+pub fn watch_stop(wanted_no_more: Box<dyn Fn() -> bool>) -> StopWatch {
+    StopWatch {
+        before: STOP.with(|s| s.replace(Some(wanted_no_more))),
+    }
+}
+
+/// See [`watch_stop`].
+pub struct StopWatch {
+    before: Option<Box<dyn Fn() -> bool>>,
+}
+
+impl Drop for StopWatch {
+    fn drop(&mut self) {
+        let before = self.before.take();
+        STOP.with(|s| *s.borrow_mut() = before);
+    }
+}
+
+/// Whether long work on this thread (decompressing to a member of an
+/// archive) should stop: its task was cancelled ([`cancel_while_waiting`])
+/// or its result is no longer wanted ([`watch_stop`]).
+pub fn stop_requested() -> bool {
+    cancel_while_waiting() || STOP.with(|s| s.borrow().as_ref().is_some_and(|f| f()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worker_stops_when_its_result_is_not_wanted() {
+        let wanted = Arc::new(AtomicBool::new(true));
+        assert!(!stop_requested());
+        {
+            let w = wanted.clone();
+            let _stop = watch_stop(Box::new(move || !w.load(Ordering::SeqCst)));
+            assert!(!stop_requested());
+            wanted.store(false, Ordering::SeqCst);
+            assert!(stop_requested());
+            // A wait on a host does not give up for it.
+            assert!(!cancel_while_waiting());
+        }
+        assert!(!stop_requested());
+    }
 
     #[test]
     fn sizes_use_the_unit_of_the_total() {

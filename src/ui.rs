@@ -521,7 +521,14 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 // Page keys only for a document with more than one page.
                 let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
                 let video = app.preview.current().is_some_and(crate::media::is_video);
-                let keys = crate::hints::preview(&app.keymap, pages, app.preview_fullscreen, video);
+                let on_disk = app.current_pane().location.archive().is_none();
+                let keys = crate::hints::preview_of(
+                    &app.keymap,
+                    pages,
+                    app.preview_fullscreen,
+                    video,
+                    on_disk,
+                );
                 // What to do about the missing cell size goes first, where a
                 // narrow pane does not cut it off.
                 let info = format!("[{}]", app.graphics_info);
