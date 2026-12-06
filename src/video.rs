@@ -175,7 +175,7 @@ impl Play {
                 program,
                 args,
                 video: path.to_path_buf(),
-                default: custom.is_none_or(|w| w.is_empty()),
+                default: custom.is_none_or(<[std::string::String]>::is_empty),
             }),
             None => Err(not_found_message(&name)),
         }

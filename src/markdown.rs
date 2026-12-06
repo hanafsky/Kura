@@ -146,7 +146,7 @@ impl Renderer {
             },
             Event::Code(text) => self.push_text(&text, self.style().fg(Color::Yellow)),
             Event::InlineMath(text) | Event::DisplayMath(text) => {
-                self.push_text(&text, self.style().fg(Color::Yellow))
+                self.push_text(&text, self.style().fg(Color::Yellow));
             }
             Event::Html(html) => {
                 for line in html.lines() {
@@ -251,7 +251,7 @@ impl Renderer {
             Tag::Emphasis => self.push_style(Style::default().add_modifier(Modifier::ITALIC)),
             Tag::Strong => self.push_style(Style::default().add_modifier(Modifier::BOLD)),
             Tag::Strikethrough => {
-                self.push_style(Style::default().add_modifier(Modifier::CROSSED_OUT))
+                self.push_style(Style::default().add_modifier(Modifier::CROSSED_OUT));
             }
             Tag::Link { dest_url, .. } => {
                 self.links.push(LinkState {
@@ -370,7 +370,7 @@ impl Renderer {
         if std::mem::take(&mut self.soft_break) {
             let before = self.inline.last().and_then(|s| s.content.chars().last());
             let after = text.chars().next();
-            let wide = |c: Option<char>| c.and_then(|c| c.width()).is_some_and(|w| w > 1);
+            let wide = |c: Option<char>| c.and_then(UnicodeWidthChar::width).is_some_and(|w| w > 1);
             if !(wide(before) && wide(after)) && before.is_some() {
                 self.inline.push(Span::styled(" ", self.style()));
             }

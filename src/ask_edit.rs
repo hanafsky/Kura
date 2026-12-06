@@ -364,7 +364,7 @@ pub fn edit<B: ratatui::backend::Backend<Error = std::io::Error>>(
     let _ = app.right.refresh();
     // An AI asks for a local file only (the AI guard's paths).
     app.sizes
-        .invalidate(&crate::vfs::Location::Local(path.to_path_buf()));
+        .invalidate(&crate::vfs::Location::Local(path.clone()));
     app.panes_reread();
     app.finish_ask_edit(finished(ok, &before, &after));
     Ok(())
@@ -540,8 +540,8 @@ mod tests {
             true,
             true,
             crate::guard::Sensitive::new(&s.app.guard, &[], None, false),
-            crate::human_log::Instance::new(1, 0, String::new(), &Default::default()),
-            Default::default(),
+            crate::human_log::Instance::new(1, 0, String::new(), &crate::ade::AdeVars::default()),
+            crate::human_log::Keep::default(),
         );
         assert!(s.app.journal.is_private());
         let r = ask(&mut s.app, &s.proj.join("a.txt"), 60);

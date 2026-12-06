@@ -64,10 +64,10 @@ pub const DIRS_FIRST_ROW: usize = SORT_OPTIONS.len() + 1;
 /// descending. `None` (the default listing) is by name.
 pub fn sort_indicator(sort: Option<SortBy>, reverse: bool) -> String {
     let by = sort.unwrap_or(SortBy::Name);
-    let arrow = if by.descending() != reverse {
-        '↓'
-    } else {
+    let arrow = if by.descending() == reverse {
         '↑'
+    } else {
+        '↓'
     };
     format!("{} {arrow}", by.label())
 }
@@ -217,6 +217,11 @@ fn split_extension(file_name: &OsStr) -> (&OsStr, Option<OsString>) {
 /// `dst_dir/file_name`. In that case the first free `(copy)` / `(copy n)`
 /// name is chosen using `exists`; otherwise the plain name is returned.
 /// Pure function: no filesystem access besides the injected `exists`.
+#[expect(
+    clippy::expect_used,
+    clippy::maybe_infinite_iter,
+    reason = "numbers run out long after names that exist"
+)]
 pub fn paste_destination(
     file_name: &OsStr,
     dst_dir: &Path,

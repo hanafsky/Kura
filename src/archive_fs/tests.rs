@@ -82,7 +82,7 @@ fn zip(members: &[Z]) -> Vec<u8> {
         out.extend_from_slice(&packed);
 
         le32(&mut central, 0x0201_4b50);
-        le16(&mut central, (3 << 8) | 20);
+        le16(&mut central, (3 << 8) | 0x14);
         le16(&mut central, 20);
         le16(&mut central, m.flags);
         le16(&mut central, m.method);
@@ -97,7 +97,7 @@ fn zip(members: &[Z]) -> Vec<u8> {
         le16(&mut central, 0);
         le16(&mut central, 0);
         let dir = m.name.ends_with(b"/");
-        let mode = m.mode.unwrap_or(if dir { 0o040755 } else { 0o100644 });
+        let mode = m.mode.unwrap_or(if dir { 0o040_755 } else { 0o100_644 });
         le32(&mut central, (mode << 16) | if dir { 0x10 } else { 0 });
         le32(&mut central, offset);
         central.extend_from_slice(m.name);
@@ -426,7 +426,7 @@ fn a_compressed_tar_is_read_on_from_where_the_last_read_stopped() {
     let path = tmp.path().join("c.tar.gz");
     fs::write(&path, gzip(&tar)).unwrap();
     let opens = Arc::new(Opens::default());
-    let base: Arc<dyn Fs> = opens.clone();
+    let base: Arc<dyn Fs> = Arc::<Opens>::clone(&opens);
     let tree = read_tree(&base, &path, Kind::TarGz, None, &never)
         .unwrap()
         .unwrap();
@@ -631,7 +631,7 @@ fn a_zip_slip_archive_copied_out_stays_in_the_destination() {
         z("C:\\drive.txt", 0, b"4"),
         z("ok/../../up.txt", 0, b"5"),
         Z {
-            mode: Some(0o120777),
+            mode: Some(0o120_777),
             ..z("link", 0, b"/etc/passwd")
         },
     ]);
@@ -793,7 +793,9 @@ impl Fs for Slow {
 
 fn slow_app(dir: &Path) -> (App, Arc<(Mutex<bool>, std::sync::Condvar)>) {
     let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-    let fs: Arc<dyn Fs> = Arc::new(Slow { gate: gate.clone() });
+    let fs: Arc<dyn Fs> = Arc::new(Slow {
+        gate: Arc::clone(&gate),
+    });
     let mut app = app_in(dir);
     app.left = crate::app::Pane::with_fs(fs, Location::Local(dir.to_path_buf())).unwrap();
     app.archives.threaded = true;
@@ -1125,7 +1127,7 @@ fn reading_on_in_a_compressed_tar_stops_when_not_wanted() {
     ]);
     let (root, fs) = archive_at(tmp.path(), "t.tar.gz", &gzip(&tar));
     let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = checks.clone();
+    let seen = Arc::clone(&checks);
     let _stop = crate::progress::watch_stop(Box::new(move || {
         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3
     }));
@@ -1184,7 +1186,7 @@ fn the_kept_decompressor_is_let_go_of() {
 fn links_left_out_of_a_folder_copy_are_told() {
     let tmp = tempfile::tempdir().unwrap();
     let link = Z {
-        mode: Some(0o120777),
+        mode: Some(0o120_777),
         ..z("d/l", 0, b"f")
     };
     let bytes = zip(&[z("d/", 0, b""), z("d/f", 0, b"file"), link]);

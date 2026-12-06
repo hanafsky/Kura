@@ -238,14 +238,20 @@ fn native_payload(method: Method, text: &str) -> Vec<u8> {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the tests do not touch the clipboard")
+)]
 fn write_osc52(text: &str) -> io::Result<()> {
     let mut out = io::stdout();
     out.write_all(osc52_sequence(text).as_bytes())?;
     out.flush()
 }
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the tests do not touch the clipboard")
+)]
 fn run_native(method: Method, text: &str) -> io::Result<()> {
     let Some((program, args)) = native_command(method) else {
         return Err(io::Error::other("not a native method"));
@@ -270,7 +276,10 @@ fn run_native(method: Method, text: &str) -> io::Result<()> {
 }
 
 /// Write `text` as the plan says. Succeeds if any write succeeded.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the tests do not touch the clipboard")
+)]
 fn copy_text(text: &str, plan: &Plan) -> Result<(), String> {
     let mut ok = false;
     let mut last_err = String::from("no clipboard method available");
@@ -303,7 +312,7 @@ pub fn path_style() -> PathStyle {
 pub fn copy_paths(app: &mut App, paths: &[PathBuf]) -> bool {
     let text = format_at_paths(paths, &app.launch_dir, path_style());
     match deliver(&text, &choose_plan(&ClipEnv::current())) {
-        Ok(_) => {
+        Ok(()) => {
             crate::actions::clear_sent_marks(app);
             app.notify_info(tt!(
                 "Copied {} path(s)",
@@ -323,7 +332,7 @@ pub fn copy_paths(app: &mut App, paths: &[PathBuf]) -> bool {
 /// whether it was copied (the caller says what was).
 pub fn copy_text_for(app: &mut App, text: &str) -> bool {
     match deliver(text, &choose_plan(&ClipEnv::current())) {
-        Ok(_) => true,
+        Ok(()) => true,
         Err(e) => {
             app.notify_error(tt!("Copy failed: {e}", "コピーできなかった: {e}"));
             false

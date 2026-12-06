@@ -324,7 +324,7 @@ fn pair(a: char, b: char) -> &'static [String] {
         let mut add = |a: char, b: char, spellings: &[&str]| {
             map.entry((a, b))
                 .or_default()
-                .extend(spellings.iter().map(|s| s.to_string()));
+                .extend(spellings.iter().map(std::string::ToString::to_string));
         };
         // The i-kana with small ゃ ゅ ぇ ょ, by the starts of their spellings.
         let rows: &[(char, &[&str])] = &[
@@ -374,7 +374,7 @@ fn pair(a: char, b: char) -> &'static [String] {
         add('ぐ', 'ぁ', &["gwa"]);
         map
     });
-    pairs.get(&(a, b)).map(Vec::as_slice).unwrap_or(&[])
+    pairs.get(&(a, b)).map_or(&[], Vec::as_slice)
 }
 
 /// Whether `c` is a kana (or the long vowel mark) of a name.
@@ -592,6 +592,7 @@ pub struct Migemo {
     pub mode: Option<Mode>,
     /// The dictionary given; `None` reads [`DICT_ENV`] and `[search]
     /// migemo_dict` (tests set it).
+    #[expect(clippy::option_option, reason = "not given / given as none / a file")]
     pub dict: Option<Option<PathBuf>>,
     /// The places tried for the dictionary when none is given.
     pub candidates: &'static [&'static str],
@@ -600,6 +601,10 @@ pub struct Migemo {
     pub wait: Duration,
     process: Option<Process>,
     /// The dictionary setting the process (or the failure) is for.
+    #[expect(
+        clippy::option_option,
+        reason = "the same as `dict`; `None`: not started"
+    )]
     started_for: Option<Option<PathBuf>>,
     /// cmigemo could not be started, or stopped, for `started_for`.
     failed: bool,
@@ -743,7 +748,7 @@ impl Migemo {
         let process = self.process.as_mut()?;
         if !process.pending.iter().any(|q| q == query) {
             if writeln!(process.stdin, "{query}")
-                .and_then(|_| process.stdin.flush())
+                .and_then(|()| process.stdin.flush())
                 .is_err()
             {
                 self.failed = true;
@@ -1060,7 +1065,7 @@ mod tests {
     /// compile: `cargo test --release migemo_compile_bench -- --ignored
     /// --nocapture`.
     #[test]
-    #[ignore]
+    #[ignore = "a benchmark, run with --release"]
     fn migemo_compile_bench() {
         for words in [1_000, 5_000, 20_000] {
             let pattern: Vec<String> = (0..words)
@@ -1089,7 +1094,7 @@ mod tests {
 
     /// `cargo test --release migemo_bench -- --ignored --nocapture`
     #[test]
-    #[ignore]
+    #[ignore = "a benchmark, run with --release"]
     fn migemo_bench() {
         let ascii: Vec<String> = (0..5000)
             .map(|i| format!("report_{i:04}_final.txt"))

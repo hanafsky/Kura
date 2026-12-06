@@ -152,7 +152,7 @@ impl App {
         let op = crate::human_log::Op::Mkdir;
         let (actions, failed) = if result.is_ok() {
             let local = pane.local_dir().is_some();
-            let made = crate::undo::Action::created(&path, &pane.fs.clone(), local);
+            let made = crate::undo::Action::created(&path, &Arc::clone(&pane.fs), local);
             (made.into_iter().collect(), vec![])
         } else {
             let to = Some(pane.location.with_path(path.clone()));
@@ -198,6 +198,10 @@ impl App {
 /// Connect the active pane to `host` with `ssh`. The TUI is suspended
 /// meanwhile so that `ssh` can ask for a password, a passphrase or to
 /// trust the host key; it comes back once SFTP is set up (or failed).
+#[expect(
+    clippy::print_stdout,
+    reason = "the TUI is suspended: the line shows above ssh's prompts"
+)]
 pub fn connect<B: Backend<Error = io::Error>>(
     terminal: &mut Terminal<B>,
     app: &mut App,

@@ -39,7 +39,7 @@ pub fn target_paths(app: &App) -> Vec<PathBuf> {
     }
     pane.items
         .iter()
-        .map(|e| e.path())
+        .map(crate::vfs::Entry::path)
         .filter(|p| pane.marked.contains(*p))
         .map(Path::to_path_buf)
         .collect()
@@ -81,7 +81,7 @@ pub fn rename_selected(app: &mut App, new_name: &str) {
         }
     }
     let hosts = crate::human_log::Hosts::same(pane.location.host());
-    let fs = pane.fs.clone();
+    let fs = Arc::clone(&pane.fs);
     let old_name = old.file_name().unwrap_or_default().to_string_lossy();
     let what = tf!(
         "Renamed {old_name} to {new_name}",
@@ -130,7 +130,7 @@ pub fn copy_selection(app: &mut App) {
     app.clipboard = Clipboard {
         paths: items,
         location: pane.location.clone(),
-        fs: pane.fs.clone(),
+        fs: Arc::clone(&pane.fs),
     };
     app.notify_info(tt!(
         "Copied {n} item(s) to clipboard",
@@ -432,9 +432,9 @@ fn plan_transfer(
     let same_fs = src.0.same_fs(dst.0);
     let ssh = src.0.host().is_some() || dst.0.host().is_some();
     let src_fs = if same_fs {
-        dst.1.clone()
+        Arc::clone(dst.1)
     } else {
-        src.1.clone()
+        Arc::clone(src.1)
     };
     let mut items = Vec::new();
     let mut failures = Vec::new();
@@ -454,7 +454,7 @@ fn plan_transfer(
         planner: Planner::new(items, dst_dir),
         failures,
         src_fs,
-        dst_fs: dst.1.clone(),
+        dst_fs: Arc::clone(dst.1),
         same_fs,
         ssh,
         dst_local,
@@ -475,7 +475,7 @@ pub fn resolve_paste_conflict(app: &mut App, choice: ConflictChoice) {
             {
                 let taken_now = taken(app, &pending, &busy);
                 pending.planner.resolve(res, all, &taken_now);
-            }
+            };
             if refuse_host_busy(app, busy.take()) {
                 return;
             }
@@ -493,7 +493,7 @@ fn taken<'a>(
     pending: &PendingPaste,
     busy: &'a std::cell::Cell<Option<std::io::Error>>,
 ) -> impl Fn(&Path) -> bool + 'a {
-    let fs = pending.dst_fs.clone();
+    let fs = Arc::clone(&pending.dst_fs);
     let host = pending.hosts.dst.clone();
     move |p: &Path| {
         let on_disk = fs.try_exists_no_follow(p).unwrap_or_else(|e| {
@@ -588,7 +588,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         touches.writes.push(place(dst_host.as_deref(), dst));
     }
     let clear_marks = pending.transfer != Transfer::Paste && pending.clear_marks;
-    let (src_fs, dst_fs) = (pending.src_fs.clone(), pending.dst_fs.clone());
+    let (src_fs, dst_fs) = (Arc::clone(&pending.src_fs), Arc::clone(&pending.dst_fs));
     let (same_fs, local, dst_local) = (pending.same_fs, !pending.ssh, pending.dst_local);
     let mut failures = pending.failures;
     let left_host = pending.hosts.dst.clone();
@@ -751,7 +751,7 @@ fn refuse_busy_at(app: &mut App, location: &Location, paths: &[PathBuf], writing
         .iter()
         .filter_map(|p| {
             app.tasks
-                .busy_with(&location.with_path(p.to_path_buf()), writing)
+                .busy_with(&location.with_path(p.clone()), writing)
                 .map(|job| (p, job))
         })
         .collect();
@@ -791,14 +791,14 @@ pub fn busy_text(name: &str, job: crate::progress::Job) -> crate::i18n::Text {
 pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
     let pane = app.current_pane();
     let location = pane.location.clone();
-    let fs = pane.fs.clone();
-    let bin = app.bin.clone();
+    let fs = Arc::clone(&pane.fs);
+    let bin = Arc::clone(&app.bin);
     let hosts = crate::human_log::Hosts::same(location.host());
     let touches = crate::task::Touches {
         reads: Vec::new(),
         writes: items
             .iter()
-            .map(|p| location.with_path(p.to_path_buf()))
+            .map(|p| location.with_path(p.clone()))
             .collect(),
     };
     let paths = items.to_vec();
@@ -1060,13 +1060,16 @@ fn host_cancel_message(removal: &Removal, done: usize, failed: usize) -> String 
 /// (AppleScript) method: it needs no Automation permission, is silent and does
 /// not start one `osascript` per item.
 pub(crate) fn trash_context() -> trash::TrashContext {
-    #[allow(unused_mut)]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_mut, reason = "set only on macOS")
+    )]
     let mut ctx = trash::TrashContext::default();
     #[cfg(target_os = "macos")]
     {
         use trash::macos::{DeleteMethod, TrashContextExtMacos};
         ctx.set_delete_method(DeleteMethod::NsFileManager);
-    }
+    };
     ctx
 }
 
@@ -1129,9 +1132,10 @@ fn short_reason(description: &str) -> String {
 }
 
 pub fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// `Copy cancelled` (the dialog's answer).

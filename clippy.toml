@@ -1,0 +1,4 @@
+# The tests may unwrap, expect and print (Cargo.toml [lints]).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true

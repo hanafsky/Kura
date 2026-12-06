@@ -304,7 +304,8 @@ fn show(link: &Link, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
         Some(v) => Some(
             v.as_u64()
                 .filter(|&p| p >= 1)
-                .ok_or("page must be a whole number from 1")? as usize,
+                .and_then(|p| usize::try_from(p).ok())
+                .ok_or("page must be a whole number from 1")?,
         ),
     };
     let fullscreen = args
@@ -345,9 +346,10 @@ fn ask_edit(link: &Link, args: &Map<String, Value>) -> Result<Vec<Value>, String
         timeout,
     })?;
     // Nothing but the word, whatever kura says.
-    let word = match data.get("result").and_then(Value::as_str) {
-        Some(w @ ("saved" | "cancelled" | "timeout")) => w,
-        _ => return Err("kura gave no answer".into()),
+    let Some(word @ ("saved" | "cancelled" | "timeout")) =
+        data.get("result").and_then(Value::as_str)
+    else {
+        return Err("kura gave no answer".into());
     };
     Ok(vec![text_content(json_text(&json!({
         "path": args.get("path"),
@@ -527,7 +529,8 @@ pub fn run(cwd: &Path) -> i32 {
     0
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::agent_msg::SentAnnotation;
@@ -706,7 +709,7 @@ mod tests {
     /// into the file (as the editor would) and says yes, `None` declines.
     struct FakeKura {
         _tmp: tempfile::TempDir,
-        _sockets: tempfile::TempDir,
+        sockets: tempfile::TempDir,
         _server: ipc::Server,
         stop: Arc<AtomicBool>,
         proj: PathBuf,
@@ -747,7 +750,8 @@ mod tests {
         let socket = sockets.path().join(ipc::socket_name(4242));
         let server = crate::test_socket::bound(ipc::Server::start_at(socket, tx, |r| r, info))?;
         let stop = Arc::new(AtomicBool::new(false));
-        let (thread_stop, thread_proj, log) = (stop.clone(), proj.clone(), root.join("ai.log"));
+        let (thread_stop, thread_proj, log) =
+            (Arc::clone(&stop), proj.clone(), root.join("ai.log"));
         std::thread::spawn(move || {
             let picker = ratatui_image::picker::Picker::halfblocks();
             let mut app = App::with_dir(picker, thread_proj.clone()).unwrap();
@@ -794,7 +798,7 @@ mod tests {
         };
         Some(FakeKura {
             _tmp: tmp,
-            _sockets: sockets,
+            sockets,
             _server: server,
             stop,
             proj,
@@ -818,7 +822,8 @@ mod tests {
             busy: None,
         });
         let local = |p: PathBuf| Location::Local(p);
-        app.left = crate::app::Pane::with_fs(gated.clone(), local(proj.to_path_buf())).unwrap();
+        app.left =
+            crate::app::Pane::with_fs(Arc::clone(&gated), local(proj.to_path_buf())).unwrap();
         app.right = crate::app::Pane::with_fs(gated, local(proj.join("sub"))).unwrap();
         app.tasks.threaded = true;
         let select = |app: &mut App, name: &str| {
@@ -839,7 +844,7 @@ mod tests {
         let Some(k) = fake_kura(false, None, copying) else {
             return;
         };
-        let socket = k._sockets.path().join(ipc::socket_name(4242));
+        let socket = k.sockets.path().join(ipc::socket_name(4242));
         let target = ipc::Target::Socket(socket);
         // `kura msg state`: at once, with the copy held at the gate.
         let start = std::time::Instant::now();

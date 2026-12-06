@@ -294,7 +294,7 @@ impl Pane {
         )?;
         self.items = self.filtered(entries);
         self.restore_cursor(cursor);
-        let present: HashSet<&Path> = self.items.iter().map(|e| e.path()).collect();
+        let present: HashSet<&Path> = self.items.iter().map(crate::vfs::Entry::path).collect();
         self.marked.retain(|p| present.contains(p.as_path()));
         Ok(())
     }
@@ -415,11 +415,12 @@ impl Pane {
         let location = self.location.with_path(path);
         // Out of an archive: back on the filesystem it is on.
         let fs = match (&self.location, &location) {
-            (Location::Archive { .. }, Location::Archive { .. }) => self.fs.clone(),
-            (Location::Archive { .. }, _) => {
-                self.fs.archive_base().unwrap_or_else(|| self.fs.clone())
-            }
-            _ => self.fs.clone(),
+            (Location::Archive { .. }, Location::Archive { .. }) => Arc::clone(&self.fs),
+            (Location::Archive { .. }, _) => self
+                .fs
+                .archive_base()
+                .unwrap_or_else(|| Arc::clone(&self.fs)),
+            _ => Arc::clone(&self.fs),
         };
         self.open(fs, location)
     }
@@ -466,7 +467,10 @@ impl Pane {
         let Some(parent) = self.current_dir().parent().map(Path::to_path_buf) else {
             return Ok(());
         };
-        let came_from = self.current_dir().file_name().map(|n| n.to_os_string());
+        let came_from = self
+            .current_dir()
+            .file_name()
+            .map(std::ffi::OsStr::to_os_string);
         self.change_dir(parent)?;
         if let Some(name) = came_from {
             if let Some(pos) = self.items.iter().position(|e| e.file_name() == name) {
@@ -498,10 +502,10 @@ pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
             reason.truncate(idx);
         }
     }
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
     format!("{reason}: {name}")
 }
 
@@ -534,13 +538,13 @@ pub fn media_origin(pane: &Pane) -> Origin {
     if let Some(outer) = pane.location.archive() {
         return Origin::Remote {
             host: format!("archive:{}", outer.display(&[])),
-            fs: pane.fs.clone(),
+            fs: Arc::clone(&pane.fs),
         };
     }
     match (pane.local_dir(), pane.location.host()) {
         (None, Some(host)) => Origin::Remote {
             host: host.to_string(),
-            fs: pane.fs.clone(),
+            fs: Arc::clone(&pane.fs),
         },
         _ => Origin::Local,
     }
@@ -943,7 +947,10 @@ impl App {
     /// The terminal was resized: if the cell size was unknown at startup and
     /// the window size now has pixels, switch to the real image protocol.
     pub fn on_resize(&mut self) {
-        let upgraded = self.graphics_retry.as_ref().and_then(|r| r.on_resize());
+        let upgraded = self
+            .graphics_retry
+            .as_ref()
+            .and_then(crate::graphics::Retry::on_resize);
         if let Some((picker, info)) = upgraded {
             self.set_picker(picker, info);
         }
@@ -1016,7 +1023,7 @@ impl App {
         }
         let location = from.location.clone();
         let cursor = from.selected_path();
-        match to.open(from.fs.clone(), location) {
+        match to.open(Arc::clone(&from.fs), location) {
             Ok(()) => {
                 let found = cursor.and_then(|p| to.items.iter().position(|e| e.path() == p));
                 to.selected = found.unwrap_or(0);
@@ -1465,7 +1472,7 @@ impl App {
             self.preview.hide();
         }
         let pane = self.current_pane();
-        let fs = pane.fs.clone();
+        let fs = Arc::clone(&pane.fs);
         let host = pane.location.host().map(str::to_string);
         let listed_mtime = pane.items.get(pane.selected).and_then(Entry::modified);
         // A copy holds the host's only connection: reading it here would
@@ -1700,7 +1707,7 @@ impl App {
             .file_name()
             .map(|os_str| os_str.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let fs = pane.fs.clone();
+        let fs = Arc::clone(&pane.fs);
         let request = crate::text_load::Request {
             fs,
             stream_max: self.stream_max(),
@@ -2046,7 +2053,11 @@ mod tests {
         pane.marked.insert(root.join("same"));
         pane.marked.insert(root.join("new"));
         pane.toggle_git_filter().unwrap();
-        let names: Vec<_> = pane.items.iter().map(|e| e.file_name()).collect();
+        let names: Vec<_> = pane
+            .items
+            .iter()
+            .map(crate::vfs::Entry::file_name)
+            .collect();
         assert_eq!(names, ["dirty", "changed", "new"]); // directories first
         assert_eq!(pane.items[pane.selected].file_name(), "new");
         // Marks on hidden entries are dropped so they are never acted on.

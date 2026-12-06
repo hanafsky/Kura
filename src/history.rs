@@ -116,7 +116,6 @@ pub enum DirListKind {
 impl DirListKind {
     /// Title of the list's frame.
     pub fn title(self) -> crate::i18n::Tr {
-        use crate::i18n::Tr;
         match self {
             DirListKind::History => Tr::new(" History ", " 履歴 "),
             DirListKind::Bookmarks => Tr::new(" Bookmarks ", " お気に入り "),
@@ -285,7 +284,11 @@ impl App {
                 let pane = self.current_pane();
                 // Inside an archive on the host: the session it is read through.
                 let session = if pane.location.host() == Some(host) && pane.fs.is_alive() {
-                    Some(pane.fs.archive_base().unwrap_or_else(|| pane.fs.clone()))
+                    Some(
+                        pane.fs
+                            .archive_base()
+                            .unwrap_or_else(|| Arc::clone(&pane.fs)),
+                    )
                 } else {
                     self.live_session(host).map(|(fs, _)| fs)
                 };

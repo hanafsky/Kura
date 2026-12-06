@@ -73,9 +73,15 @@ impl Kind {
 /// `.epub`, `.jar`, ... are zip files too, but are not listed as archives.
 pub fn kind(path: &Path) -> Option<Kind> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
-    if name.ends_with(".zip") {
+    if std::path::Path::new(&name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
         Some(Kind::Zip)
-    } else if name.ends_with(".tar") {
+    } else if std::path::Path::new(&name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tar"))
+    {
         Some(Kind::Tar)
     } else if [".tar.gz", ".tgz"].iter().any(|e| name.ends_with(e)) {
         Some(Kind::TarGz)
@@ -242,7 +248,7 @@ pub fn link_escapes(name: &str, target: &str) -> bool {
             .map(str::to_string)
             .collect()
     };
-    let mut depth = parts(name).len() as i64 - 1;
+    let mut depth = i64::try_from(parts(name).len()).unwrap_or(i64::MAX) - 1;
     for part in parts(target) {
         depth += if part == ".." { -1 } else { 1 };
         if depth < 0 {
@@ -445,7 +451,7 @@ pub fn list(
         Kind::Zip => {
             // Until the end record is read: its size at most.
             let budget = Budget::new(zip_budget(0));
-            let r = RangeReader::new(fs.clone(), path, packed, cancelled).budget(&budget);
+            let r = RangeReader::new(Arc::clone(fs), path, packed, cancelled).budget(&budget);
             match read_zip(r, packed, &limits, &budget) {
                 Ok(Err(e)) => return Some(Err(e)),
                 Ok(Ok(listing)) => Ok(listing),
@@ -459,7 +465,7 @@ pub fn list(
             return Some(Err(Error::TooLarge { max }));
         }
         Kind::Tar => {
-            let r = RangeReader::new(fs.clone(), path, packed, cancelled);
+            let r = RangeReader::new(Arc::clone(fs), path, packed, cancelled);
             read_tar(r, packed, &limits)
         }
         Kind::TarGz | Kind::TarBz2 | Kind::TarXz | Kind::TarZst => match fs.open_read(path) {
@@ -591,7 +597,10 @@ impl<R: io::BufRead> Read for ZstdFrames<R> {
 
 /// Whether `e` came from the file system rather than from the contents.
 fn is_connection(e: &io::Error) -> bool {
-    use io::ErrorKind::*;
+    use io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, NotFound, PermissionDenied,
+        TimedOut,
+    };
     matches!(
         e.kind(),
         NotFound
@@ -732,8 +741,8 @@ fn zip_toc<R: Read + Seek>(r: &mut R) -> io::Result<Result<(u64, u64), Error>> {
     r.read_exact(&mut tail)?;
     let u16_at = |b: &[u8], i: usize| u64::from(u16::from_le_bytes([b[i], b[i + 1]]));
     let u32_at =
-        |b: &[u8], i: usize| u64::from(u32::from_le_bytes(b[i..i + 4].try_into().unwrap()));
-    let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        |b: &[u8], i: usize| u64::from(u32::from_le_bytes(std::array::from_fn(|k| b[i + k])));
+    let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(std::array::from_fn(|k| b[i + k]));
     // Any field at its largest says zip64 (the real values are in the
     // zip64 record).
     let zip64 = |i: usize| {
@@ -990,7 +999,7 @@ fn collect_tar<R: Read>(
         }
         // Its extension headers (and data) are not where the size says;
         // the tar crate reads them only when not raw.
-        if t.is_gnu_sparse() && header.as_gnu().is_some_and(|g| g.is_extended()) {
+        if t.is_gnu_sparse() && header.as_gnu().is_some_and(tar::GnuHeader::is_extended) {
             listing.stopped = Some(Stop::Sparse);
             break;
         }
@@ -1012,7 +1021,7 @@ fn collect_tar<R: Read>(
         let link = pax_value(pax, "linkpath")
             .map(<[u8]>::to_vec)
             .or(ext.long_link.map(trim_nuls))
-            .or_else(|| header.link_name_bytes().map(|l| l.into_owned()));
+            .or_else(|| header.link_name_bytes().map(std::borrow::Cow::into_owned));
         use tar::EntryType as T;
         let member_kind = match t {
             T::Regular | T::Continuous | T::GNUSparse => MemberKind::File,
@@ -1109,15 +1118,19 @@ fn local_to_epoch(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32
     // SAFETY: all-zero is a valid `tm`; `mktime` only reads and normalises it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_year = year - 1900;
-    tm.tm_mon = month as i32 - 1;
-    tm.tm_mday = day as i32;
-    tm.tm_hour = hour as i32;
-    tm.tm_min = min as i32;
-    tm.tm_sec = sec as i32;
+    tm.tm_mon = i32::try_from(month).ok()? - 1;
+    tm.tm_mday = i32::try_from(day).ok()?;
+    tm.tm_hour = i32::try_from(hour).ok()?;
+    tm.tm_min = i32::try_from(min).ok()?;
+    tm.tm_sec = i32::try_from(sec).ok()?;
     tm.tm_isdst = -1;
-    let t = unsafe { libc::mktime(&mut tm) };
-    // `time_t` is 32 bits wide on some systems.
-    #[allow(clippy::useless_conversion)]
+    // SAFETY: `tm` is an initialised `tm` that we own; `mktime` reads and
+    // normalises it in place and keeps no pointer to it.
+    let t = unsafe { libc::mktime(&raw mut tm) };
+    #[expect(
+        clippy::useless_conversion,
+        reason = "`time_t` is 32 bits wide on some systems"
+    )]
     (t != -1).then_some(i64::from(t))
 }
 
@@ -1203,6 +1216,7 @@ impl<'a> RangeReader<'a> {
     }
 
     /// Fetch the block holding `self.pos`.
+    #[expect(clippy::expect_used, reason = "the stream was set just above")]
     fn fill(&mut self) -> io::Result<()> {
         if (self.cancelled)() {
             return Err(cancelled_error());
@@ -1261,7 +1275,8 @@ impl Read for RangeReader<'_> {
                 return Ok(0);
             }
         }
-        let from = (self.pos - self.block_at) as usize;
+        // Below `self.block.len()`, as checked above.
+        let from = usize::try_from(self.pos - self.block_at).unwrap_or(self.block.len());
         let n = buf.len().min(self.block.len() - from);
         buf[..n].copy_from_slice(&self.block[from..from + n]);
         self.pos += n as u64;
@@ -1270,8 +1285,8 @@ impl Read for RangeReader<'_> {
 }
 
 impl Seek for RangeReader<'_> {
-    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        let pos = match to {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let pos = match pos {
             SeekFrom::Start(p) => Some(p),
             SeekFrom::End(d) => self.len.checked_add_signed(d),
             SeekFrom::Current(d) => self.pos.checked_add_signed(d),
@@ -1491,7 +1506,7 @@ mod tests {
         fn open_read(&self, p: &Path) -> io::Result<Box<dyn Read + Send>> {
             let inner = LocalFs.open_read(p)?;
             self.opens.fetch_add(1, Ordering::SeqCst);
-            let read = self.read.clone();
+            let read = Arc::clone(&self.read);
             Ok(Box::new(Counted { inner, read }))
         }
         fn open_read_at(
@@ -1502,7 +1517,7 @@ mod tests {
         ) -> io::Result<Box<dyn Read + Send>> {
             let inner = LocalFs.open_read_at(p, offset, step)?;
             self.opens.fetch_add(1, Ordering::SeqCst);
-            let read = self.read.clone();
+            let read = Arc::clone(&self.read);
             Ok(Box::new(Counted { inner, read }))
         }
         fn open_write(&self, p: &Path) -> io::Result<Box<dyn Write + Send>> {
@@ -1807,12 +1822,16 @@ mod tests {
         ];
         for name in all {
             let path = tmp.path().join(name);
-            let listing = list_file(fs.clone(), &path, Limits::default()).unwrap();
+            let listing = list_file(Arc::clone(&fs), &path, Limits::default()).unwrap();
             assert_eq!(names(&listing), ["a.txt", "b/"], "{name}");
             let packed = std::fs::metadata(&path).unwrap().len();
             assert_eq!(listing.packed, packed);
         }
-        let listing = list_file(fs.clone(), &tmp.path().join("t.zip"), Limits::default());
+        let listing = list_file(
+            Arc::clone(&fs),
+            &tmp.path().join("t.zip"),
+            Limits::default(),
+        );
         assert_eq!(names(&listing.unwrap()), ["z.txt"]);
         let missing = list_file(fs, &tmp.path().join("gone.zip"), Limits::default());
         assert!(matches!(missing, Err(Error::Io(_))), "{missing:?}");
@@ -1826,7 +1845,7 @@ mod tests {
         let path = tmp.path().join("big.zip");
         std::fs::write(&path, &zip).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let listing = list_file(fs, &path, Limits::default()).unwrap();
         assert_eq!(names(&listing), ["big.bin", "small.txt"]);
         let read = counting.read.load(Ordering::SeqCst);
@@ -1836,17 +1855,17 @@ mod tests {
     #[test]
     fn a_compressed_tar_over_the_limit_is_not_read() {
         let tmp = tempfile::tempdir().unwrap();
-        let tar = tar_bytes(&[(b"a", tar::EntryType::Regular, &[3; 50_000], None)]);
+        let tar = tar_bytes(&[(b"a", tar::EntryType::Regular, &vec![3; 50_000], None)]);
         let gz = gzip(&tar);
         let path = tmp.path().join("t.tgz");
         std::fs::write(&path, &gz).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let limits = Limits {
             stream_max: Some(gz.len() as u64 - 1),
             ..Limits::default()
         };
-        let err = list_file(fs.clone(), &path, limits).unwrap_err();
+        let err = list_file(Arc::clone(&fs), &path, limits).unwrap_err();
         assert!(matches!(err, Error::TooLarge { .. }), "{err:?}");
         assert!(
             err.message().contains("remote_max_size"),
@@ -1886,12 +1905,12 @@ mod tests {
         for (name, bytes) in cases {
             let path = tmp.path().join(name);
             std::fs::write(&path, bytes).unwrap();
-            match list_file(fs.clone(), &path, Limits::default()) {
+            match list_file(Arc::clone(&fs), &path, Limits::default()) {
                 Err(e @ Error::Unreadable(_)) => {
                     assert!(
                         e.message().starts_with("Cannot read the archive: "),
                         "{name}"
-                    )
+                    );
                 }
                 other => panic!("{name}: {other:?}"),
             }
@@ -2012,7 +2031,7 @@ mod tests {
             stream_max: Some(max),
             ..Limits::default()
         };
-        let err = list_file(fs.clone(), &path, limits(tar.len() as u64 - 1)).unwrap_err();
+        let err = list_file(Arc::clone(&fs), &path, limits(tar.len() as u64 - 1)).unwrap_err();
         assert!(matches!(err, Error::TooLarge { .. }), "{err:?}");
         let listing = list_file(fs, &path, limits(tar.len() as u64)).unwrap();
         assert_eq!(names(&listing), ["a"]);
@@ -2032,7 +2051,7 @@ mod tests {
             ..Limits::default()
         };
         let listing = read_tar_stream(
-            flate2::read::GzDecoder::new(&gz[..]),
+            flate2::read::GzDecoder::new(&*gz),
             Kind::TarGz,
             gz.len() as u64,
             &limits,
@@ -2049,7 +2068,7 @@ mod tests {
         );
         // Within the limit: to the end.
         let listing = read_tar_stream(
-            flate2::read::GzDecoder::new(&gz[..]),
+            flate2::read::GzDecoder::new(&*gz),
             Kind::TarGz,
             gz.len() as u64,
             &Limits::default(),
@@ -2077,7 +2096,7 @@ mod tests {
             ..Limits::default()
         };
         let listing = read_tar_stream(
-            flate2::read::GzDecoder::new(&gz[..]),
+            flate2::read::GzDecoder::new(&*gz),
             Kind::TarGz,
             gz.len() as u64,
             &limits,
@@ -2471,7 +2490,7 @@ mod tests {
         let path = tmp.path().join("liar.zip");
         std::fs::write(&path, &bytes).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let limits = Limits {
             toc_max: 1000,
             ..Limits::default()
@@ -2495,7 +2514,7 @@ mod tests {
         let path = tmp.path().join("text.zip");
         std::fs::write(&path, "not a zip\n".repeat(30_000)).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let err = list_file(fs, &path, Limits::default()).unwrap_err();
         assert!(matches!(err, Error::Unreadable(_)), "{err:?}");
         assert!(counting.opens.load(Ordering::SeqCst) <= 2);
@@ -2596,7 +2615,7 @@ mod tests {
         let path = tmp.path().join("commented.zip");
         std::fs::write(&path, &bytes).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let limits = Limits {
             toc_max: size,
             ..Limits::default()
@@ -2654,7 +2673,7 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(Error::TocTooLarge { .. }) | Err(Error::Unreadable(_))
+                Err(Error::TocTooLarge { .. } | Error::Unreadable(_))
             ),
             "{:?}",
             result.map(|l| l.count)

@@ -251,14 +251,14 @@ mod tests {
         let wanted = Arc::new(AtomicBool::new(true));
         assert!(!stop_requested());
         {
-            let w = wanted.clone();
+            let w = Arc::clone(&wanted);
             let _stop = watch_stop(Box::new(move || !w.load(Ordering::SeqCst)));
             assert!(!stop_requested());
             wanted.store(false, Ordering::SeqCst);
             assert!(stop_requested());
             // A wait on a host does not give up for it.
             assert!(!cancel_while_waiting());
-        }
+        };
         assert!(!stop_requested());
     }
 
@@ -330,11 +330,11 @@ mod tests {
         // Outside a task, a wait is never cancelled.
         assert!(!cancel_while_waiting());
         {
-            let _flag = watch_flag(cancel.clone());
+            let _flag = watch_flag(Arc::clone(&cancel));
             assert!(!cancel_while_waiting());
             cancel.store(true, Ordering::SeqCst);
             assert!(cancel_while_waiting());
-        }
+        };
         // Gone with the guard.
         assert!(FLAG.with(|f| f.borrow().is_none()));
         assert!(!cancel_while_waiting());

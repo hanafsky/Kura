@@ -29,6 +29,10 @@ pub enum ConfirmAction {
 }
 
 /// Only `y` / `Y` confirms. Enter is treated as the default answer ("No").
+#[expect(
+    clippy::unnested_or_patterns,
+    reason = "one key per pattern: site/tests read the keys from these arms"
+)]
 pub fn confirm_key(code: KeyCode) -> ConfirmAction {
     match code {
         KeyCode::Char('y') | KeyCode::Char('Y') => ConfirmAction::Delete,
@@ -51,9 +55,10 @@ pub fn dialog_title(kind: DeleteKind) -> &'static str {
 }
 
 fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// Text lines shown inside the dialog (without borders).

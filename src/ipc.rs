@@ -451,7 +451,7 @@ impl Info {
             herdr_workspace: set(&vars.herdr_workspace_id).filter(|_| in_herdr),
             herdr_tab: set(&vars.herdr_tab_id).filter(|_| in_herdr),
             hc_terminal: set(&vars.hc_terminal_id),
-            dir: Default::default(),
+            dir: std::sync::Mutex::default(),
             private: AtomicBool::new(false),
             last_input_ms: AtomicU64::new(crate::human_log::now_ms()),
         }
@@ -631,10 +631,9 @@ fn handle_connection<E>(stream: UnixStream, tx: &Sender<E>, wrap: fn(Incoming) -
     let mut reader = BufReader::new(read_half);
     let mut writer = stream;
     loop {
-        let line = match read_line(&mut reader) {
-            Ok(Some(line)) => line,
-            // End of input, a timeout or a broken connection.
-            Ok(None) | Err(_) => return,
+        // End of input, a timeout or a broken connection.
+        let Ok(Some(line)) = read_line(&mut reader) else {
+            return;
         };
         let line = match line {
             Line::Text(text) if text.trim().is_empty() => continue,
@@ -1068,7 +1067,6 @@ fn connect_latest(dir: &Path) -> Result<UnixStream, String> {
 mod tests {
     use super::*;
     use std::io::Cursor;
-    use std::sync::mpsc;
 
     #[test]
     fn requests_parse_from_one_json_object_per_line() {
@@ -1493,12 +1491,9 @@ mod tests {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        let Some(server) = crate::test_socket::bound(Server::start_at(
-            path.clone(),
-            tx,
-            |r| r,
-            Default::default(),
-        )) else {
+        let Some(server) =
+            crate::test_socket::bound(Server::start_at(path.clone(), tx, |r| r, Arc::default()))
+        else {
             return;
         };
         let seen = answer_requests(rx);
@@ -1571,12 +1566,9 @@ mod tests {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        let Some(_server) = crate::test_socket::bound(Server::start_at(
-            path.clone(),
-            tx,
-            |r| r,
-            Default::default(),
-        )) else {
+        let Some(_server) =
+            crate::test_socket::bound(Server::start_at(path.clone(), tx, |r| r, Arc::default()))
+        else {
             return;
         };
         let req = Request::Cd { path: "/".into() };
@@ -1634,7 +1626,7 @@ mod tests {
         assert!(connect_latest(&dir).is_err());
 
         let (tx, rx) = mpsc::channel();
-        let live = Server::start_at(dir.join(socket_name(1)), tx, |r| r, Default::default());
+        let live = Server::start_at(dir.join(socket_name(1)), tx, |r| r, Arc::default());
         let Some(live) = crate::test_socket::bound(live) else {
             return;
         };

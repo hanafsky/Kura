@@ -103,16 +103,16 @@ pub struct SharedProgress {
 }
 
 impl Progress for SharedProgress {
-    fn update(&mut self, s: &Status) -> bool {
+    fn update(&mut self, status: &Status) -> bool {
         if let Ok(mut now) = self.now.lock() {
-            now.job = Some(s.job);
-            now.item = s.item;
-            now.items = s.items;
-            now.done = s.done;
-            now.total = s.total;
-            now.sized = s.sized;
-            if now.name != s.name {
-                now.name = s.name.to_string();
+            now.job = Some(status.job);
+            now.item = status.item;
+            now.items = status.items;
+            now.done = status.done;
+            now.total = status.total;
+            now.sized = status.sized;
+            if now.name != status.name {
+                now.name = status.name.to_string();
             }
         }
         !self.cancel.load(Ordering::SeqCst)
@@ -152,9 +152,9 @@ impl Ended {
     /// `cancelled` if so, else `failed` if any failed, else `ok`.
     pub fn new(cancelled: bool, done: usize, failed: usize, skipped: usize) -> Self {
         let result = match () {
-            _ if cancelled => "cancelled",
-            _ if failed > 0 => "failed",
-            _ => "ok",
+            () if cancelled => "cancelled",
+            () if failed > 0 => "failed",
+            () => "ok",
         };
         Ended {
             result,
@@ -735,7 +735,7 @@ impl App {
                 self.notify_error(Tr::new(
                     "The task stopped unexpectedly; re-read the folders (R) to see what was done",
                     "作業が予期せず止まった。何が済んだかはフォルダを読み直して（R）確かめる",
-                ))
+                ));
             }
         }
         self.tasks.remember(entry);
@@ -925,7 +925,6 @@ pub mod gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn local(p: &str) -> Location {
         Location::Local(PathBuf::from(p))
@@ -1034,7 +1033,7 @@ mod tests {
                 tasks.line().unwrap(),
                 "コピー中 2/5 IMG_0123.jpg  Esc: 止める（ほか 2 件待ち）・済: 2 件を ~/b へコピー"
             );
-        }
+        };
         // Cancelled: the next report stops the worker.
         assert!(tasks.cancel());
         assert!(!progress.update(&Status {
@@ -1157,7 +1156,6 @@ mod threaded {
     use crate::command::Command;
     use crate::ipc::Request;
     use std::fs;
-    use std::path::PathBuf;
     use std::time::Instant;
 
     struct World {
@@ -1186,7 +1184,7 @@ mod threaded {
         });
         let picker = ratatui_image::picker::Picker::halfblocks();
         let mut app = App::with_panes(picker, src.clone(), dst.clone(), root.clone()).unwrap();
-        app.left = Pane::with_fs(fs.clone(), Location::Local(src.clone())).unwrap();
+        app.left = Pane::with_fs(Arc::clone(&fs), Location::Local(src.clone())).unwrap();
         app.right = Pane::with_fs(fs, Location::Local(dst.clone())).unwrap();
         app.tasks.threaded = true;
         World {
@@ -1402,7 +1400,7 @@ mod threaded {
         // disk): it is written under a part name, never as `a`.
         let start = Instant::now();
         let partial = loop {
-            let now = app.tasks.running.as_ref().unwrap().now.clone();
+            let now = Arc::clone(&app.tasks.running.as_ref().unwrap().now);
             if let Some(p) = now.lock().unwrap().partial.clone() {
                 break p;
             }

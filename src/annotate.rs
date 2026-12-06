@@ -98,7 +98,7 @@ impl Frame {
     /// times, staying inside the image.
     pub fn moved(self, dir: Dir, n: usize, img: (u32, u32)) -> Frame {
         let (sx, sy) = step(img);
-        let n = n.min(u32::MAX as usize) as u32;
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
         let mut f = self;
         match dir {
             Dir::Left => f.x = f.x.saturating_sub(sx.saturating_mul(n)),
@@ -116,7 +116,7 @@ impl Frame {
     /// stays, the frame stays inside the image and at least one step big.
     pub fn resized(self, dir: Dir, n: usize, img: (u32, u32)) -> Frame {
         let (sx, sy) = step(img);
-        let n = n.min(u32::MAX as usize) as u32;
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
         let mut f = self;
         match dir {
             Dir::Left => f.w = f.w.saturating_sub(sx.saturating_mul(n)).max(sx),
@@ -161,7 +161,9 @@ pub fn next_number(marks: &[Mark]) -> usize {
 /// `①` … `⑳`, then `(21)` and so on.
 pub fn circled(n: usize) -> String {
     match n {
-        1..=20 => char::from_u32(0x2460 + n as u32 - 1)
+        1..=20 => u32::try_from(n)
+            .ok()
+            .and_then(|n| char::from_u32(0x2460 + n - 1))
             .map(String::from)
             .unwrap_or_default(),
         _ => format!("({n})"),
@@ -243,8 +245,7 @@ pub fn save(
 ) -> io::Result<PathBuf> {
     let stem = original
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "image".into());
+        .map_or_else(|| "image".into(), |s| s.to_string_lossy().into_owned());
     let dirs = save_dirs(original, remote, launch_dir);
     let mut last = io::Error::other("no folder to save in");
     for (i, dir) in dirs.iter().enumerate() {
@@ -303,8 +304,11 @@ fn badge_radius(img: (u32, u32)) -> u32 {
 }
 
 fn put(img: &mut RgbaImage, x: i64, y: i64, color: Rgba<u8>) {
-    if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
-        img.put_pixel(x as u32, y as u32, color);
+    let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+        return;
+    };
+    if x < img.width() && y < img.height() {
+        img.put_pixel(x, y, color);
     }
 }
 
@@ -369,6 +373,11 @@ fn line(
 }
 
 /// The outline of `shape` in `f` (already in the pixels of `img`).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "float pixel positions: `as` saturates, and the shape lies within the image"
+)]
 fn outline(img: &mut RgbaImage, f: Frame, shape: Shape, width: u32, dashed: bool) {
     let mut counter = 0i64;
     let dash_len = i64::from(width * 3).max(6);
@@ -415,6 +424,10 @@ const DIGITS: [[u8; 5]; 10] = [
 ];
 
 /// A red disc of radius `r` around `(cx, cy)` with `number` in white.
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "a few digits and rows: far below i64::MAX"
+)]
 fn badge(img: &mut RgbaImage, cx: i64, cy: i64, r: i64, number: usize) {
     disc(img, cx, cy, r, RED);
     let digits: Vec<usize> = number
@@ -445,6 +458,11 @@ fn badge(img: &mut RgbaImage, cx: i64, cy: i64, r: i64, number: usize) {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a frame within the image, scaled: `as` saturates"
+)]
 fn scale_frame(f: Frame, scale: f64) -> Frame {
     let s = |v: u32| (f64::from(v) * scale).round() as u32;
     Frame {
@@ -459,6 +477,11 @@ fn scale_frame(f: Frame, scale: f64) -> Frame {
 /// if there is one. The marks are in pixels of an image `scale` times the
 /// size of `base` (1.0 when `base` is that image, less for the copy on
 /// the screen).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "sizes of the image, scaled: `as` saturates"
+)]
 pub fn compose(
     base: &RgbaImage,
     marks: &[Mark],
@@ -483,7 +506,7 @@ pub fn compose(
     for mark in marks {
         match mark {
             Mark::Frame { frame, shape, .. } => {
-                outline(&mut img, scale_frame(*frame, scale), *shape, width, false)
+                outline(&mut img, scale_frame(*frame, scale), *shape, width, false);
             }
             Mark::Stroke(points) => {
                 let pts: Vec<(i64, i64)> = points.iter().map(|&p| s(p)).collect();
@@ -733,6 +756,11 @@ impl Session {
 
     /// The copy of the image for `area`: as large as fits, in pixels of
     /// the terminal's cells.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the scaled size fits the room, which is u32: `as` saturates"
+    )]
     fn fit(&self, area: Rect) -> View {
         let font = self.picker.font_size();
         let room = (
@@ -1213,11 +1241,11 @@ mod tests {
         let img = compose(&white(IMG.0, IMG.1), &marks, None, 1.0);
         let f = Frame::centered(IMG);
         // The badge sits on the top left corner of the frame.
-        let r = badge_radius(IMG) as i64;
+        let r = i64::from(badge_radius(IMG));
         let around = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)));
         let (mut red, mut whites) = (0, 0);
         for (dx, dy) in around.filter(|(dx, dy)| dx * dx + dy * dy <= r * r) {
-            let p = img.get_pixel((f.x as i64 + dx) as u32, (f.y as i64 + dy) as u32);
+            let p = img.get_pixel((i64::from(f.x) + dx) as u32, (i64::from(f.y) + dy) as u32);
             if *p == RED {
                 red += 1;
             } else if *p == WHITE {
@@ -1288,8 +1316,6 @@ mod tests {
         assert!(!s.undo());
     }
     // ── The red pen in the app ──────────────────────────────────────────
-
-    use crate::mode::AnnotateStep;
 
     /// A folder with a white `a.png` (64 × 32) and `b.mp4`; the preview
     /// is open on `name` and loaded.

@@ -167,7 +167,9 @@ pub fn prefetch_around(is_media: &[bool], idx: usize, forward: bool) -> Vec<usiz
 
 /// Area of the image inside the preview block: everything above the info lines.
 pub fn image_area(inner: Rect, info_lines: usize) -> Rect {
-    let info_height = (info_lines as u16).min(inner.height);
+    let info_height = u16::try_from(info_lines)
+        .unwrap_or(u16::MAX)
+        .min(inner.height);
     Rect {
         height: inner.height - info_height,
         ..inner
@@ -513,21 +515,29 @@ impl Queue {
     fn picker(&self) -> (Picker, u64) {
         self.picker
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
     fn generation(&self) -> u64 {
-        self.picker.lock().unwrap_or_else(|e| e.into_inner()).1
+        self.picker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
     }
 
     fn set_picker(&self, picker: Picker) {
-        let mut current = self.picker.lock().unwrap_or_else(|e| e.into_inner());
+        let mut current = self
+            .picker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *current = (picker, current.1 + 1);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Jobs> {
-        self.jobs.lock().unwrap_or_else(|e| e.into_inner())
+        self.jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Replace the pending loads and conversions (in priority order),
@@ -614,7 +624,10 @@ impl Queue {
                 jobs.busy += 1;
                 return Some(job);
             }
-            jobs = self.ready.wait(jobs).unwrap_or_else(|e| e.into_inner());
+            jobs = self
+                .ready
+                .wait(jobs)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 
@@ -684,7 +697,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
             let private = queue
                 .guard
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             let denied: html_serve::Denied = Arc::new(move |p: &Path| private.is_private_local(p));
             let copied_html = target.host.is_some() && html::is_html(&target.path);
@@ -804,18 +817,18 @@ pub struct Previewer {
     image_rect: Option<Rect>,
     /// Converted documents; removed with the previewer (at exit), not by
     /// [`Previewer::close`], so opening a document again is quick.
-    _cache: SessionCache,
+    cache: SessionCache,
 }
 
 impl Previewer {
     pub fn new(picker: Picker) -> Self {
-        #[allow(unused_mut)]
-        let mut tools = document::Tools::get().clone();
+        let tools = document::Tools::get().clone();
         // Tests draw HTML only with the stand-in of `html::TestBrowser`.
         #[cfg(test)]
-        {
-            tools.browser = html::machine_browser();
-        }
+        let tools = document::Tools {
+            browser: html::machine_browser(),
+            ..tools
+        };
         Self::with_tools(picker, tools)
     }
 
@@ -826,7 +839,7 @@ impl Previewer {
         let cache = SessionCache::new();
         let lanes = std::iter::repeat_n(Lane::Load, WORKERS).chain([Lane::Convert]);
         for lane in lanes {
-            let (queue, tx) = (queue.clone(), tx.clone());
+            let (queue, tx) = (Arc::clone(&queue), tx.clone());
             let dir = cache.dir.clone();
             std::thread::spawn(move || worker(queue, lane, dir, tx));
         }
@@ -842,7 +855,7 @@ impl Previewer {
             reported: None,
             next_token: 0,
             image_rect: None,
-            _cache: cache,
+            cache,
         }
     }
 
@@ -931,7 +944,11 @@ impl Previewer {
     /// places `private` covers (denied to AI, `[log] private`, the usual
     /// key folders; everything when the guard's rules cannot be read).
     pub fn set_guard(&mut self, private: &crate::guard::Sensitive) {
-        *self.queue.guard.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(private.clone());
+        *self
+            .queue
+            .guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(private.clone());
     }
 
     /// Turn the shown image a quarter turn clockwise (`clockwise`) or
@@ -1038,7 +1055,7 @@ impl Previewer {
             .map(|t| {
                 let fetch = match (&self.origin, &t.host) {
                     (Origin::Remote { fs, .. }, Some(_)) => Some(Fetch {
-                        fs: fs.clone(),
+                        fs: Arc::clone(fs),
                         stamp: self.stamp_of(t),
                         max: self.remote_max,
                     }),
@@ -1047,7 +1064,7 @@ impl Previewer {
                 (t.clone(), fetch)
             })
             .collect();
-        self.queue.set_loads(missing, &self._cache.dir);
+        self.queue.set_loads(missing, &self.cache.dir);
     }
 
     /// The shown page (0-based) and the number of pages, once known, of
@@ -1247,7 +1264,7 @@ impl Previewer {
     }
 
     /// Where the image was drawn at the last draw, in cells.
-    #[allow(dead_code)] // the red pen keeps its own (see `annotate`)
+    #[expect(dead_code, reason = "the red pen keeps its own (see `annotate`)")]
     pub fn image_rect(&self) -> Option<Rect> {
         self.image_rect
     }
@@ -1269,7 +1286,7 @@ impl Previewer {
     /// running the browser now.
     pub fn html_needs_drawing(&self, source: &Path, page: usize) -> bool {
         html::is_html(source)
-            && html::needs_render(source, page, &self._cache.dir, &self.queue.tools)
+            && html::needs_render(source, page, &self.cache.dir, &self.queue.tools)
     }
 
     /// The picker images are made with.
@@ -1279,7 +1296,7 @@ impl Previewer {
 
     /// Where converted documents are kept (for [`media::load`]).
     pub fn cache_dir(&self) -> &Path {
-        &self._cache.dir
+        &self.cache.dir
     }
 
     /// Draw the shown preview's image (Tr::new("Loading…", "読み込み中…") until it is ready) and
@@ -1341,7 +1358,7 @@ impl Previewer {
                 );
             }
             Image::Encoding(_) => {
-                draw_loading(f, img_area, Tr::new("Loading…", "読み込み中…").get())
+                draw_loading(f, img_area, Tr::new("Loading…", "読み込み中…").get());
             }
             Image::Ready(_) | Image::None => {}
         }
@@ -1366,7 +1383,7 @@ impl Drop for Previewer {
         self.queue.ready.notify_all();
         // A browser still drawing (a page that never ends its script) is
         // killed now, not when its time is up: kura may be exiting.
-        crate::cleanup::kill_under(&self._cache.dir);
+        crate::cleanup::kill_under(&self.cache.dir);
     }
 }
 
@@ -1516,7 +1533,7 @@ mod tests {
         p.show(a.clone(), vec![b.clone()]);
         wait_loaded(&mut p, &a);
 
-        #[allow(deprecated)]
+        #[expect(deprecated, reason = "a test: the font size is given")]
         let mut kitty = Picker::from_fontsize(ratatui_image::FontSize::new(12, 32));
         kitty.set_protocol_type(ProtocolType::Kitty);
         p.set_picker(kitty);
@@ -1758,7 +1775,7 @@ exit 1",
         assert!(p.shown_info().unwrap()[0].starts_with("PDF  "));
         assert!(p.wanted.iter().all(|t| t.host.as_deref() == Some("web")));
         // Fetched once for all pages.
-        let fetched: Vec<PathBuf> = std::fs::read_dir(&p._cache.dir)
+        let fetched: Vec<PathBuf> = std::fs::read_dir(&p.cache.dir)
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|d| d.file_name().unwrap().to_string_lossy().starts_with("ssh-"))
@@ -1783,7 +1800,7 @@ exit 1",
         std::fs::write(&pdf, document::tests::tiny_pdf(3)).unwrap();
         let png = write_png(dir.path(), "z.png");
         let mut p = Previewer::new(Picker::halfblocks());
-        let cache = p._cache.dir.clone();
+        let cache = p.cache.dir.clone();
         assert!(cache.is_dir());
         p.show(pdf.clone(), vec![png.clone()]);
         // Nothing to turn before the page count is known.
@@ -1871,7 +1888,7 @@ exit 1",
     fn on(host: &str, fs: &Arc<crate::vfs::mem::MemFs>) -> Origin {
         Origin::Remote {
             host: host.into(),
-            fs: fs.clone(),
+            fs: Arc::<crate::vfs::mem::MemFs>::clone(fs),
         }
     }
 
@@ -2038,7 +2055,7 @@ exit 1",
         assert!(matches!(e.image, Image::Ready(_)));
 
         // The copy keeps its name, under a directory keyed by the file.
-        let cache = p._cache.dir.clone();
+        let cache = p.cache.dir.clone();
         let m = fs.metadata(path).unwrap();
         let copy = cache
             .join(fetch_key("web", path, m.modified, m.len))
@@ -2099,7 +2116,7 @@ exit 1",
         let path = Path::new("/srv/a.png");
         let fs = host_fs(&[(path, &png_bytes(32, 8))]);
         let f = Fetch {
-            fs: fs.clone(),
+            fs: Arc::<crate::vfs::mem::MemFs>::clone(&fs),
             stamp: None,
             max: REMOTE_PREVIEW_MAX,
         };
@@ -2107,7 +2124,7 @@ exit 1",
         // Fetched once: no need to read the host again.
         fs.make_unreadable("/srv/a.png");
         let f = Fetch {
-            fs: fs.clone(),
+            fs: Arc::<crate::vfs::mem::MemFs>::clone(&fs),
             stamp: Some((None, png_bytes(32, 8).len() as u64)),
             max: REMOTE_PREVIEW_MAX,
         };
@@ -2259,7 +2276,7 @@ exit 1",
         {
             let jobs = q.lock();
             assert_eq!((jobs.loads.len(), jobs.converts.len()), (2, 2));
-        }
+        };
         // The cursor left b.pptx before its conversion started.
         q.set_loads(loads(&paths[2..]), cache);
         let jobs = q.lock();

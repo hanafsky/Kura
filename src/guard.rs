@@ -656,6 +656,10 @@ pub fn real_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// [`Resolved`] for an absolute `path`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a path that cannot be resolved is refused the same way, whatever failed"
+)]
 pub fn resolve(path: &Path) -> Result<Resolved, Refusal> {
     if !path.is_absolute() {
         return Err(Refusal::Unresolvable);
@@ -1020,7 +1024,10 @@ impl Sensitive {
         home: Option<&Path>,
         claude_settings: bool,
     ) -> Sensitive {
-        let mut entries: Vec<String> = DEFAULT_PRIVATE.iter().map(|s| s.to_string()).collect();
+        let mut entries: Vec<String> = DEFAULT_PRIVATE
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         if home.is_none() {
             // `~/x` without a home folder would cover everything.
             entries.clear();
@@ -1070,13 +1077,11 @@ impl Sensitive {
                     continue;
                 }
                 seen.push(file.path.clone());
-                let deny = match std::fs::read_to_string(&file.path)
+                let Ok(deny) = std::fs::read_to_string(&file.path)
                     .map_err(|e| e.to_string())
                     .and_then(|t| parse_claude_settings(&t))
-                {
-                    Ok(deny) => deny,
-                    // Unreadable: everything of that project is private.
-                    Err(_) => return true,
+                else {
+                    return true;
                 };
                 let rules = claude_read_patterns(&deny, &file.base, self.home.as_deref());
                 if rules
@@ -1136,6 +1141,7 @@ pub fn log_path_from_env() -> Option<PathBuf> {
 }
 
 /// `2026-11-30T12:34:56Z` for `secs` since the epoch.
+#[expect(clippy::cast_possible_wrap, reason = "u64::MAX / 86_400 fits in i64")]
 pub fn utc_timestamp(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;

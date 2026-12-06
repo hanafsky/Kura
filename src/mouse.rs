@@ -71,7 +71,8 @@ pub fn ratio_from_percent(percent: u16) -> u16 {
 /// keeping both panes at least [`MIN_PANE_WIDTH`] wide when they fit.
 pub fn left_width(width: u16, ratio: u16) -> u16 {
     let w = u32::from(width);
-    let left = ((w * u32::from(ratio.min(1000)) + 500) / 1000) as u16;
+    // At most `width`: the ratio is at most 1000.
+    let left = u16::try_from((w * u32::from(ratio.min(1000)) + 500) / 1000).unwrap_or(width);
     if width < MIN_PANE_WIDTH * 2 {
         return width / 2;
     }
@@ -122,7 +123,8 @@ pub fn ratio_at(area: Rect, x: u16, grab: u16) -> u16 {
     }
     let left = (x.saturating_sub(area.x) + grab).clamp(1, area.width.saturating_sub(1).max(1));
     let w = u32::from(area.width);
-    clamp_ratio(((u32::from(left) * 1000 + w / 2) / w) as u16)
+    // At most 1000: `left` < `w`.
+    clamp_ratio(u16::try_from((u32::from(left) * 1000 + w / 2) / w).unwrap_or(MAX_RATIO))
 }
 
 /// The row of a bordered list drawn in `area` that is at `(x, y)`:
@@ -157,7 +159,9 @@ pub fn cell_to_image_px(
     }
     let to_px = |cell: u16, start: u16, cells: u16, px: u32| {
         let half_cells = 2 * u32::from(cell - start) + 1;
-        ((u64::from(half_cells) * u64::from(px)) / (2 * u64::from(cells))) as u32
+        // At most `px`: `half_cells` < 2 × `cells`.
+        u32::try_from((u64::from(half_cells) * u64::from(px)) / (2 * u64::from(cells)))
+            .unwrap_or(px)
     };
     Some((
         to_px(col, image.x, image.width, image_px.0),
@@ -169,7 +173,7 @@ pub fn cell_to_image_px(
 /// with SGR-Pixels (mode 1016) report it: `cell_px` is the size of a cell
 /// (width, height) in pixels.
 /// Not used yet: the red pen takes cells (see [`crate::annotate`]).
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "not used yet, see above"))]
 pub fn screen_px_to_image_px(
     image: Rect,
     image_px: (u32, u32),
@@ -187,7 +191,8 @@ pub fn screen_px_to_image_px(
         return None;
     }
     let scale = |d: u32, total: u32, size: u32| {
-        ((u64::from(d) * u64::from(size)) / u64::from(total)) as u32
+        // Below `size`: `d` < `total`.
+        u32::try_from((u64::from(d) * u64::from(size)) / u64::from(total)).unwrap_or(size)
     };
     Some((
         scale(px.0 - x0, w, image_px.0),

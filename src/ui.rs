@@ -437,7 +437,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         // Tall enough for every row (borders included), within the screen.
         let area = f.area();
         let mut popup = centered_rect(40, 20, area);
-        popup.height = (crate::fs_utils::SORT_MENU_ROWS as u16 + 2).min(area.height);
+        popup.height = u16::try_from(crate::fs_utils::SORT_MENU_ROWS)
+            .unwrap_or(u16::MAX)
+            .saturating_add(2)
+            .min(area.height);
         popup.y = area.y + (area.height - popup.height) / 2;
         let block = Block::default()
             .title(Tr::new("Sort By", "ソート").get())
@@ -593,7 +596,10 @@ fn draw_drop_menu(
     use crate::drop::DropChoice;
     let area = f.area();
     let mut popup = centered_rect(50, 20, area);
-    popup.height = (DropChoice::ALL.len() as u16 + 2).min(area.height);
+    popup.height = u16::try_from(DropChoice::ALL.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
     popup.y = area.y + (area.height - popup.height) / 2;
     let n = offer.paths.len();
     let what = match offer.paths.as_slice() {
@@ -635,7 +641,10 @@ fn draw_drop_menu(
 fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usize) -> ListArea {
     let area = f.area();
     let mut popup = centered_rect(50, 20, area);
-    popup.height = (targets.len() as u16).saturating_add(2).min(area.height);
+    popup.height = u16::try_from(targets.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
     popup.y = area.y + (area.height - popup.height) / 2;
     let block = Block::default()
         .title(
@@ -987,7 +996,7 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) -> Option<ListArea> {
             };
             match &note {
                 Some((_, Color::Red)) => {
-                    spans.push(Span::styled(what, Style::default().fg(Color::Red)))
+                    spans.push(Span::styled(what, Style::default().fg(Color::Red)));
                 }
                 _ => spans.push(Span::raw(what)),
             }
@@ -1143,7 +1152,11 @@ fn draw_confirm_reload(f: &mut Frame, changes: &[String]) {
     let area = f.area();
     let mut popup = centered_rect(80, 60, area);
     // Tall enough for every line (borders included), within the screen.
-    popup.height = (lines.len() as u16 + 2).max(popup.height).min(area.height);
+    popup.height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .max(popup.height)
+        .min(area.height);
     popup.y = area.y + (area.height - popup.height) / 2;
     let block = Block::default()
         .title(Tr::new(" Reload config? ", " 設定を読み直す? ").get())
@@ -1300,7 +1313,9 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         &tail,
         (area.width / 2) as usize,
     );
-    let info_width = (UnicodeWidthStr::width(info.as_str()) as u16).min(area.width);
+    let info_width = u16::try_from(UnicodeWidthStr::width(info.as_str()))
+        .unwrap_or(u16::MAX)
+        .min(area.width);
     let parts = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(0), Constraint::Length(info_width + 1)])
@@ -1448,7 +1463,7 @@ fn draw_pane(
         crate::app::Hiding::All => title.push_str(Tr::new("[no hidden] ", "[隠しなし] ").get()),
         // Also the names of `[startup] hide` (#214).
         crate::app::Hiding::Nothing if !pane.hide.is_empty() => {
-            title.push_str(Tr::new("[all shown] ", "[すべて表示] ").get())
+            title.push_str(Tr::new("[all shown] ", "[すべて表示] ").get());
         }
         _ => {}
     }
@@ -2013,7 +2028,7 @@ fn draw_compare(
             let name = crate::keymap::action_name(&cmd).unwrap_or_default();
             crate::keymap::keys_for(crate::keymap::KeyMode::Compare, keymap, name)
                 .first()
-                .map(|k| k.label())
+                .map(crate::keymap::Key::label)
                 .unwrap_or_default()
         })
         .collect();
@@ -2160,7 +2175,7 @@ fn help_items(rows: &[crate::keymap::HelpRow], avail: usize) -> Vec<ListItem<'st
                 } else {
                     vec![keys(row)]
                 };
-                let indent: usize = head.iter().map(|s| s.width()).sum();
+                let indent: usize = head.iter().map(ratatui::prelude::Span::width).sum();
                 let lines = wrap_to_width(&row.description, avail - indent)
                     .into_iter()
                     .enumerate()
@@ -2251,7 +2266,9 @@ fn draw_annotation(f: &mut Frame, area: Rect, app: &mut App) -> Option<Rect> {
     f.render_widget(block, area);
     let session = app.annotation.as_mut()?;
     let notes = crate::annotate::notes(&session.marks);
-    let rows = (notes.len() as u16).min(inner.height / 3);
+    let rows = u16::try_from(notes.len())
+        .unwrap_or(u16::MAX)
+        .min(inner.height / 3);
     let parts = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(rows)])
@@ -2330,9 +2347,13 @@ fn draw_delete_dialog(
     // Rows available inside the borders.
     let max_lines = area.height.saturating_sub(2) as usize;
     let lines = dialog_lines(items, kind, host, max_lines);
-    let content_w = lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16;
-    let width = (content_w + 4).max(40).min(area.width);
-    let height = (lines.len() as u16 + 2).min(area.height);
+    let content_w = lines.iter().map(|l| l.width()).max().unwrap_or(0);
+    let content_w = u16::try_from(content_w).unwrap_or(u16::MAX);
+    let width = content_w.saturating_add(4).max(40).min(area.width);
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
     let popup = Rect {
         x: area.x + (area.width - width) / 2,
         y: area.y + (area.height - height) / 2,
@@ -2368,9 +2389,13 @@ fn draw_confirm_bulk_rename(
         .iter()
         .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
         .max()
-        .unwrap_or(0) as u16;
-    let width = (content_w + 4).max(40).min(area.width);
-    let height = (lines.len() as u16 + 2).min(area.height);
+        .unwrap_or(0);
+    let content_w = u16::try_from(content_w).unwrap_or(u16::MAX);
+    let width = content_w.saturating_add(4).max(40).min(area.width);
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
     let popup = Rect {
         x: area.x + (area.width - width) / 2,
         y: area.y + (area.height - height) / 2,
@@ -2437,7 +2462,10 @@ mod tests {
 
     /// The text of key help items, one string per line.
     fn help_text(items: Vec<ListItem<'static>>, avail: u16) -> Vec<String> {
-        let height = items.iter().map(|i| i.height()).sum::<usize>() as u16;
+        let height = items
+            .iter()
+            .map(ratatui::widgets::ListItem::height)
+            .sum::<usize>() as u16;
         let mut term = Terminal::new(TestBackend::new(avail, height)).unwrap();
         term.draw(|f| f.render_widget(List::new(items), f.area()))
             .unwrap();
@@ -2676,7 +2704,7 @@ mod tests {
         let mut pane = Pane::new(tmp.path().to_path_buf()).unwrap();
         pane.git = None;
         // 2025-03-14 12:00 UTC: not this year in any time zone.
-        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_741_953_600);
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_hours(483_876);
         let meta = |kind, len| Metadata {
             kind,
             len,

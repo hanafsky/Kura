@@ -38,7 +38,9 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
 });
 
 fn lock() -> std::sync::MutexGuard<'static, Registry> {
-    REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
+    REGISTRY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Kill the process group `pgid` (made by `process_group(0)`).
@@ -137,13 +139,18 @@ pub fn kill_all() {
 static SIGNAL_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 #[cfg(unix)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "signal numbers are small and positive"
+)]
 extern "C" fn on_signal(sig: libc::c_int) {
     let fd = SIGNAL_PIPE.load(std::sync::atomic::Ordering::Relaxed);
     if fd >= 0 {
         let byte = sig as u8;
         // SAFETY: write(2) is async-signal-safe; the buffer is a local.
         unsafe {
-            libc::write(fd, (&byte as *const u8).cast(), 1);
+            libc::write(fd, (&raw const byte).cast(), 1);
         }
     }
 }
@@ -152,7 +159,7 @@ extern "C" fn on_signal(sig: libc::c_int) {
 /// kura as the signal does by default. Installed once, at startup.
 #[cfg(unix)]
 pub fn install_signal_handlers(restore: fn()) {
-    let mut fds = [0 as libc::c_int; 2];
+    let mut fds: [libc::c_int; 2] = [0; 2];
     // SAFETY: pipe(2) fills the two descriptors.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return;
@@ -173,7 +180,7 @@ pub fn install_signal_handlers(restore: fn()) {
             let sig = loop {
                 let mut byte = 0u8;
                 // SAFETY: read(2) into a local byte.
-                let n = unsafe { libc::read(read, (&mut byte as *mut u8).cast(), 1) };
+                let n = unsafe { libc::read(read, (&raw mut byte).cast(), 1) };
                 if n != 1 {
                     return;
                 }
@@ -212,14 +219,16 @@ fn ignored(sig: libc::c_int) -> bool {
     // one into a zeroed struct.
     unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
-        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+        libc::sigaction(sig, std::ptr::null(), &raw mut old) == 0
+            && old.sa_sigaction == libc::SIG_IGN
     }
 }
 
 #[cfg(not(unix))]
 pub fn install_signal_handlers(_restore: fn()) {}
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::document::tests::write_script;
@@ -239,6 +248,8 @@ mod tests {
     #[test]
     fn an_ignored_signal_is_told() {
         // SIGUSR2: no other test uses it.
+        // SAFETY: only `SIG_IGN`, `SIG_DFL` and the disposition from before are
+        // installed, so no handler runs Rust code; no other test uses SIGUSR2.
         unsafe {
             let before = libc::signal(libc::SIGUSR2, libc::SIG_IGN);
             assert!(ignored(libc::SIGUSR2));

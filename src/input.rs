@@ -761,7 +761,7 @@ impl KeyState {
                 self.prefix = self
                     .prefix
                     .saturating_mul(10)
-                    .saturating_add(c.to_digit(10).unwrap() as usize);
+                    .saturating_add(c.to_digit(10).map_or(0, |d| d as usize));
                 return None;
             }
         }
@@ -1120,7 +1120,7 @@ pub fn typeahead_keys(bytes: &[u8]) -> Vec<KeyCode> {
         match b {
             0x1b => {
                 let intro = bytes.get(i + 1).copied();
-                if matches!(intro, Some(b'[') | Some(b'O')) {
+                if matches!(intro, Some(b'[' | b'O')) {
                     let start = i + 2;
                     let end = (start..bytes.len())
                         .find(|&j| !(0x20..=0x3f).contains(&bytes[j]))
@@ -1195,7 +1195,6 @@ fn csi_key(params: &[u8], fin: u8) -> Option<KeyCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::delete_confirm::DeleteKind;
     use crate::mode::PatternKind;
     use crate::paste::{ConflictChoice, Resolution};
     use crate::text_view::TextDoc;
@@ -1737,7 +1736,7 @@ mod tests {
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
                 clear_marks: true,
-                hosts: Default::default(),
+                hosts: crate::human_log::Hosts::default(),
             },
             reason: "secret is denied".into(),
         };
@@ -1836,7 +1835,7 @@ mod tests {
                 dst_local: true,
                 transfer: crate::paste::Transfer::Paste,
                 clear_marks: true,
-                hosts: Default::default(),
+                hosts: crate::human_log::Hosts::default(),
             },
         };
         assert_eq!(run(&p, &[ch('q')]), []);

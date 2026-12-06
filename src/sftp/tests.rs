@@ -61,9 +61,9 @@ fn real_server_lists_reads_and_writes() {
 
     let mut entries = fs.read_dir(&root).unwrap();
     entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
-    let names: Vec<_> = entries.iter().map(|e| e.file_name()).collect();
+    let names: Vec<_> = entries.iter().map(crate::vfs::Entry::file_name).collect();
     assert_eq!(names, ["a.txt", "d", "ld"]);
-    let [a, d, ld] = &entries[..] else {
+    let [a, d, ld] = &*entries else {
         unreachable!()
     };
     assert_eq!(a.path(), root.join("a.txt"));
@@ -283,7 +283,7 @@ fn replies_out_of_order_reach_their_requests() {
                 put_bytes(&mut b, name);
                 put_bytes(&mut b, name);
                 put_u32(&mut b, attr::PERMISSIONS);
-                put_u32(&mut b, 0o120777);
+                put_u32(&mut b, 0o120_777);
             }
             s.write_all(&packet(fxp::NAME, &b)).unwrap();
             let (_, rd) = request(s).unwrap();
@@ -300,8 +300,8 @@ fn replies_out_of_order_reach_their_requests() {
                 packet(fxp::ATTRS, &b)
             };
             // l2 (a file) answered first, then l1 (a directory).
-            s.write_all(&attrs(st2, 0o100644)).unwrap();
-            s.write_all(&attrs(st1, 0o040755)).unwrap();
+            s.write_all(&attrs(st2, 0o100_644)).unwrap();
+            s.write_all(&attrs(st1, 0o040_755)).unwrap();
             let _ = request(s);
         },
         REPLY_TIMEOUT,
@@ -553,7 +553,7 @@ fn a_wait_gives_up_once_the_task_is_cancelled_and_not_before() {
     ));
     // A task on this thread that is not cancelled waits on.
     let cancel = Arc::new(AtomicBool::new(false));
-    let watch = crate::progress::watch_flag(cancel.clone());
+    let watch = crate::progress::watch_flag(Arc::clone(&cancel));
     assert!(matches!(
         wait_cancelling_after(&rx, never, Duration::ZERO),
         Err(Waited::TimedOut)
@@ -840,7 +840,7 @@ fn a_task_closing_a_file_on_a_stuck_host_does_not_hold_others_up() {
     let task = std::thread::spawn(move || {
         let _flag = crate::progress::watch_flag(flag);
         // What dropping a writer does at the end of each file.
-        task_fs.close_soon(b"h".to_vec())
+        task_fs.close_soon(b"h".to_vec());
     });
     let start = Instant::now();
     while !fs.inner.task_holds() {
@@ -875,7 +875,7 @@ fn endless(reads: Arc<std::sync::atomic::AtomicUsize>) -> SftpFs {
                         reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let mut b = Vec::new();
                         put_u32(&mut b, id);
-                        put_bytes(&mut b, &[b'a'; CHUNK]);
+                        put_bytes(&mut b, &vec![b'a'; CHUNK]);
                         packet(fxp::DATA, &b)
                     }
                     _ => status_reply(id, status::OK, ""),
@@ -895,7 +895,7 @@ fn endless(reads: Arc<std::sync::atomic::AtomicUsize>) -> SftpFs {
 fn a_reader_by_steps_asks_for_no_more_than_a_step_at_a_time() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let reads = Arc::new(AtomicUsize::new(0));
-    let fs = endless(reads.clone());
+    let fs = endless(Arc::clone(&reads));
     let mut r = fs.open_read_by(Path::new("/f"), 2 * CHUNK).unwrap();
     let mut buf = vec![0; 2 * CHUNK];
     r.read_exact(&mut buf).unwrap();
@@ -906,7 +906,7 @@ fn a_reader_by_steps_asks_for_no_more_than_a_step_at_a_time() {
 
     // `open_read` keeps the whole pipeline.
     let reads = Arc::new(AtomicUsize::new(0));
-    let fs = endless(reads.clone());
+    let fs = endless(Arc::clone(&reads));
     let mut r = fs.open_read(Path::new("/f")).unwrap();
     r.read_exact(&mut buf[..1]).unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), PIPELINE);
@@ -1020,7 +1020,7 @@ fn files_reply(id: u32, start: usize, n: usize) -> Vec<u8> {
         put_bytes(&mut b, name.as_bytes());
         put_u32(&mut b, attr::SIZE | attr::PERMISSIONS);
         put_u64(&mut b, 10);
-        put_u32(&mut b, 0o100644);
+        put_u32(&mut b, 0o100_644);
     }
     packet(fxp::NAME, &b)
 }
@@ -1029,7 +1029,7 @@ fn dir_attrs_reply(id: u32) -> Vec<u8> {
     let mut b = Vec::new();
     put_u32(&mut b, id);
     put_u32(&mut b, attr::PERMISSIONS);
-    put_u32(&mut b, 0o040755);
+    put_u32(&mut b, 0o040_755);
     packet(fxp::ATTRS, &b)
 }
 
@@ -1068,7 +1068,7 @@ fn adding_up_a_folder_on_a_slow_host_lets_other_requests_in() {
     .unwrap();
     let walker = fs.clone();
     let counter = Arc::new(crate::dir_size::Counter::default());
-    let seen = counter.clone();
+    let seen = Arc::clone(&counter);
     let walk = std::thread::spawn(move || {
         crate::dir_size::walk(
             &crate::dir_size::OnFs(&walker),

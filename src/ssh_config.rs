@@ -119,7 +119,9 @@ fn expand_include(pattern: &str, home: &Path) -> Vec<PathBuf> {
     for comp in path.components() {
         let part = comp.as_os_str().to_string_lossy();
         if !part.contains(['*', '?']) {
-            found.iter_mut().for_each(|p| p.push(comp));
+            for p in &mut found {
+                p.push(comp);
+            }
             continue;
         }
         let mut next = Vec::new();

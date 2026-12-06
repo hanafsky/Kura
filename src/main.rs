@@ -1,3 +1,19 @@
+// The tests: their doubles implement the `Fs` and `Progress` traits with
+// short parameter names, they assert `is_ok()` / `is_err()` to say what
+// they check, and they build small archives and packets with `as` casts.
+#![cfg_attr(
+    test,
+    expect(
+        clippy::renamed_function_params,
+        clippy::assertions_on_result_states,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::format_collect,
+        reason = "the tests; see above"
+    )
+)]
+
 mod actions;
 mod ade;
 mod agent_changes;
@@ -63,7 +79,8 @@ mod ssh;
 mod ssh_config;
 mod task;
 mod terminal;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod test_socket;
 mod text_load;
 mod text_view;
@@ -87,7 +104,7 @@ use std::sync::mpsc::Receiver;
 /// Run the TUI. Returns the directory for `--last-dir-path` (see
 /// [`App::exit_dir`]). `private` starts it in private mode (`--private`,
 /// `KURA_LOG=off`).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the options of the command line")]
 fn run(
     left: PathBuf,
     right: PathBuf,
@@ -173,6 +190,10 @@ fn run(
     Ok((app.exit_dir(), left_over))
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "the command line: kura prints here before or instead of the TUI"
+)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `--help` / `--version` / usage errors exit here, before the TUI starts.
     let cli = Cli::parse();
@@ -202,7 +223,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ipc_info =
         std::sync::Arc::new(ipc::Info::new(std::process::id(), &ade::AdeVars::current()));
     // Before the language is chosen: the error is made in both.
-    let ipc_server = ipc::Server::start(ipc_tx, |r| r, ipc_info.clone())
+    let ipc_server = ipc::Server::start(ipc_tx, |r| r, std::sync::Arc::clone(&ipc_info))
         .map_err(|e| i18n::tt!("kura msg disabled: {e}", "kura msg は使えない: {e}"));
 
     // The config file is read once, before the settings are first used.
@@ -240,6 +261,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// `kura msg | config | log | mcp | agent-guide`. Returns the exit status.
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the command line: kura prints here before or instead of the TUI"
+)]
 fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
     // Like `print!`, but a closed pipe (`kura config schema | head`) is
     // no panic.
@@ -348,6 +374,11 @@ fn read_plan(file: &Path) -> Result<serde_json::Value, String> {
 ///
 /// `reveal` and `cd` print nothing on success and the reason on stderr;
 /// the others print kura's answer as one line of JSON.
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the command line: kura prints here before or instead of the TUI"
+)]
 fn send_message(target: &ipc::Target, message: Message, cwd: &Path) -> i32 {
     let json_out = |v: &serde_json::Value| println!("{v}");
     let request = match message {
@@ -379,7 +410,8 @@ fn send_message(target: &ipc::Target, message: Message, cwd: &Path) -> i32 {
             }
         }),
         Message::List => {
-            let all: Vec<serde_json::Value> = ipc::list().iter().map(|c| c.to_json()).collect();
+            let all: Vec<serde_json::Value> =
+                ipc::list().iter().map(ipc::Candidate::to_json).collect();
             json_out(&serde_json::json!({ "ok": true, "kura": all }));
             return 0;
         }

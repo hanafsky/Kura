@@ -214,7 +214,7 @@ fn picker_for(
     replied: Option<ProtocolType>,
     forced: Option<ProtocolType>,
 ) -> Picker {
-    #[allow(deprecated)]
+    #[expect(deprecated, reason = "the font size is known: no terminal query")]
     let mut picker = Picker::from_fontsize(ratatui_image::FontSize::new(w, h));
     if let Some(p) = forced.or(replied) {
         picker.set_protocol_type(p);
@@ -229,7 +229,7 @@ fn query_terminal() -> Query {
 
     // Only for its side effects: tmux detection and enabling tmux
     // passthrough, which must happen before the query is sent.
-    #[allow(deprecated)]
+    #[expect(deprecated, reason = "only for its side effects, see above")]
     let is_tmux = Picker::from_fontsize(FontSize::new(10, 20)).tmux_detected();
 
     // Like ratatui-image: WezTerm and Konsole get iTerm2 (from the env)
@@ -245,7 +245,7 @@ fn query_terminal() -> Query {
     let mut out = std::io::stdout();
     let replies = if out
         .write_all(query.as_bytes())
-        .and_then(|_| out.flush())
+        .and_then(|()| out.flush())
         .is_ok()
     {
         read_replies(pixel_protocols_ok)
@@ -320,8 +320,9 @@ fn read_replies(kitty_queried: bool) -> Scan {
             events: libc::POLLIN,
             revents: 0,
         };
-        let ms = wait.as_millis().max(1) as libc::c_int;
-        let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
+        let ms = libc::c_int::try_from(wait.as_millis().max(1)).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `pfd` is one `pollfd` that we own, and the count given is 1.
+        let ready = unsafe { libc::poll(&raw mut pfd, 1, ms) };
         if ready < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
@@ -332,11 +333,14 @@ fn read_replies(kitty_queried: bool) -> Scan {
             continue;
         }
         let mut chunk = [0u8; 256];
+        // SAFETY: `chunk` is a live buffer of `chunk.len()` bytes; `read` writes
+        // at most that many.
         let n = unsafe { libc::read(libc::STDIN_FILENO, chunk.as_mut_ptr().cast(), chunk.len()) };
-        if n <= 0 {
-            return scan.finish();
-        }
-        buf.extend_from_slice(&chunk[..n as usize]);
+        let n = match usize::try_from(n) {
+            Ok(n) if n > 0 => n,
+            _ => return scan.finish(),
+        };
+        buf.extend_from_slice(&chunk[..n]);
     }
 }
 
@@ -356,7 +360,10 @@ fn query_done(scan: &Scan, kitty_queried: bool, since_status: Option<std::time::
 /// answer `CSI 16 t`.
 #[cfg(unix)]
 fn cell_size_from_winsize() -> Option<(u16, u16)> {
+    // SAFETY: `winsize` is plain integers; all-zero is a valid value.
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: `TIOCGWINSZ` writes one `winsize` through the pointer, and `ws`
+    // is one that we own.
     if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } != 0 {
         return None;
     }

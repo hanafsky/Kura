@@ -205,6 +205,10 @@ fn decode_native(path: &Path) -> io::Result<DynamicImage> {
     Ok(img)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "ffmpeg is only a fallback: the error to show is the native decoder's"
+)]
 fn decode_image(path: &Path) -> io::Result<DynamicImage> {
     match decode_native(path) {
         Ok(img) => Ok(img),
@@ -290,7 +294,7 @@ fn load_html(
         size,
         timeout: crate::html::HTML_TIMEOUT,
         cancelled,
-        denied: denied.clone(),
+        denied: std::sync::Arc::clone(denied),
     };
     match drawer.render(path, page) {
         Ok(r) => {
@@ -298,7 +302,7 @@ fn load_html(
                 "HTML  {}x{}  {}  {}",
                 size.0,
                 size.1,
-                human_size(fs::metadata(path).map(|m| m.len()).unwrap_or(0)),
+                human_size(fs::metadata(path).map_or(0, |m| m.len())),
                 Tr::new("(T: text)", "(T: テキスト)").get()
             )];
             if drawer.cut(path) {
@@ -332,7 +336,7 @@ fn load_html(
 }
 
 fn load_document(path: &Path, page: usize, cache: &Path, tools: &document::Tools) -> Loaded {
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let size = fs::metadata(path).map_or(0, |m| m.len());
     let format = ext_lower(path).unwrap_or_default().to_uppercase();
     let title = file_name(path);
     let Some(kind) = document::kind(path) else {
@@ -385,7 +389,7 @@ fn load_document(path: &Path, page: usize, cache: &Path, tools: &document::Tools
 }
 
 fn load_image(path: &Path) -> Loaded {
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let size = fs::metadata(path).map_or(0, |m| m.len());
     let format = ext_lower(path).unwrap_or_default().to_uppercase();
     match decode_image(path) {
         Ok(img) => {
@@ -431,6 +435,11 @@ fn get<'a>(pairs: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty() && *v != "N/A")
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a duration in seconds: `as` saturates"
+)]
 fn format_duration(secs: f64) -> String {
     let total = secs.round() as u64;
     format!(
@@ -518,7 +527,7 @@ fn probe(path: &Path) -> io::Result<ProbeInfo> {
 }
 
 fn load_video(path: &Path) -> Loaded {
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let size = fs::metadata(path).map_or(0, |m| m.len());
     let mut info = Vec::new();
     let probe = probe(path);
     let duration = match &probe {
@@ -749,7 +758,7 @@ mod tests {
     fn custom(program: &str, args: &[&str]) -> Opener {
         Opener::Custom {
             program: program.into(),
-            args: args.iter().map(|a| a.to_string()).collect(),
+            args: args.iter().map(std::string::ToString::to_string).collect(),
         }
     }
 

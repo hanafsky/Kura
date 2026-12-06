@@ -549,7 +549,6 @@ impl Fs for LocalFs {
 
 /// Bytes free for the user on the disk holding `path` (`statfs` on macOS,
 /// whose `statvfs` counts blocks in 32 bits; `statvfs` elsewhere).
-#[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
 fn local_free_space(path: &Path) -> io::Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes())
@@ -558,19 +557,24 @@ fn local_free_space(path: &Path) -> io::Result<u64> {
     {
         // SAFETY: `statfs` only writes to `s`; all-zero is a valid `statfs`.
         let mut s: libc::statfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statfs(c.as_ptr(), &mut s) } != 0 {
+        // SAFETY: `c` is a NUL-terminated string that outlives the call, and
+        // `statfs` only writes to `s`, which we own.
+        if unsafe { libc::statfs(c.as_ptr(), &raw mut s) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((s.f_bavail as u64).saturating_mul(s.f_bsize as u64))
+        Ok(s.f_bavail.saturating_mul(u64::from(s.f_bsize)))
     }
     #[cfg(not(target_os = "macos"))]
     {
         // SAFETY: `statvfs` only writes to `s`; all-zero is a valid `statvfs`.
         let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        // SAFETY: `c` is a NUL-terminated string that outlives the call, and
+        // `statvfs` only writes to `s`, which we own.
+        if unsafe { libc::statvfs(c.as_ptr(), &raw mut s) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
+        // Both are 64 bits on the 64-bit Linux targets.
+        Ok(s.f_bavail.saturating_mul(s.f_frsize))
     }
 }
 
@@ -889,8 +893,8 @@ pub mod mem {
                 if !MemFs::has_parent_dir(&nodes, path) {
                     return Err(not_found());
                 }
-                nodes.insert(path.to_path_buf(), Node::File(Vec::new()));
-            }
+                nodes.insert(path.to_path_buf(), Node::File(Vec::new()))
+            };
             Ok(Box::new(MemWriter {
                 nodes: Arc::clone(&self.nodes),
                 path: path.to_path_buf(),
@@ -918,9 +922,9 @@ mod tests {
 
         let mut entries = LocalFs.read_dir(root).unwrap();
         entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
-        let names: Vec<_> = entries.iter().map(|e| e.file_name()).collect();
+        let names: Vec<_> = entries.iter().map(super::Entry::file_name).collect();
         assert_eq!(names, ["d", "dangling", "f", "ld"]);
-        let [d, dangling, f, ld] = &entries[..] else {
+        let [d, dangling, f, ld] = &*entries else {
             unreachable!()
         };
         assert_eq!(d.path(), root.join("d"));
@@ -1028,7 +1032,7 @@ mod tests {
         let fs = mem::MemFs::with(&[], &[("/d/a", "a"), ("/d/x", "x")]);
         fs.make_unreadable("/d/x");
         let names: Vec<_> = fs.read_dir(Path::new("/d")).unwrap();
-        let names: Vec<_> = names.iter().map(|e| e.file_name()).collect();
+        let names: Vec<_> = names.iter().map(super::Entry::file_name).collect();
         assert_eq!(names, ["a"]);
         let all = fs.read_dir_all(Path::new("/d")).unwrap();
         assert_eq!(all.len(), 2);

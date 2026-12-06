@@ -283,7 +283,6 @@ pub enum Problem {
 
 impl Problem {
     pub fn text(self) -> crate::i18n::Tr {
-        use crate::i18n::Tr;
         match self {
             Problem::MissingSource => Tr::new("source missing", "元がない"),
             Problem::MissingFolder => Tr::new("folder missing", "フォルダがない"),
@@ -770,7 +769,7 @@ impl App {
             // A plan is checked against the disk, which a copy may be
             // changing meanwhile.
             Command::ConfirmPlan if review.running.is_none() && self.tasks.active() => {
-                self.notify_error(self.tasks.wait_text())
+                self.notify_error(self.tasks.wait_text());
             }
             Command::ConfirmPlan if review.running.is_none() => {
                 // Settled against the disk as it is now.
@@ -833,14 +832,7 @@ impl App {
         };
         let step = row.step.clone();
         let chosen = row.chosen && row.refusal.is_none();
-        let outcome = if !chosen {
-            match &row.refusal {
-                Some(r) => {
-                    Outcome2::Refused(r.reason(), r.message(&format!("plan {}", step.op.name())))
-                }
-                None => Outcome2::Skipped,
-            }
-        } else {
+        let outcome = if chosen {
             let op = format!("plan {}", step.op.name());
             let checked = guard_check(&self.guard, &step);
             let mut logged = Ok(());
@@ -865,6 +857,13 @@ impl App {
                     }
                     Err(e) => Outcome2::Failed(e),
                 },
+            }
+        } else {
+            match &row.refusal {
+                Some(r) => {
+                    Outcome2::Refused(r.reason(), r.message(&format!("plan {}", step.op.name())))
+                }
+                None => Outcome2::Skipped,
             }
         };
         let Some(review) = self.plan.as_mut() else {
@@ -1211,7 +1210,7 @@ mod tests {
         app.guard = Policy::build(&src).0;
         app.ai_log = Some(root.join("state/ai-actions.log"));
         let bin = Arc::new(FakeBin::new(&root.join("bin")));
-        app.bin = bin.clone();
+        app.bin = Arc::<FakeBin>::clone(&bin);
         Setup {
             _tmp: tmp,
             proj,

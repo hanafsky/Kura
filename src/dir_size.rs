@@ -486,9 +486,9 @@ impl Sizes {
         let job = Job {
             stale: vec![false; roots.len()],
             answered: 0,
-            cancel: cancel.clone(),
-            counter: counter.clone(),
-            at: at.clone(),
+            cancel: Arc::clone(&cancel),
+            counter: Arc::clone(&counter),
+            at: Arc::clone(&at),
             rx,
             sum: Total::default(),
             done: 0,
@@ -527,8 +527,7 @@ impl Sizes {
             let spawned = std::thread::Builder::new()
                 .name("kura-dir-size".into())
                 .spawn(work);
-            if let Err(e) = spawned {
-                let job = self.job.as_mut().expect("just set");
+            if let (Err(e), Some(job)) = (spawned, self.job.as_mut()) {
                 let path = job.roots[0].place.path().to_path_buf();
                 job.failed = Some((e, path));
                 job.answered = job.roots.len();
@@ -778,7 +777,7 @@ impl crate::app::App {
             self.notify_error(NO_FOLDER);
             return;
         }
-        let fs = pane.fs.clone();
+        let fs = Arc::clone(&pane.fs);
         self.sizes.start(fs, roots);
         // Done already when it ran on the spot (tests).
         self.poll_sizes();

@@ -322,7 +322,7 @@ impl App {
             Command::Compare(by)
                 if matches!(self.mode, Mode::Filer) && self.text_preview.is_none() =>
             {
-                self.compare_dirs(by, crate::guard::Origin::Agent)
+                self.compare_dirs(by, crate::guard::Origin::Agent);
             }
             cmd => {
                 let _ = self.apply(cmd);
@@ -535,7 +535,7 @@ impl App {
         let marked: Vec<String> = pane
             .items
             .iter()
-            .map(|e| e.path())
+            .map(crate::vfs::Entry::path)
             .filter(|p| pane.marked.contains(*p) && visible(p))
             .map(name)
             .collect();
@@ -1235,7 +1235,7 @@ mod tests {
         ];
         let mut answers = Vec::new();
         let mut keep = |o: Outcome| match o {
-            Ok(data) => answers.extend(data.get("message").map(|m| m.to_string())),
+            Ok(data) => answers.extend(data.get("message").map(std::string::ToString::to_string)),
             Err(f) => answers.push(f.error.clone()),
         };
         for _ in 0..2 {

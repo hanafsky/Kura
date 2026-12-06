@@ -247,6 +247,7 @@ pub fn renderer(tools: &document::Tools) -> Option<Renderer> {
 thread_local! {
     /// The browser [`machine_browser`] gives on this thread instead of the
     /// one found ([`TestBrowser`]).
+    #[expect(clippy::option_option, reason = "not set / no browser / a browser")]
     static TEST_BROWSER: std::cell::RefCell<Option<Option<Browser>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -485,6 +486,11 @@ pub fn screen_count(height: u64, view: u32) -> (usize, bool) {
 /// `want` (the page moved itself on: kura turns scroll snapping off, so
 /// only its scripts do that) it is drawn from there, leaving out what
 /// lies between.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a finite position at least 0: `as` saturates"
+)]
 pub fn overlap(want: u64, got: f64, view: u32) -> Option<u32> {
     let got = if got.is_finite() {
         got.max(0.0).round() as u64
@@ -492,7 +498,7 @@ pub fn overlap(want: u64, got: f64, view: u32) -> Option<u32> {
         0
     };
     let rows = want.saturating_sub(got);
-    (rows < u64::from(view)).then_some(rows as u32)
+    u32::try_from(rows).ok().filter(|&rows| rows < view)
 }
 
 /// Cut `img`, drawn `size.0` wide pages of `size`, into pages: as tall as
@@ -830,7 +836,7 @@ impl Drawer<'_> {
             ));
         }
         let deadline = Instant::now() + self.timeout;
-        let server = crate::html_serve::Server::start(path, self.denied.clone())?;
+        let server = crate::html_serve::Server::start(path, std::sync::Arc::clone(&self.denied))?;
         let profile = document::fresh_dir(dir, "profile")?;
         let _removed_if_killed = crate::cleanup::remove_on_kill(&profile);
         let result = (|| {
@@ -938,7 +944,7 @@ fn prepare_profile(profile: &Path) -> io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(profile, fs::Permissions::from_mode(0o700))?;
-    }
+    };
     write_preferences(profile)
 }
 
@@ -1046,6 +1052,11 @@ impl Tab<'_> {
 
     /// The height of the page's content, in pixels (by the browser, not by
     /// the page's scripts).
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a finite height above 0: `as` saturates"
+    )]
     fn content_height(&mut self) -> io::Result<u64> {
         let m = self.cdp.call("Page.getLayoutMetrics", json!({}))?;
         let size = if m["cssContentSize"].is_object() {
@@ -1238,9 +1249,7 @@ fn launch(
         .process_group(0);
     // SAFETY: `hand_pipes` makes only async-signal-safe calls (fcntl,
     // dup2) on descriptors that stay open until the spawn returns.
-    unsafe {
-        cmd.pre_exec(move || hand_pipes(read, write));
-    }
+    unsafe { cmd.pre_exec(move || hand_pipes(read, write)) };
     let mut child = cmd
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("Browser: {e}")))?;
@@ -1333,7 +1342,7 @@ impl DeadProxy {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?.to_string();
         let stop = std::sync::Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
+        let stopped = std::sync::Arc::clone(&stop);
         let thread = std::thread::Builder::new()
             .name("dead-proxy".into())
             .spawn(move || {
@@ -1653,7 +1662,7 @@ mod tests {
     fn tall_images_are_cut_into_pages() {
         let img = DynamicImage::new_rgb8(192, 108 * 2 + 50);
         let pages = split_pages(&img, (1920, 1080));
-        let heights: Vec<u32> = pages.iter().map(|p| p.height()).collect();
+        let heights: Vec<u32> = pages.iter().map(image::DynamicImage::height).collect();
         assert_eq!(heights, [108, 108, 50]);
         assert!(pages.iter().all(|p| p.width() == 192));
         // A page and a few rows more stays one page.
@@ -1732,7 +1741,7 @@ mod tests {
     /// place on the page (green = the row's y modulo 256).
     #[cfg(unix)]
     #[test]
-    #[ignore]
+    #[ignore = "the stand-in browser of fake_browser, not a test of its own"]
     fn fake_cdp_browser() {
         use std::io::Write;
         use std::os::fd::FromRawFd;
@@ -1775,7 +1784,7 @@ mod tests {
             let digits: String = rest
                 .trim_start()
                 .chars()
-                .take_while(|c| c.is_ascii_digit())
+                .take_while(char::is_ascii_digit)
                 .collect();
             digits.parse().unwrap()
         };
@@ -2221,8 +2230,8 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         let browser = dir.path().join("chrome");
         write_script(
             &browser,
-            r#"printf '\n\033[31mMissing X server or $DISPLAY\n[ERROR:ozone] more\n' >&2
-exit 1"#,
+            r"printf '\n\033[31mMissing X server or $DISPLAY\n[ERROR:ozone] more\n' >&2
+exit 1",
         );
         let page = dir.path().join("a.html");
         fs::write(&page, "x").unwrap();
@@ -2311,7 +2320,7 @@ exit 1"#,
         fs::create_dir(&cache).unwrap();
         let browser = fake_browser(dir.path(), json!({"marp": 2, "bespoke": true}), 72);
         let deck = dir.path().join("slides.html");
-        fs::write(&deck, r#"<style>div.marpit > svg {}</style>"#).unwrap();
+        fs::write(&deck, r"<style>div.marpit > svg {}</style>").unwrap();
         let renderer = renderer_for(&browser);
         let drawer = drawer_for(&renderer, &cache, (128, 72));
         assert_eq!(drawer.render(&deck, 1).unwrap().pages, 2);
@@ -2338,7 +2347,7 @@ exit 1"#,
         fs::create_dir(&cache).unwrap();
         let browser = fake_browser(dir.path(), json!({"marp": 3, "bespoke": false}), 72);
         let deck = dir.path().join("bare.html");
-        fs::write(&deck, r#"<style>div.marpit > svg {}</style>"#).unwrap();
+        fs::write(&deck, r"<style>div.marpit > svg {}</style>").unwrap();
         let renderer = renderer_for(&browser);
         let drawer = drawer_for(&renderer, &cache, (128, 72));
         assert_eq!(drawer.render(&deck, 2).unwrap().pages, 3);
@@ -2375,10 +2384,10 @@ exit 1"#,
         fs::write(&page, "x").unwrap();
         let renderer = renderer_for(&browser);
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
+        let flag = Arc::clone(&stop);
         let cancelled = move || flag.load(Ordering::Relaxed);
         let watcher = {
-            let (pids, stop) = (pids.clone(), stop.clone());
+            let (pids, stop) = (pids.clone(), Arc::clone(&stop));
             std::thread::spawn(move || {
                 let start = std::time::Instant::now();
                 while fs::read_to_string(&pids).map_or(0, |s| s.lines().count()) < 2 {
@@ -2480,7 +2489,7 @@ exit 1"#,
     /// slide: `KURA_TEST_REVEAL=<reveal.js dist folder> cargo test --
     /// --ignored real_browser`.
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_draws_reveal_slides() {
         let (Some(browser), Some(dist)) = (detect(), std::env::var_os("KURA_TEST_REVEAL")) else {
             eprintln!("skipped: no browser or KURA_TEST_REVEAL");
@@ -2545,7 +2554,7 @@ exit 1"#,
     /// the last screen holds what is left. A page of 60 screens stops at
     /// [`MAX_SCREENS`]. `cargo test -- --ignored real_browser`.
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_cuts_a_long_page_into_screens() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -2557,11 +2566,11 @@ exit 1"#,
         let page = dir.path().join("long.html");
         fs::write(
             &page,
-            r#"<style>body{margin:0}.hero{height:100vh;background:rgb(255,0,0)}
+            r"<style>body{margin:0}.hero{height:100vh;background:rgb(255,0,0)}
 .b{height:450px;background:rgb(0,255,0)}
 .c{height:225px;background:rgb(0,0,255);opacity:0;transition:opacity .3s}.c.in{opacity:1}</style>
 <div class=hero></div><div class=b></div><div class=c></div>
-<script>new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)e.target.classList.add('in')})).observe(document.querySelector('.c'))</script>"#,
+<script>new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)e.target.classList.add('in')})).observe(document.querySelector('.c'))</script>",
         )
         .unwrap();
         let renderer = Renderer::Browser(browser);
@@ -2606,7 +2615,7 @@ exit 1"#,
     /// bespoke one (its DOM, `#n` and `?f=`; marp-cli is not here).
     /// `KURA_TEST_MARP=<a deck made by marp-cli>` draws that one too.
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_draws_marp_slides() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -2713,7 +2722,7 @@ setTimeout(() => {{
     /// profile has no `DevToolsActivePort`.
     #[cfg(unix)]
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_opens_no_devtools_port() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -2787,7 +2796,7 @@ setTimeout(() => {{
     /// A long page asking for pictures on the web is drawn whole and soon:
     /// those requests fail at once instead of waiting on the proxy.
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_does_not_wait_for_the_web() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -2826,7 +2835,7 @@ setTimeout(() => {{
     /// opens an `alert()` and has no `<head>` is still drawn a screen at a
     /// time, soon: kura's scripts run in a world of their own.
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_is_not_fooled_by_the_page() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -2882,7 +2891,7 @@ alert('hi');
     /// The largest screen (`html_size` 8192x8192) of a page that does not
     /// compress well is drawn within the time.
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_draws_the_largest_screen() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -2917,7 +2926,7 @@ c.putImageData(img, 0, 0);
     /// are not drawn. `cargo test -- --ignored real_browser`.
     #[cfg(unix)]
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_sees_only_the_page_folder() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -2931,7 +2940,7 @@ c.putImageData(img, 0, 0);
         let red = |p: &Path| {
             image::RgbImage::from_pixel(100, 100, image::Rgb([255, 0, 0]))
                 .save(p)
-                .unwrap()
+                .unwrap();
         };
         red(&dir.path().join("outside.png"));
         red(&root.join("secret.png"));
@@ -2986,7 +2995,7 @@ c.putImageData(img, 0, 0);
     /// network.
     #[cfg(unix)]
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_sends_no_webrtc_udp() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -3030,7 +3039,7 @@ pc.createOffer().then(o => pc.setLocalDescription(o));
     /// kura stops it (the preview being dropped as kura exits).
     #[cfg(unix)]
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_is_killed_when_kura_stops() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -3079,7 +3088,7 @@ pc.createOffer().then(o => pc.setLocalDescription(o));
     /// Draws with the Chrome / Chromium / Edge of this machine; run with
     /// `cargo test -- --ignored real_browser`.
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_draws_a_page_without_the_network() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -3096,9 +3105,9 @@ pc.createOffer().then(o => pc.setLocalDescription(o));
         let page = dir.path().join("page.html");
         fs::write(
             &page,
-            r#"<link rel=stylesheet href=style.css><body><p id=r>wait</p><script>
+            r"<link rel=stylesheet href=style.css><body><p id=r>wait</p><script>
 fetch('https://example.com',{mode:'no-cors'}).then(()=>{document.body.style.background='rgb(0,0,255)'},()=>{});
-</script></body>"#,
+</script></body>",
         )
         .unwrap();
         let renderer = Renderer::Browser(browser);

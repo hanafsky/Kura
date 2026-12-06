@@ -92,11 +92,17 @@ pub fn local_time(t: SystemTime) -> Option<LocalTime> {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "`localtime_r` gives the month, day, hour and minute in range"
+)]
 fn to_local(secs: i64) -> Option<LocalTime> {
     let t = libc::time_t::try_from(secs).ok()?;
     // SAFETY: `localtime_r` only writes to `tm`; all-zero is a valid `tm`.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+    // SAFETY: `t` and `tm` are locals that outlive the call; the reentrant
+    // `localtime_r` reads `t`, writes only into `tm` and keeps neither pointer.
+    if unsafe { libc::localtime_r(&raw const t, &raw mut tm) }.is_null() {
         return None;
     }
     Some(LocalTime {
@@ -114,7 +120,15 @@ fn to_local(secs: i64) -> Option<LocalTime> {
 }
 
 /// `secs` since the epoch, in UTC.
-#[cfg_attr(unix, allow(dead_code))]
+#[cfg_attr(
+    all(unix, not(test)),
+    expect(dead_code, reason = "unix has the time zone database")
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the civil date parts are in range (day 1–31, month 1–12); the year of a file time fits in i32"
+)]
 fn utc(secs: i64) -> LocalTime {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
@@ -264,13 +278,13 @@ mod tests {
     #[test]
     fn names_are_cut_and_padded_by_display_width() {
         assert_eq!(fit_name("abc", 5), ("abc".into(), "  ".into()));
-        assert_eq!(fit_name("abcdef", 5), ("abcd…".into(), "".into()));
-        assert_eq!(fit_name("abcde", 5), ("abcde".into(), "".into()));
+        assert_eq!(fit_name("abcdef", 5), ("abcd…".into(), String::new()));
+        assert_eq!(fit_name("abcde", 5), ("abcde".into(), String::new()));
         // `あ` is two cells: `ああ` + `…` is 5; `あああ…` would be 7.
         assert_eq!(fit_name("あいうえ", 6), ("あい…".into(), " ".into()));
-        assert_eq!(fit_name("あいうえ", 5), ("あい…".into(), "".into()));
-        assert_eq!(fit_name("あいう", 6), ("あいう".into(), "".into()));
-        assert_eq!(fit_name("abc", 0), ("".into(), "".into()));
+        assert_eq!(fit_name("あいうえ", 5), ("あい…".into(), String::new()));
+        assert_eq!(fit_name("あいう", 6), ("あいう".into(), String::new()));
+        assert_eq!(fit_name("abc", 0), (String::new(), String::new()));
         for w in 1..10 {
             let (name, pad) = fit_name("aあbいcう", w);
             assert_eq!(name.width() + pad.len(), w, "{w}");

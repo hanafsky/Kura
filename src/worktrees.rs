@@ -191,6 +191,7 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<String, Stri
         .spawn()
         .map_err(|e| format!("{name}: {e}"))?;
     // Read in a thread so a full pipe cannot block the child.
+    #[expect(clippy::expect_used, reason = "stdout was piped above")]
     let mut stdout = child.stdout.take().expect("piped");
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
@@ -403,7 +404,11 @@ prunable gitdir file points to non-existent location
 
     #[test]
     fn agents_label_names_the_first_and_counts_the_rest() {
-        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let names = |n: &[&str]| {
+            n.iter()
+                .map(std::string::ToString::to_string)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(agents_label(&[]), "");
         assert_eq!(agents_label(&names(&["Claude Code"])), "Claude Code");
         assert_eq!(agents_label(&names(&["a", "b"])), "a +1");
@@ -448,7 +453,7 @@ prunable gitdir file points to non-existent location
             std::os::unix::fs::symlink(&real, &link).unwrap();
             assert_eq!(containing(&roots, &link), Some(0));
             assert_eq!(containing(&[link], &real), Some(0));
-        }
+        };
         assert_eq!(containing(&roots, &real), Some(0));
     }
 

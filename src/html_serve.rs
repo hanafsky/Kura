@@ -225,7 +225,12 @@ fn token() -> String {
             half.copy_from_slice(&h.finish().to_le_bytes());
         }
     }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(32), |mut s, b| {
+        // Writing to a String does not fail.
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 /// The `Content-Type` of a file, by extension.
@@ -303,7 +308,7 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let open: Open = Arc::default();
         let thread = {
-            let (stop, open) = (stop.clone(), open.clone());
+            let (stop, open) = (Arc::clone(&stop), Arc::clone(&open));
             std::thread::Builder::new()
                 .name("html-serve".into())
                 .spawn(move || accept_loop(listener, addr, scope, stop, open))?
@@ -336,7 +341,12 @@ impl Drop for Server {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        for (_, stream) in self.open.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        for (_, stream) in self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }
@@ -368,19 +378,26 @@ fn accept_loop(
             continue;
         };
         open.lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, copy);
         active.fetch_add(1, Ordering::SeqCst);
-        let (scope, open2, active2) = (scope.clone(), open.clone(), active.clone());
+        let (scope, open2, active2) = (Arc::clone(&scope), Arc::clone(&open), Arc::clone(&active));
         let spawned = std::thread::Builder::new()
             .name("html-serve-conn".into())
             .spawn(move || {
                 let _ = serve(stream, addr, &scope);
-                open2.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                open2
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id);
                 active2.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
-            if let Some(s) = open.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+            if let Some(s) = open
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&id)
+            {
                 let _ = s.shutdown(Shutdown::Both);
             }
             active.fetch_sub(1, Ordering::SeqCst);
@@ -465,8 +482,8 @@ fn open_checked(real: &Path) -> Option<(std::fs::File, PathBuf, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+    };
     let file = options.open(real).ok()?;
     let after = file.metadata().ok()?;
     if !after.is_file() {

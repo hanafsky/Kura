@@ -194,9 +194,9 @@ struct Attrs {
 
 impl Attrs {
     fn kind(&self) -> FileKind {
-        match self.permissions.map(|p| p & 0o170000) {
-            Some(0o040000) => FileKind::Dir,
-            Some(0o120000) => FileKind::Symlink,
+        match self.permissions.map(|p| p & 0o170_000) {
+            Some(0o040_000) => FileKind::Dir,
+            Some(0o120_000) => FileKind::Symlink,
             _ => FileKind::File,
         }
     }
@@ -282,6 +282,10 @@ fn put_u64(buf: &mut Vec<u8>, v: u64) {
     buf.extend_from_slice(&v.to_be_bytes());
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "SFTP strings (names, paths, handles, chunks) are far below 4 GiB"
+)]
 fn put_bytes(buf: &mut Vec<u8>, b: &[u8]) {
     put_u32(buf, b.len() as u32);
     buf.extend_from_slice(b);
@@ -400,9 +404,9 @@ fn expect_attrs(reply: Reply) -> io::Result<Attrs> {
 /// The single name of a REALPATH / READLINK reply.
 fn expect_one_name(reply: Reply) -> io::Result<PathBuf> {
     match reply {
-        Reply::Name(mut names) if names.len() == 1 => {
-            let (name, _) = names.pop().expect("one name");
-            Ok(PathBuf::from(OsStr::from_bytes(&name)))
+        Reply::Name(names) if names.len() == 1 => {
+            let (name, _) = &names[0];
+            Ok(PathBuf::from(OsStr::from_bytes(name)))
         }
         Reply::Status(code, msg) => Err(status_error(code, &msg)),
         _ => Err(unexpected()),
@@ -495,7 +499,7 @@ fn wait_cancelling_after<T>(
         let elapsed = started.elapsed();
         let slice = match limit {
             Some(l) if elapsed >= l => return Err(Waited::TimedOut),
-            Some(l) => WAIT_SLICE.min(l - elapsed),
+            Some(l) => WAIT_SLICE.min(l.saturating_sub(elapsed)),
             None => WAIT_SLICE,
         };
         match rx.recv_timeout(slice) {
@@ -575,6 +579,10 @@ impl Session {
     }
 
     /// Send a request whose payload `body` writes; returns its id.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "kura's packets carry at most CHUNK bytes of data: far below 4 GiB"
+    )]
     fn send(&mut self, ty: u8, body: impl FnOnce(&mut Vec<u8>)) -> io::Result<u32> {
         self.check()?;
         let id = self.next_id;
@@ -636,7 +644,9 @@ impl Drop for Session {
 /// Whether `e` means the other end went away (which error depends on the
 /// platform and on what was left unread).
 fn is_disconnect(e: &io::Error) -> bool {
-    use io::ErrorKind::*;
+    use io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, UnexpectedEof,
+    };
     matches!(
         e.kind(),
         UnexpectedEof | BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected
@@ -815,7 +825,9 @@ impl Inner {
     fn lock_waiting(&self) -> MutexGuard<'_, Session> {
         // A panic while holding the lock leaves the session as it was;
         // carrying on is no worse than any other broken connection.
-        self.session.lock().unwrap_or_else(|e| e.into_inner())
+        self.session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -840,6 +852,10 @@ impl SftpFs {
         Self::start_with_timeout(reader, writer, child, REPLY_TIMEOUT)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a closed channel means the session ended; the RecvError carries nothing"
+    )]
     fn start_with_timeout(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
@@ -1240,6 +1256,7 @@ struct SftpReader {
 
 impl SftpReader {
     /// Fetch the next bytes into `buf`.
+    #[expect(clippy::cast_possible_truncation, reason = "CHUNK is 32 KiB")]
     fn fill(&mut self) -> io::Result<()> {
         let mut s = self.fs.lock()?;
         let mut ids = Vec::with_capacity(self.pipeline);
@@ -1289,15 +1306,15 @@ impl SftpReader {
 }
 
 impl Read for SftpReader {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.pos == self.buf.len() {
-            if self.eof || out.is_empty() {
+            if self.eof || buf.is_empty() {
                 return Ok(0);
             }
             self.fill()?;
         }
-        let n = out.len().min(self.buf.len() - self.pos);
-        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        let n = buf.len().min(self.buf.len() - self.pos);
+        buf[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
         self.pos += n;
         Ok(n)
     }
@@ -1346,10 +1363,10 @@ impl SftpWriter {
 }
 
 impl Write for SftpWriter {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let room = CHUNK * PIPELINE - self.buf.len();
-        let n = data.len().min(room);
-        self.buf.extend_from_slice(&data[..n]);
+        let n = buf.len().min(room);
+        self.buf.extend_from_slice(&buf[..n]);
         if self.buf.len() == CHUNK * PIPELINE {
             self.send_buffered()?;
         }

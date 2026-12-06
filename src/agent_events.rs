@@ -95,7 +95,7 @@ impl Watch {
     pub fn from_channel(rx: Receiver<Done>) -> Self {
         Watch {
             rx,
-            child: Default::default(),
+            child: std::sync::Arc::default(),
         }
     }
 }
@@ -126,7 +126,7 @@ pub fn start(ade: &Ade, launch_dir: &Path) -> Option<Watch> {
         }
         Ade::HerdrCore { terminal_id } => {
             let roots = crate::watch::dir_keys(launch_dir);
-            let slot = child.clone();
+            let slot = std::sync::Arc::clone(&child);
             std::thread::Builder::new()
                 .name("kura-hc-events".into())
                 .spawn(move || hc_loop(&terminal_id, &roots, &tx, &slot))
@@ -280,6 +280,10 @@ fn herdr_loop(env: &HerdrEnv, tx: &Sender<Done>) {
 /// One subscription, until a pane is created or the connection is lost
 /// (`Err(whether the subscription had started)`).
 #[cfg(unix)]
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the caller only needs whether the subscription had started; it retries after any error"
+)]
 pub fn herdr_session(env: &HerdrEnv, tx: &Sender<Done>) -> Result<End, bool> {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
@@ -842,7 +846,7 @@ mod tests {
             let socket = dir.path().join("s");
             let listener = crate::test_socket::bound(UnixListener::bind(&socket))?;
             let subscribes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let log = subscribes.clone();
+            let log = std::sync::Arc::clone(&subscribes);
             let (events, rx) = mpsc::channel::<Option<Value>>();
             std::thread::spawn(move || {
                 for stream in listener.incoming() {

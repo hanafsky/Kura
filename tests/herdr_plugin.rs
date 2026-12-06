@@ -115,10 +115,10 @@ fn pane_open(entry: &str, cwd: &Path, extra: &[&str]) -> Vec<String> {
         "--cwd",
     ]
     .iter()
-    .map(|s| s.to_string())
+    .map(std::string::ToString::to_string)
     .collect();
     args.push(cwd.display().to_string());
-    args.extend(extra.iter().map(|s| s.to_string()));
+    args.extend(extra.iter().map(std::string::ToString::to_string));
     args
 }
 

@@ -357,16 +357,20 @@ impl<'a> Cdp<'a> {
 
 /// The bytes of standard base64 `text` (with or without padding). None
 /// when it is not base64.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a group has at most 4 digits, and each byte is the low 8 bits of its part"
+)]
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let digit = |c: u8| -> Option<u32> {
-        Some(match c {
+        Some(u32::from(match c {
             b'A'..=b'Z' => c - b'A',
             b'a'..=b'z' => c - b'a' + 26,
             b'0'..=b'9' => c - b'0' + 52,
             b'+' => 62,
             b'/' => 63,
             _ => return None,
-        } as u32)
+        }))
     };
     let bytes = text.trim_end_matches('=').as_bytes();
     if bytes.len() % 4 == 1 {
@@ -476,7 +480,7 @@ pub mod tests {
     fn requests_are_let_through_or_failed_and_dialogs_dismissed() {
         use std::sync::{Arc, Mutex};
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = seen.clone();
+        let log = Arc::clone(&seen);
         let (out, input, _thread) = fake_browser(move |method, params, _| {
             log.lock()
                 .unwrap()

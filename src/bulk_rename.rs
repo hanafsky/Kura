@@ -153,6 +153,11 @@ pub struct Outcome {
 const TEMP_PREFIX: &str = ".kura-rename-";
 
 /// A name in `dir` nothing has, for the `i`-th entry.
+#[expect(
+    clippy::expect_used,
+    clippy::maybe_infinite_iter,
+    reason = "numbers run out long after names that exist"
+)]
 fn temp_name(fs: &dyn Fs, dir: &Path, i: usize) -> String {
     let pid = std::process::id();
     (0..)
@@ -417,7 +422,7 @@ impl App {
                 }
             }
         }
-        let (dir, fs) = (pane.current_dir().to_path_buf(), pane.fs.clone());
+        let (dir, fs) = (pane.current_dir().to_path_buf(), Arc::clone(&pane.fs));
         let written = create_temp_file().and_then(|(path, mut file)| {
             let mut text = names.join("\n");
             text.push('\n');
@@ -436,7 +441,7 @@ impl App {
                     fs,
                     names,
                     file,
-                })
+                });
             }
             Err(e) => self.notify_error(fs_error_message(&e, &std::env::temp_dir())),
         }
@@ -466,7 +471,7 @@ impl App {
         };
         match plan(&req.names, &text, &existing) {
             Ok(renames) if renames.is_empty() => {
-                self.notify_info(Tr::new("No names changed", "名前は変わっていない"))
+                self.notify_info(Tr::new("No names changed", "名前は変わっていない"));
             }
             Ok(renames) => {
                 self.mode = Mode::ConfirmBulkRename {
@@ -532,7 +537,7 @@ mod tests {
     use ratatui_image::picker::Picker;
 
     fn s(v: &[&str]) -> Vec<String> {
-        v.iter().map(|x| x.to_string()).collect()
+        v.iter().map(std::string::ToString::to_string).collect()
     }
 
     fn r(pairs: &[(&str, &str)]) -> Vec<Rename> {
@@ -868,7 +873,7 @@ mod tests {
     fn remote_app(local: &Path, fs: &Arc<MemFs>) -> App {
         let mut app = app_in(local);
         app.left = crate::app::Pane::with_fs(
-            fs.clone(),
+            Arc::<MemFs>::clone(fs),
             Location::Remote {
                 host: "web".into(),
                 path: "/r".into(),

@@ -61,7 +61,10 @@ impl StderrLog {
                 if l.echo.load(Ordering::Relaxed) {
                     let _ = writeln!(io::stderr(), "{line}\r");
                 }
-                let mut lines = l.lines.lock().unwrap_or_else(|e| e.into_inner());
+                let mut lines = l
+                    .lines
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if lines.len() == KEEP_LINES {
                     lines.pop_front();
                 }
@@ -73,7 +76,10 @@ impl StderrLog {
     }
 
     fn lines(&self) -> Vec<String> {
-        let lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        let lines = self
+            .lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         lines.iter().cloned().collect()
     }
 }
@@ -82,6 +88,10 @@ impl StderrLog {
 /// the filesystem and the directory the session starts in (the remote
 /// home), or the status line message for the failure. Blocks until `ssh`
 /// connected or gave up; the caller hands it the terminal meanwhile.
+#[expect(
+    clippy::expect_used,
+    reason = "the spawn above pipes stdin, stdout and stderr"
+)]
 pub fn connect(program: &OsStr, host: &str) -> Result<(SftpFs, PathBuf), String> {
     let mut child = Command::new(program)
         .args(ssh_args(host))
@@ -212,7 +222,7 @@ mod tests {
         // SAFETY: a null new action only reads the current one.
         unsafe {
             let mut old: libc::sigaction = std::mem::zeroed();
-            libc::sigaction(sig, std::ptr::null(), &mut old);
+            libc::sigaction(sig, std::ptr::null(), &raw mut old);
             old.sa_sigaction
         }
     }
@@ -234,7 +244,7 @@ mod tests {
     use std::path::Path;
 
     fn lines(text: &[&str]) -> Vec<String> {
-        text.iter().map(|s| s.to_string()).collect()
+        text.iter().map(std::string::ToString::to_string).collect()
     }
 
     fn closed() -> io::Error {

@@ -523,7 +523,8 @@ impl Settings {
         let d = crate::human_log::Keep::default();
         crate::human_log::Keep {
             days: count("keep_days").unwrap_or(d.days),
-            lines: count("keep_lines").map_or(d.lines, |n| n as usize),
+            lines: count("keep_lines")
+                .map_or(d.lines, |n| usize::try_from(n).unwrap_or(usize::MAX)),
         }
     }
 
@@ -889,6 +890,10 @@ const SIZE_UNITS: &[(&str, u64)] = &[
 /// A size: a whole number of bytes, optionally followed by a unit of
 /// [`SIZE_UNITS`] (`"64MiB"`, `"200 MB"`, `"1048576"`). The error is the
 /// reason for `kura config check`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the message names the accepted forms; the parse error adds nothing"
+)]
 pub fn parse_size(t: &str) -> Result<u64, Text> {
     let t = t.trim();
     let digits = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
@@ -1888,7 +1893,7 @@ remote = "refuse"
 "#,
         );
         assert!(errs.is_empty(), "{errs:?}");
-        let [zip, shell] = &config.commands[..] else {
+        let [zip, shell] = &*config.commands else {
             panic!("{:?}", config.commands);
         };
         assert_eq!(zip.name, "Zip");

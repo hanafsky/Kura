@@ -555,7 +555,7 @@ impl ArchiveFs {
                     cursor: Some(cursor),
                     skip_to: at,
                     left: size,
-                    slot: self.cursor.clone(),
+                    slot: Arc::clone(&self.cursor),
                 };
                 Ok(Box::new(Checked::new(reader, size, None, false)))
             }
@@ -588,7 +588,11 @@ impl ArchiveFs {
     /// the one the last read left, if it has not passed `at`, else read
     /// anew from the start.
     fn tar_cursor(&self, at: u64, step: usize) -> io::Result<TarCursor> {
-        let kept = self.cursor.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let kept = self
+            .cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(cursor) = kept.filter(|c| c.pos <= at) {
             return Ok(cursor);
         }
@@ -637,7 +641,8 @@ impl Read for TarMember {
                     self.stopped = true;
                     return failed(self, error(io::ErrorKind::Other, STOPPED));
                 }
-                let want = (self.skip_to - cursor.pos).min(scratch.len() as u64) as usize;
+                let want = usize::try_from(self.skip_to - cursor.pos)
+                    .map_or(scratch.len(), |n| n.min(scratch.len()));
                 match cursor.reader.read(&mut scratch[..want]) {
                     Ok(0) => {
                         let e = io::Error::from(io::ErrorKind::UnexpectedEof);
@@ -669,7 +674,10 @@ impl Read for TarMember {
 impl Drop for TarMember {
     fn drop(&mut self) {
         if let Some(cursor) = self.cursor.take() {
-            *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(cursor);
+            *self
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cursor);
         }
     }
 }
@@ -829,14 +837,17 @@ impl Fs for ArchiveFs {
     }
 
     fn archive_base(&self) -> Option<Arc<dyn Fs>> {
-        Some(self.base.clone())
+        Some(Arc::clone(&self.base))
     }
 
     /// The clipboard or a preview may keep this filesystem long after;
     /// the decompressor (up to 256 MiB for xz) or the connection's file
     /// handle is not kept with it.
     fn release_readers(&self) {
-        self.cursor.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 }
 
@@ -986,7 +997,7 @@ impl Archives {
             .iter()
             .position(|(l, s, _)| l == outer && *s == stamp)?;
         let kept = self.cache.remove(i);
-        let tree = kept.2.clone();
+        let tree = Arc::clone(&kept.2);
         self.cache.push(kept);
         Some((stamp, tree))
     }
@@ -1044,7 +1055,7 @@ impl crate::app::App {
         }
         let stamp = (entry.modified(), entry.len());
         let outer = pane.location.with_path(path.to_path_buf());
-        let base = pane.fs.clone();
+        let base = Arc::clone(&pane.fs);
         let from = pane.location.clone();
         let left = self.active == crate::mode::PaneType::Left;
         // Kept when the listing says the archive is the same; opening a
@@ -1072,8 +1083,8 @@ impl crate::app::App {
             left,
             from,
             outer,
-            base: base.clone(),
-            cancel: cancel.clone(),
+            base: Arc::clone(&base),
+            cancel: Arc::clone(&cancel),
             rx,
             name,
         });
@@ -1144,7 +1155,9 @@ impl crate::app::App {
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => None,
         };
-        let opening = self.archives.opening.take().expect("checked");
+        let Some(opening) = self.archives.opening.take() else {
+            return false;
+        };
         let tree = match read {
             None => return true,
             Some(Err(e)) => {
@@ -1160,7 +1173,7 @@ impl crate::app::App {
         };
         let (stamp, tree) = tree;
         self.archives
-            .keep(opening.outer.clone(), stamp, tree.clone());
+            .keep(opening.outer.clone(), stamp, Arc::clone(&tree));
         // The pane moved on meanwhile: kept for the next time only.
         let left = self.active == crate::mode::PaneType::Left;
         if left != opening.left || self.current_pane().location != opening.from {

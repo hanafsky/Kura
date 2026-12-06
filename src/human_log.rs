@@ -86,7 +86,7 @@ pub fn env_says_off(value: Option<&str>) -> bool {
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The operation a line is about.
@@ -461,8 +461,8 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
+        b.mode(0o700)
+    };
     b.create(dir)
 }
 
@@ -476,15 +476,15 @@ fn private_file(path: &Path, append: bool) -> io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
+        o.mode(0o600)
+    };
     o.open(path)
 }
 
 /// An exclusive lock on the lock file next to the log, held until
 /// dropped. `flock` locks belong to the open file, so two threads of one
 /// process exclude each other too.
-struct Lock(#[allow(dead_code)] std::fs::File);
+struct Lock(#[expect(dead_code, reason = "held for its lock")] std::fs::File);
 
 impl Lock {
     fn take(log: &Path) -> io::Result<Lock> {
@@ -532,8 +532,8 @@ pub fn append(path: &Path, lines: &str, trim: Option<(u64, Keep)>) -> io::Result
             name.push(format!(".{}.tmp", std::process::id()));
             let tmp = path.with_file_name(name);
             let res = private_file(&tmp, false)
-                .and_then(|mut f| f.write_all(kept.as_bytes()).and_then(|_| f.sync_all()))
-                .and_then(|_| std::fs::rename(&tmp, path));
+                .and_then(|mut f| f.write_all(kept.as_bytes()).and_then(|()| f.sync_all()))
+                .and_then(|()| std::fs::rename(&tmp, path));
             if res.is_err() {
                 let _ = std::fs::remove_file(&tmp);
             }
@@ -911,13 +911,15 @@ fn short<'a>(path: &'a str, under: &[Under]) -> &'a str {
 pub fn local_offset(utc_ms: u64) -> i64 {
     #[cfg(unix)]
     {
-        let t = (utc_ms / 1000) as libc::time_t;
+        let t = libc::time_t::try_from(utc_ms / 1000).unwrap_or(libc::time_t::MAX);
         // SAFETY: localtime_r writes only into `tm`, which we own.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        // SAFETY: `t` and `tm` are locals that outlive the call; the reentrant
+        // `localtime_r` reads `t`, writes only into `tm` and keeps neither pointer.
+        if unsafe { libc::localtime_r(&raw const t, &raw mut tm) }.is_null() {
             return 0;
         }
-        tm.tm_gmtoff as i64
+        tm.tm_gmtoff
     }
     #[cfg(not(unix))]
     {
@@ -933,7 +935,7 @@ pub fn local_time(time: &str, offset: &dyn Fn(u64) -> i64) -> String {
     let Some(ms) = parse_time(time) else {
         return time.to_string();
     };
-    let local = (ms as i64 + offset(ms) * 1000).max(0) as u64;
+    let local = ms.saturating_add_signed(offset(ms).saturating_mul(1000));
     crate::guard::utc_timestamp_ms(local)
         .trim_end_matches('Z')
         .replacen('T', " ", 1)
@@ -1240,13 +1242,16 @@ mod tests {
         let src = Sources {
             launch_dir: launch.to_path_buf(),
             home: Some(w.home.clone()),
-            deny: deny.iter().map(|s| s.to_string()).collect(),
+            deny: deny.iter().map(std::string::ToString::to_string).collect(),
             claude_settings: true,
             claude_files: claude_files(Some(&w.home), launch),
             ..Sources::default()
         };
         let policy = Policy::build(&src).0;
-        let private: Vec<String> = private.iter().map(|s| s.to_string()).collect();
+        let private: Vec<String> = private
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         Sensitive::new(&policy, &private, Some(&w.home), true)
     }
 
@@ -1819,7 +1824,7 @@ mod tests {
             ],
         );
         app.left = crate::app::Pane::with_fs(
-            mem.clone(),
+            Arc::<crate::vfs::mem::MemFs>::clone(&mem),
             Location::Remote {
                 host: "web".into(),
                 path: "/r".into(),

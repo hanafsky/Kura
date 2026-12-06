@@ -603,6 +603,10 @@ pub struct Finished {
 }
 
 /// Wait for a background command, keeping the end of its output.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a panic of the reader thread carries nothing to show"
+)]
 fn wait_tail(mut child: std::process::Child) -> Result<Output, String> {
     let tail = |r: Option<Box<dyn io::Read + Send>>| {
         std::thread::spawn(move || match r {
@@ -692,9 +696,9 @@ impl App {
             Ok(p) => self.spawn_background(p),
             Err((text, error)) => {
                 if error {
-                    self.notify_error(text)
+                    self.notify_error(text);
                 } else {
-                    self.notify_info(text)
+                    self.notify_info(text);
                 }
             }
         }
@@ -702,6 +706,10 @@ impl App {
 
     /// The command with the panes filled in, or why it is not run (and
     /// whether that is an error).
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the message is built again, in both languages"
+    )]
     fn prepare_external(
         &mut self,
         origin: Origin,
@@ -1013,7 +1021,7 @@ mod tests {
     fn a_list_is_shown_as_a_string_that_reads_back() {
         let list: Vec<String> = ["sh", "-c", "echo \"$1\" >&2; exit 4", "", "a\\b", "{file}"]
             .iter()
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
         let shown = join_words(&list);
         assert_eq!(shown, r#"sh -c "echo \"$1\" >&2; exit 4" "" "a\\b" {file}"#);
@@ -1023,8 +1031,8 @@ mod tests {
     #[test]
     fn only_the_end_of_the_output_is_kept() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-        assert_eq!(read_tail(&data[..], 10).unwrap(), &data[data.len() - 10..]);
-        assert_eq!(read_tail(&data[..], 1 << 20).unwrap(), data);
+        assert_eq!(read_tail(&*data, 10).unwrap(), &data[data.len() - 10..]);
+        assert_eq!(read_tail(&*data, 1 << 20).unwrap(), data);
         assert_eq!(read_tail(&b""[..], 10).unwrap(), b"");
     }
 
@@ -1093,7 +1101,7 @@ mod tests {
     #[test]
     fn a_template_needs_a_program() {
         assert!(Template::parse(&[]).is_err());
-        assert!(Template::parse(&["".into()]).is_err());
+        assert!(Template::parse(&[String::new()]).is_err());
         assert!(Template::parse(&["{files}".into()]).is_err());
         assert!(template("cp {file} {other_dir}").uses(Var::OtherDir));
         assert!(!template("cp {file} {other_dir}").uses(Var::Files));
@@ -1367,7 +1375,11 @@ mod tests {
             external("List", "ls {file}", RunMode::Terminal),
         ];
         let (_tmp, mut app) = setup(exts);
-        app.left = Pane::with_fs(fs.clone(), remote("/r")).unwrap();
+        app.left = Pane::with_fs(
+            std::sync::Arc::<crate::vfs::mem::MemFs>::clone(&fs),
+            remote("/r"),
+        )
+        .unwrap();
         let _ = app.apply(Command::RunExternal(0));
         assert!(app.pending_run.is_none());
         assert_eq!(
@@ -1485,7 +1497,7 @@ mod tests {
     fn deny_policy(dir: &Path, deny: &[&str]) -> crate::guard::Policy {
         let src = crate::guard::Sources {
             launch_dir: dir.to_path_buf(),
-            deny: deny.iter().map(|d| d.to_string()).collect(),
+            deny: deny.iter().map(std::string::ToString::to_string).collect(),
             ..Default::default()
         };
         crate::guard::Policy::build(&src).0

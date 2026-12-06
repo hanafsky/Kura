@@ -31,8 +31,10 @@ use crate::pattern::Pattern;
 use crate::preview::{prefetch_around, step_media};
 use crate::text_view::{self, TextDoc};
 
-// `CommandMenu` keeps the action name `command_menu`.
-#[allow(clippy::enum_variant_names)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "`CommandMenu` keeps the action name `command_menu`"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Exit kura.
@@ -392,7 +394,7 @@ impl App {
             | Command::Paste
                 if filer && in_archive =>
             {
-                self.notify_error(crate::archive_fs::READ_ONLY)
+                self.notify_error(crate::archive_fs::READ_ONLY);
             }
             Command::OpenExternal
             | Command::OpenEditor
@@ -403,19 +405,19 @@ impl App {
             | Command::RunExternal(_)
                 if (filer || matches!(self.mode, Mode::Preview)) && in_archive =>
             {
-                self.notify_info(crate::archive_fs::NOT_INSIDE)
+                self.notify_info(crate::archive_fs::NOT_INSIDE);
             }
             Command::ToggleBookmark if filer && in_archive => {
-                self.notify_info(crate::archive_fs::NOT_BOOKMARKED)
+                self.notify_info(crate::archive_fs::NOT_BOOKMARKED);
             }
             // Features that work on local files only (`x` uses the OS trash).
             Command::OpenEditor | Command::CopyAtPaths | Command::ToggleWorktrees
                 if filer && !local =>
             {
-                self.notify_info(LOCAL_ONLY)
+                self.notify_info(LOCAL_ONLY);
             }
             Command::OpenExternal if (filer || matches!(self.mode, Mode::Preview)) && !local => {
-                self.notify_info(LOCAL_ONLY)
+                self.notify_info(LOCAL_ONLY);
             }
             Command::Diff if filer && !both_local => self.notify_info(LOCAL_ONLY),
             Command::MoveDown(n) => self.move_by(n, true),
@@ -459,7 +461,7 @@ impl App {
                 }
             }
             Command::PageDown(n) if matches!(self.mode, Mode::Preview) => {
-                self.preview_page(n, true)
+                self.preview_page(n, true);
             }
             Command::PageUp(n) if matches!(self.mode, Mode::Preview) => self.preview_page(n, false),
             Command::PageDown(n) => self.scroll_pages(n, false, true),
@@ -539,7 +541,7 @@ impl App {
             }
             Command::Annotate if matches!(self.mode, Mode::Preview) => self.start_annotation(),
             Command::ToggleFullscreen if matches!(self.mode, Mode::Preview) => {
-                self.toggle_fullscreen()
+                self.toggle_fullscreen();
             }
             Command::RotateRight if matches!(self.mode, Mode::Preview) => self.rotate_preview(true),
             Command::RotateLeft if matches!(self.mode, Mode::Preview) => self.rotate_preview(false),
@@ -551,7 +553,7 @@ impl App {
                 }
             }
             Command::PlayVideo if filer || matches!(self.mode, Mode::Preview) => {
-                self.play_selected()
+                self.play_selected();
             }
             Command::OpenEditor if filer => self.edit_selected(),
             Command::OpenEditor if changes => self.edit_change(),
@@ -562,7 +564,7 @@ impl App {
             Command::InvertMarks if filer => self.invert_marks(),
             // The preview hides the other pane, whose marks would change.
             Command::CompareDirs | Command::Compare(_) if filer && self.text_preview.is_some() => {
-                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"))
+                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
             }
             Command::CompareDirs if filer => self.mode = Mode::Compare { selected: 0 },
             Command::CompareDirs if compare => self.mode = Mode::Filer,
@@ -690,7 +692,7 @@ impl App {
                 // The names of the folder are edited: none may be in use.
                 let dir = vec![self.current_pane().current_dir().to_path_buf()];
                 if !crate::actions::refuse_busy(self, &dir, true) {
-                    self.start_bulk_rename()
+                    self.start_bulk_rename();
                 }
             }
             Command::ConfirmBulkRename => self.confirm_bulk_rename(),
@@ -723,7 +725,7 @@ impl App {
             // The preview hides the other pane's cursor, so diffing against
             // it would be a surprise.
             Command::Diff if filer && self.text_preview.is_some() => {
-                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"))
+                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
             }
             Command::Diff if filer => self.show_diff(),
             Command::Refresh if filer => self.refresh_all(),
@@ -758,13 +760,13 @@ impl App {
             // What undo checks may be changing meanwhile.
             // Errors: an info would be hidden by the copy's progress.
             Command::Undo if filer && self.tasks.active() => {
-                self.notify_error(self.tasks.wait_text())
+                self.notify_error(self.tasks.wait_text());
             }
             Command::ConfirmUndo
                 if matches!(self.mode, Mode::ConfirmUndo { .. }) && self.tasks.active() =>
             {
                 self.mode = Mode::Filer;
-                self.notify_error(self.tasks.wait_text())
+                self.notify_error(self.tasks.wait_text());
             }
             Command::Undo if filer => match self.undo.last() {
                 Some(record) => {
@@ -1168,7 +1170,10 @@ impl App {
             ));
             return;
         }
-        let (left_fs, right_fs) = (self.left.fs.clone(), self.right.fs.clone());
+        let (left_fs, right_fs) = (
+            std::sync::Arc::clone(&self.left.fs),
+            std::sync::Arc::clone(&self.right.fs),
+        );
         let files = out.to_read.len();
         let touches = crate::task::Touches {
             reads: vec![left.clone(), right.clone()],
@@ -1586,7 +1591,10 @@ impl App {
                 }
                 switched.then(|| doc.shows_markdown_source())
             }
-            Mode::Filer => self.text_preview.as_mut().and_then(|p| p.toggle_markdown()),
+            Mode::Filer => self
+                .text_preview
+                .as_mut()
+                .and_then(crate::text_view::PanePreview::toggle_markdown),
             _ => return,
         };
         match source {
@@ -3241,7 +3249,7 @@ mod tests {
     /// returned flag is set, read in the background as in kura.
     fn slow_app(dir: &Path) -> (App, Arc<std::sync::atomic::AtomicBool>) {
         let slow = crate::text_load::slow::SlowFs::default();
-        let open = slow.open.clone();
+        let open = Arc::clone(&slow.open);
         let fs: Arc<dyn crate::vfs::Fs> = Arc::new(slow);
         let mut app = app_in(dir);
         app.left = Pane::with_fs(fs, crate::vfs::Location::Local(dir.to_path_buf())).unwrap();
@@ -3387,8 +3395,12 @@ mod tests {
         fs::write(tmp.path().join("b.tgz"), gzip(&tar)).unwrap();
         fs::write(tmp.path().join("c.zip"), "not a zip").unwrap();
         let mut app = app_in(tmp.path());
-        let lines =
-            |doc: &TextDoc| -> Vec<String> { doc.lines.iter().map(|l| l.to_string()).collect() };
+        let lines = |doc: &TextDoc| -> Vec<String> {
+            doc.lines
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect()
+        };
         select_name(&mut app, "a.zip");
         let _ = app.apply(Command::ToggleTextPreview);
         assert!(
@@ -3494,7 +3506,7 @@ mod tests {
         fs::write(tmp.path().join("b.txt"), "b\n").unwrap();
         fs::create_dir(tmp.path().join("empty")).unwrap();
         let slow = crate::text_load::slow::SlowFs::default();
-        let opens = slow.opens.clone();
+        let opens = Arc::clone(&slow.opens);
         let fs: Arc<dyn crate::vfs::Fs> = Arc::new(slow);
         let mut app = app_in(tmp.path());
         app.left =
@@ -3604,7 +3616,7 @@ mod tests {
     fn deny_policy(dir: &Path, deny: &[&str]) -> crate::guard::Policy {
         let src = crate::guard::Sources {
             launch_dir: dir.to_path_buf(),
-            deny: deny.iter().map(|d| d.to_string()).collect(),
+            deny: deny.iter().map(std::string::ToString::to_string).collect(),
             ..Default::default()
         };
         crate::guard::Policy::build(&src).0
@@ -5817,7 +5829,6 @@ mod tests {
         use super::*;
         use crate::vfs::{mem::MemFs, Fs, Location};
         use crate::watch::FsEvent;
-        use std::sync::Arc;
 
         fn remote(path: &str) -> Location {
             Location::Remote {
@@ -5829,7 +5840,7 @@ mod tests {
         /// `app.left` lists `/r` on `fs`; the right pane is the local `dir`.
         fn app_with(dir: &Path, fs: &Arc<MemFs>) -> App {
             let mut app = app_in(dir);
-            app.left = Pane::with_fs(fs.clone(), remote("/r")).unwrap();
+            app.left = Pane::with_fs(Arc::<MemFs>::clone(fs), remote("/r")).unwrap();
             app
         }
 
@@ -6228,7 +6239,7 @@ mod tests {
             let delete_all = |app: &mut App, stop_at: usize| {
                 let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
                 app.progress = Box::new(Recorder {
-                    seen: seen.clone(),
+                    seen: Arc::clone(&seen),
                     stop_at,
                 });
                 let _ = app.apply(Command::GoTop); // sub
@@ -6266,7 +6277,12 @@ mod tests {
                 "Delete cancelled (deleted 0 item(s), removed 2/5 entries)"
             );
             // The listing shows what is left.
-            let names: Vec<_> = app.left.items.iter().map(|e| e.file_name()).collect();
+            let names: Vec<_> = app
+                .left
+                .items
+                .iter()
+                .map(crate::vfs::Entry::file_name)
+                .collect();
             assert_eq!(names, ["sub", "a.txt"]);
 
             // `Esc` after `sub`, before `a.txt`.
@@ -6354,7 +6370,7 @@ mod tests {
             // What `remote::connect` does once ssh is up.
             let fs = fake();
             app.pending_connect = None;
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             assert_eq!(app.left.location, remote("/r"));
             assert_eq!(info(&app), "Connected to web");
             assert_eq!(names(&app), ["sub", "a.txt"]);
@@ -6392,7 +6408,7 @@ mod tests {
             let tmp = abcd();
             let mut app = app_in(tmp.path());
             let fs = fake();
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             fs.kill();
             app.switch_pane();
             app.connect_host("web");
@@ -6400,7 +6416,7 @@ mod tests {
             assert_eq!(app.right.local_dir(), Some(tmp.path()));
             // The new session replaces the broken one.
             let fresh = fake();
-            app.open_remote("web", fresh.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fresh), "/r".into());
             assert_eq!(app.connections.len(), 1);
             app.pending_connect = None;
             app.connect_host("web");
@@ -6412,7 +6428,7 @@ mod tests {
             let tmp = abcd();
             let mut app = app_in(tmp.path());
             let fs = fake();
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             let _ = app.apply(Command::Open); // /r/sub
             assert_eq!(app.left.location, remote("/r/sub"));
             let _ = app.apply(Command::ToggleHosts);
@@ -6464,7 +6480,7 @@ mod tests {
             let tmp = abcd();
             let mut app = app_in(tmp.path());
             let fs = fake();
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             let _ = app.apply(Command::Open); // /r/sub
             let _ = app.apply(Command::ToggleHosts);
             let _ = app.apply(Command::Open); // Local
@@ -6484,7 +6500,7 @@ mod tests {
             let state = tempfile::tempdir().unwrap();
             let mut app = app_with_bookmarks(tmp.path(), state.path());
             let fs = fake();
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             let _ = app.apply(Command::Open); // /r/sub
             let _ = app.apply(Command::ToggleBookmark);
             assert_eq!(info(&app), "Bookmarked web:/r/sub");
@@ -6680,7 +6696,7 @@ mod tests {
                 &[("/r/a.txt", "hello"), ("/r/sub/b", "b")],
             );
             let mut app = app_with(tmp.path(), &fs);
-            app.right = Pane::with_fs(fs.clone(), remote(right)).unwrap();
+            app.right = Pane::with_fs(Arc::<MemFs>::clone(&fs), remote(right)).unwrap();
             (app, fs, tmp)
         }
 
@@ -6833,7 +6849,7 @@ mod tests {
             let db = MemFs::with(&["/d"], &[]);
             let mut app = app_with(tmp.path(), &web);
             app.right = Pane::with_fs(
-                db.clone(),
+                Arc::<MemFs>::clone(&db),
                 Location::Remote {
                     host: "db".into(),
                     path: "/d".into(),
@@ -6873,7 +6889,7 @@ mod tests {
             let mut app = app_with(tmp.path(), &fs);
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: usize::MAX,
             });
             let _ = app.apply(Command::ToggleMark);
@@ -6897,7 +6913,7 @@ mod tests {
             let out = tempfile::tempdir().unwrap();
             let _ = app.apply(Command::ChangeDir(out.path().to_path_buf()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: seen.lock().unwrap().len() + 2,
             });
             let _ = app.apply(Command::Paste);
@@ -6912,7 +6928,7 @@ mod tests {
             let mut app = app_with(tmp.path(), &fs);
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: usize::MAX,
             });
             select(&mut app, "a.txt");
@@ -6939,7 +6955,7 @@ mod tests {
             let mut app = app_with(tmp.path(), &fs);
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: usize::MAX,
             });
             select(&mut app, "a.txt");
@@ -6980,7 +6996,7 @@ mod tests {
             app.right.change_dir(out.path().to_path_buf()).unwrap();
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: usize::MAX,
             });
             select(&mut app, "a");
@@ -6997,7 +7013,7 @@ mod tests {
             select(&mut app, "e");
             seen.lock().unwrap().clear();
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: 2,
             });
             let _ = app.apply(Command::CopyToOther);
@@ -7014,7 +7030,6 @@ mod tests {
 
     mod ai_guard {
         use super::*;
-        use crate::guard::Origin;
 
         /// The start folder `proj` (with `a.txt`, `.env`, `secrets/key`), a
         /// folder `out` outside it, and an app started in `proj` whose AI
@@ -7243,7 +7258,6 @@ mod tests {
     /// the other pane; see [`crate::drop`].
     mod drops {
         use super::*;
-        use crate::drop::{DropChoice, DropFrom};
 
         /// The left pane lists `dst` (active), the right one `other`; the
         /// files dropped from outside are in a third folder.
@@ -7530,7 +7544,6 @@ mod tests {
 
     mod drops_elsewhere {
         use super::*;
-        use crate::drop::DropChoice;
         use crate::vfs::{mem::MemFs, Location};
 
         #[test]
@@ -7544,7 +7557,7 @@ mod tests {
                 host: "web".into(),
                 path: "/r".into(),
             };
-            app.left = Pane::with_fs(memfs.clone(), host).unwrap();
+            app.left = Pane::with_fs(Arc::<MemFs>::clone(&memfs), host).unwrap();
             let _ = app.apply(Command::OfferDrop(vec![outside.path().join("up.txt")]));
             let _ = app.apply(Command::DropChoose(DropChoice::Copy));
             assert!(matches!(app.mode, Mode::Filer), "{}", message(&app));
@@ -7563,7 +7576,7 @@ mod tests {
                 host: "web".into(),
                 path: "/r".into(),
             };
-            app.right = Pane::with_fs(memfs.clone(), host).unwrap();
+            app.right = Pane::with_fs(Arc::<MemFs>::clone(&memfs), host).unwrap();
             let _ = app.apply(Command::OfferDrop(vec![outside.path().join("up.txt")]));
             let _ = app.apply(Command::DropInto(PaneType::Right));
             let _ = app.apply(Command::DropChoose(DropChoice::Copy));
