@@ -37,7 +37,9 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
 });
 
 fn lock() -> std::sync::MutexGuard<'static, Registry> {
-    REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
+    REGISTRY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Kill the process group `pgid` (made by `process_group(0)`).

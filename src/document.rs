@@ -329,7 +329,9 @@ impl Converter<'_> {
         if pdf.exists() {
             return Ok(pdf);
         }
-        let _one_at_a_time = SOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+        let _one_at_a_time = SOFFICE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Another worker may have converted it while this one waited.
         if pdf.exists() {
             return Ok(pdf);

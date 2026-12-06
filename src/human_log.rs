@@ -1240,13 +1240,16 @@ mod tests {
         let src = Sources {
             launch_dir: launch.to_path_buf(),
             home: Some(w.home.clone()),
-            deny: deny.iter().map(|s| s.to_string()).collect(),
+            deny: deny.iter().map(std::string::ToString::to_string).collect(),
             claude_settings: true,
             claude_files: claude_files(Some(&w.home), launch),
             ..Sources::default()
         };
         let policy = Policy::build(&src).0;
-        let private: Vec<String> = private.iter().map(|s| s.to_string()).collect();
+        let private: Vec<String> = private
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         Sensitive::new(&policy, &private, Some(&w.home), true)
     }
 

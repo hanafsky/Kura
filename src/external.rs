@@ -1013,7 +1013,7 @@ mod tests {
     fn a_list_is_shown_as_a_string_that_reads_back() {
         let list: Vec<String> = ["sh", "-c", "echo \"$1\" >&2; exit 4", "", "a\\b", "{file}"]
             .iter()
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
         let shown = join_words(&list);
         assert_eq!(shown, r#"sh -c "echo \"$1\" >&2; exit 4" "" "a\\b" {file}"#);
@@ -1485,7 +1485,7 @@ mod tests {
     fn deny_policy(dir: &Path, deny: &[&str]) -> crate::guard::Policy {
         let src = crate::guard::Sources {
             launch_dir: dir.to_path_buf(),
-            deny: deny.iter().map(|d| d.to_string()).collect(),
+            deny: deny.iter().map(std::string::ToString::to_string).collect(),
             ..Default::default()
         };
         crate::guard::Policy::build(&src).0

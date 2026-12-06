@@ -331,7 +331,7 @@ pub fn wrap_hanging(line: &Line, width: usize, hang: Option<&Line>) -> Vec<Line<
         })
         .collect();
     let widths: Vec<usize> = cells.iter().map(|(ch, _)| char_width(*ch)).collect();
-    let hang_width = hang.map_or(0, |h| h.width());
+    let hang_width = hang.map_or(0, ratatui::prelude::Line::width);
     let word = hang.is_some();
     let rest_width = if hang_width < width {
         width - hang_width

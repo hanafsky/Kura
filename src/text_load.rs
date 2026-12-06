@@ -228,7 +228,9 @@ impl Worker {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Slot> {
-        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+        self.slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn alive(&self) -> bool {
@@ -237,7 +239,10 @@ impl Worker {
 
     /// Whether it has been reading one request for `stuck` or longer.
     fn stuck(&self, stuck: Duration) -> bool {
-        let since = *self.since.lock().unwrap_or_else(|e| e.into_inner());
+        let since = *self
+            .since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         since.is_some_and(|t| t.elapsed() >= stuck)
     }
 
@@ -282,10 +287,15 @@ fn worker(me: Arc<Worker>, current: Arc<AtomicU64>, tx: mpsc::Sender<Done>) {
                 if let Some(next) = slot.request.take() {
                     break next;
                 }
-                slot = me.ready.wait(slot).unwrap_or_else(|e| e.into_inner());
+                slot = me
+                    .ready
+                    .wait(slot)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        *me.since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        *me.since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
         let cancelled = || current.load(Ordering::SeqCst) != generation;
         // Reading on in a compressed tar to a member stops too (#204).
         let now = current.clone();
@@ -296,7 +306,9 @@ fn worker(me: Arc<Worker>, current: Arc<AtomicU64>, tx: mpsc::Sender<Done>) {
         let loaded =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&request, &cancelled)))
                 .unwrap_or_else(|_| Some(Loaded::Failed(stopped())));
-        *me.since.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *me.since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         if let Some(loaded) = loaded {
             if !cancelled() && tx.send(Done { generation, loaded }).is_err() {
                 return;

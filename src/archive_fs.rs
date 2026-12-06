@@ -588,7 +588,11 @@ impl ArchiveFs {
     /// the one the last read left, if it has not passed `at`, else read
     /// anew from the start.
     fn tar_cursor(&self, at: u64, step: usize) -> io::Result<TarCursor> {
-        let kept = self.cursor.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let kept = self
+            .cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(cursor) = kept.filter(|c| c.pos <= at) {
             return Ok(cursor);
         }
@@ -669,7 +673,10 @@ impl Read for TarMember {
 impl Drop for TarMember {
     fn drop(&mut self) {
         if let Some(cursor) = self.cursor.take() {
-            *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(cursor);
+            *self
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cursor);
         }
     }
 }
@@ -836,7 +843,10 @@ impl Fs for ArchiveFs {
     /// the decompressor (up to 256 MiB for xz) or the connection's file
     /// handle is not kept with it.
     fn release_readers(&self) {
-        self.cursor.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 }
 

@@ -739,7 +739,7 @@ mod tests {
     fn custom(program: &str, args: &[&str]) -> Opener {
         Opener::Custom {
             program: program.into(),
-            args: args.iter().map(|a| a.to_string()).collect(),
+            args: args.iter().map(std::string::ToString::to_string).collect(),
         }
     }
 

@@ -990,7 +990,7 @@ fn collect_tar<R: Read>(
         }
         // Its extension headers (and data) are not where the size says;
         // the tar crate reads them only when not raw.
-        if t.is_gnu_sparse() && header.as_gnu().is_some_and(|g| g.is_extended()) {
+        if t.is_gnu_sparse() && header.as_gnu().is_some_and(tar::GnuHeader::is_extended) {
             listing.stopped = Some(Stop::Sparse);
             break;
         }
@@ -1012,7 +1012,7 @@ fn collect_tar<R: Read>(
         let link = pax_value(pax, "linkpath")
             .map(<[u8]>::to_vec)
             .or(ext.long_link.map(trim_nuls))
-            .or_else(|| header.link_name_bytes().map(|l| l.into_owned()));
+            .or_else(|| header.link_name_bytes().map(std::borrow::Cow::into_owned));
         use tar::EntryType as T;
         let member_kind = match t {
             T::Regular | T::Continuous | T::GNUSparse => MemberKind::File,

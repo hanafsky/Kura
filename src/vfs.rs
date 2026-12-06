@@ -918,7 +918,7 @@ mod tests {
 
         let mut entries = LocalFs.read_dir(root).unwrap();
         entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
-        let names: Vec<_> = entries.iter().map(|e| e.file_name()).collect();
+        let names: Vec<_> = entries.iter().map(super::Entry::file_name).collect();
         assert_eq!(names, ["d", "dangling", "f", "ld"]);
         let [d, dangling, f, ld] = &entries[..] else {
             unreachable!()
@@ -1028,7 +1028,7 @@ mod tests {
         let fs = mem::MemFs::with(&[], &[("/d/a", "a"), ("/d/x", "x")]);
         fs.make_unreadable("/d/x");
         let names: Vec<_> = fs.read_dir(Path::new("/d")).unwrap();
-        let names: Vec<_> = names.iter().map(|e| e.file_name()).collect();
+        let names: Vec<_> = names.iter().map(super::Entry::file_name).collect();
         assert_eq!(names, ["a"]);
         let all = fs.read_dir_all(Path::new("/d")).unwrap();
         assert_eq!(all.len(), 2);

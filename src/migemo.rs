@@ -324,7 +324,7 @@ fn pair(a: char, b: char) -> &'static [String] {
         let mut add = |a: char, b: char, spellings: &[&str]| {
             map.entry((a, b))
                 .or_default()
-                .extend(spellings.iter().map(|s| s.to_string()));
+                .extend(spellings.iter().map(std::string::ToString::to_string));
         };
         // The i-kana with small ゃ ゅ ぇ ょ, by the starts of their spellings.
         let rows: &[(char, &[&str])] = &[

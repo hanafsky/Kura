@@ -403,7 +403,11 @@ prunable gitdir file points to non-existent location
 
     #[test]
     fn agents_label_names_the_first_and_counts_the_rest() {
-        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let names = |n: &[&str]| {
+            n.iter()
+                .map(std::string::ToString::to_string)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(agents_label(&[]), "");
         assert_eq!(agents_label(&names(&["Claude Code"])), "Claude Code");
         assert_eq!(agents_label(&names(&["a", "b"])), "a +1");

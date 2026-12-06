@@ -208,7 +208,11 @@ impl App {
     /// Handle the agents that finished since the last turn of the event
     /// loop; whether there was one.
     pub fn poll_agent_done(&mut self) -> bool {
-        let Some(done) = self.agent_watch.as_ref().map(|w| w.drain()) else {
+        let Some(done) = self
+            .agent_watch
+            .as_ref()
+            .map(super::agent_events::Watch::drain)
+        else {
             return false;
         };
         // Read each time, so `Ctrl-r` applies a new `[agent] on_done`.

@@ -336,7 +336,12 @@ impl Drop for Server {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        for (_, stream) in self.open.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        for (_, stream) in self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }
@@ -368,7 +373,7 @@ fn accept_loop(
             continue;
         };
         open.lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, copy);
         active.fetch_add(1, Ordering::SeqCst);
         let (scope, open2, active2) = (scope.clone(), open.clone(), active.clone());
@@ -376,11 +381,18 @@ fn accept_loop(
             .name("html-serve-conn".into())
             .spawn(move || {
                 let _ = serve(stream, addr, &scope);
-                open2.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                open2
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id);
                 active2.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
-            if let Some(s) = open.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+            if let Some(s) = open
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&id)
+            {
                 let _ = s.shutdown(Shutdown::Both);
             }
             active.fetch_sub(1, Ordering::SeqCst);

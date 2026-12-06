@@ -1008,7 +1008,7 @@ mod tests {
     fn tall_images_are_cut_into_pages() {
         let img = DynamicImage::new_rgb8(192, 108 * 2 + 50);
         let pages = split_pages(&img, (1920, 1080));
-        let heights: Vec<u32> = pages.iter().map(|p| p.height()).collect();
+        let heights: Vec<u32> = pages.iter().map(image::DynamicImage::height).collect();
         assert_eq!(heights, [108, 108, 50]);
         assert!(pages.iter().all(|p| p.width() == 192));
         // A page and a few rows more stays one page.

@@ -378,7 +378,8 @@ fn send_message(target: &ipc::Target, message: Message, cwd: &Path) -> i32 {
             }
         }),
         Message::List => {
-            let all: Vec<serde_json::Value> = ipc::list().iter().map(|c| c.to_json()).collect();
+            let all: Vec<serde_json::Value> =
+                ipc::list().iter().map(ipc::Candidate::to_json).collect();
             json_out(&serde_json::json!({ "ok": true, "kura": all }));
             return 0;
         }

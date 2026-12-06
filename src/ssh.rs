@@ -61,7 +61,10 @@ impl StderrLog {
                 if l.echo.load(Ordering::Relaxed) {
                     let _ = writeln!(io::stderr(), "{line}\r");
                 }
-                let mut lines = l.lines.lock().unwrap_or_else(|e| e.into_inner());
+                let mut lines = l
+                    .lines
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if lines.len() == KEEP_LINES {
                     lines.pop_front();
                 }
@@ -73,7 +76,10 @@ impl StderrLog {
     }
 
     fn lines(&self) -> Vec<String> {
-        let lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        let lines = self
+            .lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         lines.iter().cloned().collect()
     }
 }
@@ -234,7 +240,7 @@ mod tests {
     use std::path::Path;
 
     fn lines(text: &[&str]) -> Vec<String> {
-        text.iter().map(|s| s.to_string()).collect()
+        text.iter().map(std::string::ToString::to_string).collect()
     }
 
     fn closed() -> io::Error {

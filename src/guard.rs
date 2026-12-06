@@ -1020,7 +1020,10 @@ impl Sensitive {
         home: Option<&Path>,
         claude_settings: bool,
     ) -> Sensitive {
-        let mut entries: Vec<String> = DEFAULT_PRIVATE.iter().map(|s| s.to_string()).collect();
+        let mut entries: Vec<String> = DEFAULT_PRIVATE
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         if home.is_none() {
             // `~/x` without a home folder would cover everything.
             entries.clear();

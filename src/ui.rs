@@ -2013,7 +2013,7 @@ fn draw_compare(
             let name = crate::keymap::action_name(&cmd).unwrap_or_default();
             crate::keymap::keys_for(crate::keymap::KeyMode::Compare, keymap, name)
                 .first()
-                .map(|k| k.label())
+                .map(super::keymap::Key::label)
                 .unwrap_or_default()
         })
         .collect();
@@ -2160,7 +2160,7 @@ fn help_items(rows: &[crate::keymap::HelpRow], avail: usize) -> Vec<ListItem<'st
                 } else {
                     vec![keys(row)]
                 };
-                let indent: usize = head.iter().map(|s| s.width()).sum();
+                let indent: usize = head.iter().map(ratatui::prelude::Span::width).sum();
                 let lines = wrap_to_width(&row.description, avail - indent)
                     .into_iter()
                     .enumerate()
@@ -2437,7 +2437,10 @@ mod tests {
 
     /// The text of key help items, one string per line.
     fn help_text(items: Vec<ListItem<'static>>, avail: u16) -> Vec<String> {
-        let height = items.iter().map(|i| i.height()).sum::<usize>() as u16;
+        let height = items
+            .iter()
+            .map(ratatui::widgets::ListItem::height)
+            .sum::<usize>() as u16;
         let mut term = Terminal::new(TestBackend::new(avail, height)).unwrap();
         term.draw(|f| f.render_widget(List::new(items), f.area()))
             .unwrap();

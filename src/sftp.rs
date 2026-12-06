@@ -815,7 +815,9 @@ impl Inner {
     fn lock_waiting(&self) -> MutexGuard<'_, Session> {
         // A panic while holding the lock leaves the session as it was;
         // carrying on is no worse than any other broken connection.
-        self.session.lock().unwrap_or_else(|e| e.into_inner())
+        self.session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

@@ -103,7 +103,7 @@ mod tests {
     fn cmd(program: &str, args: &[&str]) -> (String, Vec<String>) {
         (
             program.to_string(),
-            args.iter().map(|s| s.to_string()).collect(),
+            args.iter().map(std::string::ToString::to_string).collect(),
         )
     }
 

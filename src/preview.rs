@@ -513,21 +513,29 @@ impl Queue {
     fn picker(&self) -> (Picker, u64) {
         self.picker
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
     fn generation(&self) -> u64 {
-        self.picker.lock().unwrap_or_else(|e| e.into_inner()).1
+        self.picker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
     }
 
     fn set_picker(&self, picker: Picker) {
-        let mut current = self.picker.lock().unwrap_or_else(|e| e.into_inner());
+        let mut current = self
+            .picker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *current = (picker, current.1 + 1);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Jobs> {
-        self.jobs.lock().unwrap_or_else(|e| e.into_inner())
+        self.jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Replace the pending loads and conversions (in priority order),
@@ -614,7 +622,10 @@ impl Queue {
                 jobs.busy += 1;
                 return Some(job);
             }
-            jobs = self.ready.wait(jobs).unwrap_or_else(|e| e.into_inner());
+            jobs = self
+                .ready
+                .wait(jobs)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 
@@ -684,7 +695,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
             let private = queue
                 .guard
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             let denied: html_serve::Denied = Arc::new(move |p: &Path| private.is_private_local(p));
             let copied_html = target.host.is_some() && html::is_html(&target.path);
@@ -931,7 +942,11 @@ impl Previewer {
     /// places `private` covers (denied to AI, `[log] private`, the usual
     /// key folders; everything when the guard's rules cannot be read).
     pub fn set_guard(&mut self, private: &crate::guard::Sensitive) {
-        *self.queue.guard.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(private.clone());
+        *self
+            .queue
+            .guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(private.clone());
     }
 
     /// Turn the shown image a quarter turn clockwise (`clockwise`) or

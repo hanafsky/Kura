@@ -294,7 +294,7 @@ impl Pane {
         )?;
         self.items = self.filtered(entries);
         self.restore_cursor(cursor);
-        let present: HashSet<&Path> = self.items.iter().map(|e| e.path()).collect();
+        let present: HashSet<&Path> = self.items.iter().map(super::vfs::Entry::path).collect();
         self.marked.retain(|p| present.contains(p.as_path()));
         Ok(())
     }
@@ -466,7 +466,10 @@ impl Pane {
         let Some(parent) = self.current_dir().parent().map(Path::to_path_buf) else {
             return Ok(());
         };
-        let came_from = self.current_dir().file_name().map(|n| n.to_os_string());
+        let came_from = self
+            .current_dir()
+            .file_name()
+            .map(std::ffi::OsStr::to_os_string);
         self.change_dir(parent)?;
         if let Some(name) = came_from {
             if let Some(pos) = self.items.iter().position(|e| e.file_name() == name) {
@@ -943,7 +946,10 @@ impl App {
     /// The terminal was resized: if the cell size was unknown at startup and
     /// the window size now has pixels, switch to the real image protocol.
     pub fn on_resize(&mut self) {
-        let upgraded = self.graphics_retry.as_ref().and_then(|r| r.on_resize());
+        let upgraded = self
+            .graphics_retry
+            .as_ref()
+            .and_then(super::graphics::Retry::on_resize);
         if let Some((picker, info)) = upgraded {
             self.set_picker(picker, info);
         }
@@ -2046,7 +2052,11 @@ mod tests {
         pane.marked.insert(root.join("same"));
         pane.marked.insert(root.join("new"));
         pane.toggle_git_filter().unwrap();
-        let names: Vec<_> = pane.items.iter().map(|e| e.file_name()).collect();
+        let names: Vec<_> = pane
+            .items
+            .iter()
+            .map(super::super::vfs::Entry::file_name)
+            .collect();
         assert_eq!(names, ["dirty", "changed", "new"]); // directories first
         assert_eq!(pane.items[pane.selected].file_name(), "new");
         // Marks on hidden entries are dropped so they are never acted on.

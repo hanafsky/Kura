@@ -1586,7 +1586,10 @@ impl App {
                 }
                 switched.then(|| doc.shows_markdown_source())
             }
-            Mode::Filer => self.text_preview.as_mut().and_then(|p| p.toggle_markdown()),
+            Mode::Filer => self
+                .text_preview
+                .as_mut()
+                .and_then(super::text_view::PanePreview::toggle_markdown),
             _ => return,
         };
         match source {
@@ -3387,8 +3390,12 @@ mod tests {
         fs::write(tmp.path().join("b.tgz"), gzip(&tar)).unwrap();
         fs::write(tmp.path().join("c.zip"), "not a zip").unwrap();
         let mut app = app_in(tmp.path());
-        let lines =
-            |doc: &TextDoc| -> Vec<String> { doc.lines.iter().map(|l| l.to_string()).collect() };
+        let lines = |doc: &TextDoc| -> Vec<String> {
+            doc.lines
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect()
+        };
         select_name(&mut app, "a.zip");
         let _ = app.apply(Command::ToggleTextPreview);
         assert!(
@@ -3604,7 +3611,7 @@ mod tests {
     fn deny_policy(dir: &Path, deny: &[&str]) -> crate::guard::Policy {
         let src = crate::guard::Sources {
             launch_dir: dir.to_path_buf(),
-            deny: deny.iter().map(|d| d.to_string()).collect(),
+            deny: deny.iter().map(std::string::ToString::to_string).collect(),
             ..Default::default()
         };
         crate::guard::Policy::build(&src).0
@@ -6266,7 +6273,12 @@ mod tests {
                 "Delete cancelled (deleted 0 item(s), removed 2/5 entries)"
             );
             // The listing shows what is left.
-            let names: Vec<_> = app.left.items.iter().map(|e| e.file_name()).collect();
+            let names: Vec<_> = app
+                .left
+                .items
+                .iter()
+                .map(crate::vfs::Entry::file_name)
+                .collect();
             assert_eq!(names, ["sub", "a.txt"]);
 
             // `Esc` after `sub`, before `a.txt`.
