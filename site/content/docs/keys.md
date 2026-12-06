@@ -42,7 +42,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `m` / `F6` | Move the selection to the other pane's directory (no confirmation; not while the preview `P` is open) |
 | `<` | Open the other pane's directory in this pane (the focus stays; see [Moving](@/docs/basics.md#moving)) |
 | `>` | Open this pane's directory in the other pane (the focus stays) |
-| `Y` | Copy the selection as `@path` references, or send them to an agent in herdr |
+| `Y` | Copy the selection as `@path` references, or send them to an agent in herdr (or to Claude Code connected with [`/ide`](@/docs/agents.md#claude-ide)) |
 | `C` | Copy the selection to the system clipboard as files, to paste in Finder, Explorer, Slack or a mail (see [Copying files to other apps](@/docs/basics.md#copy-files)) |
 | `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` (the dialog says `no Trash on <host>`) |
 | `X` | Delete the selection permanently (asks first) |

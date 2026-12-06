@@ -265,6 +265,13 @@ pub const SETTINGS: &[Setting] = &[
         "When an agent in herdr / Herdr.app finishes its work: re-read the panes and say so (notify), also open the `A` list (open_changes), or nothing (off)",
     ),
     setting(
+        "agent",
+        "claude_ide",
+        Kind::Bool,
+        None,
+        "Experimental: let Claude Code connect to kura with `/ide` (its unofficial IDE protocol), and `Y` send the marked entries to it as @ mentions while it is connected (default false)",
+    ),
+    setting(
         "startup",
         "sort",
         Kind::OneOf(SORT_NAMES),
@@ -494,6 +501,11 @@ impl Settings {
             Some("off") => OnDone::Off,
             _ => OnDone::Notify,
         }
+    }
+
+    /// `[agent] claude_ide` (default false).
+    pub fn claude_ide(&self) -> bool {
+        self.flag("agent", "claude_ide").unwrap_or(false)
     }
 
     /// `[startup] pane_ratio`: the left pane's share of the width in

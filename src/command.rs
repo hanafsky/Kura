@@ -388,6 +388,12 @@ impl App {
             {
                 return ControlFlow::Break(())
             }
+            // `Y` to Claude Code (#25): local files only, said as such.
+            Command::CopyAtPaths
+                if filer && !local && self.claude_ide_route() == crate::claude_ide::Route::Ide =>
+            {
+                self.notify_error(crate::claude_ide::LOCAL_ONLY);
+            }
             // Inside an archive (#204): read-only, and its files are not
             // files on the disk that a program could open.
             Command::Delete(_)
@@ -3619,6 +3625,171 @@ mod tests {
         let _ = app.apply(Command::SortMenu);
         let _ = app.apply(Command::CopyAtPaths);
         assert_eq!(last_copy(), None);
+    }
+
+    /// `Y` with `[agent] claude_ide` (#25): to the connected Claude Code
+    /// as `@` mentions, else as before.
+    #[cfg(unix)]
+    mod claude_ide {
+        use super::*;
+        use crate::claude_ide::tests::{connect_ready, read_json, start};
+        use serde_json::{json, Value};
+        use std::net::TcpStream;
+        use tungstenite::WebSocket;
+
+        struct Setup {
+            app: App,
+            ws: Option<WebSocket<TcpStream>>,
+            _locks: tempfile::TempDir,
+        }
+
+        /// kura in `dir` with the server on (its lock files elsewhere),
+        /// and a Claude Code connected if `connect`.
+        fn setup(dir: &Path, connect: bool) -> Setup {
+            let locks = tempfile::tempdir().unwrap();
+            let (ide, path, lock) = start(locks.path(), vec![dir.to_path_buf()]);
+            let ws = connect.then(|| connect_ready(&ide, &lock, &path));
+            let mut app = app_in(dir);
+            app.claude_ide = Some(ide);
+            Setup {
+                app,
+                ws,
+                _locks: locks,
+            }
+        }
+
+        fn mentioned(ws: &mut WebSocket<TcpStream>, n: usize) -> Vec<Value> {
+            (0..n).map(|_| read_json(ws)["params"].clone()).collect()
+        }
+
+        #[test]
+        fn y_mentions_the_marked_entries_while_connected() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            let _ = s.app.apply(Command::MoveDown(1));
+            let _ = s.app.apply(Command::ToggleMark);
+            let _ = s.app.apply(Command::MoveDown(2));
+            let _ = s.app.apply(Command::ToggleMark);
+            let _ = s.app.apply(Command::CopyAtPaths);
+            let path = |n: &str| tmp.path().join(n).to_str().unwrap().to_string();
+            assert_eq!(
+                mentioned(s.ws.as_mut().unwrap(), 2),
+                [
+                    json!({"filePath": path("b")}),
+                    json!({"filePath": path("d")})
+                ]
+            );
+            assert_eq!(message(&s.app), "Sent 2 path(s) to Claude Code");
+            assert!(marked(&s.app).is_empty());
+            // Not copied as well.
+            assert_eq!(last_copy(), None);
+        }
+
+        #[test]
+        fn y_without_marks_mentions_the_cursor_entry_folders_too() {
+            let tmp = abcd();
+            fs::create_dir(tmp.path().join("dir")).unwrap();
+            let mut s = setup(tmp.path(), true);
+            while selected_name(&s.app) != "dir" {
+                let _ = s.app.apply(Command::MoveDown(1));
+            }
+            let _ = s.app.apply(Command::CopyAtPaths);
+            let dir = tmp.path().join("dir").to_str().unwrap().to_string();
+            assert_eq!(
+                mentioned(s.ws.as_mut().unwrap(), 1),
+                [json!({"filePath": dir})]
+            );
+        }
+
+        #[test]
+        fn y_copies_as_before_while_not_connected_and_says_so() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), false);
+            let _ = s.app.apply(Command::CopyAtPaths);
+            assert_eq!(last_copy().as_deref(), Some("@a"));
+            assert_eq!(
+                message(&s.app),
+                "Copied 1 path(s) (Claude Code not connected)"
+            );
+        }
+
+        #[test]
+        fn y_copies_as_before_when_the_feature_is_off() {
+            let tmp = abcd();
+            let mut app = app_in(tmp.path());
+            let _ = app.apply(Command::CopyAtPaths);
+            assert_eq!(last_copy().as_deref(), Some("@a"));
+            assert_eq!(message(&app), "Copied 1 path(s)");
+        }
+
+        #[test]
+        fn y_refuses_entries_on_an_ssh_host_or_in_an_archive() {
+            use crate::vfs::{mem::MemFs, Location};
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            let fs = MemFs::with(&["/r"], &[("/r/a.txt", "hello")]);
+            let remote = Location::Remote {
+                host: "web".into(),
+                path: "/r".into(),
+            };
+            let archive = Location::Archive {
+                outer: Box::new(Location::Local(tmp.path().join("x.zip"))),
+                path: "/r".into(),
+            };
+            for location in [remote, archive] {
+                s.app.left = Pane::with_fs(Arc::<MemFs>::clone(&fs), location).unwrap();
+                s.app.message = None;
+                let _ = s.app.apply(Command::CopyAtPaths);
+                assert_eq!(message(&s.app), crate::claude_ide::LOCAL_ONLY.en);
+                assert_eq!(last_copy(), None);
+            }
+            // Nothing reached Claude Code: the next message is a later
+            // mention from the local pane.
+            s.app.left = Pane::new(tmp.path().to_path_buf()).unwrap();
+            let _ = s.app.apply(Command::CopyAtPaths);
+            let a = tmp.path().join("a").to_str().unwrap().to_string();
+            assert_eq!(
+                mentioned(s.ws.as_mut().unwrap(), 1),
+                [json!({"filePath": a})]
+            );
+        }
+
+        #[test]
+        fn y_refuses_paths_denied_to_ai() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            s.app.guard = deny_policy(tmp.path(), &["a"]);
+            let _ = s.app.apply(Command::CopyAtPaths);
+            assert!(message(&s.app).starts_with("Not sent to Claude Code"));
+            assert!(message(&s.app).contains(crate::ade::DENIED_WARNING.en));
+            let _ = s.app.apply(Command::MoveDown(1));
+            let _ = s.app.apply(Command::CopyAtPaths);
+            let b = tmp.path().join("b").to_str().unwrap().to_string();
+            // `a` never went.
+            assert_eq!(
+                mentioned(s.ws.as_mut().unwrap(), 1),
+                [json!({"filePath": b})]
+            );
+        }
+
+        #[test]
+        fn the_lock_file_lists_the_panes_folders() {
+            let tmp = abcd();
+            fs::create_dir(tmp.path().join("sub")).unwrap();
+            let mut s = setup(tmp.path(), false);
+            s.app.right = Pane::new(tmp.path().join("sub")).unwrap();
+            let _ = s.app.poll_claude_ide();
+            let path = s.app.claude_ide.as_ref().unwrap().lock_path().unwrap();
+            let want = json!([
+                tmp.path().to_str().unwrap(),
+                tmp.path().join("sub").to_str().unwrap()
+            ]);
+            assert!(crate::claude_ide::tests::wait_for(|| {
+                let lock: Value =
+                    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+                lock["workspaceFolders"] == want
+            }));
+        }
     }
 
     /// Only `dir` allowed to AI, with these `[ai] deny` entries.

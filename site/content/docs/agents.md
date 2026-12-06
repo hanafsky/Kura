@@ -114,6 +114,20 @@ The red pen of the preview (`a`, see [Red pen](@/docs/preview.md#red-pen)) sends
 
 **Elsewhere** (and in Herdr.app), `Y` copies to the system clipboard. The text is sent with the OSC 52 escape sequence, which works through tmux, herdr and ssh. Because kura cannot tell whether the terminal accepted it, it also writes it with `pbcopy` (macOS), `wl-copy` / `xclip` (Linux) or `clip.exe` (WSL) — except over ssh (`SSH_CONNECTION`, `SSH_TTY` or `SSH_CLIENT` set), where only OSC 52 is used. Inside tmux, set `set -g set-clipboard on` in `~/.tmux.conf`. `KURA_CLIPBOARD` changes this: `auto` (the default, as above), `osc52` (OSC 52 only) or `native` (the native tools only).
 
+### Claude Code's `/ide` (experimental) {#claude-ide}
+
+With `claude_ide = true` in [`[agent]`](@/docs/config.md#agent) of the config file, kura also acts as an "IDE" that Claude Code can connect to, and `Y` sends to it directly. This uses **Claude Code's IDE protocol, which Anthropic does not document**: it follows what [claudecode.nvim](https://github.com/coder/claudecode.nvim) and [yazi-claude-ide](https://github.com/FunnyQ/yazi-claude-ide) found out, and a new Claude Code may change it without notice. It is off by default.
+
+1. Start kura in your project. It listens on `127.0.0.1` only and writes a lock file to `~/.claude/ide/` (`$CLAUDE_CONFIG_DIR/ide/` when that is set) with a random token; a connection without the token is refused. The lock file lists the folder kura was started in and the local folders of both panes, and goes away when kura ends.
+2. Run `claude` in the same folder (in another pane) and type `/ide`, then choose kura. The status line says when Claude Code connects or disconnects.
+3. `Y` now puts the marked entries (or the entry under the cursor) into Claude Code's prompt as `@` mentions, one per entry, whole files and folders. Claude Code reads them when you submit the prompt; kura sends paths, never the contents. The status line says how many were sent.
+
+- While no Claude Code is connected, `Y` works as described above (herdr's agent pane or the clipboard) and the status line adds that Claude Code is not connected.
+- Only local files are sent: in a pane on an ssh host or inside an archive, `Y` refuses. Entries denied to AI (`[ai] deny`, Claude Code's settings) are never sent; `Y` says so instead.
+- Moving the cursor tells Claude Code nothing: only `Y` sends.
+- **While kura is connected, Claude Code shows "Opened changes in kura" for its edits instead of the diff it prints in the terminal, and kura shows no diff.** Claude Code still asks before each edit, but you approve it without seeing the change there. Disconnect with `/ide` when you want to review the diffs in the terminal.
+- Problems with the server (the port, the lock file) are said once in the status line, and the feature stops; kura goes on as without it.
+
 ## Files changed by the agent
 
 `A` lists the files a Claude Code session edited, newest first, in the current pane. kura cannot see this by itself: a `PostToolUse` hook appends the absolute path of each file the agent edits (`Edit`, `Write`, `NotebookEdit`) to a log, one path per line, and kura reads that log.

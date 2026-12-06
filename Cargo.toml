@@ -51,6 +51,8 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 bzip2 = "0.6.1"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+getrandom = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

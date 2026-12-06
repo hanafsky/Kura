@@ -21,7 +21,7 @@ The file is read when kura starts. After editing it, press `Ctrl-r` in the file 
 `Ctrl-r` reads the file again without a restart:
 
 - A file with a mistake is **not used at all**: the status line shows the first mistake and the current config stays. Fix it (`kura config check` lists them all) and press `Ctrl-r` again.
-- Keys and settings change at once. `[startup]`, `[preview]` (but `herdr_zoom`, `video_player` and the `html` settings), `watch`, `input_source`, `mouse` and `send_confirm` are read when kura starts: restart kura for them.
+- Keys and settings change at once. `[startup]`, `[preview]` (but `herdr_zoom`, `video_player` and the `html` settings), `watch`, `input_source`, `mouse`, `send_confirm` and `claude_ide` are read when kura starts: restart kura for them.
 - When `[ai]` changes (an `allow` or `deny` entry added or removed, `claude_settings`), a `[log] private` entry is removed or `[log] human_changes` is turned on, an external command is added or changed (its `name` and `run`) or `opener` (the program `o` runs), `video_player` (the one `w` runs) or `html_renderer` (the one that draws HTML files) changes, kura lists the change first: `y` uses the new file, any other key keeps the current config. An AI that edits the file cannot widen what it may touch or slip in a command unseen. The AI guard (with Claude Code's settings) is read again only then.
 - Only your key reads it again: requests from an AI (`kura msg`) cannot.
 
@@ -104,7 +104,7 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `html_size` | `"WIDTHxHEIGHT"` in pixels, each from 100 to 8192 (default `"1920x1080"`) | — | Window an HTML file is drawn in: a 16:9 screen by default. `Ctrl-r` applies a change to previews opened afterwards. |
 | `html_renderer` | a command, e.g. `"wkhtmltoimage --width {width} {path} {out}"`, or a list of words like `run` | — | Draw HTML files with this command instead of the browser. Split into words like `run` of an [external command](#external-commands), never handed to a shell; `{path}` is the file, `{url}` its `file://` URL, `{out}` the PNG to write (needed), `{width}` / `{height}` the page size; the path is added at the end when no word has `{path}` or `{url}`. An image taller than the page is cut into pages. kura does not cut the network for it. `Ctrl-r` applies a change (shown for confirmation first). |
 
-### `[agent]`
+### `[agent]` {#agent}
 
 | Setting | Values | Variable | Effect |
 | --- | --- | --- | --- |
@@ -112,6 +112,7 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` | `Y` writes paths relative to the directory kura was started in, or absolute paths. |
 | `send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` | In herdr, `always` makes `Y` ask which agent to send to even when there is only one. |
 | `log` | a path; `~/` is the home directory | `KURA_AGENT_LOG` | The log of files edited by the agent, read by `A`. The hook that writes it does not read this file: give it the same path (see [Agents](@/docs/agents.md)). |
+| `claude_ide` | `false` (default) · `true` | — | **Experimental, unofficial protocol.** Let Claude Code connect to kura with `/ide`, and `Y` send the marked entries to it as `@` mentions while it is connected (see [Claude Code's `/ide`](@/docs/agents.md#claude-ide)). Read at startup. |
 | `on_done` | `"notify"` (default) · `"open_changes"` · `"off"` | — | When an agent in herdr or Herdr.app finishes its work: re-read the panes (and the `A` list, if open) and say so in the status line; `open_changes` also opens the `A` list when only the file list is shown; `off` does nothing. Applies at once, also after `Ctrl-r`. See [Agents](@/docs/agents.md#when-an-agent-finishes). |
 
 ### `[search]` {#search}

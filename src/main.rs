@@ -28,6 +28,7 @@ mod ask_edit;
 mod bookmarks;
 mod bulk_rename;
 mod cdp;
+mod claude_ide;
 mod cleanup;
 mod cli;
 mod clip_files;
@@ -172,6 +173,22 @@ fn run(
         app.config_file.settings.log_keep(),
     );
     app.guard = policy;
+    if app.config_file.settings.claude_ide() {
+        let dir = claude_ide::lock_dir(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("HOME"),
+        );
+        match dir {
+            Some(dir) => {
+                let folders = claude_ide::workspace_folders(&app);
+                app.claude_ide = Some(claude_ide::Ide::start(dir, folders));
+            }
+            None => errors.push(i18n::tt!(
+                "Claude Code connection (claude_ide) off: no HOME",
+                "Claude Code との接続（claude_ide）は使えない: HOME がない"
+            )),
+        }
+    }
     app.ipc_info = Some(ipc_info);
     app.publish_dir();
     errors.extend(guard_errors);

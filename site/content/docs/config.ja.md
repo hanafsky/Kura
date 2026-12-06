@@ -21,7 +21,7 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 `Ctrl-r` で、再起動せずにファイルを読み直します。
 
 - 誤りのあるファイルは**まったく使いません**。最初の誤りをステータスラインに出し、今の設定のままにします。直して（`kura config check` で全部の誤りを出せます）もう一度 `Ctrl-r` を押してください。
-- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`herdr_zoom`・`video_player`・`html` の設定を除く）・`watch`・`input_source`・`mouse`・`send_confirm` は起動時に読むので、kura の再起動が要ります。
+- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`herdr_zoom`・`video_player`・`html` の設定を除く）・`watch`・`input_source`・`mouse`・`send_confirm`・`claude_ide` は起動時に読むので、kura の再起動が要ります。
 - `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、`[log] private` の項目が消える・`[log] human_changes` が有効になるか、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）・`video_player`（`w` で起動するプログラム）・`html_renderer`（HTML を描くプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
 - 読み直せるのはあなたのキーだけです。AI から届いた操作（`kura msg`）では読み直せません。
 
@@ -104,7 +104,7 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 | `html_size` | ピクセルの `"幅x高さ"`。それぞれ 100 から 8192 まで（既定 `"1920x1080"`） | — | HTML を描くウィンドウの大きさ。既定は 16:9 の画面です。`Ctrl-r` で、そのあと開くプレビューに反映します。 |
 | `html_renderer` | コマンド。例 `"wkhtmltoimage --width {width} {path} {out}"`。`run` と同じく単語のリストでもよい | — | ブラウザの代わりにこのコマンドで HTML を描く。[外部コマンド](#external-commands) の `run` と同じように単語に分け、シェルは通しません。`{path}` がファイル、`{url}` がその `file://` の URL、`{out}` が書き出す PNG（必須）、`{width}` / `{height}` がページの大きさです。`{path}` も `{url}` も無いときはパスを最後に足します。ページより縦に長い画像はページに分けます。このコマンドについては kura はネットを止めません。`Ctrl-r` で反映します（先に変更点を出して確かめます）。 |
 
-### `[agent]`
+### `[agent]` {#agent}
 
 | 設定 | 値 | 環境変数 | 効果 |
 | --- | --- | --- | --- |
@@ -112,6 +112,7 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 | `at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` | `Y` で書くパス。kura を起動したフォルダからの相対パスか、絶対パスか。 |
 | `send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` | herdr の中で `always` にすると、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
 | `log` | パス（`~/` はホームフォルダ） | `KURA_AGENT_LOG` | `A` が読む、エージェントが編集したファイルのログ。ログを書くフックはこのファイルを読まないので、フックにも同じパスを渡してください（[エージェント](@/docs/agents.ja.md) を参照）。 |
+| `claude_ide` | `false`（既定） · `true` | — | **実験的・非公式のプロトコル。** Claude Code が `/ide` で kura に接続できるようにし、接続している間は `Y` でマークしたエントリを `@` の参照として送ります（[Claude Code の `/ide`](@/docs/agents.ja.md#claude-ide) を参照）。起動時に読みます。 |
 | `on_done` | `"notify"`（既定） · `"open_changes"` · `"off"` | — | herdr や Herdr.app のエージェントが作業を終えたとき、ペイン（と開いていれば `A` の一覧）を読み直し、ステータスラインで知らせます。`open_changes` はファイル一覧だけが出ているときに `A` の一覧も開きます。`off` は何もしません。すぐ効き、`Ctrl-r` の後も同じです。[エージェント](@/docs/agents.ja.md#when-an-agent-finishes) を参照。 |
 
 ### `[search]` {#search}

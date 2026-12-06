@@ -325,9 +325,23 @@ pub const DENIED_WARNING: Tr = Tr::new(
 /// `Y`: send the marked entries (or the cursor entry) as `@path`
 /// references to an agent pane in herdr; elsewhere copy them to the
 /// clipboard. With several agents a dialog asks which one.
+/// With `[agent] claude_ide` and Claude Code connected, they go to it as
+/// `@` mentions instead ([`crate::claude_ide`]).
 pub fn send_at_paths(app: &mut App) {
     let paths = target_paths(app);
-    send_or_copy(app, paths, None, false);
+    match app.claude_ide_route() {
+        crate::claude_ide::Route::Ide => crate::claude_ide::send_paths(app, &paths),
+        crate::claude_ide::Route::Usual { waiting } => {
+            send_or_copy(app, paths, None, false);
+            if waiting && matches!(app.mode, Mode::Filer | Mode::Changes { .. }) {
+                if let Some(m) = app.message.as_mut() {
+                    let note = crate::claude_ide::NOT_CONNECTED;
+                    m.text = format!("{} ({})", m.text, note.get());
+                    m.en = format!("{} ({})", m.en, note.en);
+                }
+            }
+        }
+    }
 }
 
 /// The red pen saved `image`: ask an agent to fix what is marked on it,
