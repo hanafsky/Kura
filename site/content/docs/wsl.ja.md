@@ -1,6 +1,6 @@
 +++
 title = "WSL"
-description = "WSL2 で kura を使うときの注意：/mnt/c のファイル監視、ゴミ箱、ファイルを開く、Windows からのドロップ、クリップボード、herdr。"
+description = "WSL2 で kura を使うときの注意：/mnt/c のファイル監視、ゴミ箱、ファイルを開く、Windows からのドロップ、HTML のプレビュー、/mnt/c の大きさ、クリップボード、herdr。"
 weight = 8
 +++
 
@@ -18,6 +18,12 @@ export KURA_WATCH=poll   # 1 秒ごとに読み直す
 
 または `KURA_WATCH=off` で監視を止め、`R` で読み直します。
 
+## /mnt/c の大きさと空き容量 {#mnt-c-sizes}
+
+ペインの下の枠に出す空き容量（[サイズと更新日時の列](@/docs/basics.ja.md#size-and-date-columns)）は、そのフォルダのあるディスクの値です。`/mnt/c` の下では Windows の `C:` ドライブの空き容量、それ以外ではディストリビューション自身のディスクの空き容量になります。
+
+`I`（フォルダの合計）は、`du -x` と同じく別のディスクには入りません。`/` やホームフォルダから始めると `/mnt/c` などの Windows のドライブは数えず、`別のディスクは数えない` と出します。`/mnt/c` の下のフォルダで始めれば、`C:` ドライブの中のそのフォルダを数えます。
+
 ## ゴミ箱 {#trash}
 
 `x` はエントリを OS のゴミ箱へ移します。WSL や一部の Linux のようにゴミ箱が使えない環境では、ステータスラインにエラーを出し、**何も削除しません**。本当に消すときは `X`（確認ダイアログのあと完全に削除）を使ってください。
@@ -33,6 +39,10 @@ WSL の中に Linux のパッケージを入れます（`sudo apt install popple
 1. `pdftoppm -v` と `soffice --version` がバージョンを出す。
 2. kura で PDF に `Enter` を押すと 1 ページ目が、`]` で次のページが出る。
 3. pptx や docx に `Enter` を押すと「変換中…」と出たあと、1 ページ目が出る。kura を起動して最初の変換は、LibreOffice がプロファイルを作るので一番時間がかかります。
+
+## HTML のプレビュー {#html}
+
+[HTML ファイル](@/docs/preview.ja.md#html) を描くのは、**WSL の中（Linux 側）** に入れた Chrome か Chromium です（Google Chrome の `.deb` の入れ方はリンク先にあります）。Windows の Edge・Chrome は使いません。kura はブラウザをパイプで操作しますが、WSL から起こした Windows のプログラムにはそのパイプを渡せず、終わったあと確実に止められるとも限らないためです。Linux 側にブラウザが無いときは HTML をテキストで表示し、`Enter` で `WSL の中に Chrome・Chromium が無いので HTML はテキストで表示する（Linux 側に Chrome を入れる。Windows のブラウザは使わない）` と出します。
 
 ## Windows からのドロップ {#drop-from-windows}
 

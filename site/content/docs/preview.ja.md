@@ -174,7 +174,7 @@ HTML ファイル（`.html`・`.htm`・`.xhtml`）で `Enter` を押すと、ブ
 - **macOS**：`/Applications` か `~/Applications` の `Google Chrome`・`Chromium`・`Microsoft Edge`。
 - **Linux**：`PATH` の `google-chrome`・`google-chrome-stable`・`chromium`・`chromium-browser`・`microsoft-edge`・`microsoft-edge-stable`（macOS でもアプリの次に探します）。Ubuntu の snap 版 Chromium では描けないことがあります（snap は専用の `/tmp` を持つため）。Google Chrome の `.deb` なら描けます。
 - **WSL**：Linux 側のブラウザを使います（Windows の Edge・Chrome は使いません）。Linux 側に Google Chrome の `.deb` を入れてください（`wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb` のあと `sudo apt install ./google-chrome-stable_current_amd64.deb`）。Ubuntu の `apt install chromium-browser` / `chromium` は snap 版が入り、snap は専用の `/tmp` を持つため、試しておらず動かない可能性があります。
-- ブラウザが無いときは、今まで通りテキスト（シンタックスハイライト付き）で表示し、`Enter` でステータスラインに `Chrome・Chromium・Edge が見つからないので HTML はテキストで表示する` と出します。
+- ブラウザが無いときは、今まで通りテキスト（シンタックスハイライト付き）で表示し、`Enter` でステータスラインに `Chrome・Chromium・Edge が見つからないので HTML はテキストで表示する` と出します（WSL では、Linux 側に Chrome を入れるよう案内します。[WSL](@/docs/wsl.ja.md#html) を参照）。
 
 描き方：
 

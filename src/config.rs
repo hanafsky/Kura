@@ -2293,7 +2293,6 @@ run = "tar --files={files}"
         assert_eq!(crate::html::choose_renderer(&defaults, None), None);
         let browser = crate::html::Browser {
             program: "/b/chrome".into(),
-            windows: false,
         };
         assert_eq!(
             crate::html::choose_renderer(&defaults, Some(&browser)),

@@ -2294,7 +2294,6 @@ exit 1",
         let browser = document::Tools {
             browser: Some(html::Browser {
                 program: PathBuf::from("/nonexistent/chrome"),
-                windows: false,
             }),
             ..document::Tools::default()
         };
@@ -2311,7 +2310,6 @@ exit 1",
         let tools = document::Tools {
             browser: Some(html::Browser {
                 program: PathBuf::from("/nonexistent/chrome"),
-                windows: false,
             }),
             ..document::Tools::default()
         };
