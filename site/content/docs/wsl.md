@@ -22,7 +22,7 @@ Or turn watching off with `KURA_WATCH=off` and press `R` to reload.
 
 The free space in a pane's bottom border ([Size and date columns](@/docs/basics.md#size-and-date-columns)) is that of the disk the folder is on: under `/mnt/c` it is the free space of the Windows drive `C:`, elsewhere that of the distribution's own disk.
 
-`I` (adding up a folder) does not cross into another disk, like `du -x`: started from `/` or your home folder, it leaves out `/mnt/c` and the other Windows drives and says `other disks not counted`. Started on a folder under `/mnt/c`, it counts that folder on the `C:` drive.
+`I` (adding up a folder) does not cross into another disk, like `du -x`: started on `/` or `/mnt`, it leaves out `/mnt/c` and the other Windows drives and says `other disks not counted`. Started on a folder under `/mnt/c`, it counts that folder on the `C:` drive. A symlink into `/mnt/c` (from your home folder, say) counts as the link itself.
 
 ## Trash
 
@@ -42,7 +42,7 @@ Install the Linux packages inside WSL (`sudo apt install poppler-utils libreoffi
 
 ## HTML previews {#html}
 
-[HTML files](@/docs/preview.md#html) are drawn by a Chrome or Chromium installed **inside WSL, on the Linux side** (how to install Google Chrome's `.deb` is in that section). Edge or Chrome of Windows is not used: kura drives the browser over a pipe that a Windows program started from WSL cannot be given, and it could not be sure to stop it afterwards. Without a browser on the Linux side, HTML files are shown as text and `Enter` says `No Chrome / Chromium in WSL: HTML is shown as text (install Chrome on the Linux side; Windows' browsers are not used)`.
+[HTML files](@/docs/preview.md#html) are drawn by a Chrome or Chromium installed **inside WSL, on the Linux side** (how to install Google Chrome's `.deb` is in that section). Edge or Chrome of Windows is not used: kura drives the browser over a pipe that a Windows program started from WSL cannot be given, and it could not be sure to stop it afterwards. Without a browser on the Linux side, HTML files are shown as text and `Enter` says `HTML is shown as text: install Chrome inside WSL (Linux side)`.
 
 ## Dropping files from Windows {#drop-from-windows}
 

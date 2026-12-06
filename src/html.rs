@@ -275,8 +275,8 @@ pub fn missing_browser_note() -> Option<Tr> {
 pub fn missing_browser_text(wsl: bool) -> Tr {
     if wsl {
         Tr::new(
-            "No Chrome / Chromium in WSL: HTML is shown as text (install Chrome on the Linux side; Windows' browsers are not used)",
-            "WSL の中に Chrome・Chromium が無いので HTML はテキストで表示する（Linux 側に Chrome を入れる。Windows のブラウザは使わない）",
+            "HTML is shown as text: install Chrome inside WSL (Linux side)",
+            "HTML はテキストで表示する：WSL の中（Linux 側）に Chrome を入れる",
         )
     } else {
         Tr::new(
@@ -1427,13 +1427,12 @@ mod tests {
         // Both say the HTML is shown as text.
         assert!(wsl.en.contains("HTML is shown as text"), "{}", wsl.en);
         assert!(wsl.ja.contains("テキストで表示"), "{}", wsl.ja);
-        // In WSL: install on the Linux side, Windows' browsers are not used
-        // (Edge is not offered, as only a Linux one is looked for).
-        assert!(wsl.en.contains("Linux side"), "{}", wsl.en);
-        assert!(wsl.ja.contains("Linux 側"), "{}", wsl.ja);
-        assert!(wsl.en.contains("Windows"), "{}", wsl.en);
-        assert!(wsl.ja.contains("Windows"), "{}", wsl.ja);
-        assert!(!wsl.en.contains("Edge"), "{}", wsl.en);
+        // In WSL: install one inside WSL, on the Linux side (not Windows').
+        assert!(wsl.en.contains("inside WSL (Linux side)"), "{}", wsl.en);
+        assert!(wsl.ja.contains("WSL の中（Linux 側）"), "{}", wsl.ja);
+        // Short enough that the advice is not cut off in a narrow status
+        // line (80 columns, with the position on its right).
+        assert!(wsl.en.chars().count() <= 64, "{}", wsl.en);
         // Elsewhere nothing about WSL.
         assert!(!elsewhere.en.contains("WSL") && !elsewhere.en.contains("Linux"));
         assert!(!elsewhere.ja.contains("WSL") && !elsewhere.ja.contains("Linux"));
