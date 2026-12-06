@@ -1120,7 +1120,7 @@ pub fn typeahead_keys(bytes: &[u8]) -> Vec<KeyCode> {
         match b {
             0x1b => {
                 let intro = bytes.get(i + 1).copied();
-                if matches!(intro, Some(b'[') | Some(b'O')) {
+                if matches!(intro, Some(b'[' | b'O')) {
                     let start = i + 2;
                     let end = (start..bytes.len())
                         .find(|&j| !(0x20..=0x3f).contains(&bytes[j]))

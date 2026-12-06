@@ -31,12 +31,8 @@ pub enum ConfirmAction {
 /// Only `y` / `Y` confirms. Enter is treated as the default answer ("No").
 pub fn confirm_key(code: KeyCode) -> ConfirmAction {
     match code {
-        KeyCode::Char('y') | KeyCode::Char('Y') => ConfirmAction::Delete,
-        KeyCode::Char('n')
-        | KeyCode::Char('N')
-        | KeyCode::Char('q')
-        | KeyCode::Esc
-        | KeyCode::Enter => ConfirmAction::Cancel,
+        KeyCode::Char('y' | 'Y') => ConfirmAction::Delete,
+        KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc | KeyCode::Enter => ConfirmAction::Cancel,
         _ => ConfirmAction::Ignore,
     }
 }
