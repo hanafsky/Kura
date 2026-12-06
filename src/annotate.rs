@@ -810,7 +810,10 @@ impl App {
             return;
         };
         // Marked up (and saved) turned as shown (`r` / `R`).
-        let loaded = crate::media::load(&source, page, self.preview.cache_dir());
+        let policy = std::sync::Arc::new(self.guard.clone());
+        let denied: crate::html_serve::Denied =
+            std::sync::Arc::new(move |p: &Path| policy.denied(p).is_some());
+        let loaded = crate::media::load(&source, page, self.preview.cache_dir(), &denied);
         let Some(image) = loaded.and_then(|l| l.image) else {
             self.notify_info(NOT_AN_IMAGE);
             return;

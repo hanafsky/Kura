@@ -66,7 +66,7 @@ use ratatui_image::{
 };
 
 use crate::vfs::Fs;
-use crate::{document, html, media};
+use crate::{document, html, html_serve, media};
 
 /// Largest file fetched from an ssh host for a preview, unless the config
 /// file sets `[preview] remote_max_size`. Local files have no limit; over
@@ -486,6 +486,9 @@ struct Queue {
     picker: Mutex<(Picker, u64)>,
     /// The document commands (stand-ins in tests).
     tools: document::Tools,
+    /// The AI guard: what it denies is not shown to a browser drawing an
+    /// HTML file ([`crate::html_serve`]).
+    guard: Mutex<Arc<crate::guard::Policy>>,
 }
 
 impl Queue {
@@ -495,6 +498,7 @@ impl Queue {
             ready: Condvar::new(),
             picker: Mutex::new((picker, 0)),
             tools,
+            guard: Mutex::default(),
         }
     }
 
@@ -669,23 +673,36 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
             let local_source = source.as_ref().ok().cloned();
             let stop = queue.cancel_flag(&target);
             let cancelled = move || stop.load(Ordering::Relaxed);
+            let policy = queue
+                .guard
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let denied: html_serve::Denied = Arc::new(move |p: &Path| policy.denied(p).is_some());
             let copied_html = target.host.is_some() && html::is_html(&target.path);
             let loaded = match source {
-                Ok(local) => media::load_with(&local, target.page, cache, &queue.tools, &cancelled)
-                    .map(|mut l| {
-                        if copied_html && l.image.is_some() {
-                            l.info.push(html::COPIED_NOTE.get().to_string());
+                Ok(local) => media::load_with(
+                    &local,
+                    target.page,
+                    cache,
+                    &queue.tools,
+                    &cancelled,
+                    &denied,
+                )
+                .map(|mut l| {
+                    if copied_html && l.image.is_some() {
+                        l.info.push(html::COPIED_NOTE.get().to_string());
+                    }
+                    if target.turns != 0 {
+                        l.image = l.image.map(|img| media::rotate(img, target.turns));
+                    }
+                    if target.turns % 2 == 1 {
+                        if let Some(line) = l.info.first_mut() {
+                            *line = swap_size(line);
                         }
-                        if target.turns != 0 {
-                            l.image = l.image.map(|img| media::rotate(img, target.turns));
-                        }
-                        if target.turns % 2 == 1 {
-                            if let Some(line) = l.info.first_mut() {
-                                *line = swap_size(line);
-                            }
-                        }
-                        l
-                    }),
+                    }
+                    l
+                }),
                 Err(reason) => Some(media::Loaded {
                     title: target
                         .path
@@ -900,6 +917,15 @@ impl Previewer {
             }
         }
         self.set_wanted(wanted);
+    }
+
+    /// Use the AI guard `policy` for what loads from now on (an HTML
+    /// file's browser is not shown what it denies).
+    pub fn set_guard(&mut self, policy: &crate::guard::Policy) {
+        let mut guard = self.queue.guard.lock().unwrap_or_else(|e| e.into_inner());
+        if **guard != *policy {
+            *guard = Arc::new(policy.clone());
+        }
     }
 
     /// Turn the shown image a quarter turn clockwise (`clockwise`) or

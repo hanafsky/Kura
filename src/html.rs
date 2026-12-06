@@ -13,10 +13,11 @@
 //!   `[preview] html_size` (1920x1080 by default), with a fresh profile
 //!   (`--user-data-dir`, removed afterwards) and **no network**: every
 //!   request goes to a proxy that is not there (loopback included), host
-//!   names do not resolve and WebRTC may not go around the proxy. Files
-//!   next to the page (CSS, scripts, images) are read; scripts run, as
-//!   slide frameworks need them. `--allow-file-access-from-files` is never
-//!   given, so a page's scripts cannot read other local files.
+//!   names do not resolve and WebRTC may not go around the proxy. The page
+//!   is opened from kura's own server ([`crate::html_serve`], the one
+//!   address the proxy lets through), which hands out only the page's
+//!   folder and not what the AI guard denies; over http a page cannot
+//!   load `file://` at all. Scripts run, as slide frameworks need them.
 //! - **Pages**: one page, what the window shows first. A reveal.js deck
 //!   (told by its DOM after the scripts ran, [`reveal_slides`]) has a page
 //!   per slide, drawn at `#/h/v` with every fragment shown. A long page is
@@ -283,8 +284,15 @@ pub enum Action<'a> {
 }
 
 /// The browser's arguments to load `url` in a window of `size` with the
-/// profile `profile`, without the network.
-pub fn browser_args(profile: &OsStr, size: (u32, u32), action: Action, url: &str) -> Vec<OsString> {
+/// profile `profile`, without the network but for kura's server on
+/// `port` of 127.0.0.1 ([`crate::html_serve`]).
+pub fn browser_args(
+    profile: &OsStr,
+    size: (u32, u32),
+    action: Action,
+    url: &str,
+    port: u16,
+) -> Vec<OsString> {
     let mut user_data_dir = OsString::from("--user-data-dir=");
     user_data_dir.push(profile);
     let mut args: Vec<OsString> = vec!["--headless=new".into(), user_data_dir];
@@ -301,11 +309,10 @@ pub fn browser_args(profile: &OsStr, size: (u32, u32), action: Action, url: &str
             "--use-mock-keychain",
             "--password-store=basic",
             // No network: a proxy nobody listens on, for loopback
-            // addresses too; no names resolve; WebRTC only through the
-            // proxy.
+            // addresses too (but kura's server, below); no names resolve;
+            // WebRTC only through the proxy.
             "--proxy-server=127.0.0.1:9",
-            "--proxy-bypass-list=<-loopback>",
-            "--host-resolver-rules=MAP * ~NOTFOUND",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--mute-audio",
             "--hide-scrollbars",
@@ -313,6 +320,7 @@ pub fn browser_args(profile: &OsStr, size: (u32, u32), action: Action, url: &str
         ]
         .map(OsString::from),
     );
+    args.push(format!("--proxy-bypass-list=<-loopback>;127.0.0.1:{port}").into());
     args.push(format!("--window-size={},{}", size.0, size.1).into());
     args.push(format!("--virtual-time-budget={VIRTUAL_TIME_MS}").into());
     match action {
@@ -514,6 +522,8 @@ pub struct Drawer<'a> {
     pub timeout: Duration,
     /// Stop: the preview no longer wants the page.
     pub cancelled: &'a dyn Fn() -> bool,
+    /// Files the AI guard denies: not handed to the browser.
+    pub denied: crate::html_serve::Denied,
 }
 
 impl Drawer<'_> {
@@ -540,11 +550,10 @@ impl Drawer<'_> {
                 return Err(io::Error::other(format!("No page {}", page + 1)));
             };
             let slide = read_slides(&dir).get(page).copied();
-            let url = page_url(browser, path, slide)?;
             let part = dir.join(format!("page-{}.part.png", page + 1));
             let _ = fs::remove_file(&part);
             let out = os_path(browser, &part)?;
-            self.browser(browser, &dir, Action::Screenshot(&out), &url)?;
+            self.browser(browser, &dir, Action::Screenshot(&out), path, slide)?;
             if !part.exists() {
                 return Err(io::Error::other("The browser made no image"));
             }
@@ -570,8 +579,7 @@ impl Drawer<'_> {
         }
         let n = match self.renderer {
             Renderer::Browser(browser) if mentions_reveal(path) => {
-                let url = page_url(browser, path, None)?;
-                let dom = self.browser(browser, dir, Action::DumpDom, &url)?;
+                let dom = self.browser(browser, dir, Action::DumpDom, path, None)?;
                 let slides = reveal_slides(&String::from_utf8_lossy(&dom));
                 let lines: Vec<String> = slides.iter().map(|(h, v)| format!("{h} {v}")).collect();
                 fs::write(dir.join("slides.txt"), lines.join("\n"))?;
@@ -584,20 +592,35 @@ impl Drawer<'_> {
         Ok(n)
     }
 
-    /// Run the browser with a fresh profile (removed afterwards).
+    /// Run the browser on `path` (at `slide` of a deck) with a fresh
+    /// profile (removed afterwards), served by kura's server for this run
+    /// only: the browser sees the page's folder and nothing else.
     fn browser(
         &self,
         browser: &Browser,
         dir: &Path,
         action: Action,
-        url: &str,
+        path: &Path,
+        slide: Option<(usize, usize)>,
     ) -> io::Result<Vec<u8>> {
+        let server = crate::html_serve::Server::start(path, self.denied.clone())?;
+        let mut url = server.url();
+        if let Some(slide) = slide {
+            url.push_str(&slide_fragment(slide));
+        }
         let profile = document::fresh_dir(dir, "profile")?;
         let result = os_path(browser, &profile).and_then(|profile| {
             let mut cmd = Command::new(&browser.program);
-            cmd.args(browser_args(&profile, self.size, action, url));
+            cmd.args(browser_args(
+                &profile,
+                self.size,
+                action,
+                &url,
+                server.port(),
+            ));
             document::run_with(cmd, self.timeout, "Browser", self.cancelled, true)
         });
+        drop(server);
         let _ = fs::remove_dir_all(&profile);
         result
     }
@@ -647,39 +670,6 @@ fn os_path(browser: &Browser, path: &Path) -> io::Result<OsString> {
     Ok(path.as_os_str().to_os_string())
 }
 
-/// The URL of `path` for `browser`, at `slide` of a deck.
-fn page_url(browser: &Browser, path: &Path, slide: Option<(usize, usize)>) -> io::Result<String> {
-    let mut url = if browser.windows {
-        windows_file_url(&crate::media::wslpath_windows(path)?)
-    } else {
-        document::file_url(&absolute(path))
-    };
-    if let Some(slide) = slide {
-        url.push_str(&slide_fragment(slide));
-    }
-    Ok(url)
-}
-
-/// `file:` URL of a Windows path: `C:\a b\x.html` is
-/// `file:///C:/a%20b/x.html`, `\\wsl.localhost\Ubuntu\x.html` is
-/// `file://wsl.localhost/Ubuntu/x.html`.
-pub fn windows_file_url(win: &str) -> String {
-    let slashed = win.replace('\\', "/");
-    let (prefix, rest) = match slashed.strip_prefix("//") {
-        Some(unc) => ("file://", unc.to_string()),
-        None => ("file:///", slashed),
-    };
-    let mut url = String::from(prefix);
-    for &b in rest.as_bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) {
-            url.push(b as char);
-        } else {
-            url.push_str(&format!("%{b:02X}"));
-        }
-    }
-    url
-}
-
 /// Said under an HTML file copied out of an ssh host or an archive: the
 /// files next to it are not there.
 pub const COPIED_NOTE: Tr = Tr::new(
@@ -691,6 +681,7 @@ pub const COPIED_NOTE: Tr = Tr::new(
 mod tests {
     use super::*;
     use crate::document::tests::write_script;
+    use std::sync::Arc;
 
     #[test]
     fn tells_html_files() {
@@ -783,7 +774,8 @@ mod tests {
             OsStr::new("/c/profile"),
             (1920, 1080),
             Action::Screenshot(&out),
-            "file:///d/my%20deck.html#/1/0/9999",
+            "http://127.0.0.1:4321/my%20deck.html#/1/0/9999",
+            4321,
         );
         let args: Vec<String> = args
             .iter()
@@ -793,8 +785,8 @@ mod tests {
             "--headless=new",
             "--user-data-dir=/c/profile",
             "--proxy-server=127.0.0.1:9",
-            "--proxy-bypass-list=<-loopback>",
-            "--host-resolver-rules=MAP * ~NOTFOUND",
+            "--proxy-bypass-list=<-loopback>;127.0.0.1:4321",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--disable-background-networking",
             "--window-size=1920,1080",
@@ -802,9 +794,12 @@ mod tests {
         ] {
             assert!(args.iter().any(|a| a == want), "{want} missing: {args:?}");
         }
-        assert_eq!(args.last().unwrap(), "file:///d/my%20deck.html#/1/0/9999");
+        assert_eq!(
+            args.last().unwrap(),
+            "http://127.0.0.1:4321/my%20deck.html#/1/0/9999"
+        );
         assert!(!args.iter().any(|a| a.contains("allow-file-access")));
-        let dump = browser_args(OsStr::new("/p"), (800, 600), Action::DumpDom, "file:///x");
+        let dump = browser_args(OsStr::new("/p"), (800, 600), Action::DumpDom, "http://x", 1);
         assert!(dump.contains(&OsString::from("--dump-dom")));
         assert!(!dump
             .iter()
@@ -883,18 +878,6 @@ mod tests {
         assert_eq!(split_pages(&img, (100, 1)).len(), MAX_PAGES);
     }
 
-    #[test]
-    fn windows_paths_become_file_urls() {
-        assert_eq!(
-            windows_file_url(r"C:\a b\x.html"),
-            "file:///C:/a%20b/x.html"
-        );
-        assert_eq!(
-            windows_file_url(r"\\wsl.localhost\Ubuntu\home\資料.html"),
-            "file://wsl.localhost/Ubuntu/home/%E8%B3%87%E6%96%99.html"
-        );
-    }
-
     fn renderer_for(program: &Path) -> Renderer {
         Renderer::Browser(Browser {
             program: program.to_path_buf(),
@@ -952,6 +935,7 @@ done"#,
             size: DEFAULT_SIZE,
             timeout: HTML_TIMEOUT,
             cancelled: &|| false,
+            denied: Arc::new(|_: &Path| false),
         };
         let r = drawer.render(&page, 0).unwrap();
         assert_eq!((r.pages, r.image.width()), (1, 16));
@@ -1001,6 +985,7 @@ done"#,
             size: (1280, 720),
             timeout: HTML_TIMEOUT,
             cancelled: &|| false,
+            denied: Arc::new(|_: &Path| false),
         };
         assert_eq!(drawer.render(&deck, 2).unwrap().pages, 3);
         let log = fs::read_to_string(dir.path().join("log")).unwrap();
@@ -1058,6 +1043,7 @@ done"#,
             size: DEFAULT_SIZE,
             timeout: Duration::from_secs(20),
             cancelled: &cancelled,
+            denied: Arc::new(|_: &Path| false),
         };
         let start = std::time::Instant::now();
         let err = drawer.render(&page, 0).unwrap_err();
@@ -1103,6 +1089,7 @@ done"#,
             size: DEFAULT_SIZE,
             timeout: Duration::from_millis(300),
             cancelled: &|| false,
+            denied: Arc::new(|_: &Path| false),
         };
         let err = drawer.render(&page, 0).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
@@ -1131,6 +1118,7 @@ done"#,
             size: (160, 90),
             timeout: HTML_TIMEOUT,
             cancelled: &|| false,
+            denied: Arc::new(|_: &Path| false),
         };
         let first = drawer.render(&page, 0).unwrap();
         assert_eq!((first.pages, first.image.height()), (3, 90));
@@ -1150,7 +1138,15 @@ done"#,
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let dist = document::file_url(Path::new(&dist));
+        // In the deck's folder: the browser sees nothing outside it.
+        let copied = std::process::Command::new("cp")
+            .arg("-R")
+            .arg(&dist)
+            .arg(dir.path().join("dist"))
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        let dist = "dist";
         let deck = dir.path().join("deck.html");
         fs::write(
             &deck,
@@ -1169,6 +1165,7 @@ done"#,
             size: (800, 450),
             timeout: HTML_TIMEOUT,
             cancelled: &|| false,
+            denied: Arc::new(|_: &Path| false),
         };
         let colours: Vec<[u8; 3]> = (0..3)
             .map(|page| {
@@ -1178,6 +1175,74 @@ done"#,
             })
             .collect();
         assert_eq!(colours, [[255, 0, 0], [0, 255, 0], [0, 0, 255]]);
+    }
+
+    /// The browser of this machine sees the page's folder only: files
+    /// elsewhere (`file://`, `..`, a link out) and files the guard denies
+    /// are not drawn. `cargo test -- --ignored real_browser`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn real_browser_sees_only_the_page_folder() {
+        let Some(browser) = detect() else {
+            eprintln!("skipped: no browser");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let root = dir.path().join("deck");
+        fs::create_dir(&root).unwrap();
+        let red = |p: &Path| {
+            image::RgbImage::from_pixel(100, 100, image::Rgb([255, 0, 0]))
+                .save(p)
+                .unwrap()
+        };
+        red(&dir.path().join("outside.png"));
+        red(&root.join("secret.png"));
+        image::RgbImage::from_pixel(100, 100, image::Rgb([0, 255, 0]))
+            .save(root.join("ok.png"))
+            .unwrap();
+        fs::write(
+            dir.path().join("outside.html"),
+            "<body style=background:red>",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside.png"), root.join("link.png")).unwrap();
+        let outside = document::file_url(&dir.path().join("outside.png"));
+        let outside_html = document::file_url(&dir.path().join("outside.html"));
+        let at = |x: u32, src: &str| {
+            format!(
+                r#"<img src="{src}" style="position:absolute;left:{x}px;top:0;width:100px;height:100px">"#
+            )
+        };
+        let page = root.join("page.html");
+        fs::write(
+            &page,
+            format!(
+                r#"<body style="margin:0;background:#fff">{}{}{}{}{}<iframe src="{outside_html}" style="position:absolute;left:500px;top:0;width:100px;height:100px;border:0"></iframe></body>"#,
+                at(0, "ok.png"),
+                at(100, &outside),
+                at(200, "../outside.png"),
+                at(300, "link.png"),
+                at(400, "secret.png"),
+            ),
+        )
+        .unwrap();
+        let renderer = Renderer::Browser(browser);
+        let drawer = Drawer {
+            renderer: &renderer,
+            cache: &cache,
+            size: (800, 450),
+            timeout: HTML_TIMEOUT,
+            cancelled: &|| false,
+            denied: Arc::new(|p: &Path| p.ends_with("secret.png")),
+        };
+        let img = drawer.render(&page, 0).unwrap().image.to_rgb8();
+        assert_eq!(img.get_pixel(50, 50).0, [0, 255, 0], "the folder is served");
+        for x in [150, 250, 350, 450, 550] {
+            assert_ne!(img.get_pixel(x, 50).0, [255, 0, 0], "leaked at x = {x}");
+        }
     }
 
     /// Draws with the Chrome / Chromium / Edge of this machine; run with
@@ -1212,6 +1277,7 @@ fetch('https://example.com',{mode:'no-cors'}).then(()=>{document.body.style.back
             size: (800, 450),
             timeout: HTML_TIMEOUT,
             cancelled: &|| false,
+            denied: Arc::new(|_: &Path| false),
         };
         let r = drawer.render(&page, 0).unwrap();
         assert_eq!((r.image.width(), r.image.height()), (800, 450));

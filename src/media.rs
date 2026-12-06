@@ -228,8 +228,15 @@ pub fn rotate(img: DynamicImage, turns: u8) -> DynamicImage {
 /// document; None if `path` is none of them. Documents are converted
 /// under `cache` (see [`crate::document`]). Slow (image decoding, ffmpeg,
 /// document conversion): call it off the UI thread.
-pub fn load(path: &Path, page: usize, cache: &Path) -> Option<Loaded> {
-    load_with(path, page, cache, document::Tools::get(), &|| false)
+/// `denied`: files the AI guard denies, not shown to the browser drawing
+/// an HTML file.
+pub fn load(
+    path: &Path,
+    page: usize,
+    cache: &Path,
+    denied: &crate::html_serve::Denied,
+) -> Option<Loaded> {
+    load_with(path, page, cache, document::Tools::get(), &|| false, denied)
 }
 
 /// [`load`] with the document commands `tools` (tests pass stand-ins).
@@ -240,6 +247,7 @@ pub fn load_with(
     cache: &Path,
     tools: &document::Tools,
     cancelled: &dyn Fn() -> bool,
+    denied: &crate::html_serve::Denied,
 ) -> Option<Loaded> {
     if is_image(path) {
         Some(load_image(path))
@@ -248,7 +256,7 @@ pub fn load_with(
     } else if document::is_document(path) {
         Some(load_document(path, page, cache, tools))
     } else if crate::html::is_html(path) {
-        load_html(path, page, cache, tools, cancelled)
+        load_html(path, page, cache, tools, cancelled, denied)
     } else {
         None
     }
@@ -260,6 +268,7 @@ fn load_html(
     cache: &Path,
     tools: &document::Tools,
     cancelled: &dyn Fn() -> bool,
+    denied: &crate::html_serve::Denied,
 ) -> Option<Loaded> {
     let title = file_name(path);
     let Some(renderer) = crate::html::renderer(tools) else {
@@ -281,6 +290,7 @@ fn load_html(
         size,
         timeout: crate::html::HTML_TIMEOUT,
         cancelled,
+        denied: denied.clone(),
     };
     match drawer.render(path, page) {
         Ok(r) => Some(Loaded {

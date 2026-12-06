@@ -36,6 +36,7 @@ mod hints;
 mod history;
 mod home;
 mod html;
+mod html_serve;
 mod human_log;
 mod i18n;
 mod input;

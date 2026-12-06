@@ -172,21 +172,22 @@ zip アーカイブ: 3 件、圧縮後 1.2M、展開後 4.0M
 HTML ファイル（`.html`・`.htm`・`.xhtml`）で `Enter` を押すと、ブラウザで見たときのように画像に描いて表示します。HTML で作ったスライドの見た目を確かめたり、[赤ペン](#red-pen) で書き込んだりするためです。`P` のプレビューも同じように表示します。描くのは、そのマシンに入っている Chrome・Chromium・Edge です（kura には同梱しません）。
 
 - **macOS**：`/Applications` か `~/Applications` の `Google Chrome`・`Chromium`・`Microsoft Edge`。
-- **Linux**：`PATH` の `google-chrome`・`google-chrome-stable`・`chromium`・`chromium-browser`・`microsoft-edge`・`microsoft-edge-stable`（macOS でもアプリの次に探します）。
+- **Linux**：`PATH` の `google-chrome`・`google-chrome-stable`・`chromium`・`chromium-browser`・`microsoft-edge`・`microsoft-edge-stable`（macOS でもアプリの次に探します）。Ubuntu の snap 版 Chromium では描けないことがあります（snap は専用の `/tmp` を持つため）。Google Chrome の `.deb` なら描けます。
 - **WSL**：Linux 側のブラウザを使います（Windows の Edge・Chrome は使いません）。Linux 側に Google Chrome の `.deb` を入れてください（`wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb` のあと `sudo apt install ./google-chrome-stable_current_amd64.deb`）。Ubuntu の `apt install chromium-browser` / `chromium` は snap 版が入り、snap は専用の `/tmp` を持つため、試しておらず動かない可能性があります。
 - ブラウザが無いときは、今まで通りテキスト（シンタックスハイライト付き）で表示し、`Enter` でステータスラインに `Chrome・Chromium・Edge が見つからないので HTML はテキストで表示する` と出します。
 
 描き方：
 
 - ブラウザをヘッドレス（`--headless=new --screenshot`）で、`[preview] html_size`（既定は 16:9 の `1920x1080`）の大きさのウィンドウで動かします。プロファイルは毎回一時フォルダに作り、終わったら消します。
-- **ネットには出ません**。すべての通信を存在しないプロキシに向け（ループバックのアドレスも）、ホスト名は引けず、WebRTC もプロキシを避けて通れません。ページの隣にあるファイルは読めるので、同じフォルダの CSS・スクリプト・画像・フォントはそのまま効きます。Web（CDN）から読むフォントやライブラリは欠けます。
-- スクリプトは動かします（スライドの枠組みに必要なため）。描く前に、ページの中の時間（タイマーやアニメーション）を 3 秒ほど進めます。ページのスクリプトがマシンのほかのファイルを読むことはできません（`--allow-file-access-from-files` は付けません）。
+- **ネットには出ません**。すべての通信を存在しないプロキシに向け（ループバックのアドレスも）、ホスト名は引けず、WebRTC もプロキシを避けて通れません。Web（CDN）から読むフォントやライブラリは欠けます。
+- **見せるのはページのフォルダだけ**です。ページは kura の中の小さなサーバー（`127.0.0.1` の空いているポート。プロキシを通さずに届くのはここだけ。描き終わったら止める）から開きます。このサーバーが渡すのはページのフォルダとその下のファイルだけで、そこにある CSS・スクリプト・画像・フォントはそのまま効きます。フォルダの外のもの（`file:///…` のアドレス、`../`、外を指すリンク）は写らず、フォルダの中でも [AI ガード](@/docs/ai-config.ja.md) で拒否しているファイル（`.env` など）は渡しません。AI が書いたページが、赤ペンで送る画像にほかのファイルを写し込むことはできません。ページに要るものはそのフォルダに置いてください。
+- スクリプトは動かします（スライドの枠組みに必要なため）。描く前に、ページの中の時間（タイマーやアニメーション）を 3 秒ほど進めます。
 - **ページ**：ページの最初の 1 画面です。[reveal.js](https://revealjs.com/) のスライドはスライドごと（縦のスライドも）に 1 ページで、断片（fragment）をすべて出した状態で描きます。PDF のように `]` / `[` でめくれて、タイトルに `3/12` と出ます。縦に長いページはまだ分割せず、最初の 1 画面だけを出します。
 - 描画は裏で行い（その間は「描画中…」）、ブラウザは一度に 1 つだけです。ブラウザの 1 回の実行は 15 秒で止めます。カーソルをほかのファイルに動かしたり、プレビューを閉じたり（`Esc`）すると、ブラウザとそれが起こしたプロセスをすべて止めます。描いたページは変換した文書と同じように（ファイルのパス・時刻・大きさとページの大きさごとに）取っておき、kura の終了時に消します。HTML は表示するときだけ描き、先読みはしません。
 - `T` でテキストに切り替えます。プレビュー（`Enter`）ではテキストビューアを開き、そこで `m` を押すと画像に戻ります。`P` のプレビューでは `T` で画像とテキストを切り替え、カーソルをほかのファイルに動かしても選んだ方のままです（Markdown と同じ）。
 - 赤ペン（`a`）は描いたページに書き込み、`deck.annotated.png`、スライドなら 3 枚目は `deck.p3.annotated.png` として保存します。
 - ssh の接続先や圧縮ファイルの中では、HTML ファイルだけを取り出して描きます（`[preview] remote_max_size` まで）。隣の CSS・スクリプト・画像は無いので見た目が崩れることがあり、情報行でそう知らせます。
-- `[preview] html = false` で HTML を今まで通りテキストで表示します。`[preview] html_renderer` で描くコマンドを差し替えられます。例 `html_renderer = "wkhtmltoimage --width {width} {path} {out}"`。`{path}`・`{url}`（`file://` の URL）・`{out}`（書き出す PNG。必須）・`{width}`・`{height}` を置き換え、外部コマンドの `run` と同じように単語に分けます（シェルは通しません）。できた画像はページの大きさの高さで分けてページにします。このコマンドについては kura はネットを止めません。[設定](@/docs/config.ja.md#preview) を参照してください。
+- `[preview] html = false` で HTML を今まで通りテキストで表示します。`[preview] html_renderer` で描くコマンドを差し替えられます。例 `html_renderer = "wkhtmltoimage --width {width} {path} {out}"`。`{path}`・`{url}`（`file://` の URL）・`{out}`（書き出す PNG。必須）・`{width}`・`{height}` を置き換え、外部コマンドの `run` と同じように単語に分けます（シェルは通しません）。できた画像はページの大きさの高さで分けてページにします。このコマンドについては、kura はネットを止めず、ページのフォルダだけに限ることもしません。[設定](@/docs/config.ja.md#preview) を参照してください。
 
 ## PDF と Office 文書
 

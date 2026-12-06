@@ -1556,6 +1556,7 @@ impl App {
             let shown = listed(&pane.items[idx]);
             let prefetch = prefetch_paths(pane, prefetch_around(&flags, idx, down));
             let origin = media_origin(pane);
+            self.preview.set_guard(&self.guard);
             self.preview.show_from(origin, shown, prefetch);
         }
         steps

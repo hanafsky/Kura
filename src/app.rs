@@ -1284,7 +1284,9 @@ impl App {
         let flags = media_flags(pane);
         let around = preview::prefetch_around(&flags, pane.selected, true);
         let prefetch = prefetch_paths(pane, around);
-        self.preview.show_from(media_origin(pane), shown, prefetch);
+        let origin = media_origin(pane);
+        self.preview.set_guard(&self.guard);
+        self.preview.show_from(origin, shown, prefetch);
         true
     }
 
