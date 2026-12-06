@@ -541,9 +541,7 @@ pub mod slow {
         }
         fn open_read(&self, p: &Path) -> io::Result<Box<dyn io::Read + Send>> {
             self.opens.fetch_add(1, Ordering::SeqCst);
-            if self.panics && starts(p, "panic") {
-                panic!("a bug while reading");
-            }
+            assert!(!(self.panics && starts(p, "panic")), "a bug while reading");
             if self.busy {
                 return Err(crate::sftp::busy());
             }
