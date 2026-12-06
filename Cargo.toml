@@ -35,6 +35,7 @@ ratatui = "0.30"
 ratatui-image = { version = "11.1", default-features = false, features = ["crossterm", "image-defaults"] }
 image = "0.25"
 unicode-width = "0.1"
+unicode-segmentation = "1.13"
 trash = "5.4"
 clap = { version = "4.6.9", features = ["derive"] }
 notify-debouncer-mini = "0.8.0"

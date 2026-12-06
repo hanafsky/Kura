@@ -1544,11 +1544,10 @@ fn draw_pane(
                 .modified()
                 .and_then(|m| watch::classify(m, now, session_start));
             let name_style = style.patch(recency_style(recency));
-            if !columns.any() {
-                spans.push(Span::styled(name, name_style));
-                return ListItem::new(Line::from(spans));
-            }
-            let (name, pad) = columns::fit_name(&name, avail - columns.width());
+            // With or without the columns, a long name keeps both ends
+            // (#225); without them, it takes the whole row.
+            let room = avail.saturating_sub(columns.width());
+            let (name, pad) = columns::fit_name(&name, room, e.is_dir);
             spans.push(Span::styled(name, name_style));
             spans.push(Span::raw(pad));
             if columns.size {
@@ -2940,6 +2939,81 @@ mod tests {
         pane.show_columns = false;
         let rows = pane_cells(&pane, 80);
         assert!(!rows[1].concat().contains("4.2K"));
+    }
+
+    /// A pane of long names: Japanese, a folder, and names whose
+    /// graphemes are more than one character (#225).
+    fn long_names_pane() -> (tempfile::TempDir, Pane, SystemTime) {
+        use crate::vfs::{Entry, FileKind, Metadata};
+        let (tmp, mut pane, t) = columns_pane();
+        let meta = |kind| Metadata {
+            kind,
+            len: 4300,
+            modified: Some(t),
+            created: None,
+            mode: Some(0o644),
+        };
+        let dir = tmp.path();
+        let file = |name: &str| Entry::new(dir.join(name), Some(meta(FileKind::File)), false);
+        pane.items = vec![
+            file("2026年度_営業報告書_最終版_修正.xlsx"),
+            Entry::new(
+                dir.join("a_very_long_folder_name.with_a_dot"),
+                Some(meta(FileKind::Dir)),
+                true,
+            ),
+            file(&format!("{}.txt", "e\u{301}".repeat(30))),
+            file(&format!("{}.png", "\u{2764}\u{fe0f}".repeat(20))),
+            file(&format!(
+                "{}.gif",
+                "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}".repeat(20)
+            )),
+        ];
+        (tmp, pane, t)
+    }
+
+    #[test]
+    fn long_names_keep_the_extension_with_or_without_the_columns() {
+        let (_tmp, mut pane, t) = long_names_pane();
+        let this_year = columns::local_time(SystemTime::now()).unwrap().year;
+        let date = columns::format_date(columns::local_time(t).unwrap(), this_year);
+        let date = format!("{date:>11}");
+        let w = 50;
+        let rows = pane_cells(&pane, w);
+        let size_x = w as usize - 1 - 11 - 1 - 5;
+        // Every row, whatever its graphemes, keeps the columns in line.
+        for (i, row) in rows.iter().enumerate() {
+            let want = if i == 1 { "     -" } else { "  4.2K" };
+            assert_eq!(tail(row, size_x - 1), format!("{want} {date}"), "{i}");
+        }
+        let name = text(&rows[0][..size_x - 1]);
+        assert!(name.contains('…'), "{name}");
+        assert!(name.trim_end().ends_with("修正.xlsx"), "{name}");
+        // A folder has no extension: a third of the room for its end,
+        // not the whole `.with_a_dot` a file would keep.
+        let name = text(&rows[1][..size_x - 1]);
+        assert!(name.trim_end().ends_with("…th_a_dot"), "{name}");
+        for (i, ext) in [(2, ".txt"), (3, ".png"), (4, ".gif")] {
+            let name = rows[i][..size_x - 1].concat();
+            assert!(name.trim_end().ends_with(ext), "{name}");
+        }
+
+        // Without the columns: the same rule over the whole row, and the
+        // row still ends at the border.
+        pane.show_columns = false;
+        let w = 30;
+        let rows = pane_cells(&pane, w);
+        let name = text(&rows[0]);
+        assert!(name.contains('…'), "{name}");
+        assert!(
+            name.trim_end_matches(['│', ' ']).ends_with("修正.xlsx"),
+            "{name}"
+        );
+        for (i, ext) in [(2, ".txt"), (3, ".png"), (4, ".gif")] {
+            let row = rows[i].concat();
+            assert!(row.trim_end_matches(['│', ' ']).ends_with(ext), "{row}");
+            assert_eq!(rows[i].last().map(String::as_str), Some("│"), "{row}");
+        }
     }
 
     #[test]
