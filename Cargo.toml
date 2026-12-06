@@ -2,7 +2,15 @@
 name = "kura"
 version = "1.8.0"
 edition = "2021"
+# The newest `rust-version` among the dependencies (notify); `#[expect]`
+# with a reason needs 1.81.
+rust-version = "1.91"
 license = "MIT OR Apache-2.0"
+description = "A two-pane terminal file manager with Vim-like keys, previews and ssh hosts in a pane"
+repository = "https://github.com/hanafsky/Kura"
+homepage = "https://hanafsky.com/Kura/"
+keywords = ["file-manager", "tui", "terminal", "vim", "sftp"]
+categories = ["command-line-utilities", "filesystem"]
 
 # cargo binstall: the archives of the GitHub release (release.yml). The
 # crate is not on crates.io (another crate has the name), so:
@@ -51,3 +59,84 @@ libc = "0.2"
 tempfile = "3"
 # Writes .tar.xz files for the tests of the archive listing.
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz", "encoder"] }
+
+# Lints: Microsoft's Pragmatic Rust Guidelines (M-STATIC-VERIFICATION) plus
+# kura's own. CI runs clippy with -D warnings, so "warn" fails the build.
+# An exception is `#[expect(..., reason = "...")]`, not `#[allow]`
+# (M-LINT-OVERRIDE-EXPECT). clippy.toml lets the tests unwrap and print.
+[lints.rust]
+ambiguous_negative_literals = "warn"
+missing_debug_implementations = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unused_lifetimes = "warn"
+
+[lints.clippy]
+cargo = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+correctness = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+# Restriction lints of the guidelines.
+allow_attributes_without_reason = "warn"
+as_pointer_underscore = "warn"
+assertions_on_result_states = "warn"
+clone_on_ref_ptr = "warn"
+deref_by_slicing = "warn"
+disallowed_script_idents = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+fn_to_numeric_cast_any = "warn"
+if_then_some_else_none = "warn"
+map_err_ignore = "warn"
+redundant_type_annotations = "warn"
+renamed_function_params = "warn"
+semicolon_outside_block = "warn"
+undocumented_unsafe_blocks = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+unneeded_field_pattern = "warn"
+unused_result_ok = "warn"
+too_long_first_doc_paragraph = "warn"
+literal_string_with_formatting_args = "allow"
+# kura's own: no leftovers, no panics outside the tests, nothing printed
+# over the TUI by mistake, and exceptions only with `#[expect]`.
+allow_attributes = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+# Pedantic lints left out: they judge the design, not mistakes.
+too_many_lines = "allow"
+struct_excessive_bools = "allow"
+fn_params_excessive_bools = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+needless_pass_by_value = "allow"
+doc_markdown = "allow"
+match_same_arms = "allow"
+single_match_else = "allow"
+match_bool = "allow"
+items_after_statements = "allow"
+cast_precision_loss = "allow"
+# Signatures kept as they are: changing them only moves the clones and
+# conversions to the callers.
+ref_option = "allow"
+unnecessary_wraps = "allow"
+# `push_str(&format!(..))` reads better than `let _ = write!(..)`.
+format_push_string = "allow"
+# Would need the `bytecount` crate.
+naive_bytecount = "allow"
+# The tests assert `x.is_empty()` and `a == b` as they read.
+assert_is_empty = "allow"
+manual_assert_eq = "allow"
+# Several versions of a crate come in with the dependencies (cargo-deny
+# reports them, deny.toml).
+multiple_crate_versions = "allow"
