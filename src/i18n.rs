@@ -425,8 +425,8 @@ mod tests {
             assert_eq!(t.get(), "コピー");
             let n = 3;
             assert_eq!(tf!("{n} copied", "{n} 件コピー"), "3 件コピー");
-            assert_eq!(pick(|| 1, || 2), 2);
-        }
+            assert_eq!(pick(|| 1, || 2), 2)
+        };
         assert_eq!(t.get(), "Copied");
         assert_eq!(tf!("{} copied", "{} 件コピー", 2), "2 copied");
     }

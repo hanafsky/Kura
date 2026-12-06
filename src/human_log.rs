@@ -461,8 +461,8 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
+        b.mode(0o700)
+    };
     b.create(dir)
 }
 
@@ -476,8 +476,8 @@ fn private_file(path: &Path, append: bool) -> io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
+        o.mode(0o600)
+    };
     o.open(path)
 }
 

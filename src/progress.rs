@@ -257,8 +257,8 @@ mod tests {
             wanted.store(false, Ordering::SeqCst);
             assert!(stop_requested());
             // A wait on a host does not give up for it.
-            assert!(!cancel_while_waiting());
-        }
+            assert!(!cancel_while_waiting())
+        };
         assert!(!stop_requested());
     }
 
@@ -333,8 +333,8 @@ mod tests {
             let _flag = watch_flag(cancel.clone());
             assert!(!cancel_while_waiting());
             cancel.store(true, Ordering::SeqCst);
-            assert!(cancel_while_waiting());
-        }
+            assert!(cancel_while_waiting())
+        };
         // Gone with the guard.
         assert!(FLAG.with(|f| f.borrow().is_none()));
         assert!(!cancel_while_waiting());

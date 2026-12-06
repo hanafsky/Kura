@@ -451,8 +451,8 @@ prunable gitdir file points to non-existent location
             let link = tmp.path().join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
             assert_eq!(containing(&roots, &link), Some(0));
-            assert_eq!(containing(&[link], &real), Some(0));
-        }
+            assert_eq!(containing(&[link], &real), Some(0))
+        };
         assert_eq!(containing(&roots, &real), Some(0));
     }
 

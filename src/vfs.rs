@@ -889,8 +889,8 @@ pub mod mem {
                 if !MemFs::has_parent_dir(&nodes, path) {
                     return Err(not_found());
                 }
-                nodes.insert(path.to_path_buf(), Node::File(Vec::new()));
-            }
+                nodes.insert(path.to_path_buf(), Node::File(Vec::new()))
+            };
             Ok(Box::new(MemWriter {
                 nodes: Arc::clone(&self.nodes),
                 path: path.to_path_buf(),

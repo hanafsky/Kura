@@ -476,8 +476,8 @@ fn open_checked(real: &Path) -> Option<(std::fs::File, PathBuf, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+    };
     let file = options.open(real).ok()?;
     let after = file.metadata().ok()?;
     if !after.is_file() {
