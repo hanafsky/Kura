@@ -1444,8 +1444,13 @@ fn draw_pane(
     if pane.git_filter_active() {
         title.push_str(Tr::new("[changed only] ", "[変更のみ] ").get());
     }
-    if !pane.show_hidden {
-        title.push_str(Tr::new("[no hidden] ", "[隠しなし] ").get());
+    match pane.hiding {
+        crate::app::Hiding::All => title.push_str(Tr::new("[no hidden] ", "[隠しなし] ").get()),
+        // Also the names of `[startup] hide` (#214).
+        crate::app::Hiding::Nothing if !pane.hide.is_empty() => {
+            title.push_str(Tr::new("[all shown] ", "[すべて表示] ").get())
+        }
+        _ => {}
     }
     if pane.ignore_filter_active() {
         title.push_str(Tr::new("[no ignored] ", "[無視なし] ").get());
@@ -2595,8 +2600,20 @@ mod tests {
             (0..200).map(|x| buf[(x, 0)].symbol()).collect::<String>()
         };
         assert!(!title(&pane).contains("[no hidden]"));
+        assert!(!title(&pane).contains("[all shown]"));
+        // `.` once shows the names of `[startup] hide` too (#214).
+        pane.toggle_hidden().unwrap();
+        assert!(title(&pane).contains("[all shown]"));
         pane.toggle_hidden().unwrap();
         assert!(title(&pane).contains("[no hidden]"));
+        assert!(!title(&pane).contains("[all shown]"));
+        // Without names to hide, nothing more is shown.
+        pane.set_hide(Vec::new()).unwrap();
+        pane.hiding = crate::app::Hiding::Nothing;
+        assert!(!title(&pane).contains("[all shown]"));
+        pane.set_hide(crate::app::hide_patterns(crate::app::DEFAULT_HIDE))
+            .unwrap();
+        pane.hiding = crate::app::Hiding::All;
         // The ignore filter is shown only when it is in effect (in a repo).
         pane.hide_ignored = true;
         assert_eq!(
@@ -3474,8 +3491,10 @@ mod tests {
             let (_tmp, mut app) = app_with_files();
             // The file list with a message and the filters in the title.
             let _ = app.apply(Command::ToggleHidden);
+            assert!(check(&mut app, "all shown")[1].contains("[すべて表示]"));
+            let _ = app.apply(Command::ToggleHidden);
             let rows = check(&mut app, "file list");
-            assert!(rows[23].contains("隠しファイルを隠す"), "{}", rows[23]);
+            assert!(rows[23].contains("隠しファイルと"), "{}", rows[23]);
             assert!(rows[1].contains("[隠しなし]"), "{}", rows[1]);
             let _ = app.apply(Command::ToggleHidden);
             // Marks in the status line.

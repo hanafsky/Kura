@@ -182,6 +182,18 @@ pub fn safe_parts(name: &str) -> Vec<String> {
     parts
 }
 
+/// The name `part` of [`safe_parts`] as it is in the archive, for
+/// matching it against a pattern (`[startup] hide`): a part starting
+/// with `!` without it and with `：` as `:` again (`!a：Zone.Identifier`
+/// is `a:Zone.Identifier`). Only for matching: shown and copied, the
+/// name stays `part`. A `?` put for a control character stays.
+pub fn name_in_archive(part: &str) -> std::borrow::Cow<'_, str> {
+    match part.strip_prefix('!') {
+        Some(rest) => rest.replace('\u{ff1a}', ":").into(),
+        None => part.into(),
+    }
+}
+
 /// Whether `part` is one plain name that stays in the folder it is joined
 /// to: not empty, not only dots and spaces (`..`, or `.. ` on Windows),
 /// without `/`, `\`, `:` or NUL, and one normal path component.

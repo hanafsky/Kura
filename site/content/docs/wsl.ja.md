@@ -18,7 +18,7 @@ export KURA_WATCH=poll   # 1 秒ごとに読み直す
 
 または `KURA_WATCH=off` で監視を止め、`R` で読み直します。
 
-## ゴミ箱
+## ゴミ箱 {#trash}
 
 `x` はエントリを OS のゴミ箱へ移します。WSL や一部の Linux のようにゴミ箱が使えない環境では、ステータスラインにエラーを出し、**何も削除しません**。本当に消すときは `X`（確認ダイアログのあと完全に削除）を使ってください。
 
@@ -41,6 +41,16 @@ WSL の中に Linux のパッケージを入れます（`sudo apt install popple
 - `C:\Users\me\a.txt`、`C:/Users/me/a.txt`、端末によって（Rio）貼り付けられるバックスラッシュが二重の形 `C:\\Users\\me\\a.txt` は `/mnt/c/Users/me/a.txt` になります。ドライブ文字は小文字にします。`/etc/wsl.conf` の `[automount]` に `root` があれば、`/mnt/` の代わりにそれを使います。
 - `\\wsl.localhost\<distro>\home\me\a.txt` と `\\wsl$\<distro>\…` は、`<distro>` がこのディストリビューション（`WSL_DISTRO_NAME`）のとき `/home/me/a.txt` になります。ほかのディストリビューションやほかのマシンのパスは受け取りません。
 - 複数のファイルは、1 行に 1 つでも、空白区切り（引用符 `"…"`・`'…'` の有無を問わず）でもかまいません。
+
+## Zone.Identifier のファイル {#zone-identifier}
+
+Windows はダウンロードしたファイルに、出どころの情報を `Zone.Identifier` という見えない部分として付けています。Linux のディスクにはそれを置く場所がないので、そうしたファイルを WSL に置くと（エクスプローラーで `\\wsl.localhost\…` に置くなど）、隣に `photo.png:Zone.Identifier` という普通のファイルがもう 1 つできます。消しても害はありません。
+
+kura はこれらのファイルを、どのペインでも、どの OS でも一覧に出しません（[`[startup] hide`](@/docs/config.ja.md#startup)、既定 `["*:Zone.Identifier"]`）。消すには：
+
+1. `.` で一覧に出す（タイトルに `[すべて表示]` と出る）。
+2. `+` で `*:Zone.Identifier` と入力して印を付ける。
+3. `X` で消す（確認の後、完全に削除するので取り消せない。ゴミ箱が使えるなら `x` でゴミ箱へ。[ゴミ箱](#trash) を参照）。
 
 ## クリップボード
 

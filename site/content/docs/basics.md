@@ -88,7 +88,12 @@ The marks are ready for `c` / `m`: compare by time, then `c` copies the marked e
 
 These toggle per pane and can be combined. Marks on entries a filter hides are cleared, so hidden entries are never acted on.
 
-- `.` — hide or show hidden entries (names starting with `.`; shown by default). While hidden, the pane title shows `[no hidden]`.
+- `.` — hidden entries. It goes round three states:
+  1. At start, hidden (dot) files are listed and the names of [`[startup] hide`](@/docs/config.md#startup) are not (by default `*:Zone.Identifier`, the files Windows leaves next to a file put into WSL; see [WSL](@/docs/wsl.md#zone-identifier)).
+  2. `.` once lists everything. The pane title shows `[all shown]`.
+  3. `.` again hides both, the dot files and those names. The title shows `[no hidden]`. `.` once more goes back to the start.
+
+  With `hide = []` there is nothing more to show, so `.` only hides and shows the dot files. The hidden names still count in the folder totals of `I`, which add up what is on the disk.
 - `i` — hide entries ignored by git (`.gitignore` etc.), only inside a git repository. The title shows `[no ignored]`. It uses the git status (`--ignored`) read when the directory was loaded, so toggling does not run git. Inside an ignored directory (such as `target/`) nothing is hidden. `.git` is not an ignored entry; `.` hides it.
 - `M` — show only entries with git changes and the directories that contain them. The title shows `[changed only]`.
 - `|` — the mask: type a pattern (written as for `+`, see [Marking](#marking)) and only the names that match it are listed, with every folder. The title shows `[mask: *.jpg]`. `|` again shows the mask to edit; leave it empty and press `Enter` to show everything. The mask stays when you move to another folder.

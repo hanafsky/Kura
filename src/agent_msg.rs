@@ -1255,6 +1255,7 @@ mod tests {
         }
         // Hidden by a filter.
         let _ = s.app.apply(Command::ToggleHidden);
+        let _ = s.app.apply(Command::ToggleHidden);
         keep(s.app.handle_request(Request::Reveal {
             path: s.proj.join("box/.env"),
         }));

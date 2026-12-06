@@ -54,7 +54,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `s` | Sort menu |
 | `P` | Toggle the preview of the entry under the cursor in the other pane (an archive: the list of its contents) |
 | `T` | Switch a Markdown preview (`P`) between rendered and source (was `m`), an HTML one between the image and the text (see [HTML files](@/docs/preview.md#html)) |
-| `.` | Toggle hidden entries |
+| `.` | Hidden entries: show all · hide dot files and `[startup] hide` · back (see [Filters](@/docs/basics.md#filters)) |
 | `i` | Toggle entries ignored by git |
 | `M` | Toggle "changed only" (git) |
 | `\|` | Show only the names matching a pattern, and the folders (empty: show all; see [Filters](@/docs/basics.md#filters)) |

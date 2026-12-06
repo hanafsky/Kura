@@ -290,7 +290,14 @@ pub const SETTINGS: &[Setting] = &[
         "hidden",
         Kind::Bool,
         None,
-        "Show hidden (dot) files (default true)",
+        "Show hidden (dot) files (default true); false starts with them and the names of `hide` hidden",
+    ),
+    setting(
+        "startup",
+        "hide",
+        Kind::List,
+        None,
+        "Names not listed, shown again by `.` with the dot files, written like the patterns of `+` (default [\"*:Zone.Identifier\"]; [] hides nothing)",
     ),
     setting(
         "startup",
@@ -548,15 +555,31 @@ impl Settings {
         }
     }
 
+    /// `[startup] hide`: the names hidden with the dot files (default
+    /// [`crate::app::DEFAULT_HIDE`]; `[]` hides nothing).
+    pub fn hide_patterns(&self) -> Vec<crate::pattern::Pattern> {
+        match self.values.get(&("startup", "hide")) {
+            Some(Value::List(l)) => crate::app::hide_patterns(l),
+            _ => crate::app::hide_patterns(crate::app::DEFAULT_HIDE),
+        }
+    }
+
     /// Give a pane the `[startup]` view settings and list it again.
     pub fn apply_startup(&self, pane: &mut crate::app::Pane) -> io::Result<()> {
+        use crate::app::Hiding;
         let flag = |key| self.flag("startup", key);
         if let Some(name) = self.text("startup", "sort") {
             pane.sort = sort_by_name(name);
         }
         pane.reverse = flag("reverse").unwrap_or(pane.reverse);
         pane.dirs_first = flag("dirs_first").unwrap_or(pane.dirs_first);
-        pane.show_hidden = flag("hidden").unwrap_or(pane.show_hidden);
+        // Without dot files, the names of `hide` are hidden too.
+        match flag("hidden") {
+            Some(true) => pane.hiding = Hiding::Matches,
+            Some(false) => pane.hiding = Hiding::All,
+            None => {}
+        }
+        pane.hide = self.hide_patterns();
         pane.show_columns = flag("columns").unwrap_or(pane.show_columns);
         if self.values.keys().any(|(s, _)| *s == "startup") {
             pane.refresh()?;
@@ -755,6 +778,16 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
                             Some(Tr { en, ja }) => Err(tt!("\"{t}\": {en}", "\"{t}\": {ja}")),
                             None => Ok(t.to_string()),
                         }
+                    }
+                    DeValue::String(t)
+                        if (s.section, s.key) == ("startup", "hide")
+                            && !t.trim().is_empty()
+                            && crate::pattern::Pattern::parse(t).is_none() =>
+                    {
+                        Err(tt!(
+                            "\"{t}\": not a name pattern (such as \"*:Zone.Identifier\")",
+                            "\"{t}\": 名前のパターンではない (\"*:Zone.Identifier\" のように書く)"
+                        ))
                     }
                     DeValue::String(t) if !t.trim().is_empty() => Ok(t.to_string()),
                     DeValue::String(_) => Err(NO_EMPTY_STRINGS.into()),
@@ -2113,7 +2146,8 @@ run = "tar --files={files}"
         assert_eq!(errs, []);
         config.settings.apply_startup(&mut pane).unwrap();
         assert_eq!(pane.sort, Some(SortBy::Extension));
-        assert!(pane.reverse && !pane.show_hidden && !pane.show_columns);
+        assert!(pane.reverse && !pane.show_columns);
+        assert_eq!(pane.hiding, crate::app::Hiding::All);
         let names: Vec<String> = pane
             .items
             .iter()
@@ -2123,13 +2157,73 @@ run = "tar --files={files}"
     }
 
     #[test]
+    fn startup_hide_defaults_to_zone_identifier_and_can_be_empty() {
+        let sources = |text: &str| -> Vec<String> {
+            let (config, errs) = parse(text);
+            assert_eq!(errs, []);
+            config
+                .settings
+                .hide_patterns()
+                .iter()
+                .map(|p| p.as_str().to_string())
+                .collect()
+        };
+        assert_eq!(sources(""), ["*:Zone.Identifier"]);
+        assert_eq!(
+            sources("[startup]\nsort = \"ext\"\n"),
+            ["*:Zone.Identifier"]
+        );
+        assert_eq!(sources("[startup]\nhide = []\n"), Vec::<String>::new());
+        assert_eq!(
+            sources("[startup]\nhide = [\"*:Zone.Identifier\", \".DS_Store\", \"__MACOSX/\"]\n"),
+            ["*:Zone.Identifier", ".DS_Store", "__MACOSX/"]
+        );
+        // Not a pattern: reported, and the default is kept.
+        let (config, errs) = parse("[startup]\nhide = [\".DS_Store\", \";\"]\n");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].item, "startup.hide");
+        assert!(errs[0].reason.en.contains("not a name pattern"), "{errs:?}");
+        assert_eq!(config.settings.hide_patterns().len(), 1);
+        let (_, errs) = parse("[startup]\nhide = [\"\"]\n");
+        assert_eq!(errs.len(), 1);
+        let (_, errs) = parse("[startup]\nhide = \"*.tmp\"\n");
+        assert_eq!(errs.len(), 1);
+    }
+
+    #[test]
+    fn startup_hide_applies_to_a_pane() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in [".env", "a", "a:Zone.Identifier", "Thumbs.db"] {
+            std::fs::write(tmp.path().join(n), "").unwrap();
+        }
+        let names = |pane: &crate::app::Pane| -> Vec<String> {
+            pane.items
+                .iter()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        let mut pane = crate::app::Pane::new(tmp.path().to_path_buf()).unwrap();
+        // Without a config file: the default.
+        assert_eq!(names(&pane), [".env", "Thumbs.db", "a"]);
+        let (config, _) = parse("[startup]\nhide = [\"Thumbs.db\"]\n");
+        config.settings.apply_startup(&mut pane).unwrap();
+        assert_eq!(names(&pane), [".env", "a", "a:Zone.Identifier"]);
+        // `hidden = false` starts with both hidden.
+        let (config, _) = parse("[startup]\nhidden = false\n");
+        config.settings.apply_startup(&mut pane).unwrap();
+        assert_eq!(pane.hiding, crate::app::Hiding::All);
+        assert_eq!(names(&pane), ["Thumbs.db", "a"]);
+    }
+
+    #[test]
     fn no_startup_settings_leave_the_pane_alone() {
         let tmp = tempfile::tempdir().unwrap();
         let mut pane = crate::app::Pane::new(tmp.path().to_path_buf()).unwrap();
         Settings::default().apply_startup(&mut pane).unwrap();
         assert_eq!(pane.sort, None);
         // The columns are shown by default (#205).
-        assert!(pane.show_hidden && pane.dirs_first && pane.show_columns && !pane.reverse);
+        assert!(pane.dirs_first && pane.show_columns && !pane.reverse);
+        assert_eq!(pane.hiding, crate::app::Hiding::Matches);
     }
 
     #[test]
