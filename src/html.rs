@@ -1028,6 +1028,8 @@ impl Tab<'_> {
     /// then let it run on: a page whose time is paused answers no more
     /// scripts.
     fn settle(&mut self, ms: u32, real: Option<Duration>) -> io::Result<()> {
+        // Not the end of a time an earlier wait gave up on.
+        self.cdp.forget("Emulation.virtualTimeBudgetExpired");
         self.cdp.call(
             "Emulation.setVirtualTimePolicy",
             json!({"policy": "pauseIfNetworkFetchesPending", "budget": ms}),

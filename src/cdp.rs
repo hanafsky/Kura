@@ -288,6 +288,12 @@ impl<'a> Cdp<'a> {
         self.events.push_back((name, params));
     }
 
+    /// Drop the events `method` come and not waited for (one a wait gave
+    /// up on, come later).
+    pub fn forget(&mut self, method: &str) {
+        self.events.retain(|(m, _)| m != method);
+    }
+
     /// Wait for the event `method` (perhaps come already) until `until`
     /// at most: its params, or None when that comes first (before the
     /// deadline).
@@ -547,6 +553,27 @@ pub mod tests {
             .unwrap();
         assert_eq!(got, None);
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    /// An event a wait gave up on, come later, is not taken for the next.
+    #[test]
+    fn a_late_event_can_be_forgotten() {
+        let (out, input, _thread) = fake_browser(|_, _, _| {
+            vec![
+                json!({"method": "Done", "params": {}}),
+                json!({"result": {}}),
+            ]
+        });
+        let never = || false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut cdp = Cdp::new(out, input, deadline, &never, "Browser").unwrap();
+        cdp.call("Late", json!({})).unwrap();
+        cdp.forget("Done");
+        let start = Instant::now();
+        let got = cdp
+            .wait_event_until("Done", start + Duration::from_millis(100))
+            .unwrap();
+        assert_eq!(got, None);
     }
 
     #[test]
