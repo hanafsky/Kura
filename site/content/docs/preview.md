@@ -184,9 +184,9 @@ How it is drawn:
   - anything outside the folder: `file:///…` addresses, `../`, links leading out;
   - files and folders whose name starts with `.` (`.env`, `.git/…`);
   - what the [AI guard](@/docs/ai-config.md) denies, what `[log] private` lists and the usual key folders (`~/.ssh`, `~/.aws`, `~/.gnupg`, …), even inside the folder;
-  - anything but the page itself when the page is right in the home folder, in `/` or in a temporary folder (`/tmp`, `/var/tmp`, …), or when the guard's rules cannot be read.
+  - anything but the page itself when the page is right in a folder that holds far more than a page needs: the home folder, its `Downloads`, `Desktop` or `Documents`, `/`, `/Users` or `/home`, the root of a volume (`/Volumes/X`, `/mnt/x`, `/media/x`), a temporary folder (`/tmp`, `/var/tmp`, `/dev/shm`, `$XDG_RUNTIME_DIR`, …); and when the guard's rules cannot be read.
 
-  The page itself is always shown. A hard link in the folder is a file of the folder and is handed out. Put what the page needs in its folder.
+  Anywhere else the page's folder and the folders below it are handed out, but for the files above. The page itself is always shown. A hard link in the folder is a file of the folder and is handed out. Put what the page needs in its folder.
 - Scripts run (slide frameworks need them; `[preview] html = false` never runs them), and get about 3 seconds of the page's time (timers, animations) before it is drawn.
 - **Pages**: the first screen of the page. A [reveal.js](https://revealjs.com/) deck gets a page per slide (vertical slides included), each drawn with all its fragments shown: `]` / `[` turn them like PDF pages, and the title shows `3/12`. A long page is not cut into pages yet: only its first screen is shown.
 - Drawing runs in the background ("Drawing…" meanwhile), one browser at a time; each run of the browser is stopped after 15 seconds. Moving the cursor to another file, closing the preview (`Esc`) or ending kura (`q`, the terminal closed, `SIGTERM`) stops it, with every process it started. Drawn pages are kept like converted documents (per file path, time and size, and the page size) and removed when kura exits; HTML files are drawn only when shown, never ahead.

@@ -47,23 +47,78 @@ pub const MAX_CONNECTIONS: usize = 16;
 /// Longest a connection may take, reading and answering.
 pub const CONNECTION_TIME: Duration = Duration::from_secs(10);
 
-/// The folders that hold far more than a page needs: only the page is
-/// served from them.
-fn page_only_roots() -> Vec<PathBuf> {
-    let mut roots = vec![
-        PathBuf::from("/"),
-        PathBuf::from("/tmp"),
-        PathBuf::from("/private/tmp"),
-        PathBuf::from("/var/tmp"),
-        std::env::temp_dir(),
-    ];
-    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-        roots.push(PathBuf::from(home));
-    }
-    roots
+/// The home folders of the user: `$HOME`, and the one of the user's
+/// account (also when `HOME` is not set).
+fn homes() -> Vec<PathBuf> {
+    let mut homes: Vec<PathBuf> = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
         .into_iter()
-        .filter_map(|p| p.canonicalize().ok())
-        .collect()
+        .collect();
+    #[cfg(unix)]
+    // SAFETY: getpwuid(3) returns a record valid until the next call, or
+    // null; pw_dir is a C string or null. Copied at once.
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if !pw.is_null() && !(*pw).pw_dir.is_null() {
+            let dir = std::ffi::CStr::from_ptr((*pw).pw_dir);
+            use std::os::unix::ffi::OsStrExt;
+            homes.push(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())));
+        }
+    }
+    homes
+}
+
+/// The folders that hold far more than a page needs: only the page is
+/// served from them. The home folders and their `Downloads`, `Desktop`
+/// and `Documents`, `/`, the folders of the users' homes, the temporary
+/// folders, and the folders volumes are mounted in.
+fn page_only_roots(homes: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = [
+        "/",
+        "/tmp",
+        "/private/tmp",
+        "/var/tmp",
+        "/private/var/tmp",
+        "/dev/shm",
+        "/Users",
+        "/home",
+        "/Volumes",
+        "/mnt",
+        "/media",
+        "/run/media",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    roots.push(std::env::temp_dir());
+    if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        roots.push(PathBuf::from(run));
+    }
+    for home in homes {
+        roots.push(home.clone());
+        for sub in ["Downloads", "Desktop", "Documents"] {
+            roots.push(home.join(sub));
+        }
+    }
+    let real: Vec<PathBuf> = roots.iter().filter_map(|p| p.canonicalize().ok()).collect();
+    roots.extend(real);
+    roots
+}
+
+/// Whether only the page is served when it lies right in `root` (real
+/// path): one of [`page_only_roots`], or the root of a volume
+/// (`/Volumes/X`, `/mnt/x`, `/media/x`, `/media/USER/x`,
+/// `/run/media/USER/x`).
+fn page_only(root: &Path, roots: &[PathBuf]) -> bool {
+    if roots.iter().any(|r| r == root) {
+        return true;
+    }
+    let mounts = ["/Volumes", "/mnt", "/media", "/run/media"].map(Path::new);
+    let parent = root.parent();
+    let grandparent = parent.and_then(Path::parent);
+    parent.is_some_and(|p| mounts.contains(&p))
+        || grandparent.is_some_and(|g| g == Path::new("/media") || g == Path::new("/run/media"))
 }
 
 /// What the server may hand out.
@@ -234,7 +289,7 @@ impl Server {
             .and_then(|n| n.to_str())
             .ok_or_else(|| io::Error::other("the file name is not UTF-8"))?
             .to_string();
-        let page_only = page_only_roots().contains(&root);
+        let page_only = page_only(&root, &page_only_roots(&homes()));
         let prefix = format!("/{}/", token());
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let addr = listener.local_addr()?;
@@ -568,14 +623,42 @@ mod tests {
 
     #[test]
     fn home_and_temporary_folders_serve_the_page_only() {
-        let roots = page_only_roots();
-        assert!(roots.contains(&PathBuf::from("/")));
-        assert!(roots.contains(&std::env::temp_dir().canonicalize().unwrap()));
-        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-            if let Ok(home) = PathBuf::from(home).canonicalize() {
-                assert!(roots.contains(&home));
-            }
+        let roots = page_only_roots(&[PathBuf::from("/home/me")]);
+        for only in [
+            "/",
+            "/tmp",
+            "/var/tmp",
+            "/dev/shm",
+            "/home",
+            "/Users",
+            "/home/me",
+            "/home/me/Downloads",
+            "/home/me/Desktop",
+            "/home/me/Documents",
+            "/Volumes/USB",
+            "/mnt/c",
+            "/media/usb",
+            "/media/me/usb",
+            "/run/media/me/usb",
+        ] {
+            assert!(page_only(Path::new(only), &roots), "{only}");
         }
+        assert!(page_only(
+            &std::env::temp_dir().canonicalize().unwrap(),
+            &roots
+        ));
+        for folder in [
+            "/home/me/slides",
+            "/home/me/Downloads/deck",
+            "/Volumes/USB/deck",
+            "/mnt/c/Users",
+            "/tmp/deck",
+        ] {
+            assert!(!page_only(Path::new(folder), &roots), "{folder}");
+        }
+        // Without `HOME`, the account's home folder still counts.
+        #[cfg(unix)]
+        assert!(!homes().is_empty());
         // A page right in the temporary folder.
         let page = tempfile::Builder::new().suffix(".html").tempfile().unwrap();
         let server = Server::start(page.path(), none()).unwrap();

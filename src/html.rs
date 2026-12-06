@@ -711,6 +711,10 @@ fn dead_proxy() -> io::Result<(String, std::os::fd::OwnedFd)> {
             return Err(io::Error::last_os_error());
         }
         let owned = OwnedFd::from_raw_fd(fd);
+        // Not handed to the browser (nor to any other child).
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+            return Err(io::Error::last_os_error());
+        }
         let mut addr: libc::sockaddr_in = std::mem::zeroed();
         addr.sin_family = libc::AF_INET as libc::sa_family_t;
         addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
@@ -933,6 +937,10 @@ mod tests {
     fn the_proxy_refuses_connections() {
         let (addr, held) = dead_proxy().unwrap();
         assert!(std::net::TcpStream::connect(&addr).is_err());
+        // Not inherited by the browser.
+        use std::os::fd::AsRawFd;
+        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
         // Nobody else can listen there meanwhile.
         assert!(std::net::TcpListener::bind(&addr).is_err());
         drop(held);

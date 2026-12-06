@@ -6,9 +6,11 @@
 //!   ([`register`]); the entry goes when it ends ([`Registered`]).
 //! - [`kill_under`] kills the groups working under a folder at once (the
 //!   preview being dropped as kura exits) and refuses new ones there.
-//! - [`kill_all`] kills every group and removes the registered folders:
-//!   the panic hook and SIGHUP / SIGTERM ([`install_signal_handlers`]),
-//!   which then restore the terminal and end kura as the signal would.
+//! - [`kill_all`] kills every group and removes the registered folders
+//!   and files (kura's socket): the panic hook and SIGHUP / SIGTERM
+//!   ([`install_signal_handlers`]), which then restore the terminal and
+//!   end kura as the signal would. From then on a group registered is
+//!   killed at once.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -22,6 +24,8 @@ struct Registry {
     dirs: Vec<(u64, PathBuf)>,
     /// Folders no group may start in any more ([`kill_under`]).
     closed: Vec<PathBuf>,
+    /// kura is ending ([`kill_all`]): no group may start.
+    ending: bool,
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
@@ -29,6 +33,7 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     groups: Vec::new(),
     dirs: Vec::new(),
     closed: Vec::new(),
+    ending: false,
 });
 
 fn lock() -> std::sync::MutexGuard<'static, Registry> {
@@ -63,7 +68,7 @@ impl Drop for Registered {
 /// `dir` is closed ([`kill_under`]): the group is killed at once then.
 pub fn register(pgid: i32, dir: &Path) -> Option<Registered> {
     let mut r = lock();
-    if r.closed.iter().any(|c| dir.starts_with(c)) {
+    if r.ending || r.closed.iter().any(|c| dir.starts_with(c)) {
         drop(r);
         kill_group(pgid);
         return None;
@@ -74,7 +79,8 @@ pub fn register(pgid: i32, dir: &Path) -> Option<Registered> {
     Some(Registered(id))
 }
 
-/// Remove `dir` too if kura is killed while it exists.
+/// Remove `dir` (a folder or a file) too if kura is killed while it
+/// exists.
 pub fn remove_on_kill(dir: &Path) -> Registered {
     let mut r = lock();
     r.next += 1;
@@ -95,17 +101,34 @@ pub fn kill_under(dir: &Path) {
     }
 }
 
-/// Kill every registered group and remove the registered folders. Does
-/// not wait for a lock held elsewhere (a panic may happen while it is).
+/// Kill every registered group, and every one registered later, and
+/// remove the registered folders and files. Waits a little for a lock
+/// held elsewhere, not for ever (a panic may happen while it is held).
 pub fn kill_all() {
-    let Ok(r) = REGISTRY.try_lock() else {
-        return;
+    let start = std::time::Instant::now();
+    let mut r = loop {
+        match REGISTRY.try_lock() {
+            Ok(r) => break r,
+            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if start.elapsed() > std::time::Duration::from_millis(500) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
     };
+    r.ending = true;
     for (_, pgid, _) in &r.groups {
         kill_group(*pgid);
     }
-    for (_, dir) in &r.dirs {
-        let _ = std::fs::remove_dir_all(dir);
+    for (_, path) in &r.dirs {
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        let _ = removed;
     }
 }
 
@@ -134,19 +157,32 @@ pub fn install_signal_handlers(restore: fn()) {
         return;
     }
     let (read, write) = (fds[0], fds[1]);
+    // Not inherited by the programs kura runs (the browser, an editor):
+    // one writing to it would end kura.
+    for fd in fds {
+        // SAFETY: fcntl(2) on the descriptors just made.
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+    }
     SIGNAL_PIPE.store(write, std::sync::atomic::Ordering::Relaxed);
     let spawned = std::thread::Builder::new()
         .name("signals".into())
         .spawn(move || {
-            let mut byte = 0u8;
-            // SAFETY: read(2) into a local byte.
-            let n = unsafe { libc::read(read, (&mut byte as *mut u8).cast(), 1) };
-            if n != 1 {
-                return;
-            }
+            let sig = loop {
+                let mut byte = 0u8;
+                // SAFETY: read(2) into a local byte.
+                let n = unsafe { libc::read(read, (&mut byte as *mut u8).cast(), 1) };
+                if n != 1 {
+                    return;
+                }
+                let sig = libc::c_int::from(byte);
+                if sig == libc::SIGHUP || sig == libc::SIGTERM {
+                    break sig;
+                }
+            };
             kill_all();
             restore();
-            let sig = libc::c_int::from(byte);
             // SAFETY: back to the default action, then raised again.
             unsafe {
                 libc::signal(sig, libc::SIG_DFL);
@@ -157,10 +193,25 @@ pub fn install_signal_handlers(restore: fn()) {
         return;
     }
     for sig in [libc::SIGHUP, libc::SIGTERM] {
+        if ignored(sig) {
+            // `nohup kura`: left ignored.
+            continue;
+        }
         // SAFETY: the handler only writes one byte to a pipe.
         unsafe {
             libc::signal(sig, on_signal as *const () as libc::sighandler_t);
         }
+    }
+}
+
+/// Whether `sig` is ignored (as `nohup` sets SIGHUP).
+#[cfg(unix)]
+fn ignored(sig: libc::c_int) -> bool {
+    // SAFETY: sigaction(2) with a null new action only reads the current
+    // one into a zeroed struct.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
     }
 }
 
@@ -182,6 +233,18 @@ mod tests {
                 .args(["-o", "stat=", "-p", &pid.to_string()])
                 .output()
                 .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().starts_with('Z'))
+    }
+
+    #[test]
+    fn an_ignored_signal_is_told() {
+        // SIGUSR2: no other test uses it.
+        unsafe {
+            let before = libc::signal(libc::SIGUSR2, libc::SIG_IGN);
+            assert!(ignored(libc::SIGUSR2));
+            libc::signal(libc::SIGUSR2, libc::SIG_DFL);
+            assert!(!ignored(libc::SIGUSR2));
+            libc::signal(libc::SIGUSR2, before);
+        }
     }
 
     #[test]
