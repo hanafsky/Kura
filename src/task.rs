@@ -103,16 +103,16 @@ pub struct SharedProgress {
 }
 
 impl Progress for SharedProgress {
-    fn update(&mut self, s: &Status) -> bool {
+    fn update(&mut self, status: &Status) -> bool {
         if let Ok(mut now) = self.now.lock() {
-            now.job = Some(s.job);
-            now.item = s.item;
-            now.items = s.items;
-            now.done = s.done;
-            now.total = s.total;
-            now.sized = s.sized;
-            if now.name != s.name {
-                now.name = s.name.to_string();
+            now.job = Some(status.job);
+            now.item = status.item;
+            now.items = status.items;
+            now.done = status.done;
+            now.total = status.total;
+            now.sized = status.sized;
+            if now.name != status.name {
+                now.name = status.name.to_string();
             }
         }
         !self.cancel.load(Ordering::SeqCst)

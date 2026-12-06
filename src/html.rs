@@ -1277,7 +1277,7 @@ done"#,
     /// slide: `KURA_TEST_REVEAL=<reveal.js dist folder> cargo test --
     /// --ignored real_browser`.
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_draws_reveal_slides() {
         let (Some(browser), Some(dist)) = (detect(), std::env::var_os("KURA_TEST_REVEAL")) else {
             eprintln!("skipped: no browser or KURA_TEST_REVEAL");
@@ -1330,7 +1330,7 @@ done"#,
     /// are not drawn. `cargo test -- --ignored real_browser`.
     #[cfg(unix)]
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_sees_only_the_page_folder() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -1399,7 +1399,7 @@ done"#,
     /// network.
     #[cfg(unix)]
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_sends_no_webrtc_udp() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -1443,7 +1443,7 @@ pc.createOffer().then(o => pc.setLocalDescription(o));
     /// kura stops it (the preview being dropped as kura exits).
     #[cfg(unix)]
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_is_killed_when_kura_stops() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");
@@ -1492,7 +1492,7 @@ pc.createOffer().then(o => pc.setLocalDescription(o));
     /// Draws with the Chrome / Chromium / Edge of this machine; run with
     /// `cargo test -- --ignored real_browser`.
     #[test]
-    #[ignore]
+    #[ignore = "needs Chrome, Chromium or Edge on this machine"]
     fn real_browser_draws_a_page_without_the_network() {
         let Some(browser) = detect() else {
             eprintln!("skipped: no browser");

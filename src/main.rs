@@ -1,3 +1,15 @@
+// Test doubles implement the `Fs` and `Progress` traits with short
+// parameter names, and the tests assert `is_ok()` / `is_err()` to say
+// what they check.
+#![cfg_attr(
+    test,
+    expect(
+        clippy::renamed_function_params,
+        clippy::assertions_on_result_states,
+        reason = "test doubles and assertions; see above"
+    )
+)]
+
 mod actions;
 mod ade;
 mod agent_changes;

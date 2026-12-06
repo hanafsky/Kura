@@ -1060,7 +1060,7 @@ mod tests {
     /// compile: `cargo test --release migemo_compile_bench -- --ignored
     /// --nocapture`.
     #[test]
-    #[ignore]
+    #[ignore = "a benchmark, run with --release"]
     fn migemo_compile_bench() {
         for words in [1_000, 5_000, 20_000] {
             let pattern: Vec<String> = (0..words)
@@ -1089,7 +1089,7 @@ mod tests {
 
     /// `cargo test --release migemo_bench -- --ignored --nocapture`
     #[test]
-    #[ignore]
+    #[ignore = "a benchmark, run with --release"]
     fn migemo_bench() {
         let ascii: Vec<String> = (0..5000)
             .map(|i| format!("report_{i:04}_final.txt"))

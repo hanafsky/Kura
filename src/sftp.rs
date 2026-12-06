@@ -1297,15 +1297,15 @@ impl SftpReader {
 }
 
 impl Read for SftpReader {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.pos == self.buf.len() {
-            if self.eof || out.is_empty() {
+            if self.eof || buf.is_empty() {
                 return Ok(0);
             }
             self.fill()?;
         }
-        let n = out.len().min(self.buf.len() - self.pos);
-        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        let n = buf.len().min(self.buf.len() - self.pos);
+        buf[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
         self.pos += n;
         Ok(n)
     }
@@ -1354,10 +1354,10 @@ impl SftpWriter {
 }
 
 impl Write for SftpWriter {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let room = CHUNK * PIPELINE - self.buf.len();
-        let n = data.len().min(room);
-        self.buf.extend_from_slice(&data[..n]);
+        let n = buf.len().min(room);
+        self.buf.extend_from_slice(&buf[..n]);
         if self.buf.len() == CHUNK * PIPELINE {
             self.send_buffered()?;
         }
