@@ -735,7 +735,7 @@ impl App {
                 self.notify_error(Tr::new(
                     "The task stopped unexpectedly; re-read the folders (R) to see what was done",
                     "作業が予期せず止まった。何が済んだかはフォルダを読み直して（R）確かめる",
-                ))
+                ));
             }
         }
         self.tasks.remember(entry);

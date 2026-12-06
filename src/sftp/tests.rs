@@ -843,7 +843,7 @@ fn a_task_closing_a_file_on_a_stuck_host_does_not_hold_others_up() {
     let task = std::thread::spawn(move || {
         let _flag = crate::progress::watch_flag(flag);
         // What dropping a writer does at the end of each file.
-        task_fs.close_soon(b"h".to_vec())
+        task_fs.close_soon(b"h".to_vec());
     });
     let start = Instant::now();
     while !fs.inner.task_holds() {

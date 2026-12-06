@@ -392,7 +392,7 @@ impl App {
             | Command::Paste
                 if filer && in_archive =>
             {
-                self.notify_error(crate::archive_fs::READ_ONLY)
+                self.notify_error(crate::archive_fs::READ_ONLY);
             }
             Command::OpenExternal
             | Command::OpenEditor
@@ -403,19 +403,19 @@ impl App {
             | Command::RunExternal(_)
                 if (filer || matches!(self.mode, Mode::Preview)) && in_archive =>
             {
-                self.notify_info(crate::archive_fs::NOT_INSIDE)
+                self.notify_info(crate::archive_fs::NOT_INSIDE);
             }
             Command::ToggleBookmark if filer && in_archive => {
-                self.notify_info(crate::archive_fs::NOT_BOOKMARKED)
+                self.notify_info(crate::archive_fs::NOT_BOOKMARKED);
             }
             // Features that work on local files only (`x` uses the OS trash).
             Command::OpenEditor | Command::CopyAtPaths | Command::ToggleWorktrees
                 if filer && !local =>
             {
-                self.notify_info(LOCAL_ONLY)
+                self.notify_info(LOCAL_ONLY);
             }
             Command::OpenExternal if (filer || matches!(self.mode, Mode::Preview)) && !local => {
-                self.notify_info(LOCAL_ONLY)
+                self.notify_info(LOCAL_ONLY);
             }
             Command::Diff if filer && !both_local => self.notify_info(LOCAL_ONLY),
             Command::MoveDown(n) => self.move_by(n, true),
@@ -459,7 +459,7 @@ impl App {
                 }
             }
             Command::PageDown(n) if matches!(self.mode, Mode::Preview) => {
-                self.preview_page(n, true)
+                self.preview_page(n, true);
             }
             Command::PageUp(n) if matches!(self.mode, Mode::Preview) => self.preview_page(n, false),
             Command::PageDown(n) => self.scroll_pages(n, false, true),
@@ -539,7 +539,7 @@ impl App {
             }
             Command::Annotate if matches!(self.mode, Mode::Preview) => self.start_annotation(),
             Command::ToggleFullscreen if matches!(self.mode, Mode::Preview) => {
-                self.toggle_fullscreen()
+                self.toggle_fullscreen();
             }
             Command::RotateRight if matches!(self.mode, Mode::Preview) => self.rotate_preview(true),
             Command::RotateLeft if matches!(self.mode, Mode::Preview) => self.rotate_preview(false),
@@ -551,7 +551,7 @@ impl App {
                 }
             }
             Command::PlayVideo if filer || matches!(self.mode, Mode::Preview) => {
-                self.play_selected()
+                self.play_selected();
             }
             Command::OpenEditor if filer => self.edit_selected(),
             Command::OpenEditor if changes => self.edit_change(),
@@ -562,7 +562,7 @@ impl App {
             Command::InvertMarks if filer => self.invert_marks(),
             // The preview hides the other pane, whose marks would change.
             Command::CompareDirs | Command::Compare(_) if filer && self.text_preview.is_some() => {
-                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"))
+                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
             }
             Command::CompareDirs if filer => self.mode = Mode::Compare { selected: 0 },
             Command::CompareDirs if compare => self.mode = Mode::Filer,
@@ -690,7 +690,7 @@ impl App {
                 // The names of the folder are edited: none may be in use.
                 let dir = vec![self.current_pane().current_dir().to_path_buf()];
                 if !crate::actions::refuse_busy(self, &dir, true) {
-                    self.start_bulk_rename()
+                    self.start_bulk_rename();
                 }
             }
             Command::ConfirmBulkRename => self.confirm_bulk_rename(),
@@ -723,7 +723,7 @@ impl App {
             // The preview hides the other pane's cursor, so diffing against
             // it would be a surprise.
             Command::Diff if filer && self.text_preview.is_some() => {
-                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"))
+                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
             }
             Command::Diff if filer => self.show_diff(),
             Command::Refresh if filer => self.refresh_all(),
@@ -758,13 +758,13 @@ impl App {
             // What undo checks may be changing meanwhile.
             // Errors: an info would be hidden by the copy's progress.
             Command::Undo if filer && self.tasks.active() => {
-                self.notify_error(self.tasks.wait_text())
+                self.notify_error(self.tasks.wait_text());
             }
             Command::ConfirmUndo
                 if matches!(self.mode, Mode::ConfirmUndo { .. }) && self.tasks.active() =>
             {
                 self.mode = Mode::Filer;
-                self.notify_error(self.tasks.wait_text())
+                self.notify_error(self.tasks.wait_text());
             }
             Command::Undo if filer => match self.undo.last() {
                 Some(record) => {

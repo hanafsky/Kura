@@ -322,7 +322,7 @@ impl App {
             Command::Compare(by)
                 if matches!(self.mode, Mode::Filer) && self.text_preview.is_none() =>
             {
-                self.compare_dirs(by, crate::guard::Origin::Agent)
+                self.compare_dirs(by, crate::guard::Origin::Agent);
             }
             cmd => {
                 let _ = self.apply(cmd);

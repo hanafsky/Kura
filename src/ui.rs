@@ -985,7 +985,7 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) -> Option<ListArea> {
             };
             match &note {
                 Some((_, Color::Red)) => {
-                    spans.push(Span::styled(what, Style::default().fg(Color::Red)))
+                    spans.push(Span::styled(what, Style::default().fg(Color::Red)));
                 }
                 _ => spans.push(Span::raw(what)),
             }
@@ -1446,7 +1446,7 @@ fn draw_pane(
         crate::app::Hiding::All => title.push_str(Tr::new("[no hidden] ", "[隠しなし] ").get()),
         // Also the names of `[startup] hide` (#214).
         crate::app::Hiding::Nothing if !pane.hide.is_empty() => {
-            title.push_str(Tr::new("[all shown] ", "[すべて表示] ").get())
+            title.push_str(Tr::new("[all shown] ", "[すべて表示] ").get());
         }
         _ => {}
     }

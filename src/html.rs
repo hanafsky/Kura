@@ -1349,7 +1349,7 @@ done"#,
         let red = |p: &Path| {
             image::RgbImage::from_pixel(100, 100, image::Rgb([255, 0, 0]))
                 .save(p)
-                .unwrap()
+                .unwrap();
         };
         red(&dir.path().join("outside.png"));
         red(&root.join("secret.png"));

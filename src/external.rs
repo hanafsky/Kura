@@ -692,9 +692,9 @@ impl App {
             Ok(p) => self.spawn_background(p),
             Err((text, error)) => {
                 if error {
-                    self.notify_error(text)
+                    self.notify_error(text);
                 } else {
-                    self.notify_info(text)
+                    self.notify_info(text);
                 }
             }
         }

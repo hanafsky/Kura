@@ -462,7 +462,7 @@ pub fn execute(
                 if partly {
                     report.partly.push((src.clone(), dst, replaced));
                 }
-                failures.push((src, e))
+                failures.push((src, e));
             }
         }
     }

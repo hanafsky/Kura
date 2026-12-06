@@ -155,7 +155,7 @@ impl App {
             let error = stderr.lines().find(|l| !l.trim().is_empty());
             match error {
                 Some(e) if !output.status.success() => {
-                    self.notify_error(tt!("zoxide failed: {e}", "zoxide が失敗した: {e}"))
+                    self.notify_error(tt!("zoxide failed: {e}", "zoxide が失敗した: {e}"));
                 }
                 _ => self.notify_info(Tr::new(
                     "zoxide knows no folders yet",

@@ -1891,7 +1891,7 @@ mod tests {
                     assert!(
                         e.message().starts_with("Cannot read the archive: "),
                         "{name}"
-                    )
+                    );
                 }
                 other => panic!("{name}: {other:?}"),
             }

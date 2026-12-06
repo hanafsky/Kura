@@ -1354,7 +1354,7 @@ impl Previewer {
                 );
             }
             Image::Encoding(_) => {
-                draw_loading(f, img_area, Tr::new("Loading…", "読み込み中…").get())
+                draw_loading(f, img_area, Tr::new("Loading…", "読み込み中…").get());
             }
             Image::Ready(_) | Image::None => {}
         }

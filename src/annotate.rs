@@ -480,7 +480,7 @@ pub fn compose(
     for mark in marks {
         match mark {
             Mark::Frame { frame, shape, .. } => {
-                outline(&mut img, scale_frame(*frame, scale), *shape, width, false)
+                outline(&mut img, scale_frame(*frame, scale), *shape, width, false);
             }
             Mark::Stroke(points) => {
                 let pts: Vec<(i64, i64)> = points.iter().map(|&p| s(p)).collect();

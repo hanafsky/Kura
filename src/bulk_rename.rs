@@ -436,7 +436,7 @@ impl App {
                     fs,
                     names,
                     file,
-                })
+                });
             }
             Err(e) => self.notify_error(fs_error_message(&e, &std::env::temp_dir())),
         }
@@ -466,7 +466,7 @@ impl App {
         };
         match plan(&req.names, &text, &existing) {
             Ok(renames) if renames.is_empty() => {
-                self.notify_info(Tr::new("No names changed", "名前は変わっていない"))
+                self.notify_info(Tr::new("No names changed", "名前は変わっていない"));
             }
             Ok(renames) => {
                 self.mode = Mode::ConfirmBulkRename {

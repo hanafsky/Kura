@@ -172,11 +172,11 @@ pub fn compare(left: &[Entry], right: &[Entry], by: CompareBy, ignore_case: bool
                         && r.kind() == FileKind::File
                         && l.len() != r.len() =>
                 {
-                    out.mark_both(l, r)
+                    out.mark_both(l, r);
                 }
                 CompareBy::Contents => {
                     out.to_read
-                        .push((l.path().to_path_buf(), r.path().to_path_buf(), l.len()))
+                        .push((l.path().to_path_buf(), r.path().to_path_buf(), l.len()));
                 }
             },
         }
