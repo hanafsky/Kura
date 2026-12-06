@@ -40,7 +40,7 @@ impl Default for Zoxide {
     fn default() -> Self {
         Zoxide {
             program: "zoxide".into(),
-            add: if cfg!(test) { Some(false) } else { None },
+            add: cfg!(test).then_some(false),
             all: Vec::new(),
             query: String::new(),
         }
