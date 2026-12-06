@@ -293,18 +293,28 @@ fn load_html(
         denied: denied.clone(),
     };
     match drawer.render(path, page) {
-        Ok(r) => Some(Loaded {
-            title,
-            image: Some(shrink(r.image)),
-            info: vec![format!(
+        Ok(r) => {
+            let mut info = vec![format!(
                 "HTML  {}x{}  {}  {}",
                 size.0,
                 size.1,
                 human_size(fs::metadata(path).map(|m| m.len()).unwrap_or(0)),
                 Tr::new("(T: text)", "(T: テキスト)").get()
-            )],
-            pages: Some(r.pages),
-        }),
+            )];
+            if drawer.cut(path) {
+                let n = r.pages;
+                info.push(tf!(
+                    "Only the first {n} screens of the page are drawn",
+                    "ページの最初の {n} 画面だけを描いた"
+                ));
+            }
+            Some(Loaded {
+                title,
+                image: Some(shrink(r.image)),
+                info,
+                pages: Some(r.pages),
+            })
+        }
         // Not wanted any more: nothing to show or keep.
         Err(e) if e.kind() == io::ErrorKind::Interrupted => None,
         Err(e) => Some(Loaded {
