@@ -553,7 +553,7 @@ fn a_wait_gives_up_once_the_task_is_cancelled_and_not_before() {
     ));
     // A task on this thread that is not cancelled waits on.
     let cancel = Arc::new(AtomicBool::new(false));
-    let watch = crate::progress::watch_flag(cancel.clone());
+    let watch = crate::progress::watch_flag(Arc::clone(&cancel));
     assert!(matches!(
         wait_cancelling_after(&rx, never, Duration::ZERO),
         Err(Waited::TimedOut)
@@ -895,7 +895,7 @@ fn endless(reads: Arc<std::sync::atomic::AtomicUsize>) -> SftpFs {
 fn a_reader_by_steps_asks_for_no_more_than_a_step_at_a_time() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let reads = Arc::new(AtomicUsize::new(0));
-    let fs = endless(reads.clone());
+    let fs = endless(Arc::clone(&reads));
     let mut r = fs.open_read_by(Path::new("/f"), 2 * CHUNK).unwrap();
     let mut buf = vec![0; 2 * CHUNK];
     r.read_exact(&mut buf).unwrap();
@@ -906,7 +906,7 @@ fn a_reader_by_steps_asks_for_no_more_than_a_step_at_a_time() {
 
     // `open_read` keeps the whole pipeline.
     let reads = Arc::new(AtomicUsize::new(0));
-    let fs = endless(reads.clone());
+    let fs = endless(Arc::clone(&reads));
     let mut r = fs.open_read(Path::new("/f")).unwrap();
     r.read_exact(&mut buf[..1]).unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), PIPELINE);
@@ -1068,7 +1068,7 @@ fn adding_up_a_folder_on_a_slow_host_lets_other_requests_in() {
     .unwrap();
     let walker = fs.clone();
     let counter = Arc::new(crate::dir_size::Counter::default());
-    let seen = counter.clone();
+    let seen = Arc::clone(&counter);
     let walk = std::thread::spawn(move || {
         crate::dir_size::walk(
             &crate::dir_size::OnFs(&walker),

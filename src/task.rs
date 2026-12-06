@@ -1186,7 +1186,7 @@ mod threaded {
         });
         let picker = ratatui_image::picker::Picker::halfblocks();
         let mut app = App::with_panes(picker, src.clone(), dst.clone(), root.clone()).unwrap();
-        app.left = Pane::with_fs(fs.clone(), Location::Local(src.clone())).unwrap();
+        app.left = Pane::with_fs(Arc::clone(&fs), Location::Local(src.clone())).unwrap();
         app.right = Pane::with_fs(fs, Location::Local(dst.clone())).unwrap();
         app.tasks.threaded = true;
         World {
@@ -1402,7 +1402,7 @@ mod threaded {
         // disk): it is written under a part name, never as `a`.
         let start = Instant::now();
         let partial = loop {
-            let now = app.tasks.running.as_ref().unwrap().now.clone();
+            let now = Arc::clone(&app.tasks.running.as_ref().unwrap().now);
             if let Some(p) = now.lock().unwrap().partial.clone() {
                 break p;
             }

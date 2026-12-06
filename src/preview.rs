@@ -836,7 +836,7 @@ impl Previewer {
         let cache = SessionCache::new();
         let lanes = std::iter::repeat_n(Lane::Load, WORKERS).chain([Lane::Convert]);
         for lane in lanes {
-            let (queue, tx) = (queue.clone(), tx.clone());
+            let (queue, tx) = (Arc::clone(&queue), tx.clone());
             let dir = cache.dir.clone();
             std::thread::spawn(move || worker(queue, lane, dir, tx));
         }
@@ -1052,7 +1052,7 @@ impl Previewer {
             .map(|t| {
                 let fetch = match (&self.origin, &t.host) {
                     (Origin::Remote { fs, .. }, Some(_)) => Some(Fetch {
-                        fs: fs.clone(),
+                        fs: Arc::clone(fs),
                         stamp: self.stamp_of(t),
                         max: self.remote_max,
                     }),
@@ -1884,7 +1884,7 @@ exit 1",
     fn on(host: &str, fs: &Arc<crate::vfs::mem::MemFs>) -> Origin {
         Origin::Remote {
             host: host.into(),
-            fs: fs.clone(),
+            fs: Arc::<crate::vfs::mem::MemFs>::clone(fs),
         }
     }
 
@@ -2112,7 +2112,7 @@ exit 1",
         let path = Path::new("/srv/a.png");
         let fs = host_fs(&[(path, &png_bytes(32, 8))]);
         let f = Fetch {
-            fs: fs.clone(),
+            fs: Arc::<crate::vfs::mem::MemFs>::clone(&fs),
             stamp: None,
             max: REMOTE_PREVIEW_MAX,
         };
@@ -2120,7 +2120,7 @@ exit 1",
         // Fetched once: no need to read the host again.
         fs.make_unreadable("/srv/a.png");
         let f = Fetch {
-            fs: fs.clone(),
+            fs: Arc::<crate::vfs::mem::MemFs>::clone(&fs),
             stamp: Some((None, png_bytes(32, 8).len() as u64)),
             max: REMOTE_PREVIEW_MAX,
         };

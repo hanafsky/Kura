@@ -615,7 +615,7 @@ impl Drawer<'_> {
         path: &Path,
         slide: Option<(usize, usize)>,
     ) -> io::Result<Vec<u8>> {
-        let server = crate::html_serve::Server::start(path, self.denied.clone())?;
+        let server = crate::html_serve::Server::start(path, std::sync::Arc::clone(&self.denied))?;
         let mut url = server.url();
         if let Some(slide) = slide {
             url.push_str(&slide_fragment(slide));
@@ -1172,10 +1172,10 @@ done"#,
         fs::write(&page, "x").unwrap();
         let renderer = renderer_for(&browser);
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
+        let flag = Arc::clone(&stop);
         let cancelled = move || flag.load(Ordering::Relaxed);
         let watcher = {
-            let (pids, stop) = (pids.clone(), stop.clone());
+            let (pids, stop) = (pids.clone(), Arc::clone(&stop));
             std::thread::spawn(move || {
                 let start = std::time::Instant::now();
                 while fs::read_to_string(&pids).map_or(0, |s| s.lines().count()) < 2 {

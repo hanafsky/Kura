@@ -1367,7 +1367,7 @@ mod tests {
             external("List", "ls {file}", RunMode::Terminal),
         ];
         let (_tmp, mut app) = setup(exts);
-        app.left = Pane::with_fs(fs.clone(), remote("/r")).unwrap();
+        app.left = Pane::with_fs(std::sync::Arc::clone(&fs), remote("/r")).unwrap();
         let _ = app.apply(Command::RunExternal(0));
         assert!(app.pending_run.is_none());
         assert_eq!(

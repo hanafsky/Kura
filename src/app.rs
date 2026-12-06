@@ -415,11 +415,12 @@ impl Pane {
         let location = self.location.with_path(path);
         // Out of an archive: back on the filesystem it is on.
         let fs = match (&self.location, &location) {
-            (Location::Archive { .. }, Location::Archive { .. }) => self.fs.clone(),
-            (Location::Archive { .. }, _) => {
-                self.fs.archive_base().unwrap_or_else(|| self.fs.clone())
-            }
-            _ => self.fs.clone(),
+            (Location::Archive { .. }, Location::Archive { .. }) => Arc::clone(&self.fs),
+            (Location::Archive { .. }, _) => self
+                .fs
+                .archive_base()
+                .unwrap_or_else(|| Arc::clone(&self.fs)),
+            _ => Arc::clone(&self.fs),
         };
         self.open(fs, location)
     }
@@ -537,13 +538,13 @@ pub fn media_origin(pane: &Pane) -> Origin {
     if let Some(outer) = pane.location.archive() {
         return Origin::Remote {
             host: format!("archive:{}", outer.display(&[])),
-            fs: pane.fs.clone(),
+            fs: Arc::clone(&pane.fs),
         };
     }
     match (pane.local_dir(), pane.location.host()) {
         (None, Some(host)) => Origin::Remote {
             host: host.to_string(),
-            fs: pane.fs.clone(),
+            fs: Arc::clone(&pane.fs),
         },
         _ => Origin::Local,
     }
@@ -1022,7 +1023,7 @@ impl App {
         }
         let location = from.location.clone();
         let cursor = from.selected_path();
-        match to.open(from.fs.clone(), location) {
+        match to.open(Arc::clone(&from.fs), location) {
             Ok(()) => {
                 let found = cursor.and_then(|p| to.items.iter().position(|e| e.path() == p));
                 to.selected = found.unwrap_or(0);
@@ -1470,7 +1471,7 @@ impl App {
             self.preview.hide();
         }
         let pane = self.current_pane();
-        let fs = pane.fs.clone();
+        let fs = Arc::clone(&pane.fs);
         let host = pane.location.host().map(str::to_string);
         let listed_mtime = pane.items.get(pane.selected).and_then(Entry::modified);
         // A copy holds the host's only connection: reading it here would
@@ -1703,7 +1704,7 @@ impl App {
         let title = path
             .file_name()
             .map_or_default(|os_str| os_str.to_string_lossy().into_owned());
-        let fs = pane.fs.clone();
+        let fs = Arc::clone(&pane.fs);
         let request = crate::text_load::Request {
             fs,
             stream_max: self.stream_max(),

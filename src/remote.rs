@@ -151,7 +151,7 @@ impl App {
         let op = crate::human_log::Op::Mkdir;
         let (actions, failed) = if result.is_ok() {
             let local = pane.local_dir().is_some();
-            let made = crate::undo::Action::created(&path, &pane.fs.clone(), local);
+            let made = crate::undo::Action::created(&path, &Arc::clone(&pane.fs), local);
             (made.into_iter().collect(), vec![])
         } else {
             let to = Some(pane.location.with_path(path.clone()));

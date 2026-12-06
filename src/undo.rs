@@ -280,8 +280,8 @@ impl Action {
         Action::Moved {
             from: from.to_path_buf(),
             to: to.to_path_buf(),
-            src: src.clone(),
-            dst: dst.clone(),
+            src: Arc::clone(src),
+            dst: Arc::clone(dst),
             same_fs,
             replaced: false,
             partly: false,
@@ -301,7 +301,7 @@ impl Action {
     pub fn created(path: &Path, fs: &Arc<dyn Fs>, local: bool) -> Option<Action> {
         Some(Action::Created {
             path: path.to_path_buf(),
-            fs: fs.clone(),
+            fs: Arc::clone(fs),
             local,
             stamp: stamp(&**fs, path).ok()?,
             replaced: false,
@@ -743,7 +743,7 @@ pub mod tests {
         let bin = FakeBin::new(&tmp.path().join(".bin"));
         // `f.txt` was moved from the host to here.
         fs::write(&local_path, "data").unwrap();
-        let mem = remote.clone();
+        let mem = Arc::clone(&remote);
         let rec = Record {
             what: "Moved".into(),
             actions: vec![Action::moved(
@@ -840,7 +840,7 @@ pub mod tests {
     #[test]
     fn a_dead_connection_is_refused() {
         let mem = MemFs::with(&["/r"], &[("/r/b", "x")]);
-        let fs: Arc<dyn Fs> = mem.clone();
+        let fs: Arc<dyn Fs> = Arc::<MemFs>::clone(&mem);
         mem.kill();
         let tmp = tempfile::tempdir().unwrap();
         let bin = FakeBin::new(&tmp.path().join(".bin"));
@@ -950,7 +950,7 @@ pub mod tests {
         )
         .unwrap();
         let bin = Arc::new(FakeBin::new(&root.join(".bin")));
-        app.bin = bin.clone();
+        app.bin = Arc::<FakeBin>::clone(&bin);
         let select = |app: &mut crate::app::App, name: &str| {
             let pane = app.current_pane_mut();
             pane.selected = pane

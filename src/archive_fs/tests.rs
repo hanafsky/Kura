@@ -426,7 +426,7 @@ fn a_compressed_tar_is_read_on_from_where_the_last_read_stopped() {
     let path = tmp.path().join("c.tar.gz");
     fs::write(&path, gzip(&tar)).unwrap();
     let opens = Arc::new(Opens::default());
-    let base: Arc<dyn Fs> = opens.clone();
+    let base: Arc<dyn Fs> = Arc::<Opens>::clone(&opens);
     let tree = read_tree(&base, &path, Kind::TarGz, None, &never)
         .unwrap()
         .unwrap();
@@ -790,7 +790,9 @@ impl Fs for Slow {
 
 fn slow_app(dir: &Path) -> (App, Arc<(Mutex<bool>, std::sync::Condvar)>) {
     let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-    let fs: Arc<dyn Fs> = Arc::new(Slow { gate: gate.clone() });
+    let fs: Arc<dyn Fs> = Arc::new(Slow {
+        gate: Arc::clone(&gate),
+    });
     let mut app = app_in(dir);
     app.left = crate::app::Pane::with_fs(fs, Location::Local(dir.to_path_buf())).unwrap();
     app.archives.threaded = true;
@@ -1122,7 +1124,7 @@ fn reading_on_in_a_compressed_tar_stops_when_not_wanted() {
     ]);
     let (root, fs) = archive_at(tmp.path(), "t.tar.gz", &gzip(&tar));
     let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = checks.clone();
+    let seen = Arc::clone(&checks);
     let _stop = crate::progress::watch_stop(Box::new(move || {
         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3
     }));

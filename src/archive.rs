@@ -445,7 +445,7 @@ pub fn list(
         Kind::Zip => {
             // Until the end record is read: its size at most.
             let budget = Budget::new(zip_budget(0));
-            let r = RangeReader::new(fs.clone(), path, packed, cancelled).budget(&budget);
+            let r = RangeReader::new(Arc::clone(fs), path, packed, cancelled).budget(&budget);
             match read_zip(r, packed, &limits, &budget) {
                 Ok(Err(e)) => return Some(Err(e)),
                 Ok(Ok(listing)) => Ok(listing),
@@ -459,7 +459,7 @@ pub fn list(
             return Some(Err(Error::TooLarge { max }));
         }
         Kind::Tar => {
-            let r = RangeReader::new(fs.clone(), path, packed, cancelled);
+            let r = RangeReader::new(Arc::clone(fs), path, packed, cancelled);
             read_tar(r, packed, &limits)
         }
         Kind::TarGz | Kind::TarBz2 | Kind::TarXz | Kind::TarZst => match fs.open_read(path) {
@@ -1494,7 +1494,7 @@ mod tests {
         fn open_read(&self, p: &Path) -> io::Result<Box<dyn Read + Send>> {
             let inner = LocalFs.open_read(p)?;
             self.opens.fetch_add(1, Ordering::SeqCst);
-            let read = self.read.clone();
+            let read = Arc::clone(&self.read);
             Ok(Box::new(Counted { inner, read }))
         }
         fn open_read_at(
@@ -1505,7 +1505,7 @@ mod tests {
         ) -> io::Result<Box<dyn Read + Send>> {
             let inner = LocalFs.open_read_at(p, offset, step)?;
             self.opens.fetch_add(1, Ordering::SeqCst);
-            let read = self.read.clone();
+            let read = Arc::clone(&self.read);
             Ok(Box::new(Counted { inner, read }))
         }
         fn open_write(&self, p: &Path) -> io::Result<Box<dyn Write + Send>> {
@@ -1810,12 +1810,16 @@ mod tests {
         ];
         for name in all {
             let path = tmp.path().join(name);
-            let listing = list_file(fs.clone(), &path, Limits::default()).unwrap();
+            let listing = list_file(Arc::clone(&fs), &path, Limits::default()).unwrap();
             assert_eq!(names(&listing), ["a.txt", "b/"], "{name}");
             let packed = std::fs::metadata(&path).unwrap().len();
             assert_eq!(listing.packed, packed);
         }
-        let listing = list_file(fs.clone(), &tmp.path().join("t.zip"), Limits::default());
+        let listing = list_file(
+            Arc::clone(&fs),
+            &tmp.path().join("t.zip"),
+            Limits::default(),
+        );
         assert_eq!(names(&listing.unwrap()), ["z.txt"]);
         let missing = list_file(fs, &tmp.path().join("gone.zip"), Limits::default());
         assert!(matches!(missing, Err(Error::Io(_))), "{missing:?}");
@@ -1829,7 +1833,7 @@ mod tests {
         let path = tmp.path().join("big.zip");
         std::fs::write(&path, &zip).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let listing = list_file(fs, &path, Limits::default()).unwrap();
         assert_eq!(names(&listing), ["big.bin", "small.txt"]);
         let read = counting.read.load(Ordering::SeqCst);
@@ -1844,12 +1848,12 @@ mod tests {
         let path = tmp.path().join("t.tgz");
         std::fs::write(&path, &gz).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let limits = Limits {
             stream_max: Some(gz.len() as u64 - 1),
             ..Limits::default()
         };
-        let err = list_file(fs.clone(), &path, limits).unwrap_err();
+        let err = list_file(Arc::clone(&fs), &path, limits).unwrap_err();
         assert!(matches!(err, Error::TooLarge { .. }), "{err:?}");
         assert!(
             err.message().contains("remote_max_size"),
@@ -1889,7 +1893,7 @@ mod tests {
         for (name, bytes) in cases {
             let path = tmp.path().join(name);
             std::fs::write(&path, bytes).unwrap();
-            match list_file(fs.clone(), &path, Limits::default()) {
+            match list_file(Arc::clone(&fs), &path, Limits::default()) {
                 Err(e @ Error::Unreadable(_)) => {
                     assert!(
                         e.message().starts_with("Cannot read the archive: "),
@@ -2015,7 +2019,7 @@ mod tests {
             stream_max: Some(max),
             ..Limits::default()
         };
-        let err = list_file(fs.clone(), &path, limits(tar.len() as u64 - 1)).unwrap_err();
+        let err = list_file(Arc::clone(&fs), &path, limits(tar.len() as u64 - 1)).unwrap_err();
         assert!(matches!(err, Error::TooLarge { .. }), "{err:?}");
         let listing = list_file(fs, &path, limits(tar.len() as u64)).unwrap();
         assert_eq!(names(&listing), ["a"]);
@@ -2474,7 +2478,7 @@ mod tests {
         let path = tmp.path().join("liar.zip");
         std::fs::write(&path, &bytes).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let limits = Limits {
             toc_max: 1000,
             ..Limits::default()
@@ -2498,7 +2502,7 @@ mod tests {
         let path = tmp.path().join("text.zip");
         std::fs::write(&path, "not a zip\n".repeat(30_000)).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let err = list_file(fs, &path, Limits::default()).unwrap_err();
         assert!(matches!(err, Error::Unreadable(_)), "{err:?}");
         assert!(counting.opens.load(Ordering::SeqCst) <= 2);
@@ -2599,7 +2603,7 @@ mod tests {
         let path = tmp.path().join("commented.zip");
         std::fs::write(&path, &bytes).unwrap();
         let counting = Arc::new(CountingFs::default());
-        let fs: Arc<dyn Fs> = counting.clone();
+        let fs: Arc<dyn Fs> = Arc::<CountingFs>::clone(&counting);
         let limits = Limits {
             toc_max: size,
             ..Limits::default()

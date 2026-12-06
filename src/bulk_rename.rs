@@ -417,7 +417,7 @@ impl App {
                 }
             }
         }
-        let (dir, fs) = (pane.current_dir().to_path_buf(), pane.fs.clone());
+        let (dir, fs) = (pane.current_dir().to_path_buf(), Arc::clone(&pane.fs));
         let written = create_temp_file().and_then(|(path, mut file)| {
             let mut text = names.join("\n");
             text.push('\n');
@@ -868,7 +868,7 @@ mod tests {
     fn remote_app(local: &Path, fs: &Arc<MemFs>) -> App {
         let mut app = app_in(local);
         app.left = crate::app::Pane::with_fs(
-            fs.clone(),
+            Arc::<MemFs>::clone(fs),
             Location::Remote {
                 host: "web".into(),
                 path: "/r".into(),

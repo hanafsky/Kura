@@ -289,7 +289,7 @@ fn load_html(
         size,
         timeout: crate::html::HTML_TIMEOUT,
         cancelled,
-        denied: denied.clone(),
+        denied: std::sync::Arc::clone(denied),
     };
     match drawer.render(path, page) {
         Ok(r) => Some(Loaded {

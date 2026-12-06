@@ -685,7 +685,7 @@ pub mod tests {
             let socket = dir.path().join("s");
             let listener = crate::test_socket::bound(UnixListener::bind(&socket))?;
             let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let log = requests.clone();
+            let log = std::sync::Arc::clone(&requests);
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { return };

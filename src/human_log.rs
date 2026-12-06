@@ -1822,7 +1822,7 @@ mod tests {
             ],
         );
         app.left = crate::app::Pane::with_fs(
-            mem.clone(),
+            Arc::<crate::vfs::mem::MemFs>::clone(&mem),
             Location::Remote {
                 host: "web".into(),
                 path: "/r".into(),

@@ -1167,7 +1167,10 @@ impl App {
             ));
             return;
         }
-        let (left_fs, right_fs) = (self.left.fs.clone(), self.right.fs.clone());
+        let (left_fs, right_fs) = (
+            std::sync::Arc::clone(&self.left.fs),
+            std::sync::Arc::clone(&self.right.fs),
+        );
         let files = out.to_read.len();
         let touches = crate::task::Touches {
             reads: vec![left.clone(), right.clone()],
@@ -3242,7 +3245,7 @@ mod tests {
     /// returned flag is set, read in the background as in kura.
     fn slow_app(dir: &Path) -> (App, Arc<std::sync::atomic::AtomicBool>) {
         let slow = crate::text_load::slow::SlowFs::default();
-        let open = slow.open.clone();
+        let open = Arc::clone(&slow.open);
         let fs: Arc<dyn crate::vfs::Fs> = Arc::new(slow);
         let mut app = app_in(dir);
         app.left = Pane::with_fs(fs, crate::vfs::Location::Local(dir.to_path_buf())).unwrap();
@@ -3499,7 +3502,7 @@ mod tests {
         fs::write(tmp.path().join("b.txt"), "b\n").unwrap();
         fs::create_dir(tmp.path().join("empty")).unwrap();
         let slow = crate::text_load::slow::SlowFs::default();
-        let opens = slow.opens.clone();
+        let opens = Arc::clone(&slow.opens);
         let fs: Arc<dyn crate::vfs::Fs> = Arc::new(slow);
         let mut app = app_in(tmp.path());
         app.left =
@@ -5834,7 +5837,7 @@ mod tests {
         /// `app.left` lists `/r` on `fs`; the right pane is the local `dir`.
         fn app_with(dir: &Path, fs: &Arc<MemFs>) -> App {
             let mut app = app_in(dir);
-            app.left = Pane::with_fs(fs.clone(), remote("/r")).unwrap();
+            app.left = Pane::with_fs(Arc::<MemFs>::clone(fs), remote("/r")).unwrap();
             app
         }
 
@@ -6233,7 +6236,7 @@ mod tests {
             let delete_all = |app: &mut App, stop_at: usize| {
                 let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
                 app.progress = Box::new(Recorder {
-                    seen: seen.clone(),
+                    seen: Arc::clone(&seen),
                     stop_at,
                 });
                 let _ = app.apply(Command::GoTop); // sub
@@ -6364,7 +6367,7 @@ mod tests {
             // What `remote::connect` does once ssh is up.
             let fs = fake();
             app.pending_connect = None;
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             assert_eq!(app.left.location, remote("/r"));
             assert_eq!(info(&app), "Connected to web");
             assert_eq!(names(&app), ["sub", "a.txt"]);
@@ -6402,7 +6405,7 @@ mod tests {
             let tmp = abcd();
             let mut app = app_in(tmp.path());
             let fs = fake();
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             fs.kill();
             app.switch_pane();
             app.connect_host("web");
@@ -6410,7 +6413,7 @@ mod tests {
             assert_eq!(app.right.local_dir(), Some(tmp.path()));
             // The new session replaces the broken one.
             let fresh = fake();
-            app.open_remote("web", fresh.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fresh), "/r".into());
             assert_eq!(app.connections.len(), 1);
             app.pending_connect = None;
             app.connect_host("web");
@@ -6422,7 +6425,7 @@ mod tests {
             let tmp = abcd();
             let mut app = app_in(tmp.path());
             let fs = fake();
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             let _ = app.apply(Command::Open); // /r/sub
             assert_eq!(app.left.location, remote("/r/sub"));
             let _ = app.apply(Command::ToggleHosts);
@@ -6474,7 +6477,7 @@ mod tests {
             let tmp = abcd();
             let mut app = app_in(tmp.path());
             let fs = fake();
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             let _ = app.apply(Command::Open); // /r/sub
             let _ = app.apply(Command::ToggleHosts);
             let _ = app.apply(Command::Open); // Local
@@ -6494,7 +6497,7 @@ mod tests {
             let state = tempfile::tempdir().unwrap();
             let mut app = app_with_bookmarks(tmp.path(), state.path());
             let fs = fake();
-            app.open_remote("web", fs.clone(), "/r".into());
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
             let _ = app.apply(Command::Open); // /r/sub
             let _ = app.apply(Command::ToggleBookmark);
             assert_eq!(info(&app), "Bookmarked web:/r/sub");
@@ -6690,7 +6693,7 @@ mod tests {
                 &[("/r/a.txt", "hello"), ("/r/sub/b", "b")],
             );
             let mut app = app_with(tmp.path(), &fs);
-            app.right = Pane::with_fs(fs.clone(), remote(right)).unwrap();
+            app.right = Pane::with_fs(Arc::<MemFs>::clone(&fs), remote(right)).unwrap();
             (app, fs, tmp)
         }
 
@@ -6843,7 +6846,7 @@ mod tests {
             let db = MemFs::with(&["/d"], &[]);
             let mut app = app_with(tmp.path(), &web);
             app.right = Pane::with_fs(
-                db.clone(),
+                Arc::<MemFs>::clone(&db),
                 Location::Remote {
                     host: "db".into(),
                     path: "/d".into(),
@@ -6883,7 +6886,7 @@ mod tests {
             let mut app = app_with(tmp.path(), &fs);
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: usize::MAX,
             });
             let _ = app.apply(Command::ToggleMark);
@@ -6907,7 +6910,7 @@ mod tests {
             let out = tempfile::tempdir().unwrap();
             let _ = app.apply(Command::ChangeDir(out.path().to_path_buf()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: seen.lock().unwrap().len() + 2,
             });
             let _ = app.apply(Command::Paste);
@@ -6922,7 +6925,7 @@ mod tests {
             let mut app = app_with(tmp.path(), &fs);
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: usize::MAX,
             });
             select(&mut app, "a.txt");
@@ -6949,7 +6952,7 @@ mod tests {
             let mut app = app_with(tmp.path(), &fs);
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: usize::MAX,
             });
             select(&mut app, "a.txt");
@@ -6990,7 +6993,7 @@ mod tests {
             app.right.change_dir(out.path().to_path_buf()).unwrap();
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: usize::MAX,
             });
             select(&mut app, "a");
@@ -7007,7 +7010,7 @@ mod tests {
             select(&mut app, "e");
             seen.lock().unwrap().clear();
             app.progress = Box::new(Recorder {
-                seen: seen.clone(),
+                seen: Arc::clone(&seen),
                 stop_at: 2,
             });
             let _ = app.apply(Command::CopyToOther);
@@ -7554,7 +7557,7 @@ mod tests {
                 host: "web".into(),
                 path: "/r".into(),
             };
-            app.left = Pane::with_fs(memfs.clone(), host).unwrap();
+            app.left = Pane::with_fs(Arc::<MemFs>::clone(&memfs), host).unwrap();
             let _ = app.apply(Command::OfferDrop(vec![outside.path().join("up.txt")]));
             let _ = app.apply(Command::DropChoose(DropChoice::Copy));
             assert!(matches!(app.mode, Mode::Filer), "{}", message(&app));
@@ -7573,7 +7576,7 @@ mod tests {
                 host: "web".into(),
                 path: "/r".into(),
             };
-            app.right = Pane::with_fs(memfs.clone(), host).unwrap();
+            app.right = Pane::with_fs(Arc::<MemFs>::clone(&memfs), host).unwrap();
             let _ = app.apply(Command::OfferDrop(vec![outside.path().join("up.txt")]));
             let _ = app.apply(Command::DropInto(PaneType::Right));
             let _ = app.apply(Command::DropChoose(DropChoice::Copy));

@@ -486,9 +486,9 @@ impl Sizes {
         let job = Job {
             stale: vec![false; roots.len()],
             answered: 0,
-            cancel: cancel.clone(),
-            counter: counter.clone(),
-            at: at.clone(),
+            cancel: Arc::clone(&cancel),
+            counter: Arc::clone(&counter),
+            at: Arc::clone(&at),
             rx,
             sum: Total::default(),
             done: 0,
@@ -777,7 +777,7 @@ impl crate::app::App {
             self.notify_error(NO_FOLDER);
             return;
         }
-        let fs = pane.fs.clone();
+        let fs = Arc::clone(&pane.fs);
         self.sizes.start(fs, roots);
         // Done already when it ran on the spot (tests).
         self.poll_sizes();

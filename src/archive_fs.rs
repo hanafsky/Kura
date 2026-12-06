@@ -555,7 +555,7 @@ impl ArchiveFs {
                     cursor: Some(cursor),
                     skip_to: at,
                     left: size,
-                    slot: self.cursor.clone(),
+                    slot: Arc::clone(&self.cursor),
                 };
                 Ok(Box::new(Checked::new(reader, size, None, false)))
             }
@@ -836,7 +836,7 @@ impl Fs for ArchiveFs {
     }
 
     fn archive_base(&self) -> Option<Arc<dyn Fs>> {
-        Some(self.base.clone())
+        Some(Arc::clone(&self.base))
     }
 
     /// The clipboard or a preview may keep this filesystem long after;
@@ -996,7 +996,7 @@ impl Archives {
             .iter()
             .position(|(l, s, _)| l == outer && *s == stamp)?;
         let kept = self.cache.remove(i);
-        let tree = kept.2.clone();
+        let tree = Arc::clone(&kept.2);
         self.cache.push(kept);
         Some((stamp, tree))
     }
@@ -1054,7 +1054,7 @@ impl crate::app::App {
         }
         let stamp = (entry.modified(), entry.len());
         let outer = pane.location.with_path(path.to_path_buf());
-        let base = pane.fs.clone();
+        let base = Arc::clone(&pane.fs);
         let from = pane.location.clone();
         let left = self.active == crate::mode::PaneType::Left;
         // Kept when the listing says the archive is the same; opening a
@@ -1081,8 +1081,8 @@ impl crate::app::App {
             left,
             from,
             outer,
-            base: base.clone(),
-            cancel: cancel.clone(),
+            base: Arc::clone(&base),
+            cancel: Arc::clone(&cancel),
             rx,
             name,
         });
@@ -1169,7 +1169,7 @@ impl crate::app::App {
         };
         let (stamp, tree) = tree;
         self.archives
-            .keep(opening.outer.clone(), stamp, tree.clone());
+            .keep(opening.outer.clone(), stamp, Arc::clone(&tree));
         // The pane moved on meanwhile: kept for the next time only.
         let left = self.active == crate::mode::PaneType::Left;
         if left != opening.left || self.current_pane().location != opening.from {

@@ -201,7 +201,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ipc_info =
         std::sync::Arc::new(ipc::Info::new(std::process::id(), &ade::AdeVars::current()));
     // Before the language is chosen: the error is made in both.
-    let ipc_server = ipc::Server::start(ipc_tx, |r| r, ipc_info.clone())
+    let ipc_server = ipc::Server::start(ipc_tx, |r| r, std::sync::Arc::clone(&ipc_info))
         .map_err(|e| i18n::tt!("kura msg disabled: {e}", "kura msg は使えない: {e}"));
 
     // The config file is read once, before the settings are first used.

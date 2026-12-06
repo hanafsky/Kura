@@ -1210,7 +1210,7 @@ mod tests {
         app.guard = Policy::build(&src).0;
         app.ai_log = Some(root.join("state/ai-actions.log"));
         let bin = Arc::new(FakeBin::new(&root.join("bin")));
-        app.bin = bin.clone();
+        app.bin = Arc::<FakeBin>::clone(&bin);
         Setup {
             _tmp: tmp,
             proj,

@@ -147,7 +147,7 @@ impl crate::app::App {
         let now = Instant::now();
         for (i, pane) in [&self.left, &self.right].into_iter().enumerate() {
             if self.free_space.due(i, &pane.location, now) {
-                let (fs, place) = (pane.fs.clone(), pane.location.clone());
+                let (fs, place) = (Arc::clone(&pane.fs), pane.location.clone());
                 self.free_space.ask(i, fs, place, now);
             }
         }
@@ -281,7 +281,7 @@ mod tests {
             path: PathBuf::from("/d"),
         };
         let now = Instant::now();
-        free.ask(0, fs.clone(), place.clone(), now);
+        free.ask(0, Arc::<Flaky>::clone(&fs), place.clone(), now);
         assert!(free.poll());
         assert_eq!(free.of(&place), Some(42));
         fs.fail.store(true, std::sync::atomic::Ordering::Relaxed);

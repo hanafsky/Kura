@@ -747,7 +747,8 @@ mod tests {
         let socket = sockets.path().join(ipc::socket_name(4242));
         let server = crate::test_socket::bound(ipc::Server::start_at(socket, tx, |r| r, info))?;
         let stop = Arc::new(AtomicBool::new(false));
-        let (thread_stop, thread_proj, log) = (stop.clone(), proj.clone(), root.join("ai.log"));
+        let (thread_stop, thread_proj, log) =
+            (Arc::clone(&stop), proj.clone(), root.join("ai.log"));
         std::thread::spawn(move || {
             let picker = ratatui_image::picker::Picker::halfblocks();
             let mut app = App::with_dir(picker, thread_proj.clone()).unwrap();
@@ -818,7 +819,8 @@ mod tests {
             busy: None,
         });
         let local = |p: PathBuf| Location::Local(p);
-        app.left = crate::app::Pane::with_fs(gated.clone(), local(proj.to_path_buf())).unwrap();
+        app.left =
+            crate::app::Pane::with_fs(Arc::clone(&gated), local(proj.to_path_buf())).unwrap();
         app.right = crate::app::Pane::with_fs(gated, local(proj.join("sub"))).unwrap();
         app.tasks.threaded = true;
         let select = |app: &mut App, name: &str| {

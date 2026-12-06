@@ -126,7 +126,7 @@ pub fn start(ade: &Ade, launch_dir: &Path) -> Option<Watch> {
         }
         Ade::HerdrCore { terminal_id } => {
             let roots = crate::watch::dir_keys(launch_dir);
-            let slot = child.clone();
+            let slot = std::sync::Arc::clone(&child);
             std::thread::Builder::new()
                 .name("kura-hc-events".into())
                 .spawn(move || hc_loop(&terminal_id, &roots, &tx, &slot))
@@ -842,7 +842,7 @@ mod tests {
             let socket = dir.path().join("s");
             let listener = crate::test_socket::bound(UnixListener::bind(&socket))?;
             let subscribes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let log = subscribes.clone();
+            let log = std::sync::Arc::clone(&subscribes);
             let (events, rx) = mpsc::channel::<Option<Value>>();
             std::thread::spawn(move || {
                 for stream in listener.incoming() {

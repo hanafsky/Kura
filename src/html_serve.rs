@@ -302,7 +302,7 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let open: Open = Arc::default();
         let thread = {
-            let (stop, open) = (stop.clone(), open.clone());
+            let (stop, open) = (Arc::clone(&stop), Arc::clone(&open));
             std::thread::Builder::new()
                 .name("html-serve".into())
                 .spawn(move || accept_loop(listener, addr, scope, stop, open))?
@@ -375,7 +375,7 @@ fn accept_loop(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, copy);
         active.fetch_add(1, Ordering::SeqCst);
-        let (scope, open2, active2) = (scope.clone(), open.clone(), active.clone());
+        let (scope, open2, active2) = (Arc::clone(&scope), Arc::clone(&open), Arc::clone(&active));
         let spawned = std::thread::Builder::new()
             .name("html-serve-conn".into())
             .spawn(move || {

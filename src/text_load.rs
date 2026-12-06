@@ -275,7 +275,7 @@ fn stopped() -> io::Error {
 }
 
 fn worker(me: Arc<Worker>, current: Arc<AtomicU64>, tx: mpsc::Sender<Done>) {
-    let _ending = Ending(me.clone());
+    let _ending = Ending(Arc::clone(&me));
     loop {
         let (generation, request) = {
             let mut slot = me.lock();
@@ -297,7 +297,7 @@ fn worker(me: Arc<Worker>, current: Arc<AtomicU64>, tx: mpsc::Sender<Done>) {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
         let cancelled = || current.load(Ordering::SeqCst) != generation;
         // Reading on in a compressed tar to a member stops too (#204).
-        let now = current.clone();
+        let now = Arc::clone(&current);
         let _stop =
             crate::progress::watch_stop(Box::new(move || now.load(Ordering::SeqCst) != generation));
         // A panic (a bug, or in the highlighter) answers the request
@@ -404,7 +404,7 @@ impl TextLoader {
                 }
             }
             let w = Worker::new();
-            let (me, current, tx) = (w.clone(), self.current.clone(), self.tx.clone());
+            let (me, current, tx) = (Arc::clone(&w), Arc::clone(&self.current), self.tx.clone());
             std::thread::spawn(move || worker(me, current, tx));
             self.worker = Some(w);
         }
@@ -558,7 +558,7 @@ pub mod slow {
             if starts(p, "drip") {
                 return Ok(Box::new(Drip {
                     inner,
-                    reads: self.reads.clone(),
+                    reads: Arc::clone(&self.reads),
                 }));
             }
             Ok(inner)
@@ -619,30 +619,31 @@ mod tests {
             Some(Loaded::Text(doc)) => doc.lines.len(),
             _ => panic!("not text"),
         };
-        let cut = load(&request(fs.clone(), &big, Some(256 * 1024)), &never);
+        let cut = load(&request(Arc::clone(&fs), &big, Some(256 * 1024)), &never);
         assert_eq!(lines(cut), 128 * 1024);
         assert_eq!(
-            lines(load(&request(fs.clone(), &big, None), &never)),
+            lines(load(&request(Arc::clone(&fs), &big, None), &never)),
             300 * 1024
         );
 
         let bin = dir.path().join("x.bin");
         std::fs::write(&bin, [0u8, 159, 146, 150]).unwrap();
-        let shown = load(&request(fs.clone(), &bin, Some(1024)), &never).unwrap();
+        let shown = load(&request(Arc::clone(&fs), &bin, Some(1024)), &never).unwrap();
         assert_eq!(title(&shown), "message: Binary file");
-        let viewed = load(&request(fs.clone(), &bin, None), &never).unwrap();
+        let viewed = load(&request(Arc::clone(&fs), &bin, None), &never).unwrap();
         assert_eq!(title(&viewed), "failed: stream did not contain valid UTF-8");
-        let folder = load(&request(fs.clone(), dir.path(), Some(1024)), &never).unwrap();
+        let folder = load(&request(Arc::clone(&fs), dir.path(), Some(1024)), &never).unwrap();
         assert_eq!(title(&folder), "message: Directory");
         let missing = load(
-            &request(fs.clone(), &dir.path().join("no"), Some(1)),
+            &request(Arc::clone(&fs), &dir.path().join("no"), Some(1)),
             &never,
         );
         assert!(matches!(missing, Some(Loaded::Failed(_))));
 
         let py = dir.path().join("tool");
         std::fs::write(&py, "#!/usr/bin/env python3\nprint(1)\n").unwrap();
-        let Some(Loaded::Text(doc)) = load(&request(fs.clone(), &py, Some(1024)), &never) else {
+        let Some(Loaded::Text(doc)) = load(&request(Arc::clone(&fs), &py, Some(1024)), &never)
+        else {
             panic!("not text");
         };
         assert_eq!(doc.renderer, Renderer::Syntax("Python".into()));
@@ -664,7 +665,7 @@ mod tests {
         let drip = dir.path().join("drip.txt");
         std::fs::write(&drip, "y".repeat(512 * 1024)).unwrap();
         let slow = SlowFs::default();
-        let reads = slow.reads.clone();
+        let reads = Arc::clone(&slow.reads);
         let fs: Arc<dyn Fs> = Arc::new(slow);
         let stop = AtomicBool::new(false);
         let cancelled = || {
@@ -686,7 +687,7 @@ mod tests {
         std::fs::write(&slow_file, "slow\n").unwrap();
         std::fs::write(&fast_file, "fast\n").unwrap();
         let slow = SlowFs::default();
-        let open = slow.open.clone();
+        let open = Arc::clone(&slow.open);
         let fs: Arc<dyn Fs> = Arc::new(slow);
         let mut loader = TextLoader::new();
         loader.threaded = true;
@@ -694,7 +695,7 @@ mod tests {
         // The event loop is not held up by the slow file beyond the grace.
         let start = Instant::now();
         assert!(loader
-            .start(request(fs.clone(), &slow_file, Some(1024)))
+            .start(request(Arc::clone(&fs), &slow_file, Some(1024)))
             .is_none());
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(loader.busy());
@@ -703,7 +704,7 @@ mod tests {
         // Asked for another file meanwhile: no grace waited for.
         let start = Instant::now();
         assert!(loader
-            .start(request(fs.clone(), &fast_file, Some(1024)))
+            .start(request(Arc::clone(&fs), &fast_file, Some(1024)))
             .is_none());
         assert!(start.elapsed() < Duration::from_secs(5));
         open.store(true, Ordering::SeqCst);
@@ -720,7 +721,7 @@ mod tests {
         let slow_file = dir.path().join("slow.txt");
         std::fs::write(&slow_file, "slow\n").unwrap();
         let slow = SlowFs::default();
-        let open = slow.open.clone();
+        let open = Arc::clone(&slow.open);
         let fs: Arc<dyn Fs> = Arc::new(slow);
         let mut loader = TextLoader::new();
         loader.threaded = true;
@@ -746,7 +747,7 @@ mod tests {
         let mut loader = TextLoader::new();
         loader.threaded = true;
         loader.grace = Duration::ZERO;
-        let _ = loader.start(request(fs.clone(), &bad, Some(1024)));
+        let _ = loader.start(request(Arc::clone(&fs), &bad, Some(1024)));
         assert!(title(&wait(&mut loader)).starts_with("failed: "));
         assert!(!loader.busy());
         let _ = loader.start(request(fs, &good, Some(1024)));
@@ -761,7 +762,7 @@ mod tests {
         std::fs::write(&slow_file, "slow\n").unwrap();
         std::fs::write(&fast_file, "fast\n").unwrap();
         let slow = SlowFs::default();
-        let open = slow.open.clone();
+        let open = Arc::clone(&slow.open);
         let fs: Arc<dyn Fs> = Arc::new(slow);
         let mut loader = TextLoader::new();
         loader.threaded = true;
@@ -769,12 +770,12 @@ mod tests {
         loader.stuck = Duration::from_millis(20);
         // Stuck ones pile up only to the limit.
         for _ in 0..MAX_LEFT + 3 {
-            let _ = loader.start(request(fs.clone(), &slow_file, Some(1024)));
+            let _ = loader.start(request(Arc::clone(&fs), &slow_file, Some(1024)));
             std::thread::sleep(Duration::from_millis(60));
         }
         assert_eq!(loader.left.len(), MAX_LEFT);
         open.store(true, Ordering::SeqCst);
-        let _ = loader.start(request(fs.clone(), &fast_file, Some(1024)));
+        let _ = loader.start(request(Arc::clone(&fs), &fast_file, Some(1024)));
         assert_eq!(title(&wait(&mut loader)), "fast.txt");
         // Once they end, they are let go of.
         let start = Instant::now();
@@ -783,7 +784,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         open.store(false, Ordering::SeqCst);
-        let _ = loader.start(request(fs.clone(), &slow_file, Some(1024)));
+        let _ = loader.start(request(Arc::clone(&fs), &slow_file, Some(1024)));
         std::thread::sleep(Duration::from_millis(60));
         let _ = loader.start(request(fs, &fast_file, Some(1024)));
         assert_eq!(loader.left.len(), 1, "the ended ones are gone");
