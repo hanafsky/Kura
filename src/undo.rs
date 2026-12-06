@@ -192,7 +192,7 @@ impl Bin for OsBin {
         let name = display_name(path);
         let since = at
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
         let items = trash::os_limited::list()
             .map_err(|e| tf!("Cannot read the Trash: {e}", "ゴミ箱を読めない: {e}"))?;
         let item = items

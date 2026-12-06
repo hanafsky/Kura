@@ -549,13 +549,6 @@ impl Fs for LocalFs {
 
 /// Bytes free for the user on the disk holding `path` (`statfs` on macOS,
 /// whose `statvfs` counts blocks in 32 bits; `statvfs` elsewhere).
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(
-        clippy::unnecessary_cast,
-        reason = "the fields are 64 bits on 64-bit Linux, not everywhere"
-    )
-)]
 fn local_free_space(path: &Path) -> io::Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes())
@@ -577,10 +570,11 @@ fn local_free_space(path: &Path) -> io::Result<u64> {
         let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
         // SAFETY: `c` is a NUL-terminated string that outlives the call, and
         // `statvfs` only writes to `s`, which we own.
-        if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        if unsafe { libc::statvfs(c.as_ptr(), &raw mut s) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
+        // Both are 64 bits on the 64-bit Linux targets.
+        Ok(s.f_bavail.saturating_mul(s.f_frsize))
     }
 }
 
