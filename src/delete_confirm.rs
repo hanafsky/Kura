@@ -29,10 +29,18 @@ pub enum ConfirmAction {
 }
 
 /// Only `y` / `Y` confirms. Enter is treated as the default answer ("No").
+#[expect(
+    clippy::unnested_or_patterns,
+    reason = "one key per pattern: site/tests read the keys from these arms"
+)]
 pub fn confirm_key(code: KeyCode) -> ConfirmAction {
     match code {
-        KeyCode::Char('y' | 'Y') => ConfirmAction::Delete,
-        KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc | KeyCode::Enter => ConfirmAction::Cancel,
+        KeyCode::Char('y') | KeyCode::Char('Y') => ConfirmAction::Delete,
+        KeyCode::Char('n')
+        | KeyCode::Char('N')
+        | KeyCode::Char('q')
+        | KeyCode::Esc
+        | KeyCode::Enter => ConfirmAction::Cancel,
         _ => ConfirmAction::Ignore,
     }
 }
