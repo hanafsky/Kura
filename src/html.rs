@@ -1770,7 +1770,19 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         // Its fds 3 and 4 are the pipes, and nothing else of kura's (the
         // server, the proxy's port) reached it.
         assert!(!log.contains("missing fd"), "{log}");
-        assert!(!log.contains("leaked fd"), "{log}");
+        // But for what this test process got already and passes to every
+        // program it runs (cargo's jobserver pipes).
+        let inherited = |fd: i32| {
+            // SAFETY: F_GETFD only reads the descriptor's flags.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            flags >= 0 && flags & libc::FD_CLOEXEC == 0
+        };
+        for line in log.lines() {
+            if let Some(rest) = line.strip_prefix("leaked fd ") {
+                let fd: i32 = rest.split(' ').next().unwrap().parse().unwrap();
+                assert!(inherited(fd), "{log}");
+            }
+        }
         assert!(log.contains("view 1920x1080"), "{log}");
         assert!(!log.contains("outerHTML"), "not a deck: {log}");
         // The command line has no URL; the server's secret path goes over
