@@ -11,13 +11,17 @@
 //!   but [`detect`] does not use it yet (untried).
 //! - **Drawing** ([`browser_args`]): `--headless=new --screenshot` at
 //!   `[preview] html_size` (1920x1080 by default), with a fresh profile
-//!   (`--user-data-dir`, removed afterwards) and **no network**: every
-//!   request goes to a proxy that is not there (loopback included), host
-//!   names do not resolve and WebRTC may not go around the proxy. The page
-//!   is opened from kura's own server ([`crate::html_serve`], the one
-//!   address the proxy lets through), which hands out only the page's
-//!   folder and not what the AI guard denies; over http a page cannot
-//!   load `file://` at all. Scripts run, as slide frameworks need them.
+//!   (`--user-data-dir`, only its owner may enter, removed afterwards) and
+//!   **no network**: every request goes to a proxy address that refuses
+//!   connections (a port kura holds bound, [`dead_proxy`]; loopback
+//!   included), host names do not resolve, and WebRTC sends UDP only
+//!   through the proxy (a preference of the profile, [`write_preferences`]:
+//!   the command-line flag alone does not do it). The page is opened from
+//!   kura's own server ([`crate::html_serve`], the one address the proxy
+//!   lets through), which hands out only the page's folder, under a
+//!   random path the browser learns from a launch page in the profile
+//!   (never on the command line); over http a page cannot load `file://`
+//!   at all. Scripts run, as slide frameworks need them.
 //! - **Pages**: one page, what the window shows first. A reveal.js deck
 //!   (told by its DOM after the scripts ran, [`reveal_slides`]) has a page
 //!   per slide, drawn at `#/h/v` with every fragment shown. A long page is
@@ -27,8 +31,9 @@
 //!   into pages of that height ([`split_pages`]).
 //! - **Limits**: each run of the browser may take [`HTML_TIMEOUT`]; it runs
 //!   in a process group of its own, killed with everything it started when
-//!   it ends, times out, or the preview no longer wants it (the cursor
-//!   moved, `Esc`). The preview draws one HTML file at a time (the
+//!   it ends, times out, the preview no longer wants it (the cursor moved,
+//!   `Esc`) or kura ends ([`crate::cleanup`]: `q`, SIGHUP, SIGTERM, a
+//!   panic). The preview draws one HTML file at a time (the
 //!   conversion lane of [`crate::preview`]).
 //!
 //! Results are kept in the session's cache directory, keyed by the file's
@@ -285,13 +290,15 @@ pub enum Action<'a> {
 
 /// The browser's arguments to load `url` in a window of `size` with the
 /// profile `profile`, without the network but for kura's server on
-/// `port` of 127.0.0.1 ([`crate::html_serve`]).
+/// `port` of 127.0.0.1 ([`crate::html_serve`]): every other request goes
+/// to the proxy `dead_proxy`, an address that refuses connections.
 pub fn browser_args(
     profile: &OsStr,
     size: (u32, u32),
     action: Action,
     url: &str,
     port: u16,
+    dead_proxy: &str,
 ) -> Vec<OsString> {
     let mut user_data_dir = OsString::from("--user-data-dir=");
     user_data_dir.push(profile);
@@ -308,18 +315,23 @@ pub fn browser_args(
             // macOS: no keychain prompt for a profile of its own.
             "--use-mock-keychain",
             "--password-store=basic",
-            // No network: a proxy nobody listens on, for loopback
-            // addresses too (but kura's server, below); no names resolve;
-            // WebRTC only through the proxy.
-            "--proxy-server=127.0.0.1:9",
+            // No network: a proxy that refuses connections (below), for
+            // loopback addresses too (but kura's server); no names
+            // resolve; WebRTC only through the proxy (this flag is not
+            // enough: see `write_preferences`).
             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--mute-audio",
+            // No crash reports (nor the Crashpad folder of the user's
+            // Chrome).
+            "--disable-crash-reporter",
+            "--disable-breakpad",
             "--hide-scrollbars",
             "--force-device-scale-factor=1",
         ]
         .map(OsString::from),
     );
+    args.push(format!("--proxy-server={dead_proxy}").into());
     args.push(format!("--proxy-bypass-list=<-loopback>;127.0.0.1:{port}").into());
     args.push(format!("--window-size={},{}", size.0, size.1).into());
     args.push(format!("--virtual-time-budget={VIRTUAL_TIME_MS}").into());
@@ -609,16 +621,20 @@ impl Drawer<'_> {
             url.push_str(&slide_fragment(slide));
         }
         let profile = document::fresh_dir(dir, "profile")?;
-        let result = os_path(browser, &profile).and_then(|profile| {
+        let _removed_if_killed = crate::cleanup::remove_on_kill(&profile);
+        let result = prepare_profile(&profile, &url).and_then(|launch| {
+            let (dead, _held) = dead_proxy()?;
+            let profile_arg = os_path(browser, &profile)?;
             let mut cmd = Command::new(&browser.program);
             cmd.args(browser_args(
-                &profile,
+                &profile_arg,
                 self.size,
                 action,
-                &url,
+                &document::file_url(&launch),
                 server.port(),
+                &dead,
             ));
-            document::run_with(cmd, self.timeout, "Browser", self.cancelled, true)
+            document::run_with(cmd, self.timeout, "Browser", self.cancelled, Some(&profile))
         });
         drop(server);
         let _ = fs::remove_dir_all(&profile);
@@ -634,7 +650,7 @@ impl Drawer<'_> {
             custom_args(words, path, &url, &out, self.size).map_err(io::Error::other)?;
         let mut cmd = Command::new(&program);
         cmd.args(args);
-        document::run_with(cmd, self.timeout, &program, self.cancelled, true)?;
+        document::run_with(cmd, self.timeout, &program, self.cancelled, Some(dir))?;
         let img = image::open(&out)
             .map_err(|e| io::Error::other(format!("{program}: no image at {{out}} ({e})")))?;
         let pages = split_pages(&img, self.size);
@@ -645,6 +661,81 @@ impl Drawer<'_> {
         let _ = fs::remove_file(&out);
         Ok(pages.len())
     }
+}
+
+/// Make the fresh profile `profile` only its owner may enter, with the
+/// settings the command line cannot give, and the page that sends the
+/// browser to `url` (returned). `url` holds the server's secret path: it
+/// goes in this file, not on the command line, which other users can
+/// see. The browser opens that page as a `file://` URL and goes on to
+/// `url` over http, where `file://` cannot be loaded.
+fn prepare_profile(profile: &Path, url: &str) -> io::Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o700))?;
+    }
+    write_preferences(profile)?;
+    let launch = profile.join("launch.html");
+    let target = serde_json::to_string(url).map_err(io::Error::other)?;
+    fs::write(
+        &launch,
+        format!("<!doctype html><script>location.replace({target})</script>\n"),
+    )?;
+    Ok(launch)
+}
+
+/// The profile's preferences: WebRTC may send UDP only through the proxy
+/// (Chrome 158 ignores `--force-webrtc-ip-handling-policy`: a page's STUN
+/// requests reached the local network without this).
+pub fn write_preferences(profile: &Path) -> io::Result<()> {
+    let default = profile.join("Default");
+    fs::create_dir_all(&default)?;
+    fs::write(
+        default.join("Preferences"),
+        r#"{"webrtc":{"ip_handling_policy":"disable_non_proxied_udp","multiple_routes_enabled":false,"nonproxied_udp_enabled":false}}"#,
+    )
+}
+
+/// A proxy address that refuses every connection, kept so while the
+/// returned socket lives: a port of 127.0.0.1 bound but not listening,
+/// so no other process can take it.
+#[cfg(unix)]
+fn dead_proxy() -> io::Result<(String, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // SAFETY: socket(2), bind(2) and getsockname(2) on a fresh descriptor
+    // with a zeroed sockaddr_in; the descriptor is owned (closed on drop).
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = OwnedFd::from_raw_fd(fd);
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+        addr.sin_port = 0;
+        let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        if libc::bind(fd, (&addr as *const libc::sockaddr_in).cast(), len) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut got: libc::sockaddr_in = std::mem::zeroed();
+        let mut got_len = len;
+        if libc::getsockname(
+            fd,
+            (&mut got as *mut libc::sockaddr_in).cast(),
+            &mut got_len,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((format!("127.0.0.1:{}", u16::from_be(got.sin_port)), owned))
+    }
+}
+
+#[cfg(not(unix))]
+fn dead_proxy() -> io::Result<(String, ())> {
+    Ok(("127.0.0.1:9".to_string(), ()))
 }
 
 fn read_slides(dir: &Path) -> Vec<(usize, usize)> {
@@ -774,8 +865,9 @@ mod tests {
             OsStr::new("/c/profile"),
             (1920, 1080),
             Action::Screenshot(&out),
-            "http://127.0.0.1:4321/my%20deck.html#/1/0/9999",
+            "file:///c/profile/launch.html",
             4321,
+            "127.0.0.1:5678",
         );
         let args: Vec<String> = args
             .iter()
@@ -784,7 +876,8 @@ mod tests {
         for want in [
             "--headless=new",
             "--user-data-dir=/c/profile",
-            "--proxy-server=127.0.0.1:9",
+            "--proxy-server=127.0.0.1:5678",
+            "--disable-crash-reporter",
             "--proxy-bypass-list=<-loopback>;127.0.0.1:4321",
             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -794,16 +887,55 @@ mod tests {
         ] {
             assert!(args.iter().any(|a| a == want), "{want} missing: {args:?}");
         }
-        assert_eq!(
-            args.last().unwrap(),
-            "http://127.0.0.1:4321/my%20deck.html#/1/0/9999"
-        );
+        assert_eq!(args.last().unwrap(), "file:///c/profile/launch.html");
         assert!(!args.iter().any(|a| a.contains("allow-file-access")));
-        let dump = browser_args(OsStr::new("/p"), (800, 600), Action::DumpDom, "http://x", 1);
+        let dump = browser_args(
+            OsStr::new("/p"),
+            (800, 600),
+            Action::DumpDom,
+            "file:///x",
+            1,
+            "127.0.0.1:2",
+        );
         assert!(dump.contains(&OsString::from("--dump-dom")));
         assert!(!dump
             .iter()
             .any(|a| a.to_string_lossy().starts_with("--screenshot")));
+    }
+
+    #[test]
+    fn the_profile_keeps_webrtc_behind_the_proxy_and_hides_the_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir(&profile).unwrap();
+        let launch = prepare_profile(&profile, "http://127.0.0.1:1/t\"o/a.html").unwrap();
+        let prefs = fs::read_to_string(profile.join("Default/Preferences")).unwrap();
+        let prefs: serde_json::Value = serde_json::from_str(&prefs).unwrap();
+        assert_eq!(
+            prefs["webrtc"]["ip_handling_policy"],
+            "disable_non_proxied_udp"
+        );
+        let page = fs::read_to_string(&launch).unwrap();
+        assert!(
+            page.contains(r#"location.replace("http://127.0.0.1:1/t\"o/a.html")"#),
+            "{page}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&profile).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_proxy_refuses_connections() {
+        let (addr, held) = dead_proxy().unwrap();
+        assert!(std::net::TcpStream::connect(&addr).is_err());
+        // Nobody else can listen there meanwhile.
+        assert!(std::net::TcpListener::bind(&addr).is_err());
+        drop(held);
     }
 
     #[test]
@@ -896,7 +1028,11 @@ mod tests {
         write_script(
             &script,
             &format!(
-                r#"echo "$@" >> '{log}'
+                r#"last=""
+for a in "$@"; do last="$a"; done
+# The page the launch page sends the browser to.
+target=$(sed -n 's/.*location.replace("\([^"]*\)").*/\1/p' "${{last#file://}}")
+echo "$@ -> $target" >> '{log}'
 for a in "$@"; do
   case "$a" in
     --user-data-dir=*) [ -d "${{a#--user-data-dir=}}" ] || {{ echo "no profile" >&2; exit 2; }};;
@@ -946,6 +1082,15 @@ done"#,
         assert_eq!(log.lines().count(), 1, "{log}");
         assert!(log.contains("my%20page.html"), "{log}");
         assert!(!log.contains("--dump-dom"), "not a deck: {log}");
+        // The command line has only the launch page; the server's secret
+        // path is in that page.
+        let (args, target) = log.trim().split_once(" -> ").unwrap();
+        assert!(!args.contains("http://"), "{args}");
+        assert!(args.ends_with("/launch.html"), "{args}");
+        let rest = target.strip_prefix("http://127.0.0.1:").unwrap();
+        let token = rest.split('/').nth(1).unwrap();
+        assert_eq!(token.len(), 32, "{target}");
+        assert!(target.ends_with("/my%20page.html"), "{target}");
         let key = fs::read_dir(&cache)
             .unwrap()
             .next()
@@ -1200,6 +1345,7 @@ done"#,
         };
         red(&dir.path().join("outside.png"));
         red(&root.join("secret.png"));
+        red(&root.join(".hidden.png"));
         image::RgbImage::from_pixel(100, 100, image::Rgb([0, 255, 0]))
             .save(root.join("ok.png"))
             .unwrap();
@@ -1220,12 +1366,13 @@ done"#,
         fs::write(
             &page,
             format!(
-                r#"<body style="margin:0;background:#fff">{}{}{}{}{}<iframe src="{outside_html}" style="position:absolute;left:500px;top:0;width:100px;height:100px;border:0"></iframe></body>"#,
+                r#"<body style="margin:0;background:#fff">{}{}{}{}{}{}<iframe src="{outside_html}" style="position:absolute;left:500px;top:0;width:100px;height:100px;border:0"></iframe></body>"#,
                 at(0, "ok.png"),
                 at(100, &outside),
                 at(200, "../outside.png"),
                 at(300, "link.png"),
                 at(400, "secret.png"),
+                at(600, ".hidden.png"),
             ),
         )
         .unwrap();
@@ -1240,9 +1387,103 @@ done"#,
         };
         let img = drawer.render(&page, 0).unwrap().image.to_rgb8();
         assert_eq!(img.get_pixel(50, 50).0, [0, 255, 0], "the folder is served");
-        for x in [150, 250, 350, 450, 550] {
+        for x in [150, 250, 350, 450, 550, 650] {
             assert_ne!(img.get_pixel(x, 50).0, [255, 0, 0], "leaked at x = {x}");
         }
+    }
+
+    /// A page's WebRTC sends no UDP (STUN) to the machine or the local
+    /// network.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn real_browser_sends_no_webrtc_udp() {
+        let Some(browser) = detect() else {
+            eprintln!("skipped: no browser");
+            return;
+        };
+        let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let page = dir.path().join("rtc.html");
+        fs::write(
+            &page,
+            format!(
+                r#"<script>
+const pc = new RTCPeerConnection({{iceServers: [{{urls: "stun:127.0.0.1:{port}"}}]}});
+pc.createDataChannel("x");
+pc.createOffer().then(o => pc.setLocalDescription(o));
+</script>"#
+            ),
+        )
+        .unwrap();
+        let renderer = Renderer::Browser(browser);
+        let drawer = Drawer {
+            renderer: &renderer,
+            cache: &cache,
+            size: (400, 300),
+            timeout: HTML_TIMEOUT,
+            cancelled: &|| false,
+            denied: Arc::new(|_: &Path| false),
+        };
+        drawer.render(&page, 0).unwrap();
+        let mut buf = [0u8; 2048];
+        assert!(listener.recv_from(&mut buf).is_err(), "a STUN request came");
+    }
+
+    /// A page that never ends its script: the browser is gone as soon as
+    /// kura stops it (the preview being dropped as kura exits).
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn real_browser_is_killed_when_kura_stops() {
+        let Some(browser) = detect() else {
+            eprintln!("skipped: no browser");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let page = dir.path().join("busy.html");
+        fs::write(&page, "<script>while (true) {}</script>").unwrap();
+        let running = || {
+            std::process::Command::new("pgrep")
+                .args(["-f", &cache.to_string_lossy()])
+                .output()
+                .is_ok_and(|o| !o.stdout.is_empty())
+        };
+        let start = std::time::Instant::now();
+        let drawing = {
+            let (cache, page) = (cache.clone(), page.clone());
+            std::thread::spawn(move || {
+                let renderer = Renderer::Browser(browser);
+                let drawer = Drawer {
+                    renderer: &renderer,
+                    cache: &cache,
+                    size: (400, 300),
+                    timeout: HTML_TIMEOUT,
+                    cancelled: &|| false,
+                    denied: Arc::new(|_: &Path| false),
+                };
+                drawer.render(&page, 0).map(|_| ())
+            })
+        };
+        while !running() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        crate::cleanup::kill_under(&cache);
+        let stopped = std::time::Instant::now();
+        assert!(drawing.join().unwrap().is_err());
+        assert!(stopped.elapsed() < std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!running(), "a browser process is left");
     }
 
     /// Draws with the Chrome / Chromium / Edge of this machine; run with

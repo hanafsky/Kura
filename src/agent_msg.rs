@@ -618,6 +618,7 @@ impl App {
             return false;
         }
         let forward = want > page;
+        self.preview.set_guard(&self.journal.sensitive);
         self.preview
             .step_page(want.abs_diff(page), forward)
             .is_some_and(|n| n > 0)

@@ -116,7 +116,11 @@ pub fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     let main = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
-        on_panic(main, restore);
+        on_panic(main, || {
+            // Browsers drawing HTML and their folders (#211).
+            crate::cleanup::kill_all();
+            restore();
+        });
         default_hook(info);
     }));
 }

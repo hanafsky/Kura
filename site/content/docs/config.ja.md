@@ -99,7 +99,7 @@ columns = false
 | `fullscreen` | `false`（既定） · `true` | — | 画像・動画・文書のプレビューを全画面で開く。kura の実行中は `f` で切り替えられ、次のプレビューは前回の状態で開きます（[全画面](@/docs/preview.ja.md#full-screen) を参照）。起動時に読みます。 |
 | `herdr_zoom` | `true`（既定） · `false` | — | herdr の中で、全画面のプレビューの間と動画の再生中（`w`）は kura のペインを拡大し、終わったら元に戻す（もともと拡大していたらそのまま）。Herdr.app や herdr の外では何もしません。`Ctrl-r` で反映します。 |
 | `video_player` | コマンド。例 `"mpv --vo=tct -- {path}"`。`run` と同じく単語のリストでもよい | — | `w` で動画を再生するコマンド（[動画の再生](@/docs/preview.ja.md#play) を参照）。指定しないと、端末に合った `--vo` と `--keep-open=yes` を付けた `mpv` で再生します。[外部コマンド](#external-commands) の `run` と同じように単語に分け、シェルは通しません。`{path}` が動画のパスになり、`{path}` だけの単語が無いときはパスを最後に足します。kura はほかに何も足さないので、`{path}` の前の `--` は自分で書いてください。`~` は展開せず、`/` を含むプログラムは kura を起動したフォルダからの相対パスです。`Ctrl-r` で反映します（先に変更点を出して確かめます）。 |
-| `html` | `true`（既定） · `false` | — | HTML ファイルを、このマシンの Chrome・Chromium・Edge でネットに出ずに描いた画像で表示する（[HTML ファイル](@/docs/preview.ja.md#html) を参照）。`false` なら今まで通りテキストで表示します。`Ctrl-r` で反映します。 |
+| `html` | `true`（既定） · `false` | — | HTML ファイルを、このマシンの Chrome・Chromium・Edge でネットに出ずに、スクリプトも動かして描いた画像で表示する（[HTML ファイル](@/docs/preview.ja.md#html) を参照）。`false` なら今まで通りテキストで表示し、スクリプトは動かしません。`Ctrl-r` で反映します。 |
 | `html_size` | ピクセルの `"幅x高さ"`。それぞれ 100 から 8192 まで（既定 `"1920x1080"`） | — | HTML を描くウィンドウの大きさ。既定は 16:9 の画面です。`Ctrl-r` で、そのあと開くプレビューに反映します。 |
 | `html_renderer` | コマンド。例 `"wkhtmltoimage --width {width} {path} {out}"`。`run` と同じく単語のリストでもよい | — | ブラウザの代わりにこのコマンドで HTML を描く。[外部コマンド](#external-commands) の `run` と同じように単語に分け、シェルは通しません。`{path}` がファイル、`{url}` がその `file://` の URL、`{out}` が書き出す PNG（必須）、`{width}` / `{height}` がページの大きさです。`{path}` も `{url}` も無いときはパスを最後に足します。ページより縦に長い画像はページに分けます。このコマンドについては kura はネットを止めません。`Ctrl-r` で反映します（先に変更点を出して確かめます）。 |
 

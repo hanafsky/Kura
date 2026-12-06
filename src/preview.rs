@@ -389,7 +389,10 @@ fn fetch(fetch: &Fetch, host: &str, path: &Path, cache: &Path) -> Result<PathBuf
 
 /// Session directory for converted documents, removed when dropped (when
 /// kura exits). Workers get only its path.
-struct SessionCache(PathBuf);
+struct SessionCache {
+    dir: PathBuf,
+    _removed_if_killed: crate::cleanup::Registered,
+}
 
 impl SessionCache {
     fn new() -> Self {
@@ -400,13 +403,18 @@ impl SessionCache {
         // `document::Converter::render`), so it is not left behind.
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
-        SessionCache(dir)
+        // Removed also when kura is killed (SIGHUP, SIGTERM, a panic).
+        let registered = crate::cleanup::remove_on_kill(&dir);
+        SessionCache {
+            dir,
+            _removed_if_killed: registered,
+        }
     }
 }
 
 impl Drop for SessionCache {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -488,7 +496,7 @@ struct Queue {
     tools: document::Tools,
     /// The AI guard: what it denies is not shown to a browser drawing an
     /// HTML file ([`crate::html_serve`]).
-    guard: Mutex<Arc<crate::guard::Policy>>,
+    guard: Mutex<Arc<crate::guard::Sensitive>>,
 }
 
 impl Queue {
@@ -673,12 +681,12 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
             let local_source = source.as_ref().ok().cloned();
             let stop = queue.cancel_flag(&target);
             let cancelled = move || stop.load(Ordering::Relaxed);
-            let policy = queue
+            let private = queue
                 .guard
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            let denied: html_serve::Denied = Arc::new(move |p: &Path| policy.denied(p).is_some());
+            let denied: html_serve::Denied = Arc::new(move |p: &Path| private.is_private_local(p));
             let copied_html = target.host.is_some() && html::is_html(&target.path);
             let loaded = match source {
                 Ok(local) => media::load_with(
@@ -819,7 +827,7 @@ impl Previewer {
         let lanes = std::iter::repeat_n(Lane::Load, WORKERS).chain([Lane::Convert]);
         for lane in lanes {
             let (queue, tx) = (queue.clone(), tx.clone());
-            let dir = cache.0.clone();
+            let dir = cache.dir.clone();
             std::thread::spawn(move || worker(queue, lane, dir, tx));
         }
         Self {
@@ -919,13 +927,11 @@ impl Previewer {
         self.set_wanted(wanted);
     }
 
-    /// Use the AI guard `policy` for what loads from now on (an HTML
-    /// file's browser is not shown what it denies).
-    pub fn set_guard(&mut self, policy: &crate::guard::Policy) {
-        let mut guard = self.queue.guard.lock().unwrap_or_else(|e| e.into_inner());
-        if **guard != *policy {
-            *guard = Arc::new(policy.clone());
-        }
+    /// What an HTML file's browser must not be shown from now on: the
+    /// places `private` covers (denied to AI, `[log] private`, the usual
+    /// key folders; everything when the guard's rules cannot be read).
+    pub fn set_guard(&mut self, private: &crate::guard::Sensitive) {
+        *self.queue.guard.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(private.clone());
     }
 
     /// Turn the shown image a quarter turn clockwise (`clockwise`) or
@@ -1041,7 +1047,7 @@ impl Previewer {
                 (t.clone(), fetch)
             })
             .collect();
-        self.queue.set_loads(missing, &self._cache.0);
+        self.queue.set_loads(missing, &self._cache.dir);
     }
 
     /// The shown page (0-based) and the number of pages, once known, of
@@ -1258,6 +1264,14 @@ impl Previewer {
         Some((entry.source.clone()?, shown.page, shown.turns))
     }
 
+    /// Whether page `page` of the HTML file `source` is not drawn yet (with
+    /// the renderer the preview uses), so that taking it would mean
+    /// running the browser now.
+    pub fn html_needs_drawing(&self, source: &Path, page: usize) -> bool {
+        html::is_html(source)
+            && html::needs_render(source, page, &self._cache.dir, &self.queue.tools)
+    }
+
     /// The picker images are made with.
     pub fn picker(&self) -> Picker {
         self.queue.picker().0
@@ -1265,7 +1279,7 @@ impl Previewer {
 
     /// Where converted documents are kept (for [`media::load`]).
     pub fn cache_dir(&self) -> &Path {
-        &self._cache.0
+        &self._cache.dir
     }
 
     /// Draw the shown preview's image (Tr::new("Loading…", "読み込み中…") until it is ready) and
@@ -1350,6 +1364,9 @@ impl Drop for Previewer {
         self.queue.clear();
         self.queue.lock().closed = true;
         self.queue.ready.notify_all();
+        // A browser still drawing (a page that never ends its script) is
+        // killed now, not when its time is up: kura may be exiting.
+        crate::cleanup::kill_under(&self._cache.dir);
     }
 }
 
@@ -1741,7 +1758,7 @@ exit 1",
         assert!(p.shown_info().unwrap()[0].starts_with("PDF  "));
         assert!(p.wanted.iter().all(|t| t.host.as_deref() == Some("web")));
         // Fetched once for all pages.
-        let fetched: Vec<PathBuf> = std::fs::read_dir(&p._cache.0)
+        let fetched: Vec<PathBuf> = std::fs::read_dir(&p._cache.dir)
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|d| d.file_name().unwrap().to_string_lossy().starts_with("ssh-"))
@@ -1766,7 +1783,7 @@ exit 1",
         std::fs::write(&pdf, document::tests::tiny_pdf(3)).unwrap();
         let png = write_png(dir.path(), "z.png");
         let mut p = Previewer::new(Picker::halfblocks());
-        let cache = p._cache.0.clone();
+        let cache = p._cache.dir.clone();
         assert!(cache.is_dir());
         p.show(pdf.clone(), vec![png.clone()]);
         // Nothing to turn before the page count is known.
@@ -2021,7 +2038,7 @@ exit 1",
         assert!(matches!(e.image, Image::Ready(_)));
 
         // The copy keeps its name, under a directory keyed by the file.
-        let cache = p._cache.0.clone();
+        let cache = p._cache.dir.clone();
         let m = fs.metadata(path).unwrap();
         let copy = cache
             .join(fetch_key("web", path, m.modified, m.len))
@@ -2250,6 +2267,26 @@ exit 1",
         assert!(matches!(&jobs.loads[0], Job::Load(t, _) if t == &paths[2]));
         assert_eq!(jobs.converts.len(), 1);
         assert!(matches!(&jobs.converts[0], Job::Load(t, _) if t == &paths[3]));
+    }
+
+    #[test]
+    fn an_html_page_not_drawn_yet_needs_drawing() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("a.html");
+        std::fs::write(&page, "a").unwrap();
+        let browser = document::Tools {
+            browser: Some(html::Browser {
+                program: PathBuf::from("/nonexistent/chrome"),
+                windows: false,
+            }),
+            ..document::Tools::default()
+        };
+        let p = Previewer::with_tools(Picker::halfblocks(), browser);
+        assert!(p.html_needs_drawing(&page, 0));
+        assert!(!p.html_needs_drawing(&dir.path().join("a.png"), 0));
+        // Without a browser nothing is drawn.
+        let p = Previewer::with_tools(Picker::halfblocks(), document::Tools::default());
+        assert!(!p.html_needs_drawing(&page, 0));
     }
 
     #[test]

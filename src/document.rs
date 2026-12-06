@@ -510,7 +510,7 @@ fn first_with_extension(dir: &Path, ext: &str) -> Option<PathBuf> {
 /// Run `cmd` (no stdin) for at most `timeout`; its stdout on success.
 /// On failure the error names `what` and gives the first line of stderr.
 fn run(cmd: Command, timeout: Duration, what: &str) -> io::Result<Vec<u8>> {
-    run_with(cmd, timeout, what, &|| false, false)
+    run_with(cmd, timeout, what, &|| false, None)
 }
 
 /// [`run`] that also stops when `cancelled` turns true (checked every
@@ -518,16 +518,23 @@ fn run(cmd: Command, timeout: Duration, what: &str) -> io::Result<Vec<u8>> {
 /// `group`, the command runs in a process group of its own, and the
 /// whole group is killed when it is stopped and after it ends, so that
 /// helpers it started (a browser's renderer and GPU processes) never
-/// outlive it.
+/// outlive it; it is registered as working in that folder meanwhile, so
+/// that kura ending kills it too ([`crate::cleanup`]).
 pub(crate) fn run_with(
     mut cmd: Command,
     timeout: Duration,
     what: &str,
     cancelled: &dyn Fn() -> bool,
-    group: bool,
+    group: Option<&Path>,
 ) -> io::Result<Vec<u8>> {
+    if cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            format!("{what}: cancelled"),
+        ));
+    }
     #[cfg(unix)]
-    if group {
+    if group.is_some() {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
@@ -550,19 +557,29 @@ pub(crate) fn run_with(
         });
         rx
     };
+    let pgid = i32::try_from(child.id()).unwrap_or(0);
+    let _registered = match group {
+        Some(dir) if cfg!(unix) => {
+            let entry = crate::cleanup::register(pgid, dir);
+            if entry.is_none() {
+                // kura is ending: killed already.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    format!("{what}: cancelled"),
+                ));
+            }
+            entry
+        }
+        _ => None,
+    };
     let stdout = reader(child.stdout.take().map(|p| Box::new(p) as _));
     let stderr = reader(child.stderr.take().map(|p| Box::new(p) as _));
     let waited = wait_for(&mut child, timeout, cancelled);
     let kill_group = || {
-        #[cfg(unix)]
-        if group {
-            if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-                // SAFETY: kill(2) with a negative pid signals the process
-                // group the child leads (made by `process_group(0)`).
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                }
-            }
+        if group.is_some() {
+            crate::cleanup::kill_group(pgid);
         }
     };
     let stopped = match waited {

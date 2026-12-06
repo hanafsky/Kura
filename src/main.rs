@@ -11,6 +11,7 @@ mod archive_fs;
 mod ask_edit;
 mod bookmarks;
 mod bulk_rename;
+mod cleanup;
 mod cli;
 mod clipboard;
 mod columns;
@@ -208,6 +209,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     i18n::init();
 
     terminal::install_panic_hook();
+    // SIGHUP / SIGTERM: stop the browsers drawing HTML, restore the
+    // terminal, then end as the signal would (#211).
+    cleanup::install_signal_handlers(terminal::restore);
     // Start in ASCII (英数) input so Vim-like keys work immediately,
     // unless the config file says otherwise.
     if let Some(id) = config::settings().input_source() {

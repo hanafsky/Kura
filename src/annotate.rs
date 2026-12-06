@@ -809,10 +809,19 @@ impl App {
             ));
             return;
         };
+        // An HTML page is taken from the images the preview drew: drawing
+        // it here would hold the screen for as long as the browser takes.
+        if self.preview.html_needs_drawing(&source, page) {
+            self.notify_info(Tr::new(
+                "Wait until the image is shown",
+                "画像が表示されるまで待つ",
+            ));
+            return;
+        }
         // Marked up (and saved) turned as shown (`r` / `R`).
-        let policy = std::sync::Arc::new(self.guard.clone());
+        let private = std::sync::Arc::new(self.journal.sensitive.clone());
         let denied: crate::html_serve::Denied =
-            std::sync::Arc::new(move |p: &Path| policy.denied(p).is_some());
+            std::sync::Arc::new(move |p: &Path| private.is_private_local(p));
         let loaded = crate::media::load(&source, page, self.preview.cache_dir(), &denied);
         let Some(image) = loaded.and_then(|l| l.image) else {
             self.notify_info(NOT_AN_IMAGE);

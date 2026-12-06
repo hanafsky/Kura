@@ -1285,7 +1285,7 @@ impl App {
         let around = preview::prefetch_around(&flags, pane.selected, true);
         let prefetch = prefetch_paths(pane, around);
         let origin = media_origin(pane);
-        self.preview.set_guard(&self.guard);
+        self.preview.set_guard(&self.journal.sensitive);
         self.preview.show_from(origin, shown, prefetch);
         true
     }

@@ -1522,6 +1522,8 @@ impl App {
     /// next / previous page of a document. Nothing happens for images and
     /// videos, or before the document is converted.
     fn preview_page(&mut self, n: usize, down: bool) {
+        // The guard may have changed since (`Ctrl-r`).
+        self.preview.set_guard(&self.journal.sensitive);
         match self.preview.step_page(n, down) {
             Some(steps) if steps < n => self.notify_info(if down {
                 Tr::new("No next page", "次のページがない")
@@ -1556,7 +1558,7 @@ impl App {
             let shown = listed(&pane.items[idx]);
             let prefetch = prefetch_paths(pane, prefetch_around(&flags, idx, down));
             let origin = media_origin(pane);
-            self.preview.set_guard(&self.guard);
+            self.preview.set_guard(&self.journal.sensitive);
             self.preview.show_from(origin, shown, prefetch);
         }
         steps
