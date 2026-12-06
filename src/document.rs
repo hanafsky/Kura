@@ -70,6 +70,8 @@ pub struct Tools {
     pub mutool: Option<PathBuf>,
     pub soffice: Option<PathBuf>,
     pub qlmanage: Option<PathBuf>,
+    /// Chrome / Chromium / Edge, to draw HTML files ([`crate::html`]).
+    pub browser: Option<crate::html::Browser>,
 }
 
 impl Tools {
@@ -92,6 +94,7 @@ impl Tools {
             } else {
                 None
             },
+            browser: crate::html::detect(),
         }
     }
 
@@ -486,7 +489,7 @@ fn decode(png: &Path) -> io::Result<DynamicImage> {
 
 /// An empty directory `dir/name` (removing what an earlier, interrupted
 /// run left).
-fn fresh_dir(dir: &Path, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn fresh_dir(dir: &Path, name: &str) -> io::Result<PathBuf> {
     let out = dir.join(name);
     let _ = fs::remove_dir_all(&out);
     fs::create_dir(&out)?;
@@ -506,7 +509,35 @@ fn first_with_extension(dir: &Path, ext: &str) -> Option<PathBuf> {
 
 /// Run `cmd` (no stdin) for at most `timeout`; its stdout on success.
 /// On failure the error names `what` and gives the first line of stderr.
-fn run(mut cmd: Command, timeout: Duration, what: &str) -> io::Result<Vec<u8>> {
+fn run(cmd: Command, timeout: Duration, what: &str) -> io::Result<Vec<u8>> {
+    run_with(cmd, timeout, what, &|| false, None)
+}
+
+/// [`run`] that also stops when `cancelled` turns true (checked every
+/// 20 ms; the error is then [`io::ErrorKind::Interrupted`]). With
+/// `group`, the command runs in a process group of its own, and the
+/// whole group is killed when it is stopped and after it ends, so that
+/// helpers it started (a browser's renderer and GPU processes) never
+/// outlive it; it is registered as working in that folder meanwhile, so
+/// that kura ending kills it too ([`crate::cleanup`]).
+pub(crate) fn run_with(
+    mut cmd: Command,
+    timeout: Duration,
+    what: &str,
+    cancelled: &dyn Fn() -> bool,
+    group: Option<&Path>,
+) -> io::Result<Vec<u8>> {
+    if cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            format!("{what}: cancelled"),
+        ));
+    }
+    #[cfg(unix)]
+    if group.is_some() {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -516,27 +547,70 @@ fn run(mut cmd: Command, timeout: Duration, what: &str) -> io::Result<Vec<u8>> {
     // Read both pipes on threads so a chatty command never blocks on a
     // full pipe while this one waits for it.
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut p) = pipe {
                 let _ = p.read_to_end(&mut buf);
             }
-            buf
-        })
+            let _ = tx.send(buf);
+        });
+        rx
+    };
+    let pgid = i32::try_from(child.id()).unwrap_or(0);
+    let _registered = match group {
+        Some(dir) if cfg!(unix) => {
+            let entry = crate::cleanup::register(pgid, dir);
+            if entry.is_none() {
+                // kura is ending: killed already.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    format!("{what}: cancelled"),
+                ));
+            }
+            entry
+        }
+        _ => None,
     };
     let stdout = reader(child.stdout.take().map(|p| Box::new(p) as _));
     let stderr = reader(child.stderr.take().map(|p| Box::new(p) as _));
-    let status = wait_for(&mut child, timeout)?;
-    let Some(status) = status else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!("{what} took longer than {}s", timeout.as_secs()),
-        ));
+    let waited = wait_for(&mut child, timeout, cancelled);
+    let kill_group = || {
+        if group.is_some() {
+            crate::cleanup::kill_group(pgid);
+        }
     };
-    let out = stdout.join().unwrap_or_default();
-    let err = stderr.join().unwrap_or_default();
+    let stopped = match waited {
+        Ok(Wait::Exited(status)) => {
+            kill_group();
+            Ok(status)
+        }
+        other => {
+            kill_group();
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(match other {
+                Ok(Wait::Cancelled) => {
+                    io::Error::new(io::ErrorKind::Interrupted, format!("{what}: cancelled"))
+                }
+                Err(e) => e,
+                _ => io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{what} took longer than {}s", timeout.as_secs()),
+                ),
+            })
+        }
+    };
+    // A helper that left the group may still hold a pipe: do not wait for
+    // it for long.
+    let collect = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()
+    };
+    let status = stopped?;
+    let out = collect(stdout);
+    let err = collect(stderr);
     if !status.success() {
         let msg = String::from_utf8_lossy(&err);
         let first = msg.lines().find(|l| !l.trim().is_empty());
@@ -548,14 +622,27 @@ fn run(mut cmd: Command, timeout: Duration, what: &str) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-fn wait_for(child: &mut std::process::Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+enum Wait {
+    Exited(ExitStatus),
+    TimedOut,
+    Cancelled,
+}
+
+fn wait_for(
+    child: &mut std::process::Child,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Wait> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
+            return Ok(Wait::Exited(status));
+        }
+        if cancelled() {
+            return Ok(Wait::Cancelled);
         }
         if Instant::now() >= deadline {
-            return Ok(None);
+            return Ok(Wait::TimedOut);
         }
         std::thread::sleep(Duration::from_millis(20));
     }

@@ -52,6 +52,9 @@ pub enum Kind {
     WheelRows,
     /// A whole number above 0.
     Count,
+    /// `WIDTHxHEIGHT` in pixels for a page, each from
+    /// [`crate::html::SIZE_MIN`] to [`crate::html::SIZE_MAX`].
+    PageSize,
     /// A command: a string split into words like `run` of `[[commands]]`
     /// ([`crate::external::split_words`]), or a list of words. Kept as
     /// one string that splits back into the same words.
@@ -204,6 +207,27 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Command,
         None,
         "Command `w` plays a video with, e.g. \"mpv --vo=tct -- {path}\" (split into words like `run` of [[commands]], no shell; `{path}` is the video, added at the end when missing). Default: mpv with --vo chosen from the image protocol",
+    ),
+    setting(
+        "preview",
+        "html",
+        Kind::Bool,
+        None,
+        "Show HTML files as images drawn by the Chrome, Chromium or Edge on this machine, without the network (default true); false: as text, as before",
+    ),
+    setting(
+        "preview",
+        "html_size",
+        Kind::PageSize,
+        None,
+        "Window an HTML file is drawn in, WIDTHxHEIGHT in pixels (default \"1920x1080\")",
+    ),
+    setting(
+        "preview",
+        "html_renderer",
+        Kind::Command,
+        None,
+        "Command drawing an HTML file into a PNG instead of the browser, e.g. \"wkhtmltoimage --width {width} {path} {out}\" (split into words like `run` of [[commands]], no shell; `{path}`, `{url}`, `{out}` (needed), `{width}`, `{height}`). An image taller than the page is cut into pages. kura does not cut the network for it",
     ),
     setting(
         "agent",
@@ -434,6 +458,26 @@ impl Settings {
     /// None for the default ([`crate::video`]).
     pub fn video_player(&self) -> Option<Vec<String>> {
         self.text("preview", "video_player")
+            .and_then(|t| crate::external::split_words(t).ok())
+            .filter(|words| !words.is_empty())
+    }
+
+    /// `[preview] html` (default true).
+    pub fn preview_html(&self) -> bool {
+        self.flag("preview", "html").unwrap_or(true)
+    }
+
+    /// `[preview] html_size` (default [`crate::html::DEFAULT_SIZE`]).
+    pub fn html_size(&self) -> (u32, u32) {
+        self.text("preview", "html_size")
+            .and_then(crate::html::parse_size)
+            .unwrap_or(crate::html::DEFAULT_SIZE)
+    }
+
+    /// `[preview] html_renderer` split into words (checked when read), or
+    /// None for the browser ([`crate::html`]).
+    pub fn html_renderer(&self) -> Option<Vec<String>> {
+        self.text("preview", "html_renderer")
             .and_then(|t| crate::external::split_words(t).ok())
             .filter(|words| !words.is_empty())
     }
@@ -893,6 +937,12 @@ fn check_text(kind: Kind, t: &str) -> Result<(), Text> {
         Kind::CellSize if crate::graphics::parse_cell_size(t).is_none() => Err(tt!(
             "\"{t}\" is not WIDTHxHEIGHT in pixels, e.g. \"12x32\"",
             "\"{t}\" はピクセルの 幅x高さ (例: \"12x32\") ではない"
+        )),
+        Kind::PageSize if crate::html::parse_size(t).is_none() => Err(tt!(
+            "\"{t}\" is not WIDTHxHEIGHT in pixels from {} to {}, e.g. \"1920x1080\"",
+            "\"{t}\" は {} から {} までのピクセルの 幅x高さ (例: \"1920x1080\") ではない",
+            crate::html::SIZE_MIN,
+            crate::html::SIZE_MAX
         )),
         Kind::Text | Kind::Path if t.trim().is_empty() => Err(NOT_EMPTY.into()),
         _ => Ok(()),
@@ -1403,7 +1453,8 @@ pub fn settings() -> &'static Settings {
 /// `[ai]` (allow and deny entries added or removed, `claude_settings`),
 /// `[log]` (`private` entries removed, `human_changes` turned on),
 /// `[general] opener` (the program `o` runs), `[preview] video_player`
-/// (the one `w` runs) and the `[[commands]]` added
+/// (the one `w` runs), `[preview] html_renderer` (the one HTML previews
+/// run) and the `[[commands]]` added
 /// or changed (name and run). Empty when
 /// only other settings or keys change, or commands are only removed.
 pub fn guarded_changes(
@@ -1436,8 +1487,12 @@ pub fn guarded_changes(
     if !before && after {
         lines.push("[log] human_changes: false -> true".to_string());
     }
-    // `o` and `w` run them, like an external command.
-    for (section, key) in [("general", "opener"), ("preview", "video_player")] {
+    // `o`, `w` and the HTML preview run them, like an external command.
+    for (section, key) in [
+        ("general", "opener"),
+        ("preview", "video_player"),
+        ("preview", "html_renderer"),
+    ] {
         let (before, after) = (old.text(section, key), new.text(section, key));
         if before != after {
             let show = |v: Option<&str>| {
@@ -2193,6 +2248,53 @@ run = "tar --files={files}"
             .en
             .contains("too large"));
         assert!(parse_size("0").unwrap_err().en.contains("no unlimited"));
+    }
+
+    #[test]
+    fn html_settings_are_checked() {
+        let (config, errs) = parse(
+            "[preview]\nhtml = false\nhtml_size = \"1280x720\"\nhtml_renderer = [\"shot\", \"{path}\", \"{out}\"]\n",
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(!config.settings.preview_html());
+        assert_eq!(config.settings.html_size(), (1280, 720));
+        assert_eq!(
+            config.settings.html_renderer().unwrap(),
+            ["shot", "{path}", "{out}"]
+        );
+        let defaults = Settings::default();
+        assert!(defaults.preview_html());
+        assert_eq!(defaults.html_size(), crate::html::DEFAULT_SIZE);
+        assert_eq!(defaults.html_renderer(), None);
+        for bad in ["\"big\"", "\"50x50\"", "1920"] {
+            let (config, errs) = parse(&format!("[preview]\nhtml_size = {bad}\n"));
+            assert_eq!(errs.len(), 1, "{bad}");
+            assert_eq!(errs[0].item, "preview.html_size");
+            assert_eq!(config.settings.html_size(), crate::html::DEFAULT_SIZE);
+        }
+        // Without a browser or a command, nothing draws HTML.
+        assert_eq!(crate::html::choose_renderer(&defaults, None), None);
+        let browser = crate::html::Browser {
+            program: "/b/chrome".into(),
+            windows: false,
+        };
+        assert_eq!(
+            crate::html::choose_renderer(&defaults, Some(&browser)),
+            Some(crate::html::Renderer::Browser(browser.clone()))
+        );
+        assert_eq!(
+            crate::html::choose_renderer(&config.settings, Some(&browser)),
+            None,
+            "html = false"
+        );
+        let (custom, _) = parse("[preview]\nhtml_renderer = \"shot {out}\"\n");
+        assert_eq!(
+            crate::html::choose_renderer(&custom.settings, Some(&browser)),
+            Some(crate::html::Renderer::Custom(vec![
+                "shot".into(),
+                "{out}".into()
+            ]))
+        );
     }
 
     #[test]

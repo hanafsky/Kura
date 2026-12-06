@@ -50,6 +50,7 @@ fn values(kind: Kind) -> String {
             .collect::<Vec<_>>()
             .join(" / "),
         Kind::CellSize => "`\"WIDTHxHEIGHT\"` in pixels".into(),
+        Kind::PageSize => "`\"WIDTHxHEIGHT\"` in pixels, each from 100 to 8192".into(),
         Kind::Size => {
             "a size above 0: `\"64MiB\"`, `\"200MB\"` (B, KB, MB, GB, KiB, MiB, GiB) or a number of bytes"
                 .into()

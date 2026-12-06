@@ -642,6 +642,9 @@ pub struct PanePreview {
     /// Markdown files are shown as source instead of rendered (`m`); kept
     /// while the cursor moves to other files.
     pub markdown_source: bool,
+    /// HTML files are shown as text instead of drawn as images (`T`);
+    /// kept while the cursor moves to other files.
+    pub html_source: bool,
 }
 
 /// What the pane preview shows: the entry's ssh host (`None`: local),
@@ -655,6 +658,7 @@ impl PanePreview {
             wanted: None,
             content: PreviewContent::Message(String::new()),
             markdown_source: false,
+            html_source: false,
         }
     }
 

@@ -21,8 +21,8 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 `Ctrl-r` で、再起動せずにファイルを読み直します。
 
 - 誤りのあるファイルは**まったく使いません**。最初の誤りをステータスラインに出し、今の設定のままにします。直して（`kura config check` で全部の誤りを出せます）もう一度 `Ctrl-r` を押してください。
-- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`herdr_zoom` と `video_player` を除く）・`watch`・`input_source`・`mouse`・`send_confirm` は起動時に読むので、kura の再起動が要ります。
-- `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、`[log] private` の項目が消える・`[log] human_changes` が有効になるか、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）・`video_player`（`w` で起動するプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
+- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`herdr_zoom`・`video_player`・`html` の設定を除く）・`watch`・`input_source`・`mouse`・`send_confirm` は起動時に読むので、kura の再起動が要ります。
+- `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、`[log] private` の項目が消える・`[log] human_changes` が有効になるか、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）・`video_player`（`w` で起動するプログラム）・`html_renderer`（HTML を描くプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
 - 読み直せるのはあなたのキーだけです。AI から届いた操作（`kura msg`）では読み直せません。
 
 ## 誤りの扱い
@@ -100,6 +100,9 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 | `fullscreen` | `false`（既定） · `true` | — | 画像・動画・文書のプレビューを全画面で開く。kura の実行中は `f` で切り替えられ、次のプレビューは前回の状態で開きます（[全画面](@/docs/preview.ja.md#full-screen) を参照）。起動時に読みます。 |
 | `herdr_zoom` | `true`（既定） · `false` | — | herdr の中で、全画面のプレビューの間と動画の再生中（`w`）は kura のペインを拡大し、終わったら元に戻す（もともと拡大していたらそのまま）。Herdr.app や herdr の外では何もしません。`Ctrl-r` で反映します。 |
 | `video_player` | コマンド。例 `"mpv --vo=tct -- {path}"`。`run` と同じく単語のリストでもよい | — | `w` で動画を再生するコマンド（[動画の再生](@/docs/preview.ja.md#play) を参照）。指定しないと、端末に合った `--vo` と `--keep-open=yes` を付けた `mpv` で再生します。[外部コマンド](#external-commands) の `run` と同じように単語に分け、シェルは通しません。`{path}` が動画のパスになり、`{path}` だけの単語が無いときはパスを最後に足します。kura はほかに何も足さないので、`{path}` の前の `--` は自分で書いてください。`~` は展開せず、`/` を含むプログラムは kura を起動したフォルダからの相対パスです。`Ctrl-r` で反映します（先に変更点を出して確かめます）。 |
+| `html` | `true`（既定） · `false` | — | HTML ファイルを、このマシンの Chrome・Chromium・Edge でネットに出ずに、スクリプトも動かして描いた画像で表示する（[HTML ファイル](@/docs/preview.ja.md#html) を参照）。`false` なら今まで通りテキストで表示し、スクリプトは動かしません。`Ctrl-r` で反映します。 |
+| `html_size` | ピクセルの `"幅x高さ"`。それぞれ 100 から 8192 まで（既定 `"1920x1080"`） | — | HTML を描くウィンドウの大きさ。既定は 16:9 の画面です。`Ctrl-r` で、そのあと開くプレビューに反映します。 |
+| `html_renderer` | コマンド。例 `"wkhtmltoimage --width {width} {path} {out}"`。`run` と同じく単語のリストでもよい | — | ブラウザの代わりにこのコマンドで HTML を描く。[外部コマンド](#external-commands) の `run` と同じように単語に分け、シェルは通しません。`{path}` がファイル、`{url}` がその `file://` の URL、`{out}` が書き出す PNG（必須）、`{width}` / `{height}` がページの大きさです。`{path}` も `{url}` も無いときはパスを最後に足します。ページより縦に長い画像はページに分けます。このコマンドについては kura はネットを止めません。`Ctrl-r` で反映します（先に変更点を出して確かめます）。 |
 
 ### `[agent]`
 
@@ -336,7 +339,7 @@ mode = "background"
 | `count_sizes` | フォルダ（印があれば印の付いたフォルダ）の中身の合計を計算（`I`） | filer |
 | `diff` | 差分 | filer |
 | `toggle_text_preview` | 反対のペインにプレビュー（圧縮ファイルは中身の一覧） | filer |
-| `toggle_markdown` | Markdown の整形表示／ソース | filer, viewer |
+| `toggle_markdown` | Markdown の整形表示／ソース、HTML の画像／テキスト | filer, viewer, preview |
 | `refresh` | 読み直す | filer, changes, my_changes, worktrees |
 | `toggle_agent_changes` | エージェントが変更したファイル | filer, changes, my_changes |
 | `toggle_my_changes` | 自分がファイルにしたこと（AI 向けの記録） | changes, my_changes |

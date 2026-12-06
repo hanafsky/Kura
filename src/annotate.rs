@@ -809,8 +809,20 @@ impl App {
             ));
             return;
         };
+        // An HTML page is taken from the images the preview drew: drawing
+        // it here would hold the screen for as long as the browser takes.
+        if self.preview.html_needs_drawing(&source, page) {
+            self.notify_info(Tr::new(
+                "Wait until the image is shown",
+                "画像が表示されるまで待つ",
+            ));
+            return;
+        }
         // Marked up (and saved) turned as shown (`r` / `R`).
-        let loaded = crate::media::load(&source, page, self.preview.cache_dir());
+        let private = std::sync::Arc::new(self.journal.sensitive.clone());
+        let denied: crate::html_serve::Denied =
+            std::sync::Arc::new(move |p: &Path| private.is_private_local(p));
+        let loaded = crate::media::load(&source, page, self.preview.cache_dir(), &denied);
         let Some(image) = loaded.and_then(|l| l.image) else {
             self.notify_info(NOT_AN_IMAGE);
             return;
@@ -826,7 +838,11 @@ impl App {
                 crate::vfs::Location::Remote { host, path } => self.guard.denied_remote(host, path),
                 crate::vfs::Location::Archive { .. } => true,
             });
-        let page = crate::document::is_document(&path).then_some(page);
+        // An HTML file's page is named when it has several (slides).
+        let pages = self.preview.page().map_or(1, |(_, total)| total);
+        let paged =
+            crate::document::is_document(&path) || (crate::html::is_html(&path) && pages > 1);
+        let page = paged.then_some(page);
         let mut session = Session::new(path, remote, page, image, self.preview.picker());
         session.denied = denied;
         self.annotation = Some(Box::new(session));

@@ -1395,14 +1395,16 @@ impl App {
         let flags = media_flags(pane);
         let around = preview::prefetch_around(&flags, pane.selected, true);
         let prefetch = prefetch_paths(pane, around);
-        self.preview.show_from(media_origin(pane), shown, prefetch);
+        let origin = media_origin(pane);
+        self.preview.set_guard(&self.journal.sensitive);
+        self.preview.show_from(origin, shown, prefetch);
         true
     }
 
     /// Whether `path` in the active pane is a directory (or, on a host,
     /// not the entry under the cursor). Locally the disk is asked; on a
     /// host the listing is used, so that a draw costs no round trip.
-    fn is_dir_in_pane(&self, path: &std::path::Path) -> bool {
+    pub(crate) fn is_dir_in_pane(&self, path: &std::path::Path) -> bool {
         let pane = self.current_pane();
         if pane.local_dir().is_some() {
             return path.is_dir();
@@ -1455,7 +1457,10 @@ impl App {
             return;
         }
         let path = self.selected_path();
-        let is_media = path.as_deref().is_some_and(|p| self.show_media(p));
+        let html_source = self.text_preview.as_ref().is_some_and(|p| p.html_source);
+        let is_media = path
+            .as_deref()
+            .is_some_and(|p| !(html_source && crate::html::is_html(p)) && self.show_media(p));
         if !is_media {
             self.preview.hide();
         }

@@ -156,7 +156,7 @@ export const NOT_IN_GAME = {
     p: ["pastes kura's clipboard", "クリップボードから貼り付ける"],
     Escape: ["cancels the copy running in the background", "バックグラウンドのコピーを止める"],
     P: ["previews the file beside the list", "一覧の隣でプレビューする"],
-    T: ["switches a Markdown preview to source", "Markdown をソース表示に切り替える"],
+    T: ["switches a Markdown preview to source, an HTML one to text", "Markdown をソース表示に、HTML をテキストに切り替える"],
     Y: ["sends @path to a coding agent", "エージェントに @path を送る"],
     s: ["opens the sort menu", "並び替えのメニューを出す"],
     M: ["shows git changes only", "git の変更だけを表示する"],

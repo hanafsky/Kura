@@ -307,6 +307,8 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Char('w'), Command::PlayVideo),
     (KeyCode::Char('a'), Command::Annotate),
     (KeyCode::Char('f'), Command::ToggleFullscreen),
+    // An HTML file: its text instead of the image.
+    (KeyCode::Char('T'), Command::ToggleMarkdown),
     (KeyCode::Char('r'), Command::RotateRight),
     (KeyCode::Char('R'), Command::RotateLeft),
     (KeyCode::Char('{'), Command::NarrowPane),
@@ -1926,6 +1928,8 @@ mod tests {
     fn markdown_is_m_in_the_viewer_and_t_in_the_file_list() {
         assert_eq!(run(&viewer(), &[ch('m')]), [Command::ToggleMarkdown]);
         assert_eq!(run(&Mode::Filer, &[ch('T')]), [Command::ToggleMarkdown]);
+        // An HTML file's text, from the preview.
+        assert_eq!(run(&Mode::Preview, &[ch('T')]), [Command::ToggleMarkdown]);
         // `M` stays the git filter; diffs and Visual mode ignore `m`.
         assert_eq!(run(&Mode::Filer, &[ch('M')]), [Command::ToggleGitFilter]);
         assert!(run(&diff_viewer(), &[ch('m')]).is_empty());

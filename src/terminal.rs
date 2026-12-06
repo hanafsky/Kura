@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// kura takes the mouse ([`set_mouse`]); kept across [`restore`] and
 /// [`enter`] around an editor or other program.
 static MOUSE: AtomicBool = AtomicBool::new(false);
+/// Whether kura has the terminal (between [`enter`] and [`restore`]); not
+/// while a program it runs (an editor, a player, ssh) has it.
+static HELD: AtomicBool = AtomicBool::new(false);
 
 /// Report clicks (1000), drags with a button held (1002) in the SGR form
 /// (1006). Not 1003 (every movement), which `crossterm`'s
@@ -28,6 +31,7 @@ const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 /// files dropped on the terminal are told from typed keys
 /// ([`crate::drop`]).
 pub fn enter() -> io::Result<()> {
+    HELD.store(true, Ordering::SeqCst);
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
     if MOUSE.load(Ordering::Relaxed) {
@@ -56,12 +60,21 @@ fn write_now(seq: &str) -> io::Result<()> {
 /// Put the terminal back into its normal state. Safe to call more than once
 /// (also from the panic hook).
 pub fn restore() {
+    HELD.store(false, Ordering::SeqCst);
     if MOUSE.load(Ordering::Relaxed) {
         let _ = write_now(MOUSE_OFF);
     }
     let _ = execute!(io::stdout(), DisableBracketedPaste);
     let _ = disable_raw_mode();
     let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+}
+
+/// [`restore`] unless kura has handed the terminal to a program it runs
+/// (that program's screen is not kura's to change): on SIGHUP / SIGTERM.
+pub fn restore_if_held() {
+    if HELD.load(Ordering::SeqCst) {
+        restore();
+    }
 }
 
 /// The terminal settings (termios) after [`restore`], to put back after a
@@ -116,7 +129,11 @@ pub fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     let main = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
-        on_panic(main, restore);
+        on_panic(main, || {
+            // Browsers drawing HTML and their folders (#211).
+            crate::cleanup::kill_all();
+            restore();
+        });
         default_hook(info);
     }));
 }

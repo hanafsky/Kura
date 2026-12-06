@@ -300,8 +300,8 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         "toggle_markdown",
         Command::ToggleMarkdown,
         Tr::new(
-            "Markdown: rendered / source",
-            "Markdown: 整形表示／元のテキスト",
+            "Markdown: rendered / source; HTML: image / text",
+            "Markdown: 整形表示／元のテキスト、HTML: 画像／テキスト",
         ),
     ),
     ("refresh", Command::Refresh, Tr::new("Reload", "読み直す")),

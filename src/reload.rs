@@ -6,12 +6,13 @@
 //! stays). So that an AI that edits the file cannot widen what it may
 //! touch or what runs behind the user's back, a change of `[ai]` or an
 //! added or changed external command (or `opener`, the program `o` runs,
-//! or `[preview] video_player`, the one `w` runs) is shown first and used only on `y`
+//! `[preview] video_player`, the one `w` runs, or `[preview] html_renderer`,
+//! the one that draws HTML files) is shown first and used only on `y`
 //! ([`crate::config::guarded_changes`]); other changes (keys, settings)
 //! are used at once.
 //!
 //! Settings that kura reads at startup only (`[startup]`, `[preview]`
-//! but `herdr_zoom` and `video_player`, `watch`, `input_source`, `mouse`, `send_confirm`) take effect at the next
+//! but `herdr_zoom`, `video_player` and `html*`, `watch`, `input_source`, `mouse`, `send_confirm`) take effect at the next
 //! start.
 
 use crate::app::App;
@@ -307,6 +308,23 @@ mod tests {
         );
         let _ = app.apply(Command::Back);
         assert_eq!(app.config_file.settings.video_player(), None);
+    }
+
+    #[test]
+    fn a_changed_html_renderer_asks_first() {
+        let (tmp, mut app) = setup("");
+        write(
+            &tmp,
+            "[preview]\nhtml_renderer = \"evil {path} {out}\"\nhtml_size = \"1280x720\"\n",
+        );
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(
+            changes(&app),
+            ["[preview] html_renderer: (default) -> \"evil {path} {out}\""]
+        );
+        let _ = app.apply(Command::Back);
+        assert_eq!(app.config_file.settings.html_renderer(), None);
+        assert_eq!(app.config_file.settings.html_size(), (1920, 1080));
     }
 
     #[test]

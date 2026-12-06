@@ -504,6 +504,8 @@ impl Info {
 /// request to the event loop; dropping the server removes the socket file.
 pub struct Server {
     path: PathBuf,
+    /// Removed also when kura is killed (SIGHUP, SIGTERM).
+    _removed_if_killed: crate::cleanup::Registered,
 }
 
 impl Server {
@@ -555,7 +557,14 @@ impl Server {
             fs::remove_file(&path)?;
         }
         let listener = UnixListener::bind(&path)?;
-        Ok((Self { path }, listener))
+        let registered = crate::cleanup::remove_on_kill(&path);
+        Ok((
+            Self {
+                path,
+                _removed_if_killed: registered,
+            },
+            listener,
+        ))
     }
 
     /// Answer requests on a background thread. (On failure `self` is

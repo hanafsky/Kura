@@ -53,7 +53,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `n` / `N` | Next / previous match of the last search |
 | `s` | Sort menu |
 | `P` | Toggle the preview of the entry under the cursor in the other pane (an archive: the list of its contents) |
-| `T` | Switch a Markdown preview (`P`) between rendered and source (was `m`) |
+| `T` | Switch a Markdown preview (`P`) between rendered and source (was `m`), an HTML one between the image and the text (see [HTML files](@/docs/preview.md#html)) |
 | `.` | Hidden entries: show all · hide dot files and `[startup] hide` · back (see [Filters](@/docs/basics.md#filters)) |
 | `i` | Toggle entries ignored by git |
 | `M` | Toggle "changed only" (git) |
@@ -141,7 +141,7 @@ After `Enter` on a text file.
 | `PageDown` / `PageUp`, `Ctrl-f` / `Ctrl-b` | Scroll one screen |
 | `Ctrl-d` / `Ctrl-u` | Scroll half a screen |
 | `gg` / `G`, `Home` / `End` | Top / bottom |
-| `m` | Markdown: switch between rendered and source |
+| `m` | Markdown: switch between rendered and source; HTML: back to the image |
 | `Enter` / `Esc` / `q` | Back to the file list |
 
 ## Diff viewer
@@ -161,12 +161,13 @@ After `Enter` on an image, a video or a document.
 | --- | --- |
 | `j` / `k`, `↓` / `↑` | Next / previous image, video or document in the list (with a count: `3j`) |
 | `gg` / `G`, `Home` / `End` | First / last image, video or document in the list |
-| `]` / `[`, `PageDown` / `PageUp` | Next / previous page of a PDF or Office document (with a count: `3]`) |
+| `]` / `[`, `PageDown` / `PageUp` | Next / previous page of a PDF or Office document, or slide of an HTML deck (with a count: `3]`) |
 | `o` | Open with the default application |
 | `w` | Play the video in the terminal with mpv (see [Playing a video](@/docs/preview.md#play)) |
 | `a` | Red pen: mark up the image or page and send it to the agent (see [Red pen](@/docs/preview.md#red-pen)) |
 | `f` | Over the whole screen / back in the pane (see [Full screen](@/docs/preview.md#full-screen)) |
 | `r` / `R` | Turn the image 90° clockwise / counterclockwise; the file is not changed (see [Rotating](@/docs/preview.md#rotate)) |
+| `T` | An HTML file: open its text in the viewer (`m` there comes back; see [HTML files](@/docs/preview.md#html)) |
 | `{` / `}` / `_` | Make the file list narrower / wider / as wide as the preview |
 | `Enter` / `Esc` / `q` | Back to the file list |
 
