@@ -1158,12 +1158,18 @@ fn dead_proxy() -> io::Result<(String, std::os::fd::OwnedFd)> {
     // SAFETY: socket(2), bind(2) and getsockname(2) on a fresh descriptor
     // with a zeroed sockaddr_in; the descriptor is owned (closed on drop).
     unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        // Not handed to the browser (nor to any other child): closed on
+        // exec from the start where the system can (a program started by
+        // another thread meanwhile must not get it), else at once.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let kind = libc::SOCK_STREAM;
+        let fd = libc::socket(libc::AF_INET, kind, 0);
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         let owned = OwnedFd::from_raw_fd(fd);
-        // Not handed to the browser (nor to any other child).
         if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -1566,7 +1572,12 @@ mod tests {
             match (fd, open) {
                 (3 | 4, false) => notes.push(format!("missing fd {fd}")),
                 (3 | 4, true) => {}
-                (_, true) => notes.push(format!("leaked fd {fd}")),
+                (_, true) => {
+                    let target = fs::read_link(format!("/proc/self/fd/{fd}"))
+                        .map(|t| t.display().to_string())
+                        .unwrap_or_default();
+                    notes.push(format!("leaked fd {fd} {target}"));
+                }
                 _ => {}
             }
         }
