@@ -1328,6 +1328,7 @@ dependencies = [
  "toml",
  "trash",
  "tungstenite",
+ "unicode-segmentation",
  "unicode-width 0.1.14",
  "zip",
 ]

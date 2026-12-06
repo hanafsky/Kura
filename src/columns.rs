@@ -3,8 +3,9 @@
 //! Pure helpers: formatting the values and deciding which columns fit in a
 //! pane of a given width. Drawing them is in [`crate::ui`].
 
+use ratatui::text::Span;
 use std::time::{SystemTime, UNIX_EPOCH};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Display width of the size column (`1023K`).
 pub const SIZE_WIDTH: usize = 5;
@@ -30,10 +31,6 @@ impl Columns {
             size: avail >= size,
             date: avail >= both,
         }
-    }
-
-    pub fn any(self) -> bool {
-        self.size || self.date
     }
 
     /// Cells taken by the columns, with the space before each.
@@ -161,32 +158,110 @@ pub fn format_date(t: LocalTime, this_year: i32) -> String {
     }
 }
 
-/// `name` cut or padded to exactly `width` cells. A cut name ends in `…`;
-/// a wide character that would cross the edge is dropped, and the gap is
-/// filled with spaces, so the columns after it stay aligned.
-/// Returns the (possibly cut) name and the padding separately, so that the
-/// name can be styled without styling the padding.
-pub fn fit_name(name: &str, width: usize) -> (String, String) {
-    let full = UnicodeWidthStr::width(name);
+/// Below this many cells a long name is only cut at the end: too little
+/// room to show both of its ends.
+const MIDDLE_MIN: usize = 8;
+
+/// The display width of one grapheme, as ratatui draws it: a grapheme with
+/// a control character is not drawn at all.
+fn grapheme_width(g: &str) -> usize {
+    if g.contains(char::is_control) {
+        0
+    } else {
+        Span::raw(g).width()
+    }
+}
+
+/// The extension of a file name: from its last `.` (included), unless that
+/// `.` only starts a dot file (`.bashrc` has none). `a.tar.gz` gives `.gz`.
+fn extension(name: &str) -> Option<&str> {
+    name.rfind('.').filter(|&i| i > 0).map(|i| &name[i..])
+}
+
+/// `name` shortened or padded to exactly `width` cells, so that the
+/// columns after it stay aligned (#225).
+///
+/// A name that does not fit keeps both ends with `…` between them: the
+/// start, and the end with the extension of a file (`is_dir`: folders have
+/// none). The end gets a third of the room besides the extension. When
+/// the pane is narrower than [`MIDDLE_MIN`] or the extension takes more
+/// than half of `width`, the name is only cut at the end (`abcd…`).
+/// Widths are counted in graphemes as drawn, so a wide character or an
+/// emoji sequence is never split; one that would cross the edge is left
+/// out and the gap filled with spaces.
+/// Returns the (possibly shortened) name and the padding separately, so
+/// that the name can be styled without styling the padding.
+pub fn fit_name(name: &str, width: usize, is_dir: bool) -> (String, String) {
+    let gs: Vec<(&str, usize)> = name
+        .graphemes(true)
+        .map(|g| (g, grapheme_width(g)))
+        .collect();
+    let full: usize = gs.iter().map(|&(_, w)| w).sum();
     if full <= width {
         return (name.to_string(), " ".repeat(width - full));
     }
     if width == 0 {
         return (String::new(), String::new());
     }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in name.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w > width - 1 {
+    // Cells for the kept ends, besides `…`.
+    let room = width - 1;
+    let ext = if is_dir {
+        0
+    } else {
+        extension(name).map_or(0, |e| e.graphemes(true).map(grapheme_width).sum())
+    };
+    let tail_want = if width < MIDDLE_MIN || ext.saturating_mul(2) > width {
+        0
+    } else {
+        ext + (room - ext) / 3
+    };
+    // The end first, then the start up to it: the two never overlap.
+    let mut start = gs.len();
+    let mut tail = 0;
+    while let Some(&(_, w)) = start
+        .checked_sub(1)
+        .filter(|_| tail_want > 0)
+        .and_then(|i| gs.get(i))
+    {
+        if tail + w > tail_want {
             break;
         }
-        out.push(c);
-        used += w;
+        tail += w;
+        start -= 1;
     }
+    let mut head_end = 0;
+    let mut head = 0;
+    while let Some(&(_, w)) = gs.get(head_end).filter(|_| head_end < start) {
+        if head + tail + w > room {
+            break;
+        }
+        head += w;
+        head_end += 1;
+    }
+    // A wide character that did not fit at the start may leave a cell the
+    // end can still use.
+    if tail_want > 0 {
+        while let Some(&(_, w)) = start
+            .checked_sub(1)
+            .filter(|&i| i >= head_end)
+            .and_then(|i| gs.get(i))
+        {
+            if head + tail + w > room {
+                break;
+            }
+            tail += w;
+            start -= 1;
+        }
+    }
+    let mut out: String = gs
+        .get(..head_end)
+        .unwrap_or_default()
+        .iter()
+        .map(|&(g, _)| g)
+        .collect();
     out.push('…');
-    used += 1;
-    (out, " ".repeat(width - used))
+    out.extend(gs.get(start..).unwrap_or_default().iter().map(|&(g, _)| g));
+    (out, " ".repeat(room - head - tail))
 }
 
 #[cfg(test)]
@@ -272,22 +347,137 @@ mod tests {
         let both = Columns::fit(NAME_MIN + 2 + SIZE_WIDTH + DATE_WIDTH);
         assert!(both.size && both.date);
         assert_eq!(both.width(), 2 + SIZE_WIDTH + DATE_WIDTH);
-        assert!(!none.any() && size.any());
+        assert_eq!(none.width(), 0);
+    }
+
+    /// Cells of `s` as drawn.
+    fn cells(s: &str) -> usize {
+        s.graphemes(true).map(grapheme_width).sum()
+    }
+
+    fn fit(name: &str, width: usize) -> String {
+        fit_name(name, width, false).0
     }
 
     #[test]
-    fn names_are_cut_and_padded_by_display_width() {
-        assert_eq!(fit_name("abc", 5), ("abc".into(), "  ".into()));
-        assert_eq!(fit_name("abcdef", 5), ("abcd…".into(), String::new()));
-        assert_eq!(fit_name("abcde", 5), ("abcde".into(), String::new()));
+    fn narrow_names_are_cut_at_the_end_and_padded() {
+        assert_eq!(fit_name("abc", 5, false), ("abc".into(), "  ".into()));
+        assert_eq!(
+            fit_name("abcdef", 5, false),
+            ("abcd…".into(), String::new())
+        );
+        assert_eq!(fit_name("abcde", 5, false), ("abcde".into(), String::new()));
         // `あ` is two cells: `ああ` + `…` is 5; `あああ…` would be 7.
-        assert_eq!(fit_name("あいうえ", 6), ("あい…".into(), " ".into()));
-        assert_eq!(fit_name("あいうえ", 5), ("あい…".into(), String::new()));
-        assert_eq!(fit_name("あいう", 6), ("あいう".into(), String::new()));
-        assert_eq!(fit_name("abc", 0), (String::new(), String::new()));
-        for w in 1..10 {
-            let (name, pad) = fit_name("aあbいcう", w);
-            assert_eq!(name.width() + pad.len(), w, "{w}");
+        assert_eq!(fit_name("あいうえ", 6, false), ("あい…".into(), " ".into()));
+        assert_eq!(
+            fit_name("あいうえ", 5, false),
+            ("あい…".into(), String::new())
+        );
+        assert_eq!(
+            fit_name("あいう", 6, false),
+            ("あいう".into(), String::new())
+        );
+        assert_eq!(fit_name("abc", 0, false), (String::new(), String::new()));
+        assert_eq!(fit("abcdefghij.txt", 1), "…");
+        assert_eq!(fit("abcdefghij.txt", 3), "ab…");
+        assert_eq!(fit("abcdefghij.txt", 7), "abcdef…");
+    }
+
+    #[test]
+    fn long_names_keep_both_ends_and_the_extension() {
+        // Exactly fits, then one cell short.
+        assert_eq!(fit("report_final.xlsx", 17), "report_final.xlsx");
+        assert_eq!(fit("report_final.xlsx", 16), "report_…nal.xlsx");
+        assert_eq!(fit("report_final.xlsx", 12), "repo…al.xlsx");
+        // The example of #225, in 20 cells.
+        assert_eq!(
+            fit("2026年度_営業報告書_最終版_修正.xlsx", 20),
+            "2026年度_…_修正.xlsx"
+        );
+        // Only the last extension: `.gz` of `.tar.gz`.
+        assert_eq!(fit("backup-2026-12-07.tar.gz", 16), "backup-2….tar.gz");
+        // A dot file has no extension: the middle goes, two thirds kept
+        // at the start.
+        assert_eq!(fit(".bash_history_old", 10), ".bash_…old");
+        assert_eq!(fit("Makefile.generated.local", 12), "Make…d.local");
+        // No extension, and a folder whose name has a dot.
+        assert_eq!(fit("abcdefghijklmnopqrstuvwxyz", 10), "abcdef…xyz");
+        assert_eq!(fit_name("notes.v2.txt", 10, true).0, "notes.…txt");
+        assert_eq!(fit_name("notes.v2.txt", 10, false).0, "note…2.txt");
+    }
+
+    #[test]
+    fn a_long_extension_or_a_narrow_pane_falls_back_to_cutting_the_end() {
+        // `.backup_of_last_week` is more than half of 20 cells.
+        assert_eq!(fit("notes.backup_of_last_week", 20), "notes.backup_of_las…");
+        // Below 8 cells there is no room for both ends.
+        assert_eq!(fit("report_final.xlsx", 7), "report…");
+        // `.xlsx` is more than half of 9 cells, not of 10.
+        assert_eq!(fit("report_final.xlsx", 9), "report_f…");
+        assert_eq!(fit("report_final.xlsx", 10), "rep…l.xlsx");
+    }
+
+    #[test]
+    fn wide_and_combined_characters_are_never_split() {
+        // A wide character that does not fit leaves a space, never half.
+        let (name, pad) = fit_name("あいうえおかきくけこ.txt", 12, false);
+        assert_eq!((name.as_str(), pad.as_str()), ("あい…こ.txt", " "));
+        // `e` + U+0301 and a family emoji (ZWJ) stay whole.
+        let e = "e\u{301}";
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        for name in [
+            format!("{e}{e}{e}{e}{e}{e}{e}{e}{e}{e}{e}.txt"),
+            format!("{family}{family}{family}{family}{family}{family}.png"),
+        ] {
+            for w in 0..20 {
+                let out = fit(&name, w);
+                let kept: Vec<&str> = out.split('…').flat_map(|p| p.graphemes(true)).collect();
+                let all: Vec<&str> = name.graphemes(true).collect();
+                assert!(kept.iter().all(|g| all.contains(g)), "{out:?} {w}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_result_is_always_exactly_the_width() {
+        let names = [
+            "",
+            "a",
+            "readme",
+            ".bashrc",
+            ".config.json",
+            "a.b.c.d.e.f",
+            "archive.tar.gz",
+            "name.",
+            "...",
+            "2026年度_営業報告書_最終版_修正.xlsx",
+            "写真.jpeg",
+            "aあbいcうdえeお.md",
+            "x.とても長い拡張子です",
+            "e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}.txt",
+            "\u{2764}\u{fe0f}\u{2764}\u{fe0f}\u{2764}\u{fe0f}\u{2764}\u{fe0f}.png",
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}x\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}.gif",
+            "bell\u{7}in\u{7}the\u{7}name.txt",
+        ];
+        for name in names {
+            for is_dir in [false, true] {
+                for w in 0..40 {
+                    let (out, pad) = fit_name(name, w, is_dir);
+                    assert_eq!(cells(&out) + pad.len(), w, "{name:?} {w}");
+                    assert!(pad.chars().all(|c| c == ' '));
+                    if cells(name) <= w {
+                        assert_eq!(out, name);
+                    } else if w > 0 {
+                        assert!(out.contains('…'), "{name:?} {w}");
+                    }
+                    // The extension is kept whenever the middle is cut.
+                    if let Some(ext) = extension(name).filter(|_| !is_dir) {
+                        if cells(name) > w && w >= MIDDLE_MIN && cells(ext) * 2 <= w {
+                            assert!(out.ends_with(ext), "{name:?} {w} {out:?}");
+                        }
+                    }
+                }
+            }
         }
     }
 }
