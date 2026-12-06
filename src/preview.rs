@@ -784,7 +784,14 @@ pub struct Previewer {
 
 impl Previewer {
     pub fn new(picker: Picker) -> Self {
-        Self::with_tools(picker, document::Tools::get().clone())
+        #[allow(unused_mut)]
+        let mut tools = document::Tools::get().clone();
+        // Tests draw HTML only with the stand-in of `html::TestBrowser`.
+        #[cfg(test)]
+        {
+            tools.browser = html::machine_browser();
+        }
+        Self::with_tools(picker, tools)
     }
 
     /// A previewer converting documents with `tools`.

@@ -173,7 +173,7 @@ HTML ファイル（`.html`・`.htm`・`.xhtml`）で `Enter` を押すと、ブ
 
 - **macOS**：`/Applications` か `~/Applications` の `Google Chrome`・`Chromium`・`Microsoft Edge`。
 - **Linux**：`PATH` の `google-chrome`・`google-chrome-stable`・`chromium`・`chromium-browser`・`microsoft-edge`・`microsoft-edge-stable`（macOS でもアプリの次に探します）。
-- **WSL**：Linux 側のブラウザを先に使います。無いときは Windows の Edge か Chrome（`/mnt/c/Program Files…`）に Windows のパス（`wslpath -w`）を渡します。この方法はまだ実際の WSL で試していません。うまくいかないときは Linux 側に Chromium を入れてください（`sudo apt install chromium` か `chromium-browser`、または Google Chrome の `.deb`）。
+- **WSL**：Linux 側のブラウザを使います（Windows の Edge・Chrome は使いません）。Linux 側に Google Chrome の `.deb` を入れてください（`wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb` のあと `sudo apt install ./google-chrome-stable_current_amd64.deb`）。Ubuntu の `apt install chromium-browser` / `chromium` は snap 版が入り、snap は専用の `/tmp` を持つため、試しておらず動かない可能性があります。
 - ブラウザが無いときは、今まで通りテキスト（シンタックスハイライト付き）で表示し、`Enter` でステータスラインに `Chrome・Chromium・Edge が見つからないので HTML はテキストで表示する` と出します。
 
 描き方：

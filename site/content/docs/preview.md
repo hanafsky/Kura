@@ -173,7 +173,7 @@ With the mouse on (`[general] mouse = true` or `KURA_MOUSE=on`), a left drag tha
 
 - **macOS**: `Google Chrome`, `Chromium` or `Microsoft Edge` in `/Applications` or `~/Applications`.
 - **Linux**: `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `microsoft-edge` or `microsoft-edge-stable` on `PATH` (also looked for on macOS, after the apps).
-- **WSL**: a browser on the Linux side first; without one, Edge or Chrome of Windows (`/mnt/c/Program Files…`), given Windows paths (`wslpath -w`). This last way has not been tried on a real WSL yet: if it fails, install Chromium on the Linux side (`sudo apt install chromium` or `chromium-browser`, or Google Chrome's `.deb`).
+- **WSL**: a browser on the Linux side; Edge or Chrome of Windows is not used. Install Google Chrome's `.deb` on the Linux side (`wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb` then `sudo apt install ./google-chrome-stable_current_amd64.deb`). On Ubuntu, `apt install chromium-browser` / `chromium` installs a snap, which has a `/tmp` of its own: it has not been tried and may not work.
 - Without a browser, HTML files are shown as text, highlighted, as before; `Enter` says `No Chrome / Chromium / Edge found: HTML is shown as text`.
 
 How it is drawn:

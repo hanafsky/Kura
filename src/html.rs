@@ -5,9 +5,10 @@
 //! - **Finding a browser** ([`find_browser`]): on macOS the apps in
 //!   `/Applications` and `~/Applications` (Google Chrome, Chromium,
 //!   Microsoft Edge), then on every system `google-chrome`, `chromium`,
-//!   `chromium-browser`, `microsoft-edge`, … on `PATH`. In WSL, when there
-//!   is none on the Linux side, Edge or Chrome of Windows under
-//!   `/mnt/c/Program Files`, given Windows paths (`wslpath -w`).
+//!   `chromium-browser`, `microsoft-edge`, … on `PATH` (in WSL, a browser
+//!   on the Linux side). [`Places::windows_program_dirs`] can find Edge or
+//!   Chrome of Windows from WSL, run with Windows paths (`wslpath -w`),
+//!   but [`detect`] does not use it yet (untried).
 //! - **Drawing** ([`browser_args`]): `--headless=new --screenshot` at
 //!   `[preview] html_size` (1920x1080 by default), with a fresh profile
 //!   (`--user-data-dir`, removed afterwards) and **no network**: every
@@ -174,21 +175,13 @@ fn places() -> Places {
             mac_app_dirs.push(PathBuf::from(home).join("Applications"));
         }
     }
-    let distro = std::env::var("WSL_DISTRO_NAME").ok();
-    let osrelease = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
-    let wsl =
-        cfg!(target_os = "linux") && crate::media::is_wsl(distro.as_deref(), osrelease.as_deref());
-    let windows_program_dirs = if wsl {
-        ["/mnt/c/Program Files", "/mnt/c/Program Files (x86)"]
-            .map(PathBuf::from)
-            .to_vec()
-    } else {
-        Vec::new()
-    };
+    // Windows' Edge / Chrome from WSL (`windows_program_dirs`) is not
+    // used yet: untried on a real WSL, and killing it from Linux may not
+    // stop it. A browser on the Linux side is.
     Places {
         path_var: std::env::var_os("PATH"),
         mac_app_dirs,
-        windows_program_dirs,
+        windows_program_dirs: Vec::new(),
     }
 }
 
@@ -252,12 +245,13 @@ impl Drop for TestBrowser {
     }
 }
 
-/// The browser of this machine ([`document::Tools::get`]).
-fn machine_browser() -> Option<Browser> {
+/// The browser of this machine ([`document::Tools::get`]). In tests,
+/// none unless [`TestBrowser`] gives one: tests never start the real
+/// browser by chance (only the ignored `real_browser` ones do).
+pub fn machine_browser() -> Option<Browser> {
     #[cfg(test)]
-    if let Some(browser) = TEST_BROWSER.with(|t| t.borrow().clone()) {
-        return browser;
-    }
+    return TEST_BROWSER.with(|t| t.borrow().clone()).flatten();
+    #[cfg(not(test))]
     document::Tools::get().browser.clone()
 }
 
