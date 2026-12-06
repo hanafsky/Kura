@@ -28,7 +28,9 @@
 //! is written to the disk.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -46,6 +48,10 @@ pub const MAX_SHOWN_LINES: usize = 5_000;
 /// Diffs kept at once; a new one past this drops the oldest (whose
 /// `close_tab` never came), never the one about to be answered.
 pub const MAX_DIFFS: usize = 8;
+/// Diffs being made at once. A file on a hung NFS, FUSE or autofs mount
+/// can hold its thread in `open` or `read` for good (`O_NONBLOCK` does not
+/// help there); past this, new ones are not started.
+pub const MAX_RUNNING: usize = 4;
 /// How long the diff may take before it is approximated.
 const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -102,6 +108,8 @@ pub enum Problem {
     NotAFile,
     /// The path is not absolute.
     Relative,
+    /// [`MAX_RUNNING`] diffs are being made (perhaps held by a hung mount).
+    Busy,
     /// Something went wrong making it.
     Failed,
 }
@@ -112,6 +120,7 @@ impl Problem {
             Problem::TooLarge => tt!("too large", "大きすぎる"),
             Problem::NotAFile => tt!("not a file kura can read", "kura が読めるファイルではない"),
             Problem::Relative => tt!("not an absolute path", "絶対パスではない"),
+            Problem::Busy => tt!("busy", "混み合っている"),
             Problem::Failed => tt!("internal error", "内部のエラー"),
         }
     }
@@ -262,7 +271,15 @@ pub struct Diffs {
     showing: Option<(u64, String)>,
     tx: Sender<Made>,
     rx: Receiver<Made>,
+    /// Threads making a diff now.
+    running: Arc<AtomicUsize>,
+    /// How the file as it is is read ([`read_old`]; tests put in one that
+    /// hangs until told).
+    pub(crate) read: Reader,
 }
+
+/// Reads the file as it is, on a `claude-diff` thread.
+pub(crate) type Reader = Arc<dyn Fn(&Path) -> Result<Option<String>, Problem> + Send + Sync>;
 
 impl Default for Diffs {
     fn default() -> Self {
@@ -272,11 +289,36 @@ impl Default for Diffs {
             showing: None,
             tx,
             rx,
+            running: Arc::new(AtomicUsize::new(0)),
+            read: Arc::new(read_old),
         }
     }
 }
 
+/// One running `claude-diff` thread, counted while it lives: dropped when
+/// the thread ends, panics, or is never started.
+struct Running(Arc<AtomicUsize>);
+
+impl Running {
+    fn new(count: &Arc<AtomicUsize>) -> Running {
+        count.fetch_add(1, Ordering::SeqCst);
+        Running(Arc::clone(count))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Diffs {
+    /// Threads making a diff now.
+    #[cfg(test)]
+    pub fn running(&self) -> usize {
+        self.running.load(Ordering::SeqCst)
+    }
+
     /// The tabs kept, oldest first.
     #[cfg(test)]
     pub fn tabs(&self) -> Vec<String> {
@@ -302,6 +344,12 @@ impl App {
             Some(Problem::Relative)
         } else if req.contents.len() as u64 > MAX_DIFF_BYTES {
             Some(Problem::TooLarge)
+        } else if self
+            .claude_ide
+            .as_ref()
+            .is_some_and(|ide| ide.diffs.running.load(Ordering::SeqCst) >= MAX_RUNNING)
+        {
+            Some(Problem::Busy)
         } else {
             None
         };
@@ -340,13 +388,18 @@ impl App {
         let tx = ide.diffs.tx.clone();
         let (conn, tab) = (req.conn, req.tab.clone());
         let fail_tx = tx.clone();
+        let running = Running::new(&ide.diffs.running);
+        let read = Arc::clone(&ide.diffs.read);
         let spawned = std::thread::Builder::new()
             .name("claude-diff".into())
             .spawn(move || {
-                let made = std::panic::catch_unwind(|| {
-                    let old = read_old(&PathBuf::from(&req.old_path))?;
+                let _running = running;
+                // The reader keeps no state that a panic could leave half
+                // changed; the result is thrown away then.
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let old = read(&PathBuf::from(&req.old_path))?;
                     diff_text(&req.old_path, &req.new_path, old.as_deref(), &req.contents)
-                })
+                }))
                 .unwrap_or(Err(Problem::Failed));
                 let _ = tx.send((req.conn, req.tab, made));
             });

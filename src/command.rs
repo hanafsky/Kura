@@ -3901,6 +3901,76 @@ mod tests {
             assert!(doc.title.contains("lines only"), "{}", doc.title);
         }
 
+        /// A reader that hangs, as on a hung mount, until `open` is told;
+        /// paths ending in `boom` panic instead.
+        fn hanging_reader(
+            app: &mut App,
+        ) -> std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+            let gate =
+                std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let g = std::sync::Arc::clone(&gate);
+            app.claude_ide.as_mut().unwrap().diffs.read = std::sync::Arc::new(move |p| {
+                assert!(!p.ends_with("boom"), "boom");
+                let (open, cv) = &*g;
+                let mut o = open.lock().unwrap();
+                while !*o {
+                    o = cv.wait(o).unwrap();
+                }
+                crate::claude_diff::read_old(p)
+            });
+            gate
+        }
+
+        fn running(app: &App) -> usize {
+            app.claude_ide.as_ref().unwrap().diffs.running()
+        }
+
+        #[test]
+        fn diffs_held_by_a_hung_mount_are_limited() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            let gate = hanging_reader(&mut s.app);
+            let max = crate::claude_diff::MAX_RUNNING;
+            let a = tmp.path().join("a").to_str().unwrap().to_string();
+            let ws = s.ws.as_mut().unwrap();
+            for i in 0..max {
+                send(ws, &open_diff(i as u64, &a, "A\n", &format!("t{i}")));
+            }
+            assert!(until(&mut s.app, |app| running(app) == max));
+            // One more: no thread started, answered -32601, said loudly.
+            send(ws, &open_diff(50, &a, "A\n", "t50"));
+            assert!(until(&mut s.app, |app| message(app).contains("(busy)")));
+            assert!(message(&s.app).contains("Claude Code shows none either"));
+            let reply = read_json(ws);
+            assert_eq!(
+                (reply["id"].clone(), reply["error"]["code"].clone()),
+                (json!(50), json!(-32601))
+            );
+            assert_eq!(running(&s.app), max);
+            // The mount comes back: the threads end, and are counted so.
+            *gate.0.lock().unwrap() = true;
+            gate.1.notify_all();
+            assert!(until(&mut s.app, |app| running(app) == 0 && in_diff(app)));
+            // The held ones are not answered.
+            assert_eq!(next_or_ping(ws)["id"], 999);
+        }
+
+        #[test]
+        fn a_diff_thread_that_panics_is_no_longer_counted() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            let _gate = hanging_reader(&mut s.app);
+            let boom = tmp.path().join("boom").to_str().unwrap().to_string();
+            let ws = s.ws.as_mut().unwrap();
+            for i in 0..=crate::claude_diff::MAX_RUNNING {
+                send(ws, &open_diff(i as u64, &boom, "A\n", &format!("t{i}")));
+                assert!(until(&mut s.app, |app| message(app).contains("internal error")));
+                assert_eq!(read_json(ws)["error"]["code"], -32601);
+                s.app.message = None;
+            }
+            assert_eq!(running(&s.app), 0);
+        }
+
         #[test]
         fn paths_denied_to_ai_are_shown_to_the_user() {
             let tmp = abcd();
@@ -3929,6 +3999,11 @@ mod tests {
                     ws,
                     &open_diff(i as u64, &a, &format!("{i}\n"), &format!("t{i}")),
                 );
+                // One at a time: not past [`MAX_RUNNING`] being made.
+                let tab = format!("t{i}");
+                assert!(until(&mut s.app, |app| running(app) == 0
+                    && app.claude_ide.as_ref().unwrap().diffs.tabs().last()
+                        == Some(&tab)));
             }
             assert!(until(&mut s.app, |app| message(app)
                 .contains("opens back in the file list")
