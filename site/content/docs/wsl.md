@@ -42,6 +42,16 @@ Files dropped from Explorer (or another Windows app) on the terminal arrive as W
 - `\\wsl.localhost\<distro>\home\me\a.txt` and `\\wsl$\<distro>\…` become `/home/me/a.txt`, when `<distro>` is this distribution (`WSL_DISTRO_NAME`). Paths of other distributions and other machines are not taken.
 - Several files may come one per line, or separated by spaces, quoted (`"…"` or `'…'`) or not.
 
+## Zone.Identifier files {#zone-identifier}
+
+Windows marks a downloaded file with where it came from, in a hidden part of the file named `Zone.Identifier`. A Linux disk has no place for it, so putting such a file into WSL (with Explorer under `\\wsl.localhost\…`, for example) leaves a second, ordinary file next to it: `photo.png:Zone.Identifier`. It is safe to delete.
+
+kura does not list these files, in every pane and on every OS ([`[startup] hide`](@/docs/config.md#startup), default `["*:Zone.Identifier"]`). To delete them:
+
+1. `.` to list them (the title shows `[all shown]`).
+2. `+` and `*:Zone.Identifier` to mark them.
+3. `X` to delete them (`x` moves them to the trash where there is one; see [Trash](#trash)).
+
 ## Clipboard
 
 `Y` sends OSC 52 and also writes to `clip.exe`, so the text reaches the Windows clipboard even when the terminal ignores OSC 52. `KURA_CLIPBOARD=osc52` or `native` uses only one of the two.

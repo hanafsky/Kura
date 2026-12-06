@@ -630,6 +630,7 @@ mod tests {
     #[test]
     fn enter_on_a_filtered_file_says_so() {
         let (proj, _state, mut app) = setup(&[".hidden"]);
+        let _ = app.apply(Command::ToggleHidden);
         let _ = app.apply(Command::ToggleHidden); // hide dot files
         let _ = app.apply(Command::ToggleAgentChanges);
         let _ = app.apply(Command::Open);

@@ -961,7 +961,7 @@ mod tests {
             std::fs::write(tmp.path().join(n), n).unwrap();
         }
         let mut app = app_in(tmp.path());
-        app.left.show_hidden = false;
+        app.left.hiding = crate::app::Hiding::All;
         let _ = app.left.refresh();
         edit_names(&mut app, |_| "x\ny\n".into());
         let _ = app.apply(Command::Back);

@@ -125,6 +125,12 @@ impl App {
             sensitive,
             config.settings.log_keep(),
         );
+        // `[startup] hide` (#214); the rest of `[startup]` is for startup.
+        for pane in [&mut self.left, &mut self.right] {
+            if let Err(e) = pane.set_hide(config.settings.hide_patterns()) {
+                errors.push(crate::app::fs_error_message(&e, pane.current_dir()).into());
+            }
+        }
         self.config_file.settings = config.settings;
         if errors.is_empty() {
             self.notify_info(RELOADED);
@@ -186,6 +192,31 @@ mod tests {
     }
 
     const ZIP: &str = "[[commands]]\nname = \"Zip\"\nrun = \"zip -r a.zip {files}\"\n";
+
+    #[test]
+    fn startup_hide_is_read_again() {
+        let (tmp, mut app) = setup("");
+        let work = tmp.path().join("work");
+        for n in ["a", "a:Zone.Identifier", ".DS_Store"] {
+            std::fs::write(work.join(n), "").unwrap();
+        }
+        app.left.refresh().unwrap();
+        let names = |app: &App| -> Vec<String> {
+            app.left
+                .items
+                .iter()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names(&app), [".DS_Store", "a"]);
+        write(&tmp, "[startup]\nhide = [\".DS_Store\"]\n");
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(status(&app), RELOADED.en);
+        assert_eq!(names(&app), ["a", "a:Zone.Identifier"]);
+        write(&tmp, "[startup]\nhide = []\n");
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(names(&app), [".DS_Store", "a", "a:Zone.Identifier"]);
+    }
 
     #[test]
     fn keys_and_settings_are_used_at_once() {
