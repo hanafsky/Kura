@@ -469,10 +469,7 @@ fn listed(app: &App) -> Vec<String> {
 }
 
 fn message(app: &App) -> String {
-    app.message
-        .as_ref()
-        .map(|m| m.en.clone())
-        .unwrap_or_default()
+    app.message.as_ref().map_or_default(|m| m.en.clone())
 }
 
 /// A folder with `a.zip` (`docs/readme.txt`, `docs/img/`, `top.txt`)

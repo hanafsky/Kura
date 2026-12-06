@@ -726,8 +726,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     title: target
                         .path
                         .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
+                        .map_or_default(|n| n.to_string_lossy().into_owned()),
                     image: None,
                     info: vec![reason],
                     pages: None,
@@ -1233,8 +1232,7 @@ impl Previewer {
             Some(e) => e.title.clone(),
             None => path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map_or_default(|n| n.to_string_lossy().into_owned()),
         };
         if let Some((page, total)) = self.page().filter(|&(_, total)| total > 1) {
             title.push_str(&format!("  {}/{total}", page + 1));
@@ -1902,7 +1900,7 @@ exit 1",
     fn info_of(p: &Previewer, host: Option<&str>, path: &Path) -> Vec<String> {
         let target = Target::first(host, path.to_path_buf());
         let e = p.entries.iter().find(|e| e.target == target);
-        e.map(|e| e.info.clone()).unwrap_or_default()
+        e.map_or_default(|e| e.info.clone())
     }
 
     fn wait_for(p: &mut Previewer, host: Option<&str>, path: &Path) {

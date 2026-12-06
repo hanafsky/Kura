@@ -104,8 +104,7 @@ pub fn git_args(plan: &Plan) -> Option<Vec<String>> {
 
 fn file_name(path: &Path) -> String {
     path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|n| n.to_string_lossy().into_owned())
 }
 
 /// Result of running git for a plan.

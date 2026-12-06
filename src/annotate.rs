@@ -161,9 +161,7 @@ pub fn next_number(marks: &[Mark]) -> usize {
 /// `①` … `⑳`, then `(21)` and so on.
 pub fn circled(n: usize) -> String {
     match n {
-        1..=20 => char::from_u32(0x2460 + n as u32 - 1)
-            .map(String::from)
-            .unwrap_or_default(),
+        1..=20 => char::from_u32(0x2460 + n as u32 - 1).map_or_default(String::from),
         _ => format!("({n})"),
     }
 }
@@ -243,8 +241,7 @@ pub fn save(
 ) -> io::Result<PathBuf> {
     let stem = original
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "image".into());
+        .map_or_else(|| "image".into(), |s| s.to_string_lossy().into_owned());
     let dirs = save_dirs(original, remote, launch_dir);
     let mut last = io::Error::other("no folder to save in");
     for (i, dir) in dirs.iter().enumerate() {

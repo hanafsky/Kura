@@ -875,18 +875,16 @@ fn fill_draw_cache(app: &mut App) {
     // What is in it now, without what the AI guard keeps from AI (the
     // screen can be read by an agent in the same terminal).
     app.draw_cache.after(dir, review.selected, || {
-        std::fs::read_dir(dir)
-            .map(|rd| {
-                rd.flatten()
-                    .take(5000)
-                    .filter(|e| guard.check_local(&e.path()).is_ok())
-                    .map(|e| {
-                        let is_dir = e.path().is_dir();
-                        (e.file_name().to_string_lossy().into_owned(), is_dir)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        std::fs::read_dir(dir).map_or_default(|rd| {
+            rd.flatten()
+                .take(5000)
+                .filter(|e| guard.check_local(&e.path()).is_ok())
+                .map(|e| {
+                    let is_dir = e.path().is_dir();
+                    (e.file_name().to_string_lossy().into_owned(), is_dir)
+                })
+                .collect()
+        })
     });
 }
 
@@ -1951,7 +1949,7 @@ fn draw_commands(
     let name_width = items.iter().map(|c| width(&c.name)).max().unwrap_or(0);
     let keys: Vec<String> = items
         .iter()
-        .map(|c| c.key.map(|k| k.label()).unwrap_or_default())
+        .map(|c| c.key.map_or_default(|k| k.label()))
         .collect();
     let key_width = keys.iter().map(|k| width(k)).max().unwrap_or(0);
     let rows: Vec<ListItem> = items
@@ -2013,8 +2011,7 @@ fn draw_compare(
             let name = crate::keymap::action_name(&cmd).unwrap_or_default();
             crate::keymap::keys_for(crate::keymap::KeyMode::Compare, keymap, name)
                 .first()
-                .map(super::keymap::Key::label)
-                .unwrap_or_default()
+                .map_or_default(super::keymap::Key::label)
         })
         .collect();
     let key_width = keys

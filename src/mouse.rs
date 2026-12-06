@@ -598,7 +598,7 @@ mod tests {
             step: AnnotateStep::Draw,
         };
         let mut m = MouseState::default();
-        let cmds = |a: Option<MouseAction>| a.map(|a| a.commands).unwrap_or_default();
+        let cmds = |a: Option<MouseAction>| a.map_or_default(|a| a.commands);
         // Outside the image (on the file list): nothing, not even a drag.
         assert!(m
             .translate(&map, &draw, 500, false, down(5, 3), t)
@@ -666,7 +666,7 @@ mod tests {
     }
 
     fn cmds(a: Option<MouseAction>) -> Vec<Command> {
-        a.map(|a| a.commands).unwrap_or_default()
+        a.map_or_default(|a| a.commands)
     }
 
     #[test]

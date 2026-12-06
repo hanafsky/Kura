@@ -922,8 +922,7 @@ impl App {
         let text = crate::i18n::both(|| {
             let undo = key
                 .as_ref()
-                .map(|key| tf!(" ({key}: undo)", " ({key}: 取り消し)"))
-                .unwrap_or_default();
+                .map_or_default(|key| tf!(" ({key}: undo)", " ({key}: 取り消し)"));
             tf!(
                 "Plan: done {done}, failed {failed}, skipped {skipped}, refused {refused}, cancelled {cancelled}{undo}",
                 "計画: 完了 {done}・失敗 {failed}・飛ばした {skipped}・拒否 {refused}・中止 {cancelled}{undo}"

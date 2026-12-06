@@ -186,10 +186,7 @@ mod tests {
     }
 
     fn status(app: &App) -> String {
-        app.message
-            .as_ref()
-            .map(|m| m.text.clone())
-            .unwrap_or_default()
+        app.message.as_ref().map_or_default(|m| m.text.clone())
     }
 
     const ZIP: &str = "[[commands]]\nname = \"Zip\"\nrun = \"zip -r a.zip {files}\"\n";

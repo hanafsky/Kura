@@ -511,7 +511,7 @@ impl Tasks {
         let mut line = if running.cancel.load(Ordering::SeqCst) {
             cancelling(task.job).get().to_string()
         } else {
-            let now = running.now.lock().map(|s| s.clone()).unwrap_or_default();
+            let now = running.now.lock().map_or_default(|s| s.clone());
             match now.status() {
                 Some(status) => crate::progress::text(&status),
                 None => starting(task.job, task.items),
@@ -546,7 +546,7 @@ impl Tasks {
                 continue;
             };
             entry.insert("state".into(), json!("running"));
-            let now = now.lock().map(|s| s.clone()).unwrap_or_default();
+            let now = now.lock().map_or_default(|s| s.clone());
             entry.insert("item".into(), json!(now.item));
             if now.sized {
                 entry.insert("done".into(), json!(now.done));

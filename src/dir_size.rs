@@ -563,8 +563,7 @@ impl Sizes {
         let name = job
             .roots
             .first()
-            .map(|r| name_of(r.place.path()))
-            .unwrap_or_default();
+            .map_or_default(|r| name_of(r.place.path()));
         Some(Finished::Done {
             n: job.done,
             name,

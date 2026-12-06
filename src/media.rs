@@ -123,8 +123,7 @@ pub fn is_video(path: &Path) -> bool {
 
 fn file_name(path: &Path) -> String {
     path.file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|s| s.to_string_lossy().into_owned())
 }
 
 fn human_size(bytes: u64) -> String {
@@ -300,7 +299,7 @@ fn load_html(
                 "HTML  {}x{}  {}  {}",
                 size.0,
                 size.1,
-                human_size(fs::metadata(path).map(|m| m.len()).unwrap_or(0)),
+                human_size(fs::metadata(path).map_or(0, |m| m.len())),
                 Tr::new("(T: text)", "(T: テキスト)").get()
             )],
             pages: Some(r.pages),
@@ -322,7 +321,7 @@ fn load_html(
 }
 
 fn load_document(path: &Path, page: usize, cache: &Path, tools: &document::Tools) -> Loaded {
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let size = fs::metadata(path).map_or(0, |m| m.len());
     let format = ext_lower(path).unwrap_or_default().to_uppercase();
     let title = file_name(path);
     let Some(kind) = document::kind(path) else {
@@ -375,7 +374,7 @@ fn load_document(path: &Path, page: usize, cache: &Path, tools: &document::Tools
 }
 
 fn load_image(path: &Path) -> Loaded {
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let size = fs::metadata(path).map_or(0, |m| m.len());
     let format = ext_lower(path).unwrap_or_default().to_uppercase();
     match decode_image(path) {
         Ok(img) => {
@@ -508,7 +507,7 @@ fn probe(path: &Path) -> io::Result<ProbeInfo> {
 }
 
 fn load_video(path: &Path) -> Loaded {
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let size = fs::metadata(path).map_or(0, |m| m.len());
     let mut info = Vec::new();
     let probe = probe(path);
     let duration = match &probe {

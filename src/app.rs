@@ -501,10 +501,10 @@ pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
             reason.truncate(idx);
         }
     }
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
     format!("{reason}: {name}")
 }
 
@@ -1054,8 +1054,7 @@ impl App {
             let target = pane
                 .current_dir()
                 .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_default();
+                .map_or_default(Path::to_path_buf);
             self.notify_error(fs_error_message(&e, &target));
         }
     }
@@ -1628,8 +1627,7 @@ impl App {
                 .preview
                 .current()
                 .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string_lossy().into_owned());
             let reason = crate::sftp::localized(&reason).unwrap_or(&reason);
             let text = format!("{reason}: {name}");
             self.notify_error(text);
@@ -1704,8 +1702,7 @@ impl App {
         }
         let title = path
             .file_name()
-            .map(|os_str| os_str.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|os_str| os_str.to_string_lossy().into_owned());
         let fs = pane.fs.clone();
         let request = crate::text_load::Request {
             fs,

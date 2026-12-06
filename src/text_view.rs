@@ -281,8 +281,7 @@ fn highlight(text: &str, syntax: &SyntaxReference) -> Vec<Line<'static>> {
 
 fn strip_newline(s: &str) -> &str {
     s.strip_suffix('\n')
-        .map(|s| s.strip_suffix('\r').unwrap_or(s))
-        .unwrap_or(s)
+        .map_or(s, |s| s.strip_suffix('\r').unwrap_or(s))
 }
 
 /// Convert one highlighted piece to a span. Only the foreground is kept

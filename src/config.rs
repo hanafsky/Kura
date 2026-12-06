@@ -1178,8 +1178,7 @@ fn check_command(
                 DeValue::String(t) => t.to_string(),
                 _ => words
                     .as_ref()
-                    .map(|w| crate::external::join_words(w))
-                    .unwrap_or_default(),
+                    .map_or_default(|w| crate::external::join_words(w)),
             };
             match words.and_then(|w| Template::parse(&w)) {
                 Ok(t) => Some((t, text)),

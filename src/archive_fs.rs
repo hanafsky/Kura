@@ -1076,8 +1076,7 @@ impl crate::app::App {
         let cancel = Arc::new(AtomicBool::new(false));
         let name = path
             .file_name()
-            .map(|n| archive::shown(&n.to_string_lossy()))
-            .unwrap_or_default();
+            .map_or_default(|n| archive::shown(&n.to_string_lossy()));
         self.archives.opening = Some(Opening {
             left,
             from,

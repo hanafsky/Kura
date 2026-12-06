@@ -78,8 +78,7 @@ pub fn sort_indicator(sort: Option<SortBy>, reverse: bool) -> String {
 fn sort_extension(name: &OsStr) -> String {
     Path::new(name)
         .extension()
-        .map(|ext| ext.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
+        .map_or_default(|ext| ext.to_string_lossy().to_lowercase())
 }
 
 /// Order a directory listing. Entries are first ordered by name (byte

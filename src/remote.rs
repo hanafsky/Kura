@@ -23,8 +23,7 @@ impl App {
         let items = self
             .ssh_config
             .as_ref()
-            .map(|c| crate::ssh_config::hosts(&c.config, &c.home))
-            .unwrap_or_default();
+            .map_or_default(|c| crate::ssh_config::hosts(&c.config, &c.home));
         if items.is_empty() {
             self.notify_info(Tr::new(
                 "No hosts in ~/.ssh/config",
