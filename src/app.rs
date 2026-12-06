@@ -225,7 +225,8 @@ impl Pane {
             git,
             git_filter: false,
             hiding: Hiding::default(),
-            hide: hide_patterns(DEFAULT_HIDE),
+            // `[startup] hide` (the default before the config is read).
+            hide: crate::config::settings().hide_patterns(),
             hide_ignored: false,
             show_columns: true,
             mask: None,
