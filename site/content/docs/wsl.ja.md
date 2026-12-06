@@ -1,6 +1,6 @@
 +++
 title = "WSL"
-description = "WSL2 で kura を使うときの注意：/mnt/c のファイル監視、ゴミ箱、ファイルを開く、クリップボード、herdr。"
+description = "WSL2 で kura を使うときの注意：/mnt/c のファイル監視、ゴミ箱、ファイルを開く、Windows からのドロップ、クリップボード、herdr。"
 weight = 8
 +++
 
@@ -33,6 +33,14 @@ WSL の中に Linux のパッケージを入れます（`sudo apt install popple
 1. `pdftoppm -v` と `soffice --version` がバージョンを出す。
 2. kura で PDF に `Enter` を押すと 1 ページ目が、`]` で次のページが出る。
 3. pptx や docx に `Enter` を押すと「変換中…」と出たあと、1 ページ目が出る。kura を起動して最初の変換は、LibreOffice がプロファイルを作るので一番時間がかかります。
+
+## Windows からのドロップ {#drop-from-windows}
+
+エクスプローラー（などの Windows のアプリ）から端末に落としたファイルは、Windows のパスで届きます。WSL では、kura はそれをディストリビューションのパスに直してから実在を確かめ、ドロップとして（コピー／移動）尋ねます：
+
+- `C:\Users\me\a.txt`、`C:/Users/me/a.txt`、端末によって（Rio）貼り付けられるバックスラッシュが二重の形 `C:\\Users\\me\\a.txt` は `/mnt/c/Users/me/a.txt` になります。ドライブ文字は小文字にします。`/etc/wsl.conf` の `[automount]` に `root` があれば、`/mnt/` の代わりにそれを使います。
+- `\\wsl.localhost\<distro>\home\me\a.txt` と `\\wsl$\<distro>\…` は、`<distro>` がこのディストリビューション（`WSL_DISTRO_NAME`）のとき `/home/me/a.txt` になります。ほかのディストリビューションやほかのマシンのパスは受け取りません。
+- 複数のファイルは、1 行に 1 つでも、空白区切り（引用符 `"…"`・`'…'` の有無を問わず）でもかまいません。
 
 ## クリップボード
 

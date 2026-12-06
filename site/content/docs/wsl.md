@@ -1,6 +1,6 @@
 +++
 title = "WSL"
-description = "Using kura under WSL2: file watching on /mnt/c, the trash, opening files, the clipboard and herdr."
+description = "Using kura under WSL2: file watching on /mnt/c, the trash, opening files, files dropped from Windows, the clipboard and herdr."
 weight = 8
 +++
 
@@ -33,6 +33,14 @@ Install the Linux packages inside WSL (`sudo apt install poppler-utils libreoffi
 1. `pdftoppm -v` and `soffice --version` print their versions.
 2. In kura, `Enter` on a PDF shows its first page, and `]` the next one.
 3. `Enter` on a pptx or docx shows "Converting…", then its first page. The first conversion in a kura session takes longest, while LibreOffice sets up its profile.
+
+## Dropping files from Windows {#drop-from-windows}
+
+Files dropped from Explorer (or another Windows app) on the terminal arrive as Windows paths. Under WSL kura turns them into paths of the distribution before it checks that they exist, and then offers them as a drop (Copy / Move):
+
+- `C:\Users\me\a.txt`, `C:/Users/me/a.txt`, and the doubled form `C:\\Users\\me\\a.txt` that some terminals (Rio) paste become `/mnt/c/Users/me/a.txt`. The drive letter is lowercased. If `/etc/wsl.conf` sets `root` under `[automount]`, that is used instead of `/mnt/`.
+- `\\wsl.localhost\<distro>\home\me\a.txt` and `\\wsl$\<distro>\…` become `/home/me/a.txt`, when `<distro>` is this distribution (`WSL_DISTRO_NAME`). Paths of other distributions and other machines are not taken.
+- Several files may come one per line, or separated by spaces, quoted (`"…"` or `'…'`) or not.
 
 ## Clipboard
 

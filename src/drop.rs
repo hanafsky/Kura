@@ -86,7 +86,12 @@ pub enum PasteUse {
 /// [`dropped_paths`] finds files in it. Everything else ignores it: a
 /// paste never answers a question (before bracketed paste, a `y` in it
 /// could).
-pub fn route_paste(mode: &Mode, text: &str, exists: &dyn Fn(&Path) -> bool) -> PasteUse {
+pub fn route_paste(
+    mode: &Mode,
+    text: &str,
+    exists: &dyn Fn(&Path) -> bool,
+    wsl: Option<&WslDrop>,
+) -> PasteUse {
     let typed = matches!(
         mode,
         Mode::Search { .. }
@@ -107,7 +112,8 @@ pub fn route_paste(mode: &Mode, text: &str, exists: &dyn Fn(&Path) -> bool) -> P
     if !matches!(mode, Mode::Filer) {
         return PasteUse::Ignore;
     }
-    match dropped_paths(text, exists) {
+    let found = dropped_paths(text, exists).or_else(|| windows_paths(text, wsl?, exists));
+    match found {
         Some(paths) => PasteUse::Drop(paths),
         None => PasteUse::NotFiles,
     }
@@ -145,6 +151,220 @@ pub fn dropped_paths(text: &str, exists: &dyn Fn(&Path) -> bool) -> Option<Vec<P
         let paths = dedup(paths?);
         (!paths.is_empty() && paths.iter().all(|p| exists(p))).then_some(paths)
     })
+}
+
+/// What WSL needs to turn the Windows paths a Windows app drops
+/// (`C:\Users\…`, `\\wsl.localhost\<distro>\…`) into paths of this Linux.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WslDrop {
+    /// Where Windows drives are mounted (`/mnt/` unless `/etc/wsl.conf`
+    /// says otherwise): `C:\` is `<mount_root>c`.
+    pub mount_root: PathBuf,
+    /// This distribution's name (`WSL_DISTRO_NAME`): only
+    /// `\\wsl.localhost\<it>\…` and `\\wsl$\<it>\…` are ours.
+    pub distro: Option<String>,
+}
+
+impl WslDrop {
+    /// The context of this machine, `None` when it is not WSL. Reads the
+    /// environment, `/proc/sys/kernel/osrelease` and `/etc/wsl.conf`.
+    pub fn detect() -> Option<WslDrop> {
+        let distro = std::env::var("WSL_DISTRO_NAME").ok();
+        let osrelease = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok();
+        if !crate::media::is_wsl(distro.as_deref(), osrelease.as_deref()) {
+            return None;
+        }
+        let conf = std::fs::read_to_string("/etc/wsl.conf").ok();
+        Some(WslDrop {
+            mount_root: automount_root(conf.as_deref()),
+            distro: distro.filter(|d| !d.trim().is_empty()),
+        })
+    }
+}
+
+/// The `root` of `[automount]` in `/etc/wsl.conf`, or WSL's default
+/// `/mnt/` when it is not set (or not an absolute path).
+pub fn automount_root(conf: Option<&str>) -> PathBuf {
+    let default = PathBuf::from("/mnt/");
+    let Some(conf) = conf else {
+        return default;
+    };
+    let mut in_automount = false;
+    for line in conf.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_automount = line
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim()
+                .eq_ignore_ascii_case("automount");
+            continue;
+        }
+        if !in_automount || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("root") {
+            continue;
+        }
+        // A comment after the value.
+        let value = value.split(['#', ';']).next().unwrap_or("").trim();
+        let value = value.trim_matches(|c| c == '"' || c == '\'');
+        if value.starts_with('/') {
+            return PathBuf::from(value);
+        }
+    }
+    default
+}
+
+/// The files in text a Windows app dropped on the terminal under WSL, as
+/// paths of this Linux, if every part of it is one that exists; `None`
+/// otherwise.
+///
+/// Backslashes are separators here, not shell escapes (read as shell
+/// words, `C:\Users` would lose them), and the terminal may double them
+/// (Rio writes `C:\\Users\\…`). Read as words split by unquoted
+/// whitespace (`"…"` and `'…'` keep everything), then one path per line,
+/// then split where a new Windows path starts after a space, then the
+/// whole text as one path. A part may also be a Linux path.
+pub fn windows_paths(
+    text: &str,
+    wsl: &WslDrop,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<Vec<PathBuf>> {
+    let whole = text.trim();
+    if whole.is_empty() {
+        return None;
+    }
+    let readings = [
+        quoted_words(whole),
+        Some(whole.lines().map(str::to_string).collect()),
+        Some(split_at_windows_starts(whole)),
+        Some(vec![whole.to_string()]),
+    ];
+    readings.into_iter().flatten().find_map(|words| {
+        let words = words
+            .iter()
+            .map(|w| unquote(w.trim()))
+            .filter(|w| !w.is_empty());
+        let paths: Option<Vec<PathBuf>> = words
+            .map(|w| from_windows(w, wsl).or_else(|| to_path(w)))
+            .collect();
+        let paths = dedup(paths?);
+        (!paths.is_empty() && paths.iter().all(|p| exists(p))).then_some(paths)
+    })
+}
+
+/// A Windows path as a path of this Linux: `C:\…` (or `C:/…`, or with
+/// doubled backslashes) under the mount root, `\\wsl.localhost\<distro>\…`
+/// and `\\wsl$\<distro>\…` of this distribution under `/`. `None` for
+/// anything else (other UNC paths, `C:` without a separator).
+pub fn from_windows(word: &str, wsl: &WslDrop) -> Option<PathBuf> {
+    let is_sep = |c: char| c == '\\' || c == '/';
+    let parts = |rest: &str| -> Vec<String> {
+        rest.split(is_sep)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut chars = word.chars();
+    if let (Some(drive), Some(':'), Some(sep)) = (chars.next(), chars.next(), chars.next()) {
+        if drive.is_ascii_alphabetic() && is_sep(sep) {
+            let mut path = wsl.mount_root.join(drive.to_ascii_lowercase().to_string());
+            path.extend(parts(chars.as_str()));
+            return Some(path);
+        }
+    }
+    // `\\host\…`, `\\\\host\\…` (doubled) or `//host/…`.
+    let rest = word.strip_prefix(is_sep)?;
+    if !rest.starts_with(is_sep) {
+        return None;
+    }
+    let mut parts = parts(rest).into_iter();
+    let host = parts.next()?;
+    if !(host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$")) {
+        return None;
+    }
+    let distro = parts.next()?;
+    if !wsl
+        .distro
+        .as_deref()
+        .is_some_and(|d| d.eq_ignore_ascii_case(&distro))
+    {
+        return None;
+    }
+    let mut path = PathBuf::from("/");
+    path.extend(parts);
+    Some(path)
+}
+
+/// `text` split at unquoted whitespace; `"…"` and `'…'` keep everything
+/// (backslashes too). `None` when a quote is left open.
+fn quoted_words(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        q if q == c => break,
+                        o => word.push(o),
+                    }
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            c => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    Some(words)
+}
+
+/// `text` split before each space that a Windows path follows (`X:\`,
+/// `X:/` or `\\`): several unquoted names with spaces in one line.
+fn split_at_windows_starts(text: &str) -> Vec<String> {
+    let starts_path = |s: &str| {
+        let b = s.as_bytes();
+        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+            || s.starts_with(r"\\")
+    };
+    let mut words = Vec::new();
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        let next = i + c.len_utf8();
+        if c.is_whitespace() && starts_path(&text[next..]) {
+            words.push(text[start..i].to_string());
+            start = next;
+        }
+    }
+    words.push(text[start..].to_string());
+    words
+}
+
+/// `word` without one pair of quotes around it.
+fn unquote(word: &str) -> &str {
+    for q in ['"', '\''] {
+        if let Some(inner) = word.strip_prefix(q).and_then(|w| w.strip_suffix(q)) {
+            return inner;
+        }
+    }
+    word
 }
 
 /// The local files of a `text/uri-list` (RFC 2483): one URI per line,
@@ -401,7 +621,7 @@ mod tests {
             query: String::new(),
         };
         assert_eq!(
-            route_paste(&search, "a b\r\nc\t", &exists),
+            route_paste(&search, "a b\r\nc\t", &exists, None),
             PasteUse::Type("a bc".into())
         );
         // A dropped file is typed as its path into a prompt.
@@ -410,7 +630,7 @@ mod tests {
             buffer: "x".into(),
         };
         assert_eq!(
-            route_paste(&rename, "/tmp/plain.txt", &exists),
+            route_paste(&rename, "/tmp/plain.txt", &exists, None),
             PasteUse::Type("/tmp/plain.txt".into())
         );
         for mode in [
@@ -433,7 +653,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                route_paste(&mode, "ab", &exists),
+                route_paste(&mode, "ab", &exists, None),
                 PasteUse::Type("ab".into())
             );
         }
@@ -443,10 +663,13 @@ mod tests {
     fn the_file_list_takes_a_drop() {
         let exists = only(&[C]);
         assert_eq!(
-            route_paste(&Mode::Filer, "/tmp/plain.txt\n", &exists),
+            route_paste(&Mode::Filer, "/tmp/plain.txt\n", &exists, None),
             PasteUse::Drop(vec![PathBuf::from(C)])
         );
-        assert_eq!(route_paste(&Mode::Filer, "dd", &exists), PasteUse::NotFiles);
+        assert_eq!(
+            route_paste(&Mode::Filer, "dd", &exists, None),
+            PasteUse::NotFiles
+        );
     }
 
     #[test]
@@ -474,8 +697,176 @@ mod tests {
                 selected: 0,
             },
         ] {
-            assert_eq!(route_paste(&mode, "y", &exists), PasteUse::Ignore);
-            assert_eq!(route_paste(&mode, C, &exists), PasteUse::Ignore);
+            assert_eq!(route_paste(&mode, "y", &exists, None), PasteUse::Ignore);
+            assert_eq!(route_paste(&mode, C, &exists, None), PasteUse::Ignore);
         }
+    }
+
+    fn wsl() -> WslDrop {
+        WslDrop {
+            mount_root: PathBuf::from("/mnt/"),
+            distro: Some("Ubuntu".into()),
+        }
+    }
+
+    const W: &str = "/mnt/c/Users/me/My Docs/report 2026.pdf";
+    const W2: &str = "/mnt/d/写真/海 と 空.jpg";
+
+    #[test]
+    fn converts_windows_drive_paths() {
+        let w = wsl();
+        let p = |s: &str| from_windows(s, &w);
+        assert_eq!(
+            p(r"C:\Users\me\a.txt"),
+            Some("/mnt/c/Users/me/a.txt".into())
+        );
+        // Rio doubles the backslashes.
+        assert_eq!(
+            p(r"C:\\Users\\me\\a.txt"),
+            Some("/mnt/c/Users/me/a.txt".into())
+        );
+        assert_eq!(p("C:/Users/me/a.txt"), Some("/mnt/c/Users/me/a.txt".into()));
+        // The drive letter in either case; the root of a drive.
+        assert_eq!(p(r"d:\x"), Some("/mnt/d/x".into()));
+        assert_eq!(p(r"D:\"), Some("/mnt/d".into()));
+        // Not paths of a drive.
+        assert_eq!(p("C:"), None);
+        assert_eq!(p("C:foo"), None);
+        assert_eq!(p("1:/x"), None);
+        assert_eq!(p("/tmp/x"), None);
+        assert_eq!(p("hello"), None);
+    }
+
+    #[test]
+    fn converts_paths_of_this_distribution() {
+        let w = wsl();
+        let p = |s: &str| from_windows(s, &w);
+        let home = Some(PathBuf::from("/home/me/a b.txt"));
+        assert_eq!(p(r"\\wsl.localhost\Ubuntu\home\me\a b.txt"), home);
+        assert_eq!(p(r"\\wsl$\Ubuntu\home\me\a b.txt"), home);
+        assert_eq!(p(r"\\\\wsl.localhost\\Ubuntu\\home\\me\\a b.txt"), home);
+        assert_eq!(p(r"\\\\wsl$\\ubuntu\\home\\me\\a b.txt"), home);
+        assert_eq!(p("//wsl.localhost/Ubuntu/home/me/a b.txt"), home);
+        assert_eq!(p(r"\\WSL.LOCALHOST\Ubuntu\"), Some("/".into()));
+        // Another distribution, another machine, or no distribution name.
+        assert_eq!(p(r"\\wsl.localhost\Debian\home\me\a.txt"), None);
+        assert_eq!(p(r"\\server\share\a.txt"), None);
+        assert_eq!(p(r"\wsl.localhost\Ubuntu\a.txt"), None);
+        let nameless = WslDrop {
+            distro: None,
+            ..wsl()
+        };
+        assert_eq!(from_windows(r"\\wsl$\Ubuntu\a.txt", &nameless), None);
+    }
+
+    #[test]
+    fn follows_the_automount_root() {
+        assert_eq!(automount_root(None), PathBuf::from("/mnt/"));
+        assert_eq!(automount_root(Some("")), PathBuf::from("/mnt/"));
+        let conf = "[boot]\nsystemd=true\nroot = /nope/\n\n[automount]\n# where\nenabled = true\nroot = /win  # drives\noptions = \"metadata\"\n";
+        assert_eq!(automount_root(Some(conf)), PathBuf::from("/win"));
+        assert_eq!(
+            automount_root(Some("[automount]\nroot=\"/\"\n")),
+            PathBuf::from("/")
+        );
+        // Not an absolute path: the default.
+        assert_eq!(
+            automount_root(Some("[automount]\nroot = win\n")),
+            PathBuf::from("/mnt/")
+        );
+        let w = WslDrop {
+            mount_root: automount_root(Some(conf)),
+            distro: None,
+        };
+        assert_eq!(from_windows(r"C:\a", &w), Some("/win/c/a".into()));
+        let w = WslDrop {
+            mount_root: "/".into(),
+            distro: None,
+        };
+        assert_eq!(from_windows(r"C:\a", &w), Some("/c/a".into()));
+    }
+
+    #[test]
+    fn reads_windows_paths_dropped_under_wsl() {
+        let w = wsl();
+        let exists = only(&[W, W2, C]);
+        let wp = |text: &str| windows_paths(text, &w, &exists);
+        // One file, as Rio pastes it (doubled backslashes), and plain.
+        assert_eq!(wp(r"C:\\Users\\me\\My Docs\\report 2026.pdf"), paths(&[W]));
+        assert_eq!(wp(r"C:\Users\me\My Docs\report 2026.pdf "), paths(&[W]));
+        // Quoted, alone or several separated by spaces.
+        assert_eq!(wp(r#""C:\Users\me\My Docs\report 2026.pdf""#), paths(&[W]));
+        assert_eq!(wp(r"'C:\Users\me\My Docs\report 2026.pdf'"), paths(&[W]));
+        assert_eq!(
+            wp(r#""C:\\Users\\me\\My Docs\\report 2026.pdf" "D:\\写真\\海 と 空.jpg""#),
+            paths(&[W, W2])
+        );
+        // One per line, LF or CRLF.
+        assert_eq!(
+            wp("C:\\Users\\me\\My Docs\\report 2026.pdf\r\nD:\\写真\\海 と 空.jpg\r\n"),
+            paths(&[W, W2])
+        );
+        // Unquoted names with spaces, separated by spaces.
+        assert_eq!(
+            wp(r"C:\Users\me\My Docs\report 2026.pdf D:\写真\海 と 空.jpg"),
+            paths(&[W, W2])
+        );
+        // Without spaces, separated by spaces; mixed with a Linux path.
+        let exists2 = only(&["/mnt/c/a.txt", "/mnt/c/b.txt", C]);
+        assert_eq!(
+            windows_paths(r"C:\\a.txt C:\\b.txt /tmp/plain.txt", &w, &exists2),
+            paths(&["/mnt/c/a.txt", "/mnt/c/b.txt", C])
+        );
+        // A file in this distribution.
+        let mine = "/home/me/a b.txt";
+        assert_eq!(
+            windows_paths(
+                r"\\\\wsl.localhost\\Ubuntu\\home\\me\\a b.txt",
+                &w,
+                &only(&[mine])
+            ),
+            paths(&[mine])
+        );
+        // Every part must exist.
+        assert_eq!(wp(r"C:\Users\me\gone.txt"), None);
+        assert_eq!(
+            wp(r"C:\\Users\\me\\My Docs\\report 2026.pdf C:\\gone"),
+            None
+        );
+        assert_eq!(wp("hello world"), None);
+        assert_eq!(wp(""), None);
+    }
+
+    #[test]
+    fn windows_paths_are_a_drop_only_under_wsl() {
+        let w = wsl();
+        let exists = only(&[W, C]);
+        let text = r"C:\\Users\\me\\My Docs\\report 2026.pdf";
+        assert_eq!(
+            route_paste(&Mode::Filer, text, &exists, Some(&w)),
+            PasteUse::Drop(vec![PathBuf::from(W)])
+        );
+        // Not WSL (macOS, Linux): as before.
+        assert_eq!(
+            route_paste(&Mode::Filer, text, &exists, None),
+            PasteUse::NotFiles
+        );
+        // Linux paths are read as before under WSL too.
+        assert_eq!(
+            route_paste(&Mode::Filer, "/tmp/plain.txt\n", &exists, Some(&w)),
+            PasteUse::Drop(vec![PathBuf::from(C)])
+        );
+        assert_eq!(
+            route_paste(&Mode::Filer, "dd", &exists, Some(&w)),
+            PasteUse::NotFiles
+        );
+        // A prompt still takes the text as typed.
+        let search = Mode::Search {
+            query: String::new(),
+        };
+        assert_eq!(
+            route_paste(&search, r"C:\a", &exists, Some(&w)),
+            PasteUse::Type(r"C:\a".into())
+        );
     }
 }
