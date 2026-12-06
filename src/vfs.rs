@@ -558,7 +558,7 @@ fn local_free_space(path: &Path) -> io::Result<u64> {
     {
         // SAFETY: `statfs` only writes to `s`; all-zero is a valid `statfs`.
         let mut s: libc::statfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statfs(c.as_ptr(), &mut s) } != 0 {
+        if unsafe { libc::statfs(c.as_ptr(), &raw mut s) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok((s.f_bavail as u64).saturating_mul(s.f_bsize as u64))

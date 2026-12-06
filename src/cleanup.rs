@@ -144,7 +144,7 @@ extern "C" fn on_signal(sig: libc::c_int) {
         let byte = sig as u8;
         // SAFETY: write(2) is async-signal-safe; the buffer is a local.
         unsafe {
-            libc::write(fd, (&byte as *const u8).cast(), 1);
+            libc::write(fd, (&raw const byte).cast(), 1);
         }
     }
 }
@@ -174,7 +174,7 @@ pub fn install_signal_handlers(restore: fn()) {
             let sig = loop {
                 let mut byte = 0u8;
                 // SAFETY: read(2) into a local byte.
-                let n = unsafe { libc::read(read, (&mut byte as *mut u8).cast(), 1) };
+                let n = unsafe { libc::read(read, (&raw mut byte).cast(), 1) };
                 if n != 1 {
                     return;
                 }
@@ -213,7 +213,8 @@ fn ignored(sig: libc::c_int) -> bool {
     // one into a zeroed struct.
     unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
-        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+        libc::sigaction(sig, std::ptr::null(), &raw mut old) == 0
+            && old.sa_sigaction == libc::SIG_IGN
     }
 }
 

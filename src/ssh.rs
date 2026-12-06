@@ -218,7 +218,7 @@ mod tests {
         // SAFETY: a null new action only reads the current one.
         unsafe {
             let mut old: libc::sigaction = std::mem::zeroed();
-            libc::sigaction(sig, std::ptr::null(), &mut old);
+            libc::sigaction(sig, std::ptr::null(), &raw mut old);
             old.sa_sigaction
         }
     }

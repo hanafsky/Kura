@@ -720,17 +720,12 @@ fn dead_proxy() -> io::Result<(String, std::os::fd::OwnedFd)> {
         addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
         addr.sin_port = 0;
         let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-        if libc::bind(fd, (&addr as *const libc::sockaddr_in).cast(), len) != 0 {
+        if libc::bind(fd, (&raw const addr).cast(), len) != 0 {
             return Err(io::Error::last_os_error());
         }
         let mut got: libc::sockaddr_in = std::mem::zeroed();
         let mut got_len = len;
-        if libc::getsockname(
-            fd,
-            (&mut got as *mut libc::sockaddr_in).cast(),
-            &mut got_len,
-        ) != 0
-        {
+        if libc::getsockname(fd, (&raw mut got).cast(), &raw mut got_len) != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok((format!("127.0.0.1:{}", u16::from_be(got.sin_port)), owned))

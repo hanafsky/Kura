@@ -96,7 +96,7 @@ fn to_local(secs: i64) -> Option<LocalTime> {
     let t = libc::time_t::try_from(secs).ok()?;
     // SAFETY: `localtime_r` only writes to `tm`; all-zero is a valid `tm`.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+    if unsafe { libc::localtime_r(&raw const t, &raw mut tm) }.is_null() {
         return None;
     }
     Some(LocalTime {

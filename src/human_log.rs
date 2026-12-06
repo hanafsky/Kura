@@ -914,7 +914,7 @@ pub fn local_offset(utc_ms: u64) -> i64 {
         let t = (utc_ms / 1000) as libc::time_t;
         // SAFETY: localtime_r writes only into `tm`, which we own.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        if unsafe { libc::localtime_r(&raw const t, &raw mut tm) }.is_null() {
             return 0;
         }
         tm.tm_gmtoff as i64

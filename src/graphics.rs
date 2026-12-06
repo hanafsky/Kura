@@ -321,7 +321,7 @@ fn read_replies(kitty_queried: bool) -> Scan {
             revents: 0,
         };
         let ms = wait.as_millis().max(1) as libc::c_int;
-        let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
+        let ready = unsafe { libc::poll(&raw mut pfd, 1, ms) };
         if ready < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
