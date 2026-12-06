@@ -332,6 +332,9 @@ pub fn send_at_paths(app: &mut App) {
     match app.claude_ide_route() {
         crate::claude_ide::Route::Ide => crate::claude_ide::send_paths(app, &paths),
         crate::claude_ide::Route::Usual { waiting } => {
+            // The note below goes on what this `Y` said, not on an
+            // older message.
+            app.message = None;
             send_or_copy(app, paths, None, false);
             if waiting && matches!(app.mode, Mode::Filer | Mode::Changes { .. }) {
                 if let Some(m) = app.message.as_mut() {

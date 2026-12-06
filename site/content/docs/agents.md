@@ -120,7 +120,7 @@ With `claude_ide = true` in [`[agent]`](@/docs/config.md#agent) of the config fi
 
 1. Start kura in your project. It listens on `127.0.0.1` only and writes a lock file to `~/.claude/ide/` (`$CLAUDE_CONFIG_DIR/ide/` when that is set) with a random token; a connection without the token is refused. The lock file lists the folder kura was started in and the local folders of both panes, and goes away when kura ends.
 2. Run `claude` in the same folder (in another pane) and type `/ide`, then choose kura. The status line says when Claude Code connects or disconnects.
-3. `Y` now puts the marked entries (or the entry under the cursor) into Claude Code's prompt as `@` mentions, one per entry, whole files and folders. Claude Code reads them when you submit the prompt; kura sends paths, never the contents. The status line says how many were sent.
+3. `Y` now puts the marked entries (or the entry under the cursor) into Claude Code's prompt as `@` mentions, one per entry, whole files and folders. Claude Code reads them when you submit the prompt; kura sends paths, never the contents. The status line says how many were sent. Up to 100 at a time: with more marked, nothing is sent.
 
 - While no Claude Code is connected, `Y` works as described above (herdr's agent pane or the clipboard) and the status line adds that Claude Code is not connected.
 - Only local files are sent: in a pane on an ssh host or inside an archive, `Y` refuses. Entries denied to AI (`[ai] deny`, Claude Code's settings) are never sent; `Y` says so instead.

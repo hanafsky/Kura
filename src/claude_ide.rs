@@ -61,8 +61,11 @@ const AUTH_HEADER: &str = "x-claude-code-ide-authorization";
 const MAX_CONNECTIONS: usize = 4;
 /// The largest message or frame read from a connection.
 const MAX_MESSAGE: usize = 1 << 20;
+/// The most entries one `Y` sends; more are refused, not sent in part.
+pub const MAX_MENTIONS: usize = 100;
 /// Messages waiting to be written to one connection; more are dropped.
-const QUEUE: usize = 256;
+/// Room for one `Y` of [`MAX_MENTIONS`] and the next.
+const QUEUE: usize = 2 * MAX_MENTIONS + 16;
 /// How long an upgrade may take.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a connection's thread waits for a message before it writes
@@ -133,20 +136,27 @@ pub fn mention_json(path: &str) -> Value {
     })
 }
 
-/// The folders put in the lock file, which `/ide` matches against the
-/// folder Claude Code runs in: the start folder and the local folders of
-/// both panes, once each, without those denied to AI.
-pub fn workspace_folders(app: &App) -> Vec<PathBuf> {
+/// The start folder and the local folders of both panes, once each.
+fn local_folders(app: &App) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = Vec::new();
     let panes = [&app.left, &app.right].map(|p| p.location.local_path().map(Path::to_path_buf));
     for dir in std::iter::once(Some(app.launch_dir.clone()))
         .chain(panes)
         .flatten()
     {
-        if !folders.contains(&dir) && app.guard.denied(&dir).is_none() {
+        if !folders.contains(&dir) {
             folders.push(dir);
         }
     }
+    folders
+}
+
+/// The folders put in the lock file, which `/ide` matches against the
+/// folder Claude Code runs in: [`local_folders`] without those denied to
+/// AI.
+pub fn workspace_folders(app: &App) -> Vec<PathBuf> {
+    let mut folders = local_folders(app);
+    folders.retain(|d| app.guard.denied(d).is_none());
     folders
 }
 
@@ -282,6 +292,9 @@ pub struct Ide {
     folders_tx: Sender<Vec<PathBuf>>,
     /// The folders last sent there.
     folders: Vec<PathBuf>,
+    /// The [`local_folders`] they were made from: the AI guard (which
+    /// looks at the disk) is asked again only when these change.
+    seen: Option<Vec<PathBuf>>,
     /// It failed: off from now on.
     failed: bool,
     /// Removes the lock file on SIGHUP, SIGTERM or a panic.
@@ -295,6 +308,8 @@ pub enum SendError {
     NotConnected,
     /// The connections' queues are full.
     Busy,
+    /// More than [`MAX_MENTIONS`] at once.
+    TooMany,
 }
 
 impl Ide {
@@ -317,6 +332,7 @@ impl Ide {
             events,
             folders_tx,
             folders: folders.clone(),
+            seen: None,
             failed: false,
             cleanup: None,
         };
@@ -382,6 +398,9 @@ impl Ide {
     pub fn mention(&self, paths: &[String]) -> Result<usize, SendError> {
         if self.failed {
             return Err(SendError::NotConnected);
+        }
+        if paths.len() > MAX_MENTIONS {
+            return Err(SendError::TooMany);
         }
         let clients = locked(&self.shared.clients);
         let mut reached = 0;
@@ -843,6 +862,13 @@ pub fn send_paths(app: &mut App, paths: &[PathBuf]) {
             "Not sent: Claude Code is not reading",
             "送らなかった: Claude Code が受け取らない"
         )),
+        Err(SendError::TooMany) => {
+            let (n, max) = (sendable.len(), MAX_MENTIONS);
+            app.notify_error(tt!(
+                "Not sent: {n} paths; Claude Code takes {max} at a time",
+                "送らなかった: {n} 件。Claude Code に一度に送れるのは {max} 件まで"
+            ));
+        }
     }
 }
 
@@ -859,14 +885,21 @@ impl App {
     /// The event loop's turn: say what the server did, keep the lock
     /// file's folders up to date. Whether something was said.
     pub fn poll_claude_ide(&mut self) -> bool {
-        let folders = match &self.claude_ide {
-            Some(ide) if !ide.failed => workspace_folders(self),
+        let changed = match &self.claude_ide {
+            Some(ide) if !ide.failed => {
+                let seen = local_folders(self);
+                (ide.seen.as_ref() != Some(&seen)).then_some(seen)
+            }
             _ => return false,
         };
+        let folders = changed.as_ref().map(|_| workspace_folders(self));
         let Some(ide) = self.claude_ide.as_mut() else {
             return false;
         };
-        ide.set_folders(folders);
+        if let (Some(seen), Some(folders)) = (changed, folders) {
+            ide.seen = Some(seen);
+            ide.set_folders(folders);
+        }
         let events = ide.poll();
         let mut said = false;
         for e in events {
@@ -1112,6 +1145,35 @@ pub mod tests {
             // Only filePath: a line range, even 0, anchors to a line.
             assert_eq!(m["params"], json!({ "filePath": want }));
         }
+    }
+
+    #[test]
+    fn too_many_mentions_are_refused_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ide, path, lock) = start(tmp.path(), vec![]);
+        let mut ws = connect_ready(&ide, &lock, &path);
+        let paths = |n: usize| (0..n).map(|i| format!("/p/{i}")).collect::<Vec<_>>();
+        assert_eq!(
+            ide.mention(&paths(MAX_MENTIONS + 1)),
+            Err(SendError::TooMany)
+        );
+        // As many as allowed all arrive, and nothing of the refused ones.
+        assert_eq!(ide.mention(&paths(MAX_MENTIONS)), Ok(1));
+        let got: Vec<String> = (0..MAX_MENTIONS)
+            .map(|_| {
+                read_json(&mut ws)["params"]["filePath"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(got, paths(MAX_MENTIONS));
+        // Nothing follows them.
+        ws.send(Message::text(
+            json!({"jsonrpc": "2.0", "id": 9, "method": "ping"}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(read_json(&mut ws)["id"], 9);
     }
 
     #[test]
