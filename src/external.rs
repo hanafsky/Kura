@@ -717,6 +717,13 @@ impl App {
             ));
         }
         let pane = self.current_pane();
+        if pane.location.archive().is_some() {
+            let (en, ja) = (
+                crate::archive_fs::NOT_INSIDE.en,
+                crate::archive_fs::NOT_INSIDE.ja,
+            );
+            return Err((tt!("{name}: {en}", "{name}: {ja}"), false));
+        }
         let Some(dir) = pane.local_dir().map(Path::to_path_buf) else {
             // Remote::Refuse is the only choice so far.
             let Remote::Refuse = ext.remote;
@@ -733,6 +740,15 @@ impl App {
             crate::mode::PaneType::Right => &self.left,
         };
         let other_dir = other.local_dir().map(Path::to_path_buf);
+        if other.location.archive().is_some() && uses_other {
+            return Err((
+                tt!(
+                    "{name}: the other pane is inside an archive",
+                    "{name}: 反対のペインが圧縮ファイルの中"
+                ),
+                false,
+            ));
+        }
         if other_dir.is_none() && uses_other {
             return Err((
                 tt!(
@@ -1298,6 +1314,44 @@ mod tests {
                 left.join("c").display()
             ))
         );
+    }
+
+    #[test]
+    fn a_command_is_not_run_inside_an_archive() {
+        let exts = vec![
+            external("Copy", "cp {file} {other_dir}", RunMode::Terminal),
+            external("List", "ls {file}", RunMode::Terminal),
+        ];
+        let (tmp, mut app) = setup(exts);
+        let zip = crate::archive::fixtures::zip_bytes(&[(b"f", 0, b"")]);
+        fs::write(tmp.path().join("right/a.zip"), zip).unwrap();
+        app.right.refresh().unwrap();
+        app.switch_pane();
+        let _ = app.apply(Command::Open);
+        assert!(app.right.location.archive().is_some());
+        // Not even by its own command from inside.
+        app.run_external(Origin::User, 1);
+        assert!(app.pending_run.is_none());
+        assert_eq!(
+            message(&app),
+            (
+                MessageLevel::Info,
+                "List: Not available inside an archive; copy the file out first"
+            )
+        );
+        // The other pane inside one: a command that uses it is refused.
+        app.switch_pane();
+        let _ = app.apply(Command::RunExternal(0));
+        assert!(app.pending_run.is_none());
+        assert_eq!(
+            message(&app),
+            (
+                MessageLevel::Info,
+                "Copy: the other pane is inside an archive"
+            )
+        );
+        let _ = app.apply(Command::RunExternal(1));
+        assert!(app.pending_run.is_some());
     }
 
     #[test]

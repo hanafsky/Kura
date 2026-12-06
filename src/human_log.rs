@@ -377,6 +377,8 @@ pub fn undo_changes(actions: &[Action], each: &[bool], hosts: &Hosts) -> Vec<Cha
 /// `..` removed by the text).
 pub fn place_text(place: &Location) -> String {
     match place {
+        // The path goes on through the archive (`/a/b.zip/c`).
+        Location::Archive { outer, path } => place_text(&outer.with_path(path.clone())),
         Location::Local(p) => crate::guard::real_path(p)
             .unwrap_or_else(|_| p.clone())
             .display()

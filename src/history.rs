@@ -17,7 +17,8 @@ use crate::vfs::{Fs, Location};
 pub const MAX_HISTORY: usize = 100;
 
 /// The directories a pane visited, oldest first, and where in them the pane
-/// is (like a web browser's back / forward).
+/// is (like a web browser's back / forward). Folders inside an archive are
+/// not kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirHistory {
     entries: Vec<Location>,
@@ -38,7 +39,8 @@ impl DirHistory {
     /// the entries after the current one are dropped and `location` is
     /// added at the end.
     pub fn record(&mut self, location: &Location) {
-        if self.entries.get(self.index) == Some(location) {
+        // Inside an archive: not kept (going there reads the archive).
+        if self.entries.get(self.index) == Some(location) || location.archive().is_some() {
             return;
         }
         self.entries.truncate(self.index + 1);
@@ -146,6 +148,7 @@ pub fn location_label(location: &Location, homes: &[PathBuf]) -> String {
     match location {
         Location::Local(p) => crate::home::tilde_path(p, homes),
         Location::Remote { host, path } => format!("{host}:{}", path.display()),
+        Location::Archive { .. } => location.display(homes),
     }
 }
 
@@ -280,8 +283,9 @@ impl App {
             Location::Local(path) => self.current_pane_mut().change_dir_local(path.clone()),
             Location::Remote { host, path } => {
                 let pane = self.current_pane();
+                // Inside an archive on the host: the session it is read through.
                 let session = if pane.location.host() == Some(host) && pane.fs.is_alive() {
-                    Some(pane.fs.clone())
+                    Some(pane.fs.archive_base().unwrap_or_else(|| pane.fs.clone()))
                 } else {
                     self.live_session(host).map(|(fs, _)| fs)
                 };
@@ -291,6 +295,11 @@ impl App {
                     return GoTo::Connecting;
                 };
                 self.current_pane_mut().open(fs, location.clone())
+            }
+            // Not kept in the history; the folder the archive is in.
+            Location::Archive { outer, .. } => {
+                let dir = outer.path().parent().unwrap_or(outer.path()).to_path_buf();
+                return self.go_to_location(outer.with_path(dir));
             }
         };
         match result {

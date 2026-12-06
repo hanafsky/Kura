@@ -7,6 +7,7 @@ mod agent_msg;
 mod annotate;
 mod app;
 mod archive;
+mod archive_fs;
 mod ask_edit;
 mod bookmarks;
 mod bulk_rename;

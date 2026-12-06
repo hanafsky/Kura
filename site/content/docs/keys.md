@@ -21,11 +21,11 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `↓` / `↑` | Move down / up |
-| `h`, `←` | Left pane: parent directory · right pane: switch to the left pane |
-| `l`, `→` | Left pane: switch to the right pane · right pane: parent directory |
+| `h`, `←` | Left pane: parent directory (at the top of an archive: back to the folder it is in, the cursor on it) · right pane: switch to the left pane |
+| `l`, `→` | Left pane: switch to the right pane · right pane: parent directory (out of an archive too) |
 | `Home` / `End` | Top / bottom (like `gg` / `G`) |
 | `PageDown` / `PageUp` | Move one screen down / up |
-| `Enter` | Enter the directory, open a text file in the viewer (an archive: [the list of its contents](@/docs/preview.md#archives)), or preview an image / video / PDF / Office document in the other pane |
+| `Enter` | Enter the directory or the archive (zip, tar, tar.gz, …: [as a read-only folder](@/docs/preview.md#inside-archives)), open a text file in the viewer, or preview an image / video / PDF / Office document in the other pane |
 | `o` | Open with the default application (`KURA_OPENER` overrides it) |
 | `e` | Open in your editor (`$VISUAL`, `$EDITOR`, `vi`); Office documents and PDFs with the default application |
 | `w` | Play the video in the terminal with mpv; `q` in mpv comes back to kura (see [Playing a video](@/docs/preview.md#play)) |

@@ -826,9 +826,10 @@ fn poll_timeout(highlight_expiry: Option<Duration>, loading: bool) -> Duration {
     highlight_expiry.map_or(tick, |d| d.min(tick))
 }
 
-/// Whether a preview or the text viewer loads in the background.
+/// Whether a preview, the text viewer or an archive being entered loads
+/// in the background.
 fn loading(app: &App) -> bool {
-    app.preview.busy() || app.text_loading()
+    app.preview.busy() || app.text_loading() || app.archives.active()
 }
 
 /// Main event loop: wait for a key, a directory change or the expiry of a
@@ -957,6 +958,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.poll_text_loads() {
+            dirty = true;
+        }
+        if app.poll_archive() {
             dirty = true;
         }
         if app.turn_to_wanted_page() {
@@ -1248,6 +1252,19 @@ mod tests {
             at_end: false,
             diff: true,
         }
+    }
+
+    /// Into an archive like into a folder, out like out of one, `Esc`
+    /// stops reading it (#204).
+    #[test]
+    fn archive_keys_are_the_folder_keys() {
+        let f = Mode::Filer;
+        assert_eq!(run(&f, &[KeyCode::Enter]), [Command::Open]);
+        assert_eq!(run(&f, &[ch('h')]), [Command::MoveLeft]);
+        assert_eq!(run(&f, &[KeyCode::Left]), [Command::MoveLeft]);
+        assert_eq!(run(&f, &[ch('l')]), [Command::MoveRight]);
+        assert_eq!(run(&f, &[KeyCode::Right]), [Command::MoveRight]);
+        assert_eq!(run(&f, &[KeyCode::Esc]), [Command::CancelTask]);
     }
 
     #[test]

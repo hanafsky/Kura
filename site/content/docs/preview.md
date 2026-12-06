@@ -47,7 +47,7 @@ The rendered view:
 
 ## Archives {#archives}
 
-`P` and `Enter` on a zip, tar, tar.gz (`.tgz`), tar.bz2 (`.tbz2`), tar.xz (`.txz`) or tar.zst (`.tzst`) file show what is in it, without unpacking anything:
+`P` on a zip, tar, tar.gz (`.tgz`), tar.bz2 (`.tbz2`), tar.xz (`.txz`) or tar.zst (`.tzst`) file shows what is in it, without unpacking anything (`Enter` goes [into it](#inside-archives)):
 
 ```
 zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
@@ -74,6 +74,29 @@ zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
 - A file that is not a readable archive (not the format its name says, or broken before its first item) says so in the preview.
 - On an ssh host, a zip is listed from its table of contents at the end of the file, so even a large zip costs only a few round trips. A tar, compressed (tar.gz, tar.bz2, tar.xz, tar.zst) or not, has to be read through: only up to `[preview] remote_max_size` (64 MiB by default); a larger one says it is too large.
 - 7z and rar are not listed.
+
+### Inside an archive {#inside-archives}
+
+`Enter` on an archive goes into it like into a folder. Until v1.7 `Enter` showed the list above; `P` still does. The pane title goes on through the archive and says so: ` ~/Downloads/photos.zip/2024 [zip, read-only] `. Leaving its top (`h` in the left pane, `l` in the right one) goes back to the folder it is in, with the cursor on the archive.
+
+- The table of contents is read in the background, with the limits of the list above: `Reading photos.zip…  Esc: cancel` in the status line meanwhile, and `Esc` stops it. If a dialog or a preview was opened meanwhile, the pane stays where it is and the status line says `photos.zip was read: Enter goes into it`. It is kept for the next time (the last 4 archives) and read again when the archive's time or size changed. When not every item was read (over 10,000, or a compressed tar stopped early), the status line says only the first ones are shown.
+- Read-only: `x`, `X`, `r`, `E`, `F`, `m` and pasting or copying into it say `Read-only: inside an archive`. The archive file itself is never written.
+- The preview works as for any file (`P`, `Enter` on a text file, images, videos and documents): what is shown is read out of the archive, within the same limits as on an ssh host (`[preview] remote_max_size` for images, videos and documents; the text viewer up to 8 MiB).
+- The red pen (`a`) works; a copy of an image in an archive in a folder the AI guard denies is asked about like the archive.
+- `o`, `e`, `w`, `Y`, `W` and the `:` commands say `Not available inside an archive; copy the file out first`: they need a file on the disk.
+- `c` (and `p` of what `y` took inside, or dragging to the other pane) copies out of the archive, unpacking only what is copied, folders with what is in them. It runs in the background like any copy: progress in the status line, `Esc` cancels (what was copied in part is removed), name collisions ask as usual, and `u` undoes it. Before it starts, what it unpacks to (the sizes the archive states) is compared with the free space where it goes; `Not enough free space for what the archive unpacks to` when it would not fit.
+- `I` adds up the sizes the archive states (nothing is unpacked); the free space is not shown inside.
+- Names are made safe in the tree, so that nothing can be written outside the folder a copy goes to ("zip slip"): a part of only dots and spaces (`..`, or `.. `, which Windows takes for `..`) is shown as `!..`, a `:` (a drive `C:`, or an alternate data stream on Windows) as a full-width `：` with `!` in front (`!C：`), an absolute path under the folder `!root` (`/etc/passwd` is `!root/etc/passwd`), backslashes separate folders, empty and `.` parts are dropped, and control characters are `?`. A name that starts with `!` itself gets another one (`!!…`), so it is never taken for one of these.
+- Links (symbolic and hard) are listed, but never followed or copied: copying a folder copies the rest and lists each link left out with `Links inside an archive are not followed or copied`, as copying one link does. Devices and FIFOs are left out.
+- Two items with the same name: the later one is shown, as unpacking them in order would leave it. A folder wins over a file of the same name.
+- When the archive file changed after its table of contents was read (its time or size), files in it are not read any more (`The archive changed since it was read; leave it and enter it again`): a tar has no checksum that would tell other bytes.
+- A zip is read from its table of contents at its end (the central directory), as most tools do; a zip made to show other names to tools that read it from the start may look different from `unzip -l`.
+- Each file is checked as it is read: it may not unpack to more than its stated size (a "zip bomb" stops one byte past it: `Unpacks to more than its stated size; stopped`) or less, and a zip item's CRC-32 must match (`Damaged: the checksum does not match`).
+- Zip items stored or compressed with deflate or bzip2 are read (most zip files); others (deflate64, LZMA, zstd, ...) say `Compressed with a method kura cannot read`, encrypted ones `Encrypted: cannot be read without the password`.
+- A compressed tar has to be decompressed from its start to reach an item: kura goes on from where the last read stopped when it can, so copying a folder in the order of the archive decompresses it once. Only as far as it was listed (2 GiB decompressed).
+- An archive inside an archive is not entered (and not listed by `P`): copy it out first.
+- Folders inside an archive are not kept in the folder history (`Ctrl-o`, `H`), in bookmarks (`b`), in zoxide or as the folder kura leaves the shell in.
+- On an ssh host, a zip reads only the parts of the file needed (its table of contents, then each item copied or previewed); a tar is read only up to `[preview] remote_max_size`, as for the list.
 
 ## Image and video preview
 

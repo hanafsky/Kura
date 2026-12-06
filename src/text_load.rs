@@ -93,6 +93,11 @@ pub fn load(request: &Request, cancelled: &dyn Fn() -> bool) -> Option<Loaded> {
     // A folder named like an archive was caught above (the preview) or
     // entered (`Enter`).
     if let Some(kind) = crate::archive::kind(path) {
+        // Inside an archive each part of it would be unpacked again.
+        if request.fs.archive_base().is_some() {
+            let text = crate::archive_fs::NESTED.get().to_string();
+            return Some(Loaded::Message(text));
+        }
         return load_archive(request, kind, title, cancelled);
     }
     let bytes = match request
@@ -282,6 +287,10 @@ fn worker(me: Arc<Worker>, current: Arc<AtomicU64>, tx: mpsc::Sender<Done>) {
         };
         *me.since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let cancelled = || current.load(Ordering::SeqCst) != generation;
+        // Reading on in a compressed tar to a member stops too (#204).
+        let now = current.clone();
+        let _stop =
+            crate::progress::watch_stop(Box::new(move || now.load(Ordering::SeqCst) != generation));
         // A panic (a bug, or in the highlighter) answers the request
         // instead of leaving it "Loading…" for good (like `crate::task`).
         let loaded =

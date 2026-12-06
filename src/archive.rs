@@ -120,9 +120,42 @@ pub struct Member {
     /// Target of a link, decoded like the name.
     pub link: Option<String>,
     pub encrypted: bool,
+    /// Where its contents are, for reading it ([`crate::archive_fs`]);
+    /// `None` when it cannot be read (a folder, a link, a sparse tar
+    /// member).
+    pub data: Option<Data>,
+    /// Unix permission bits as stored (`None` when not stored).
+    pub mode: Option<u32>,
     /// See [`Member::escapes`]; told from the whole name and link, before
     /// they were cut to [`NAME_KEEP_MAX`].
     outside: bool,
+}
+
+/// Where the contents of a member are in the archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Data {
+    /// A zip member: its local header at `header`, then `packed` bytes
+    /// compressed with `method`, which unpack to [`Member::size`] bytes
+    /// with the CRC-32 `crc` (all from the table of contents).
+    Zip {
+        header: u64,
+        packed: u64,
+        method: ZipMethod,
+        crc: u32,
+    },
+    /// A tar member: its [`Member::size`] bytes at `at`, in the
+    /// decompressed stream of a compressed tar.
+    Tar { at: u64 },
+}
+
+/// How a zip member is compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZipMethod {
+    Stored,
+    Deflated,
+    Bzip2,
+    /// Another method (deflate64, LZMA, zstd, AES, ...): not read.
+    Other,
 }
 
 /// Bytes of a name or link target kept (and shown); a longer one is cut
@@ -157,6 +190,8 @@ impl Member {
             modified,
             link: link.map(cut_name),
             encrypted,
+            data: None,
+            mode: None,
             outside,
         }
     }
@@ -471,6 +506,22 @@ fn unpacked<'a, R: io::BufRead + 'a>(
     })
 }
 
+/// [`unpacked`] for a reader that may go to another thread (reading a
+/// member of a compressed tar, [`crate::archive_fs`]).
+pub fn unpacked_send<R: io::BufRead + Send + 'static>(
+    kind: Kind,
+    r: R,
+    xz_mem_kib: u32,
+) -> Box<dyn Read + Send> {
+    match kind {
+        Kind::TarGz => Box::new(flate2::bufread::MultiGzDecoder::new(r)),
+        Kind::TarBz2 => Box::new(bzip2::bufread::MultiBzDecoder::new(r)),
+        Kind::TarXz => Box::new(lzma_rust2::XzReader::new_mem_limit(r, true, xz_mem_kib)),
+        Kind::TarZst => Box::new(ZstdFrames::new(r)),
+        Kind::Zip | Kind::Tar => Box::new(r),
+    }
+}
+
 /// Most memory the xz decoder may take, in KiB (`xz -9` needs about
 /// 65 MiB).
 pub const XZ_MEM_MAX_KIB: u32 = 256 * 1024;
@@ -631,7 +682,7 @@ pub fn read_zip<R: Read + Seek>(
         } else {
             MemberKind::File
         };
-        let member = Member::new(
+        let mut member = Member::new(
             entry.name_raw(),
             kind,
             entry.size(),
@@ -639,6 +690,25 @@ pub fn read_zip<R: Read + Seek>(
             None,
             entry.encrypted(),
         );
+        if kind == MemberKind::File {
+            let method = entry.compression();
+            let method = if method == zip::CompressionMethod::STORE {
+                ZipMethod::Stored
+            } else if method == zip::CompressionMethod::DEFLATE {
+                ZipMethod::Deflated
+            } else if method == zip::CompressionMethod::BZIP2 {
+                ZipMethod::Bzip2
+            } else {
+                ZipMethod::Other
+            };
+            member.data = Some(Data::Zip {
+                header: entry.header_start(),
+                packed: entry.compressed_size(),
+                method,
+                crc: entry.crc32(),
+            });
+        }
+        member.mode = entry.unix_mode().map(|m| m & 0o7777);
         listing.add(member, limits);
     }
     Ok(Ok(listing))
@@ -959,7 +1029,7 @@ fn collect_tar<R: Read>(
             .and_then(|v| std::str::from_utf8(v).ok())
             .and_then(|v| v.split('.').next()?.parse::<u64>().ok())
             .or_else(|| header.mtime().ok());
-        let member = Member::new(
+        let mut member = Member::new(
             &raw,
             member_kind,
             size,
@@ -969,6 +1039,13 @@ fn collect_tar<R: Read>(
             link.as_deref(),
             false,
         );
+        // A sparse member's stored bytes are not its contents.
+        if member_kind == MemberKind::File && !t.is_gnu_sparse() {
+            member.data = Some(Data::Tar {
+                at: entry.raw_file_position(),
+            });
+        }
+        member.mode = header.mode().ok().map(|m| m & 0o7777);
         listing.add(member, limits);
     }
     Ok((listing, end))

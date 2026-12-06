@@ -521,7 +521,14 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 // Page keys only for a document with more than one page.
                 let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
                 let video = app.preview.current().is_some_and(crate::media::is_video);
-                let keys = crate::hints::preview(&app.keymap, pages, app.preview_fullscreen, video);
+                let on_disk = app.current_pane().location.archive().is_none();
+                let keys = crate::hints::preview_of(
+                    &app.keymap,
+                    pages,
+                    app.preview_fullscreen,
+                    video,
+                    on_disk,
+                );
                 // What to do about the missing cell size goes first, where a
                 // narrow pane does not cut it off.
                 let info = format!("[{}]", app.graphics_info);
@@ -1306,11 +1313,12 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         .as_ref()
         .filter(|m| m.level == MessageLevel::Error);
     // Adding up folders (`I`) first: `Esc` stops that first.
-    let task = match (app.sizes.line(), app.tasks.line()) {
-        (Some(sizes), Some(task)) => Some(format!("{sizes}  |  {task}")),
-        (sizes, task) => sizes.or(task),
-    }
-    .filter(|_| error.is_none());
+    // Reading an archive to enter it (`Esc` stops it before the rest).
+    let task = [app.archives.line(), app.sizes.line(), app.tasks.line()]
+        .into_iter()
+        .flatten()
+        .reduce(|a, b| format!("{a}  |  {b}"))
+        .filter(|_| error.is_none());
     if let Some(line) = task {
         let style = Style::default()
             .fg(Color::Yellow)
@@ -1424,6 +1432,15 @@ fn draw_pane(
 ) -> usize {
     let now = SystemTime::now();
     let mut title = format!(" {} ", pane.location.display(homes));
+    // Inside an archive (#204): which kind, and that it is read-only.
+    if let Some(kind) = pane
+        .location
+        .archive()
+        .and_then(|outer| crate::archive::kind(outer.path()))
+    {
+        let kind = kind.label();
+        title.push_str(&tf!("[{kind}, read-only] ", "[{kind}・読み取り専用] "));
+    }
     if pane.git_filter_active() {
         title.push_str(Tr::new("[changed only] ", "[変更のみ] ").get());
     }
@@ -2594,6 +2611,44 @@ mod tests {
             "{}",
             title(&pane)
         );
+    }
+
+    #[test]
+    fn pane_title_says_inside_an_archive_and_read_only() {
+        use crate::vfs::{Fs, LocalFs, Location};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.zip");
+        let bytes = crate::archive::fixtures::zip_bytes(&[(b"d/f", 0, b"x")]);
+        std::fs::write(&path, bytes).unwrap();
+        let base: std::sync::Arc<dyn Fs> = std::sync::Arc::new(LocalFs);
+        let never = || false;
+        let tree =
+            crate::archive_fs::read_tree(&base, &path, crate::archive::Kind::Zip, None, &never)
+                .unwrap()
+                .unwrap();
+        let fs = crate::archive_fs::ArchiveFs::new(base, path.clone(), std::sync::Arc::new(tree));
+        let location = Location::Archive {
+            outer: Box::new(Location::Local(path.clone())),
+            path: path.join("d"),
+        };
+        let pane = Pane::with_fs(std::sync::Arc::new(fs), location).unwrap();
+        let mut term = Terminal::new(TestBackend::new(200, 3)).unwrap();
+        term.draw(|f| {
+            draw_pane(
+                f,
+                f.area(),
+                &pane,
+                true,
+                SystemTime::now(),
+                &[],
+                PaneExtras::default(),
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let title: String = (0..200).map(|x| buf[(x, 0)].symbol()).collect();
+        let want = format!(" {} [zip, read-only] ", path.join("d").display());
+        assert!(title.contains(&want), "{title}");
     }
 
     /// A pane listing a directory, a file and a file with a wide name, with

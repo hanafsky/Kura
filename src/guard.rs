@@ -917,6 +917,10 @@ impl Policy {
         match place {
             crate::vfs::Location::Local(p) => self.check_local(p).map(|r| r.apparent),
             crate::vfs::Location::Remote { host, path } => self.check_remote(host, path),
+            // Judged by the archive it is in.
+            crate::vfs::Location::Archive { outer, path } => {
+                self.check(outer).map(|_| path.clone())
+            }
         }
     }
 
@@ -926,6 +930,7 @@ impl Policy {
         match place {
             crate::vfs::Location::Local(p) => self.allowed(p),
             crate::vfs::Location::Remote { host, path } => self.allowed_remote(host, path),
+            crate::vfs::Location::Archive { outer, .. } => self.allows(outer),
         }
     }
 }
@@ -1036,6 +1041,7 @@ impl Sensitive {
         match place {
             crate::vfs::Location::Local(p) => self.is_private_local(p),
             crate::vfs::Location::Remote { host, path } => self.is_private_remote(host, path),
+            crate::vfs::Location::Archive { outer, .. } => self.is_private(outer),
         }
     }
 

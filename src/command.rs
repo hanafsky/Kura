@@ -369,6 +369,7 @@ impl App {
         let commands = matches!(self.mode, Mode::Commands { .. });
         let compare = matches!(self.mode, Mode::Compare { .. });
         let local = self.current_pane().local_dir().is_some();
+        let in_archive = self.current_pane().location.archive().is_some();
         let both_local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
         match cmd {
             Command::Quit if !matches!(self.mode, Mode::ConfirmQuit { .. }) => {
@@ -380,6 +381,32 @@ impl App {
                 if matches!(self.mode, Mode::ConfirmQuit { .. }) =>
             {
                 return ControlFlow::Break(())
+            }
+            // Inside an archive (#204): read-only, and its files are not
+            // files on the disk that a program could open.
+            Command::Delete(_)
+            | Command::RenameStart
+            | Command::BulkRename
+            | Command::MakeDirStart
+            | Command::MoveToOther
+            | Command::Paste
+                if filer && in_archive =>
+            {
+                self.notify_error(crate::archive_fs::READ_ONLY)
+            }
+            Command::OpenExternal
+            | Command::OpenEditor
+            | Command::PlayVideo
+            | Command::CopyAtPaths
+            | Command::ToggleWorktrees
+            | Command::CommandMenu
+            | Command::RunExternal(_)
+                if (filer || matches!(self.mode, Mode::Preview)) && in_archive =>
+            {
+                self.notify_info(crate::archive_fs::NOT_INSIDE)
+            }
+            Command::ToggleBookmark if filer && in_archive => {
+                self.notify_info(crate::archive_fs::NOT_BOOKMARKED)
             }
             // Features that work on local files only (`x` uses the OS trash).
             Command::OpenEditor | Command::CopyAtPaths | Command::ToggleWorktrees
@@ -3256,15 +3283,13 @@ mod tests {
         );
         assert!(app.message.is_none());
 
+        // `Enter` goes into it, like into a folder (#204).
         let _ = app.apply(Command::ToggleTextPreview);
         select_name(&mut app, "a.zip");
         let _ = app.apply(Command::Open);
-        let Mode::Viewer { doc, .. } = &app.mode else {
-            panic!("the viewer expected");
-        };
-        assert_eq!(doc.title, "a.zip");
-        assert!(lines(doc)[0].starts_with("zip archive: 2 item(s), "));
-        assert!(lines(doc).iter().any(|l| l.ends_with("  dir/")));
+        assert!(matches!(app.mode, Mode::Filer));
+        assert_eq!(app.current_pane().current_dir(), tmp.path().join("a.zip"));
+        assert_eq!(names(&app), ["dir"]);
     }
 
     #[test]
@@ -5929,13 +5954,22 @@ mod tests {
             let mut app = app_with(tmp.path(), &memfs);
             assert_eq!(names(&app), ["a.txt", "big.zip", "c.tgz"]);
             let _ = app.apply(Command::MoveDown(1)); // big.zip
+                                                     // `Enter` goes into it (#204), read through the session.
             let _ = app.apply(Command::Open);
-            let Mode::Viewer { doc, .. } = &app.mode else {
-                panic!("the viewer expected, got {:?}", info(&app));
-            };
-            let first = doc.lines[0].to_string();
-            assert!(first.starts_with("zip archive: 1 item(s), "), "{first}");
-            let _ = app.apply(Command::Back);
+            assert_eq!(names(&app), ["huge.bin"], "{:?}", info(&app));
+            assert_eq!(app.left.location.host(), Some("web"));
+            let mut read = Vec::new();
+            let huge = std::path::Path::new("/r/big.zip/huge.bin");
+            let mut r = app.left.fs.open_read(huge).unwrap();
+            // Read whole; the fixture writes no CRC-32, which is checked.
+            let e = r.read_to_end(&mut read).unwrap_err();
+            assert_eq!(e.to_string(), crate::archive_fs::DAMAGED.en);
+            assert_eq!(read.len(), big.len());
+            // Out again, on the session, with the cursor on the archive.
+            let _ = app.apply(Command::MoveLeft);
+            assert_eq!(names(&app), ["a.txt", "big.zip", "c.tgz"]);
+            assert!(app.left.fs.archive_base().is_none());
+            assert_eq!(app.left.selected, 1);
 
             // A compressed tar has to be read through: within the limit only.
             app.preview.set_remote_max(10);
