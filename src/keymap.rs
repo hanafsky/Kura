@@ -211,6 +211,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         ),
     ),
     (
+        "copy_files",
+        Command::CopyFiles,
+        Tr::new(
+            "Copy as files to the clipboard (to paste in Finder, Slack...)",
+            "ファイルとしてクリップボードへ（Finder や Slack などに貼る）",
+        ),
+    ),
+    (
         "delete",
         Command::Delete(DeleteKind::Normal),
         Tr::new("Move to the Trash", "ゴミ箱へ"),
@@ -1009,6 +1017,7 @@ mod tests {
             "yank",
             "reload_config",
             "copy_at_paths",
+            "copy_files",
             "open",
             "open_editor",
             "open_external",

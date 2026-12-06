@@ -59,6 +59,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('P'), Command::ToggleTextPreview),
     (KeyCode::Char('T'), Command::ToggleMarkdown),
     (KeyCode::Char('Y'), Command::CopyAtPaths),
+    (KeyCode::Char('C'), Command::CopyFiles),
     (KeyCode::Char('x'), Command::Delete(DeleteKind::Normal)),
     (KeyCode::Char('X'), Command::Delete(DeleteKind::Permanent)),
     (KeyCode::Char('r'), Command::RenameStart),
@@ -829,9 +830,9 @@ fn poll_timeout(highlight_expiry: Option<Duration>, loading: bool) -> Duration {
 }
 
 /// Whether a preview, the text viewer or an archive being entered loads
-/// in the background.
+/// in the background, or files are being put on the clipboard (`C`).
 fn loading(app: &App) -> bool {
-    app.preview.busy() || app.text_loading() || app.archives.active()
+    app.preview.busy() || app.text_loading() || app.archives.active() || app.clip_files.running
 }
 
 /// Main event loop: wait for a key, a directory change or the expiry of a
@@ -944,6 +945,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.poll_free_space() {
+            dirty = true;
+        }
+        if app.poll_clip_files() {
             dirty = true;
         }
         if app.poll_agent_done() {
@@ -1289,6 +1293,11 @@ mod tests {
         assert!(run(&viewer(), &[ch('P')]).is_empty());
         assert!(run(&Mode::Preview, &[ch('P')]).is_empty());
         assert_eq!(run(&f, &[ch('Y')]), [Command::CopyAtPaths]);
+        // `C`: as files; `c` stays the copy to the other pane.
+        assert_eq!(run(&f, &[ch('C')]), [Command::CopyFiles]);
+        assert_eq!(run(&f, &[ch('c')]), [Command::CopyToOther]);
+        assert!(run(&viewer(), &[ch('C')]).is_empty());
+        assert!(run(&Mode::Preview, &[ch('C')]).is_empty());
         assert_eq!(run(&f, &[ch('M')]), [Command::ToggleGitFilter]);
         assert_eq!(run(&f, &[ch('D')]), [Command::Diff]);
         assert_eq!(run(&f, &[ch('e')]), [Command::OpenEditor]);

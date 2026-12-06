@@ -30,6 +30,7 @@ mod bulk_rename;
 mod cdp;
 mod cleanup;
 mod cli;
+mod clip_files;
 mod clipboard;
 mod columns;
 mod command;

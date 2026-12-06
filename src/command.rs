@@ -118,6 +118,10 @@ pub enum Command {
     /// agent as `@path` references: typed into an agent pane in herdr,
     /// copied to the system clipboard elsewhere.
     CopyAtPaths,
+    /// Put the marked entries (or the one under the cursor) on the system
+    /// clipboard as files, for pasting in Finder, Slack, a mail... (`C`,
+    /// [`crate::clip_files`]).
+    CopyFiles,
     /// Quit although external commands still run in the background, or
     /// cancel the copies running and waiting (`y` in the quit dialog;
     /// other keys cancel).
@@ -400,6 +404,7 @@ impl App {
             | Command::OpenEditor
             | Command::PlayVideo
             | Command::CopyAtPaths
+            | Command::CopyFiles
             | Command::ToggleWorktrees
             | Command::CommandMenu
             | Command::RunExternal(_)
@@ -411,7 +416,10 @@ impl App {
                 self.notify_info(crate::archive_fs::NOT_BOOKMARKED);
             }
             // Features that work on local files only (`x` uses the OS trash).
-            Command::OpenEditor | Command::CopyAtPaths | Command::ToggleWorktrees
+            Command::OpenEditor
+            | Command::CopyAtPaths
+            | Command::CopyFiles
+            | Command::ToggleWorktrees
                 if filer && !local =>
             {
                 self.notify_info(LOCAL_ONLY);
@@ -593,6 +601,7 @@ impl App {
             Command::SyncFromOther if filer => self.sync_panes(false),
             Command::SyncToOther if filer => self.sync_panes(true),
             Command::CopyAtPaths if filer || changes => crate::ade::send_at_paths(self),
+            Command::CopyFiles if filer => self.copy_files_to_clipboard(),
             Command::SendConfirm => crate::ade::confirm_send_target(self),
             Command::Delete(kind) if filer => {
                 // An ssh host has no Trash: `x` asks like `X` there.
@@ -6018,6 +6027,7 @@ mod tests {
                 Command::OpenEditor,
                 Command::OpenExternal,
                 Command::CopyAtPaths,
+                Command::CopyFiles,
                 Command::Diff,
                 Command::ToggleWorktrees,
             ] {
@@ -6026,6 +6036,8 @@ mod tests {
                 assert_eq!(info(&app), LOCAL_ONLY.en);
                 assert!(matches!(app.mode, Mode::Filer));
             }
+            // `C` handed nothing to a clipboard tool.
+            assert!(!app.clip_files.running);
             assert_eq!(app.pending_edit, None);
             // Diff needs both panes local, whichever is active.
             app.switch_pane();

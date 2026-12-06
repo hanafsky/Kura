@@ -52,9 +52,11 @@ kura does not list these files, in every pane and on every OS ([`[startup] hide`
 2. `+` and `*:Zone.Identifier` to mark them.
 3. `X` to delete them (after a confirmation, for good: it cannot be undone; `x` moves them to the trash where there is one; see [Trash](#trash)).
 
-## Clipboard
+## Clipboard {#clipboard}
 
 `Y` sends OSC 52 and also writes to `clip.exe`, so the text reaches the Windows clipboard even when the terminal ignores OSC 52. `KURA_CLIPBOARD=osc52` or `native` uses only one of the two.
+
+`C` ([copying files to other apps](@/docs/basics.md#copy-files)) puts the files on the Windows clipboard with Windows PowerShell (`powershell.exe`, not `pwsh`: `Set-Clipboard -LiteralPath` is only in Windows PowerShell), after turning the paths into Windows paths with `wslpath -w`. Both must be reachable from WSL (Windows interop, on by default; `[interop] enabled` in `/etc/wsl.conf`). Files under `/mnt/c` become `C:\…` paths. Files of the distribution itself become `\\wsl.localhost\<distro>\…` paths; whether Explorer or another app pastes those has not been checked yet — if it does not, copy the files to a Windows drive first. PowerShell takes a moment to start, so the status line may take a second or two to report.
 
 ## herdr
 

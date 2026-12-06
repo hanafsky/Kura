@@ -108,7 +108,7 @@ A setting that has an environment variable is overridden by it: when the variabl
 
 | Setting | Values | Variable | Effect |
 | --- | --- | --- | --- |
-| `clipboard` | `"auto"` (default) · `"osc52"` · `"native"` | `KURA_CLIPBOARD` | How `Y` copies: OSC 52 plus the native tool (OSC 52 only over ssh), OSC 52 only, or the native tool only. |
+| `clipboard` | `"auto"` (default) · `"osc52"` · `"native"` | `KURA_CLIPBOARD` | How `Y` copies: OSC 52 plus the native tool (OSC 52 only over ssh), OSC 52 only, or the native tool only. `native` also lets `C` use the local tool over ssh. |
 | `at_path` | `"relative"` (default) · `"absolute"` | `KURA_AT_PATH` | `Y` writes paths relative to the directory kura was started in, or absolute paths. |
 | `send_confirm` | `"auto"` (default) · `"always"` | `KURA_SEND_CONFIRM` | In herdr, `always` makes `Y` ask which agent to send to even when there is only one. |
 | `log` | a path; `~/` is the home directory | `KURA_AGENT_LOG` | The log of files edited by the agent, read by `A`. The hook that writes it does not read this file: give it the same path (see [Agents](@/docs/agents.md)). |
@@ -324,6 +324,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `sync_from_other` | Open the other pane's folder here | filer |
 | `sync_to_other` | Open this folder in the other pane | filer |
 | `copy_at_paths` | Send `@path`s to an agent / the clipboard | filer, changes |
+| `copy_files` | Copy as files to the system clipboard | filer |
 | `delete` | Move to the Trash (asks first) | filer |
 | `delete_permanent` | Delete permanently (asks first) | filer |
 | `rename_start` | Rename | filer |

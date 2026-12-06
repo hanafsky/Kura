@@ -84,7 +84,7 @@ pub fn is_ssh(connection: Option<&str>, tty: Option<&str>, client: Option<&str>)
 }
 
 impl ClipEnv {
-    fn current() -> Self {
+    pub(crate) fn current() -> Self {
         let distro = std::env::var("WSL_DISTRO_NAME").ok();
         let osrelease = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
         let non_empty = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty());

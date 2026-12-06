@@ -701,6 +701,8 @@ pub struct App {
     /// `PATH` the video player is looked up in (the environment's; tests
     /// set their own).
     pub video_path_var: Option<std::ffi::OsString>,
+    /// Copies to the clipboard as files (`C`, see [`crate::clip_files`]).
+    pub clip_files: crate::clip_files::ClipFiles,
     /// Names to edit in `$EDITOR` once the event loop gets control back
     /// (set by `E`, see [`crate::bulk_rename`]).
     pub pending_bulk_rename: Option<crate::bulk_rename::Request>,
@@ -880,6 +882,7 @@ impl App {
             pending_edit: None,
             pending_play: None,
             video_path_var: std::env::var_os("PATH"),
+            clip_files: crate::clip_files::ClipFiles::default(),
             pending_bulk_rename: None,
             open_external: crate::media::open_external,
             session_start: SystemTime::now(),

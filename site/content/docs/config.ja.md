@@ -108,7 +108,7 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 
 | 設定 | 値 | 環境変数 | 効果 |
 | --- | --- | --- | --- |
-| `clipboard` | `"auto"`（既定） · `"osc52"` · `"native"` | `KURA_CLIPBOARD` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。 |
+| `clipboard` | `"auto"`（既定） · `"osc52"` · `"native"` | `KURA_CLIPBOARD` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。`native` なら ssh 越しでも `C` が手元のツールを使う。 |
 | `at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` | `Y` で書くパス。kura を起動したフォルダからの相対パスか、絶対パスか。 |
 | `send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` | herdr の中で `always` にすると、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
 | `log` | パス（`~/` はホームフォルダ） | `KURA_AGENT_LOG` | `A` が読む、エージェントが編集したファイルのログ。ログを書くフックはこのファイルを読まないので、フックにも同じパスを渡してください（[エージェント](@/docs/agents.ja.md) を参照）。 |
@@ -324,6 +324,7 @@ mode = "background"
 | `sync_from_other` | 反対のペインのフォルダをここで開く | filer |
 | `sync_to_other` | このフォルダを反対のペインで開く | filer |
 | `copy_at_paths` | `@path` をエージェントへ送る／クリップボードへ | filer, changes |
+| `copy_files` | ファイルとしてシステムのクリップボードへ | filer |
 | `delete` | ゴミ箱へ（確認あり） | filer |
 | `delete_permanent` | 完全に削除（確認あり） | filer |
 | `rename_start` | 名前を変える | filer |

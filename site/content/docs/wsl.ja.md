@@ -52,9 +52,11 @@ kura はこれらのファイルを、どのペインでも、どの OS でも�
 2. `+` で `*:Zone.Identifier` と入力して印を付ける。
 3. `X` で消す（確認の後、完全に削除するので取り消せない。ゴミ箱が使えるなら `x` でゴミ箱へ。[ゴミ箱](#trash) を参照）。
 
-## クリップボード
+## クリップボード {#clipboard}
 
 `Y` は OSC 52 を送り、`clip.exe` にも書き込むので、端末が OSC 52 を無視しても Windows のクリップボードに届きます。片方だけにするには `KURA_CLIPBOARD=osc52` か `native` を使います。
+
+`C`（[ほかのアプリへファイルを渡す](@/docs/basics.ja.md#copy-files)）は、パスを `wslpath -w` で Windows のパスに直し、Windows PowerShell（`powershell.exe`。`Set-Clipboard -LiteralPath` は Windows PowerShell にしかないので `pwsh` ではない）で Windows のクリップボードにファイルを載せます。どちらも WSL から呼べる必要があります（Windows との相互運用。既定で有効で、`/etc/wsl.conf` の `[interop] enabled`）。`/mnt/c` の下のファイルは `C:\…` のパスになります。ディストリビューションの中のファイルは `\\wsl.localhost\<ディストリビューション>\…` のパスになりますが、エクスプローラーなどがそれを貼り付けられるかはまだ確かめていません。貼れないときは、先に Windows のドライブへコピーしてください。PowerShell の起動に時間がかかるので、ステータスラインに結果が出るまで 1〜2 秒かかることがあります。
 
 ## herdr
 
