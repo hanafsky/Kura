@@ -114,7 +114,7 @@ pub fn find_program(name: &str, path_var: Option<&OsStr>, extra: &[PathBuf]) -> 
         .find(|p| is_executable(p))
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };

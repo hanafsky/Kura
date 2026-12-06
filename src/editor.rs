@@ -80,7 +80,7 @@ pub fn run<B: Backend<Error = io::Error>>(
 }
 
 /// Status-line message for an editor that did not exit successfully.
-fn exit_message(program: &str, status: ExitStatus) -> Option<String> {
+pub(crate) fn exit_message(program: &str, status: ExitStatus) -> Option<String> {
     if status.success() {
         return None;
     }

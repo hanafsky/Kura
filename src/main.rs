@@ -65,6 +65,7 @@ mod text_view;
 mod ui;
 mod undo;
 mod vfs;
+mod video;
 mod watch;
 mod worktrees;
 mod zoxide;

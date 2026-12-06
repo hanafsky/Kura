@@ -45,6 +45,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char('o'), Command::OpenExternal),
     (KeyCode::Char('e'), Command::OpenEditor),
+    (KeyCode::Char('w'), Command::PlayVideo),
     (KeyCode::Char('v'), Command::ToggleMark),
     (KeyCode::Char('V'), Command::VisualStart),
     (KeyCode::Char('y'), Command::Yank),
@@ -303,6 +304,7 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Esc, Command::Back),
     (KeyCode::Char('q'), Command::Back),
     (KeyCode::Char('o'), Command::OpenExternal),
+    (KeyCode::Char('w'), Command::PlayVideo),
     (KeyCode::Char('a'), Command::Annotate),
     (KeyCode::Char('f'), Command::ToggleFullscreen),
     (KeyCode::Char('r'), Command::RotateRight),
@@ -1070,6 +1072,9 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
         // Changes made meanwhile are queued and handled in the loop.
         crate::editor::edit(terminal, app, &path)?;
     }
+    if let Some(play) = app.pending_play.take() {
+        crate::video::play(terminal, app, &play)?;
+    }
     if let Some(req) = app.pending_bulk_rename.take() {
         crate::bulk_rename::edit(terminal, app, req)?;
     }
@@ -1531,6 +1536,15 @@ mod tests {
         assert_eq!(run(&v, &[ch('x'), KeyCode::Enter, ch('y')]), []);
         assert_eq!(run(&v, &[ch('V')]), [Command::Back]);
         assert_eq!(run(&v, &[KeyCode::Esc]), [Command::Back]);
+    }
+
+    #[test]
+    fn w_plays_the_video_from_the_file_list_and_the_preview() {
+        assert_eq!(run(&Mode::Filer, &[ch('w')]), [Command::PlayVideo]);
+        assert_eq!(run(&Mode::Preview, &[ch('w')]), [Command::PlayVideo]);
+        // Elsewhere it is not a key (or is typed).
+        assert!(run(&viewer(), &[ch('w')]).is_empty());
+        assert_eq!(run(&search(), &[ch('w')]), [Command::InsertChar('w')]);
     }
 
     #[test]

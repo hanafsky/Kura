@@ -7,7 +7,7 @@ kura is a two-pane TUI file manager. Its config file (TOML) changes settings, ke
 1. Find the file: `kura config path` prints where kura reads it (`$KURA_CONFIG`, else `$XDG_CONFIG_HOME/kura/config.toml`, else `~/.config/kura/config.toml`). It may not exist yet; create it then.
 2. Read the file first and change only what the user asked for. Keep the user's other entries and comments.
 3. **Always run `kura config check` after writing**, and fix every line it prints until it prints `<file>: ok` and exits with 0. Each mistake is printed as `FILE:LINE: ITEM: REASON`. `kura config check --json` gives the same as JSON, and `kura config schema` prints a JSON Schema of the whole file.
-4. Tell the user to press `Ctrl-r` in kura (the action `reload_config`) or to restart it. A file with a mistake is not used. When `[ai]`, `[[commands]]` or `opener` changed, kura shows the change and the user must press `y`: say so, and tell the user exactly what you changed there.
+4. Tell the user to press `Ctrl-r` in kura (the action `reload_config`) or to restart it. A file with a mistake is not used. When `[ai]`, `[[commands]]`, `opener` or `[preview] video_player` changed, kura shows the change and the user must press `y`: say so, and tell the user exactly what you changed there.
 5. Do not try to reload kura's config yourself: only the user's keys do. You may run an external command only with `kura msg run`, and only one the user marked `ai = true` (see `kura msg` below).
 
 Rules:

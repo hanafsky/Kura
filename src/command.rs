@@ -69,6 +69,9 @@ pub enum Command {
     OpenExternal,
     /// Open the entry (file or directory) under the cursor in `$VISUAL` / `$EDITOR` / `vi`.
     OpenEditor,
+    /// Play the video under the cursor in the terminal with mpv (`w`);
+    /// see [`crate::video`].
+    PlayVideo,
     /// Mark / unmark the entry under the cursor.
     ToggleMark,
     /// Ask for a name pattern and mark the matching entries (`+`).
@@ -519,6 +522,9 @@ impl App {
                         self.notify_error(fs_error_message(&e, &p));
                     }
                 }
+            }
+            Command::PlayVideo if filer || matches!(self.mode, Mode::Preview) => {
+                self.play_selected()
             }
             Command::OpenEditor if filer => self.edit_selected(),
             Command::OpenEditor if changes => self.edit_change(),

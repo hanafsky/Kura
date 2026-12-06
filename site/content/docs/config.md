@@ -21,8 +21,8 @@ The file is read when kura starts. After editing it, press `Ctrl-r` in the file 
 `Ctrl-r` reads the file again without a restart:
 
 - A file with a mistake is **not used at all**: the status line shows the first mistake and the current config stays. Fix it (`kura config check` lists them all) and press `Ctrl-r` again.
-- Keys and settings change at once. `[startup]`, `[preview]` (but `herdr_zoom`), `watch`, `input_source`, `mouse` and `send_confirm` are read when kura starts: restart kura for them.
-- When `[ai]` changes (an `allow` or `deny` entry added or removed, `claude_settings`), a `[log] private` entry is removed or `[log] human_changes` is turned on, an external command is added or changed (its `name` and `run`) or `opener` (the program `o` runs) changes, kura lists the change first: `y` uses the new file, any other key keeps the current config. An AI that edits the file cannot widen what it may touch or slip in a command unseen. The AI guard (with Claude Code's settings) is read again only then.
+- Keys and settings change at once. `[startup]`, `[preview]` (but `herdr_zoom` and `video_player`), `watch`, `input_source`, `mouse` and `send_confirm` are read when kura starts: restart kura for them.
+- When `[ai]` changes (an `allow` or `deny` entry added or removed, `claude_settings`), a `[log] private` entry is removed or `[log] human_changes` is turned on, an external command is added or changed (its `name` and `run`) or `opener` (the program `o` runs) or `video_player` (the one `w` runs) changes, kura lists the change first: `y` uses the new file, any other key keeps the current config. An AI that edits the file cannot widen what it may touch or slip in a command unseen. The AI guard (with Claude Code's settings) is read again only then.
 - Only your key reads it again: requests from an AI (`kura msg`) cannot.
 
 ## Mistakes
@@ -97,7 +97,8 @@ A setting that has an environment variable is overridden by it: when the variabl
 | `cell_size` | `"WIDTHxHEIGHT"` in pixels, e.g. `"12x32"` | `KURA_CELL_SIZE` | Cell size for image previews, for terminals that do not report it. |
 | `remote_max_size` | a size: `"64MiB"` (default), `"200MB"`, … (units `B`, `KB`, `MB`, `GB`, `KiB`, `MiB`, `GiB`; `MB` is 1000², `MiB` 1024²), or a number of bytes | — | Largest file on an ssh host that is fetched for an image / video / document preview (see [ssh hosts](@/docs/ssh.md#what-works-on-a-host)). It must be above 0; there is no "unlimited", give a large size instead. |
 | `fullscreen` | `false` (default) · `true` | — | Open the image / video / document preview over the whole screen. `f` switches it while kura runs, and the next preview opens the way the last one was left (see [Full screen](@/docs/preview.md#full-screen)). Read at startup. |
-| `herdr_zoom` | `true` (default) · `false` | — | Inside herdr, zoom kura's pane while the preview covers the screen, and unzoom it afterwards unless it was zoomed before. Nothing happens in Herdr.app or outside herdr. `Ctrl-r` applies a change. |
+| `herdr_zoom` | `true` (default) · `false` | — | Inside herdr, zoom kura's pane while the preview covers the screen or a video plays (`w`), and unzoom it afterwards unless it was zoomed before. Nothing happens in Herdr.app or outside herdr. `Ctrl-r` applies a change. |
+| `video_player` | a command, e.g. `"mpv --vo=tct -- {path}"`, or a list of words like `run` | — | The command `w` plays a video with (see [Playing a video](@/docs/preview.md#play)), instead of `mpv` with the `--vo` that suits the terminal and `--keep-open=yes`. Split into words like `run` of an [external command](#external-commands), never handed to a shell; `{path}` is the video, added at the end when no word is `{path}`. kura adds nothing else, so put `--` before `{path}` yourself. `~` is not expanded; a program with a `/` is relative to the folder kura was started in. `Ctrl-r` applies a change (shown for confirmation first). |
 
 ### `[agent]`
 
@@ -299,6 +300,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `open` | Open (in the command menu: run; in the compare menu: compare) | filer, changes, my_changes, worktrees, hosts, history, bookmarks, commands, compare |
 | `open_external` | Open with the default app | filer, preview |
 | `open_editor` | Open in the editor | filer, changes |
+| `play_video` | Play the video in the terminal with mpv (q to come back) | filer, preview |
 | `toggle_mark` | Mark / unmark | filer |
 | `mark_pattern` | Mark files by pattern (folders: end it with /) | filer |
 | `unmark_pattern` | Unmark files by pattern (folders: end it with /) | filer |

@@ -44,6 +44,7 @@ A server that stops answering, or stops taking what kura sends, for 30 seconds e
 | Rename (`r`), bulk rename (`E`), new folder (`F`), delete (`x` / `X`) | yes |
 | Copy from one host to another with `y` / `p` | no (use `c` / `m`) |
 | git status, `M` / `i`, diff (`D`), `e`, `o`, `Y`, `W`, file watching | not yet: `Only available for local directories` |
+| Playing a video (`w`) | not yet: `Videos on an ssh host cannot be played yet` (mpv runs on this machine; with herdr --remote, kura runs on the host and plays it with the host's mpv, see [Playing a video](@/docs/preview.md#play)) |
 
 Copies to or from a host run in the background and show their progress in the status line (`Copying 3/10 big.iso 12.3/80.0 MiB  Esc: cancel`). `Esc` in the file list stops: the file being copied is removed (and a folder copied only in part), the ones already copied stay, and an overwrite that was stopped leaves the original. Both panes on a host share one connection, so while a copy uses it, the text preview (`P`) of that host's files says `Busy: a copy is using this host; the preview follows when it is done` instead of waiting. Permissions are copied along. A move (`m`) removes a source only after it was copied completely; within one host it is a rename. A move shows `Moving 3/10 …` instead of `Copying`.
 

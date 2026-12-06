@@ -28,6 +28,7 @@ weight = 3
 | `Enter` | フォルダに入る／テキストファイルをビューアで開く（圧縮ファイルは[中身の一覧](@/docs/preview.ja.md#archives)）／画像・動画・PDF・Office 文書を反対側のペインにプレビュー |
 | `o` | 既定のアプリで開く（`KURA_OPENER` で変更可） |
 | `e` | エディタで開く（`$VISUAL`、`$EDITOR`、`vi`）。Office 文書と PDF は既定のアプリで開く |
+| `w` | 動画を端末の中で mpv で再生する。mpv で `q` を押すと kura に戻る（[動画の再生](@/docs/preview.ja.md#play) を参照） |
 | `v` | エントリをマーク／解除 |
 | `+` / `-` | パターンに合うファイルに印を付ける／外す（`*.jpg`。`*` でファイル全部。`2024-*/` でフォルダ。[マーク](@/docs/basics.ja.md)） |
 | `*` | 印を反転 |
@@ -162,6 +163,7 @@ Herdr.app については、[herdr の discussion #6137 での報告](https://gi
 | `gg` / `G`、`Home` / `End` | 一覧の最初／最後の画像・動画・文書へ |
 | `]` / `[`、`PageDown` / `PageUp` | PDF・Office 文書の次／前のページへ（回数付き: `3]`） |
 | `o` | 既定のアプリで開く |
+| `w` | 動画を端末の中で mpv で再生する（[動画の再生](@/docs/preview.ja.md#play) を参照） |
 | `a` | 赤ペン：画像やページに書き込んでエージェントに送る（[赤ペン](@/docs/preview.ja.md#red-pen) を参照） |
 | `f` | 全画面／ペインに戻す（[全画面](@/docs/preview.ja.md#full-screen) を参照） |
 | `r` / `R` | 画像を右／左に 90° 回して見る。ファイルは変えない（[回転](@/docs/preview.ja.md#rotate) を参照） |
