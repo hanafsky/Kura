@@ -93,6 +93,11 @@ pub fn load(request: &Request, cancelled: &dyn Fn() -> bool) -> Option<Loaded> {
     // A folder named like an archive was caught above (the preview) or
     // entered (`Enter`).
     if let Some(kind) = crate::archive::kind(path) {
+        // Inside an archive each part of it would be unpacked again.
+        if request.fs.archive_base().is_some() {
+            let text = crate::archive_fs::NESTED.get().to_string();
+            return Some(Loaded::Message(text));
+        }
         return load_archive(request, kind, title, cancelled);
     }
     let bytes = match request

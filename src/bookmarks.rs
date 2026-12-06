@@ -80,6 +80,8 @@ pub fn format_line(location: &Location, homes: &[PathBuf]) -> Option<String> {
             None => p.to_str()?.to_string(),
         },
         Location::Remote { host, path } => format!("{host}:{}", path.to_str()?),
+        // Not kept: entering an archive reads it first.
+        Location::Archive { .. } => return None,
     };
     (!line.contains(['\n', '\r'])).then_some(line)
 }

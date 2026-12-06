@@ -26,6 +26,10 @@ pub enum Location {
     /// A directory on an ssh host (a `Host` of `~/.ssh/config`), reached
     /// over SFTP; see [`crate::sftp`].
     Remote { host: String, path: PathBuf },
+    /// Inside the archive `outer` (a zip or tar file, local or on an ssh
+    /// host), read-only, see [`crate::archive_fs`]. `path` is the
+    /// archive's own path followed by the path in it.
+    Archive { outer: Box<Location>, path: PathBuf },
 }
 
 impl Location {
@@ -33,28 +37,50 @@ impl Location {
     pub fn path(&self) -> &Path {
         match self {
             Location::Local(p) => p,
-            Location::Remote { path, .. } => path,
+            Location::Remote { path, .. } | Location::Archive { path, .. } => path,
         }
     }
 
     /// The directory if it is on the local filesystem; local-only features
-    /// (git, watcher, media, diff, ADE) work only then.
+    /// (git, watcher, media, diff, ADE) work only then (not inside an
+    /// archive, which is no folder on the disk).
     pub fn local_path(&self) -> Option<&Path> {
         match self {
             Location::Local(p) => Some(p),
-            Location::Remote { .. } => None,
+            Location::Remote { .. } | Location::Archive { .. } => None,
         }
     }
 
-    /// The ssh host, for a remote location.
+    /// The ssh host, for a remote location; inside an archive, the host
+    /// the archive is on (the connection its contents are read through).
     pub fn host(&self) -> Option<&str> {
         match self {
             Location::Local(_) => None,
             Location::Remote { host, .. } => Some(host),
+            Location::Archive { outer, .. } => outer.host(),
         }
     }
 
-    /// The same kind of location (same host), at another path.
+    /// The archive the location is in, if any.
+    pub fn archive(&self) -> Option<&Location> {
+        match self {
+            Location::Archive { outer, .. } => Some(outer),
+            _ => None,
+        }
+    }
+
+    /// The location outside any archive: the archive itself for a place
+    /// in one (what the AI guard and the log judge it by), else itself.
+    pub fn outside(&self) -> &Location {
+        match self {
+            Location::Archive { outer, .. } => outer,
+            other => other,
+        }
+    }
+
+    /// The same kind of location (same host, same archive), at another
+    /// path. A path outside the archive is on the filesystem the archive
+    /// is on.
     pub fn with_path(&self, path: PathBuf) -> Location {
         match self {
             Location::Local(_) => Location::Local(path),
@@ -62,21 +88,35 @@ impl Location {
                 host: host.clone(),
                 path,
             },
+            Location::Archive { outer, .. } if path.starts_with(outer.path()) => {
+                Location::Archive {
+                    outer: outer.clone(),
+                    path,
+                }
+            }
+            Location::Archive { outer, .. } => outer.with_path(path),
         }
     }
 
-    /// Whether both are on the same filesystem (local, or the same host),
-    /// so that a path of one can be used on the other.
+    /// Whether both are on the same filesystem (local, or the same host;
+    /// inside the same archive), so that a path of one can be used on the
+    /// other.
     pub fn same_fs(&self, other: &Location) -> bool {
-        self.host() == other.host()
+        match (self.archive(), other.archive()) {
+            (None, None) => self.host() == other.host(),
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
     }
 
     /// How the location is shown in a pane title: the path, prefixed
-    /// with `<host>:` for a remote one.
+    /// with `<host>:` for a remote one. Inside an archive the path goes
+    /// on through the archive (`~/a.zip/dir`).
     pub fn display(&self, homes: &[PathBuf]) -> String {
         match self {
             Location::Local(p) => crate::home::tilde_path(p, homes),
             Location::Remote { host, path } => format!("{host}:{}", path.display()),
+            Location::Archive { outer, path } => outer.with_path(path.clone()).display(homes),
         }
     }
 }
@@ -338,6 +378,12 @@ pub trait Fs: Send + Sync {
         let mut writer = self.open_write(dst)?;
         io::copy(&mut reader, &mut writer)?;
         writer.flush()
+    }
+
+    /// For a filesystem inside an archive ([`crate::archive_fs`]): the
+    /// filesystem the archive is on.
+    fn archive_base(&self) -> Option<std::sync::Arc<dyn Fs>> {
+        None
     }
 
     /// Whether `path` is a directory (following symlinks).

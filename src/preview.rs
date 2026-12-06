@@ -295,7 +295,15 @@ fn binary_size(bytes: u64) -> String {
     format!("{v:.1} {}", UNITS[i])
 }
 
-fn too_large(len: u64, max: u64) -> String {
+fn too_large(len: u64, max: u64, archive: bool) -> String {
+    if archive {
+        return tf!(
+            "Too large to preview inside an archive ({}; limit {})",
+            "圧縮ファイルの中でプレビューするには大きすぎる ({}; 上限 {})",
+            binary_size(len),
+            binary_size(max)
+        );
+    }
     tf!(
         "Too large to preview over ssh ({}; limit {})",
         "ssh 越しにプレビューするには大きすぎる ({}; 上限 {})",
@@ -309,7 +317,17 @@ fn too_large(len: u64, max: u64) -> String {
 /// keeps the file name, so its type is still told by its extension. The
 /// error is the line shown in the preview.
 fn fetch(fetch: &Fetch, host: &str, path: &Path, cache: &Path) -> Result<PathBuf, String> {
+    // Out of an archive ([`crate::app::media_origin`]) rather than a host.
+    let archive = host.starts_with("archive:");
     let failed = |e: io::Error| {
+        let reason = e.to_string();
+        let e = crate::archive_fs::localized(&reason).unwrap_or(&reason);
+        if archive {
+            return tf!(
+                "Cannot read out of the archive: {e}",
+                "圧縮ファイルから読めない: {e}"
+            );
+        }
         tf!(
             "Cannot fetch over ssh: {e}",
             "ssh 越しに取ってこられない: {e}"
@@ -323,7 +341,7 @@ fn fetch(fetch: &Fetch, host: &str, path: &Path, cache: &Path) -> Result<PathBuf
         }
     };
     if len > fetch.max {
-        return Err(too_large(len, fetch.max));
+        return Err(too_large(len, fetch.max, archive));
     }
     let name = path
         .file_name()
@@ -352,7 +370,7 @@ fn fetch(fetch: &Fetch, host: &str, path: &Path, cache: &Path) -> Result<PathBuf
     })();
     let result = match copied {
         // Grew past the limit since it was listed.
-        Ok(n) if n > fetch.max => Err(too_large(n, fetch.max)),
+        Ok(n) if n > fetch.max => Err(too_large(n, fetch.max, archive)),
         Ok(_) => std::fs::rename(&part, &local).map_err(failed),
         Err(e) => Err(failed(e)),
     };

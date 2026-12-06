@@ -310,7 +310,15 @@ impl Pane {
     /// listing are left untouched.
     pub fn change_dir(&mut self, path: PathBuf) -> io::Result<()> {
         let location = self.location.with_path(path);
-        self.open(self.fs.clone(), location)
+        // Out of an archive: back on the filesystem it is on.
+        let fs = match (&self.location, &location) {
+            (Location::Archive { .. }, Location::Archive { .. }) => self.fs.clone(),
+            (Location::Archive { .. }, _) => {
+                self.fs.archive_base().unwrap_or_else(|| self.fs.clone())
+            }
+            _ => self.fs.clone(),
+        };
+        self.open(fs, location)
     }
 
     /// Move to the local directory `path` (a path from outside the pane:
@@ -378,7 +386,9 @@ impl Pane {
 /// right edge by a long path. e.g. `Permission denied: a_locked`.
 pub fn fs_error_message(err: &io::Error, path: &Path) -> String {
     let mut reason = err.to_string();
-    if let Some(text) = crate::sftp::localized(&reason) {
+    if let Some(text) =
+        crate::sftp::localized(&reason).or_else(|| crate::archive_fs::localized(&reason))
+    {
         reason = text.to_string();
     }
     // Drop the trailing " (os error N)" that std appends to OS errors.
@@ -418,6 +428,14 @@ pub fn media_flags(pane: &Pane) -> Vec<bool> {
 
 /// Where `pane`'s files are, for the media preview.
 pub fn media_origin(pane: &Pane) -> Origin {
+    // Inside an archive the files are read out of it, like from a host;
+    // the archive (and its host) keys what was fetched.
+    if let Some(outer) = pane.location.archive() {
+        return Origin::Remote {
+            host: format!("archive:{}", outer.display(&[])),
+            fs: pane.fs.clone(),
+        };
+    }
     match (pane.local_dir(), pane.location.host()) {
         (None, Some(host)) => Origin::Remote {
             host: host.to_string(),
@@ -639,6 +657,9 @@ pub struct App {
     pub tasks: crate::task::Tasks,
     /// Folder totals (`I`) and the walk adding one up ([`crate::dir_size`]).
     pub sizes: crate::dir_size::Sizes,
+    /// The archive being read to enter it, and the tables of contents
+    /// kept ([`crate::archive_fs`]).
+    pub archives: crate::archive_fs::Archives,
     /// The free space of the panes' disks ([`crate::free_space`]).
     pub free_space: crate::free_space::FreeSpace,
     /// Watcher reloads of the panes a task writes in ([`TaskReloads`]).
@@ -779,6 +800,7 @@ impl App {
             progress: Box::new(crate::progress::Silent),
             tasks: crate::task::Tasks::default(),
             sizes: crate::dir_size::Sizes::default(),
+            archives: crate::archive_fs::Archives::default(),
             free_space: crate::free_space::FreeSpace::default(),
             task_reloads: TaskReloads::default(),
             keymap: crate::keymap::Keymap::default(),
@@ -1343,9 +1365,9 @@ impl App {
         // On an ssh host the modification time of the listing is used, so
         // that a draw costs no round trip. Here the file is looked up on
         // the event loop (only reading it is not).
-        let (mtime, special) = match host {
-            Some(_) => (listed_mtime, false),
-            None => match std::fs::metadata(&path) {
+        let (mtime, special) = match pane.local_dir() {
+            None => (listed_mtime, false),
+            Some(_) => match std::fs::metadata(&path) {
                 Ok(m) => (m.modified().ok(), crate::text_load::is_special(&m)),
                 Err(_) => (None, false),
             },
@@ -1509,10 +1531,14 @@ impl App {
     }
 
     pub fn on_enter(&mut self) {
-        let pane = self.current_pane_mut();
-        let Some(path) = pane.selected_path() else {
+        let Some(path) = self.current_pane().selected_path() else {
             return;
         };
+        // Into an archive, like into a folder.
+        if self.enter_archive(&path) {
+            return;
+        }
+        let pane = self.current_pane_mut();
         if pane.fs.is_dir(&path) {
             if let Err(e) = pane.change_dir(path.clone()) {
                 self.notify_error(fs_error_message(&e, &path));
@@ -1537,10 +1563,16 @@ impl App {
         let archive = crate::archive::kind(&path).is_some();
         if pane.local_dir().is_none() && size > REMOTE_VIEW_MAX && !archive {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let text = tt!(
-                "Too large to view over ssh: {name}",
-                "ssh 越しに見るには大きすぎる: {name}"
-            );
+            let text = match pane.location.archive() {
+                Some(_) => tt!(
+                    "Too large to view inside an archive: {name}",
+                    "圧縮ファイルの中で見るには大きすぎる: {name}"
+                ),
+                None => tt!(
+                    "Too large to view over ssh: {name}",
+                    "ssh 越しに見るには大きすぎる: {name}"
+                ),
+            };
             self.notify_info(text);
             return;
         }

@@ -37,7 +37,7 @@ A server that stops answering, or stops taking what kura sends, for 30 seconds e
 | Free space in the pane's border | yes, if the server has `statvfs@openssh.com` |
 | Text viewer (`Enter`, files up to 8 MiB) and preview (`P`) | yes, read in the background |
 | Image, video, PDF and Office previews (`Enter` and `P`, files up to 64 MiB by default) | yes, fetched first (see below) |
-| [Archive contents](@/docs/preview.md#archives) (`Enter` and `P`): zip of any size, tar (also tar.gz, …) up to 64 MiB by default | yes, only the table of contents of a zip is read |
+| [Archive contents](@/docs/preview.md#archives) (`P`) and [going into an archive](@/docs/preview.md#inside-archives) (`Enter`): zip of any size, tar (also tar.gz, …) up to 64 MiB by default | yes, of a zip only the table of contents and the items read are fetched |
 | Copy with `y` / `p` between the host and a local pane, both ways (files and folders) | yes, with progress |
 | Copy (`c`) and move (`m`) to the other pane: between the host and a local pane, within the host, or to another host | yes, with progress |
 | Copy within the host | yes |

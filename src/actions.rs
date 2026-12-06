@@ -147,9 +147,19 @@ pub fn copy_selection(app: &mut App) {
 /// an ssh host are copied across to a local pane and the other way round
 /// (not from one host to another).
 pub fn paste(app: &mut App) {
+    let (from, to) = (
+        app.clipboard.location.clone(),
+        app.current_pane().location.clone(),
+    );
+    if refuse_archive(app, &from, &to, false) {
+        return;
+    }
     let pane = app.current_pane();
     let clip = &app.clipboard;
-    if !clip.location.same_fs(&pane.location)
+    // From an archive on a host to a folder on it is read through the
+    // same connection.
+    let host_of = |l: &Location| l.outside().host().map(str::to_string);
+    if host_of(&clip.location) != host_of(&pane.location)
         && clip.location.host().is_some()
         && pane.location.host().is_some()
     {
@@ -200,6 +210,13 @@ fn transfer_items(app: &mut App, items: Vec<PathBuf>, moving: bool) {
         PaneType::Left => (&app.left, &app.right),
         PaneType::Right => (&app.right, &app.left),
     };
+    if refuse_archive(app, &src.location.clone(), &dst.location.clone(), moving) {
+        return;
+    }
+    let (src, dst) = match app.active {
+        PaneType::Left => (&app.left, &app.right),
+        PaneType::Right => (&app.right, &app.left),
+    };
     let to = dst.location.display(&app.homes);
     let transfer = if moving {
         Transfer::Move { to }
@@ -233,6 +250,16 @@ fn transfer_items(app: &mut App, items: Vec<PathBuf>, moving: bool) {
     );
     let reason = denied_transfer(app, &items, &src.location, &dst.location);
     start_transfer(app, pending, reason);
+}
+
+/// Refuse (with why) a copy or move into an archive, or a move out of one:
+/// inside an archive is read-only ([`crate::archive_fs`]).
+fn refuse_archive(app: &mut App, src: &Location, dst: &Location, moving: bool) -> bool {
+    let refused = dst.archive().is_some() || (moving && src.archive().is_some());
+    if refused {
+        app.notify_error(crate::archive_fs::READ_ONLY);
+    }
+    refused
 }
 
 /// The error for copying or moving the folder `p` into itself.
@@ -281,6 +308,13 @@ fn drop_from_outside(app: &mut App, paths: &[PathBuf], to: PaneType, moving: boo
     };
     let here = Location::Local(PathBuf::from("/"));
     if refuse_busy_at(app, &here, paths, moving) {
+        return;
+    }
+    let dst = match to {
+        PaneType::Left => &app.left,
+        PaneType::Right => &app.right,
+    };
+    if refuse_archive(app, &here, &dst.location.clone(), moving) {
         return;
     }
     let dst = match to {
@@ -556,7 +590,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
     let clear_marks = pending.transfer != Transfer::Paste && pending.clear_marks;
     let (src_fs, dst_fs) = (pending.src_fs.clone(), pending.dst_fs.clone());
     let (same_fs, local, dst_local) = (pending.same_fs, !pending.ssh, pending.dst_local);
-    let failures = pending.failures;
+    let mut failures = pending.failures;
     let left_host = pending.hosts.dst.clone();
     let dst_host = pending.hosts.dst.clone();
     let done = PasteDone {
@@ -564,6 +598,15 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         hosts: pending.hosts,
     };
     let work: crate::task::Work = Box::new(move |progress| {
+        // Out of an archive: what it unpacks to must fit (a zip bomb
+        // states its size too; more than that is never written).
+        let steps = match crate::archive_fs::refuse_no_space(&*src_fs, &*dst_fs, &dst_dir, &steps) {
+            Some(failure) => {
+                failures.push(failure);
+                Vec::new()
+            }
+            None => steps,
+        };
         let mut copier = Copier {
             progress: Some(progress),
             moving,
