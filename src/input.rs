@@ -1002,7 +1002,12 @@ fn handle_paste<B: Backend<Error = io::Error> + Write>(
     // Files dropped on the terminal are on this machine, also when the
     // pane shows an ssh host.
     let exists = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok();
-    match route_paste(&app.mode, text, &exists) {
+    match route_paste(
+        &app.mode,
+        text,
+        &exists,
+        crate::drop::WslDrop::detect().as_ref(),
+    ) {
         PasteUse::Type(chars) => {
             for c in chars.chars() {
                 if run_command(terminal, app, keys, Command::InsertChar(c))?.is_break() {

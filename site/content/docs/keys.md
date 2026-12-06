@@ -110,7 +110,7 @@ The mouse does nothing while a name is typed (search, rename, new folder, patter
 
 `j` / `k` and `↓` / `↑` move in the menu, and a click chooses a row. Copying and moving work as `c` / `m`: a name already taken asks Overwrite / Skip / Keep both, `u` takes it back, and it is in `kura log`. On an ssh host the files are uploaded. A file moved into the folder it is in, and a folder dropped into itself, are refused; a file copied into its own folder is kept as `name (copy)`.
 
-Pasted text counts as a drop only when every path in it exists (absolute paths or `file://` URLs; escaped with `\`, quoted, or one per line). Other text pasted on the file list is not run as keys. While a name is typed (search, rename, new folder, pattern, a note of the red pen, the `z` list), a paste goes into the prompt as text, also for dropped files (line breaks are left out).
+Pasted text counts as a drop only when every path in it exists (absolute paths or `file://` URLs; escaped with `\`, quoted, or one per line). Under WSL, Windows paths dropped from Windows apps count too (`C:\…` as `/mnt/c/…`, `\\wsl.localhost\<distro>\…` as `/…`; see [WSL](@/docs/wsl.md#drop-from-windows)). Other text pasted on the file list is not run as keys. While a name is typed (search, rename, new folder, pattern, a note of the red pen, the `z` list), a paste goes into the prompt as text, also for dropped files (line breaks are left out).
 
 **Between the panes.** With the mouse on, drag an entry onto the other pane and let go: the same menu asks. With marks, all marked entries go.
 
