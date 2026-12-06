@@ -3856,17 +3856,25 @@ mod tests {
         }
 
         #[test]
-        fn edits_kura_cannot_show_are_answered_not_implemented() {
+        fn edits_kura_cannot_show_are_answered_not_implemented_and_said_loudly() {
             let tmp = abcd();
             let big = tmp.path().join("big");
             fs::write(&big, vec![b'x'; 1 << 21]).unwrap();
             let mut s = setup(tmp.path(), true);
-            s.app.guard = deny_policy(tmp.path(), &["a"]);
             let ws = s.ws.as_mut().unwrap();
             let path = |n: &str| tmp.path().join(n).to_str().unwrap().to_string();
-            for (id, file) in [(5, path("a")), (6, path("big")), (7, "rel/x".to_string())] {
+            for (id, file) in [(6, path("big")), (7, "rel/x".to_string())] {
                 send(ws, &open_diff(id, &file, "A\n", "t"));
-                assert!(until(&mut s.app, |app| message(app).contains("not shown here")));
+                assert!(until(&mut s.app, |app| message(app)
+                    .contains("Cannot show the diff")));
+                // Claude Code shows none either: the user is told so, as an
+                // error.
+                assert!(message(&s.app).contains("answer No if unsure"));
+                assert!(s
+                    .app
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| m.level == crate::app::MessageLevel::Error));
                 let reply = read_json(ws);
                 assert_eq!(reply["id"], id);
                 // "Not implemented": Claude Code keeps its own Yes / No.
@@ -3875,6 +3883,66 @@ mod tests {
                 s.app.message = None;
             }
             assert!(matches!(s.app.mode, Mode::Filer));
+        }
+
+        #[test]
+        fn a_diff_cut_short_says_so_in_its_title() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            let n = tmp.path().join("long").to_str().unwrap().to_string();
+            let long: String = (0..crate::claude_diff::MAX_SHOWN_LINES + 10)
+                .map(|i| format!("{i}\n"))
+                .collect();
+            send(s.ws.as_mut().unwrap(), &open_diff(5, &n, &long, "t1"));
+            assert!(until(&mut s.app, in_diff));
+            let Mode::Viewer { doc, .. } = &s.app.mode else {
+                unreachable!()
+            };
+            assert!(doc.title.contains("lines only"), "{}", doc.title);
+        }
+
+        #[test]
+        fn paths_denied_to_ai_are_shown_to_the_user() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            s.app.guard = deny_policy(tmp.path(), &["a"]);
+            let ws = s.ws.as_mut().unwrap();
+            let a = tmp.path().join("a").to_str().unwrap().to_string();
+            send(ws, &open_diff(5, &a, "A\n", "t1"));
+            assert!(until(&mut s.app, in_diff));
+            assert!(viewer_lines(&s.app).contains(&"+A".to_string()));
+            // Nothing goes back to Claude Code.
+            assert_eq!(next_or_ping(ws)["id"], 999);
+        }
+
+        #[test]
+        fn past_the_limit_the_oldest_diff_goes_unanswered() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            // Elsewhere, so that the diffs wait.
+            let _ = s.app.apply(Command::SortMenu);
+            let ws = s.ws.as_mut().unwrap();
+            let a = tmp.path().join("a").to_str().unwrap().to_string();
+            let max = crate::claude_diff::MAX_DIFFS;
+            for i in 0..=max {
+                send(
+                    ws,
+                    &open_diff(i as u64, &a, &format!("{i}\n"), &format!("t{i}")),
+                );
+            }
+            assert!(until(&mut s.app, |app| message(app)
+                .contains("opens back in the file list")
+                && app.claude_ide.as_ref().unwrap().diffs.tabs().last()
+                    == Some(&format!("t{max}"))));
+            let tabs = s.app.claude_ide.as_ref().unwrap().diffs.tabs();
+            assert_eq!(tabs.len(), max);
+            assert_eq!(tabs[0], "t1");
+            // None answered, not even the one dropped.
+            assert_eq!(next_or_ping(ws)["id"], 999);
+            // The oldest kept opens first.
+            let _ = s.app.apply(Command::Back);
+            assert!(until(&mut s.app, in_diff));
+            assert!(viewer_lines(&s.app).contains(&"+1".to_string()));
         }
 
         #[test]

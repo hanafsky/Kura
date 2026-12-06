@@ -39,7 +39,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -70,6 +70,9 @@ pub const MAX_MENTIONS: usize = 100;
 /// `Y`s waiting to be written to one connection (each up to
 /// [`MAX_MENTIONS`] mentions); a connection with this many is skipped.
 const QUEUE: usize = 16;
+/// Events waiting for the UI; a connection's thread waits when they are
+/// this many.
+const EVENTS: usize = 16;
 /// How long an upgrade may take in all, however its bytes trickle in.
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(3);
 /// How long a connection's thread waits for a message before it writes
@@ -359,7 +362,9 @@ impl Ide {
     /// lock file in `dir` with `folders`. What goes wrong comes as
     /// [`Event::Failed`].
     pub fn start(dir: PathBuf, folders: Vec<PathBuf>) -> Ide {
-        let (event_tx, events) = mpsc::channel();
+        // Bounded: a connection flooding `openDiff` (each up to
+        // [`MAX_MESSAGE`]) waits for the UI instead of filling memory.
+        let (event_tx, events) = mpsc::sync_channel(EVENTS);
         let shared = Arc::new(Shared {
             clients: Mutex::new(Vec::new()),
             pending: Mutex::new(Vec::new()),
@@ -486,7 +491,7 @@ fn remove_lock(shared: &Shared) {
 
 /// The server's first thread: listen, write the lock file, then accept on
 /// a thread of its own.
-fn serve(dir: &Path, shared: &Arc<Shared>, events: &Sender<Event>) -> io::Result<()> {
+fn serve(dir: &Path, shared: &Arc<Shared>, events: &SyncSender<Event>) -> io::Result<()> {
     // std makes its sockets close-on-exec.
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
@@ -580,7 +585,12 @@ impl Write for Timed {
     }
 }
 
-fn accept_loop(listener: &TcpListener, token: &str, shared: &Arc<Shared>, events: &Sender<Event>) {
+fn accept_loop(
+    listener: &TcpListener,
+    token: &str,
+    shared: &Arc<Shared>,
+    events: &SyncSender<Event>,
+) {
     for stream in listener.incoming() {
         if shared.stop.load(Ordering::SeqCst) {
             return;
@@ -665,7 +675,7 @@ fn connection(
     id: u64,
     token: &str,
     shared: &Arc<Shared>,
-    events: &Sender<Event>,
+    events: &SyncSender<Event>,
 ) {
     let slot = Slot { shared, id };
     let upgraded = (|| {
