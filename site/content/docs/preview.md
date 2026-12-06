@@ -38,7 +38,7 @@ The rendered view:
 
 - Text files are highlighted; only the first 256 KiB is read. They are read in the background like images: moving the cursor quickly over large files or files on an ssh host never blocks keys, and only the file the cursor stops on is shown ("Loading…" while it takes longer than a moment). A file changed on disk keeps showing its old contents until the new ones are read.
 - Directories and binary files show a short note. A FIFO, a device or anything else that is not a regular file is not read: it shows `Not a regular file` (and `Enter` does not open it).
-- Images and videos are shown in place (a video as its thumbnail and info), and PDF / Office documents as their first page (see [PDF and Office documents](#pdf-and-office-documents)).
+- Images and videos are shown in place (a video as its thumbnail and info), PDF / Office documents as their first page (see [PDF and Office documents](#pdf-and-office-documents)), and HTML files drawn by a browser (see [HTML files](#html); `T` switches to the text).
 - Images load in the background ("Loading…" meanwhile), so moving quickly never blocks keys. The images / videos before and after the cursor are loaded ahead, and up to 5 previews (about 128 MB, shared with the `Enter` preview) are kept until `P` is closed.
 - `Enter` on an image switches to the `Enter` preview below; closing it returns to the `P` preview.
 - While the preview is open, `D` only says `Close the preview first`, because the other pane's cursor is hidden.
@@ -146,7 +146,7 @@ zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
 
 ## Red pen {#red-pen}
 
-`a` in the preview (`Enter`) marks up the shown image, or the shown page of a PDF or Office document, and hands it to a coding agent with numbered notes. The original file is never written.
+`a` in the preview (`Enter`) marks up the shown image, or the shown page of a PDF, an Office document or an [HTML file](#html), and hands it to a coding agent with numbered notes. The original file is never written.
 
 | Key | Action |
 | --- | --- |
@@ -166,6 +166,27 @@ With the mouse on (`[general] mouse = true` or `KURA_MOUSE=on`), a left drag tha
 **Sending.** Like `Y` ([Agent terminals](@/docs/agents.md#y-send-path-to-an-agent)): inside herdr the request is typed into the agent pane without pressing Enter, with the same target dialog, `KURA_SEND_CONFIRM` and AI guard checks; elsewhere it is copied to the clipboard. The request is in the language of the screen, e.g. `Look at @shot.annotated.png and fix the parts marked in red. ① make it lighter ② delete this line`. Frames without a note keep their number on the image but are not listed.
 
 {{ <clip name="red-pen" lang="en" /> }}
+
+## HTML files {#html}
+
+`Enter` on an HTML file (`.html`, `.htm`, `.xhtml`) shows it drawn as an image, as a browser would show it, so that you can check how a slide deck made in HTML looks and mark it up with the [red pen](#red-pen). The `P` preview shows it the same way. kura draws it with the Chrome, Chromium or Edge already on the machine (none comes with kura):
+
+- **macOS**: `Google Chrome`, `Chromium` or `Microsoft Edge` in `/Applications` or `~/Applications`.
+- **Linux**: `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `microsoft-edge` or `microsoft-edge-stable` on `PATH` (also looked for on macOS, after the apps).
+- **WSL**: a browser on the Linux side first; without one, Edge or Chrome of Windows (`/mnt/c/Program Files…`), given Windows paths (`wslpath -w`). This last way has not been tried on a real WSL yet: if it fails, install Chromium on the Linux side (`sudo apt install chromium` or `chromium-browser`, or Google Chrome's `.deb`).
+- Without a browser, HTML files are shown as text, highlighted, as before; `Enter` says `No Chrome / Chromium / Edge found: HTML is shown as text`.
+
+How it is drawn:
+
+- The browser runs headless (`--headless=new --screenshot`) in a window of `[preview] html_size` (`1920x1080`, a 16:9 screen, by default), with a fresh profile in a temporary folder, removed afterwards.
+- **No network**: every request goes to a proxy that is not there (loopback addresses too), host names do not resolve, and WebRTC cannot go around the proxy. Files next to the page are read: CSS, scripts, images and fonts in its folder show as they would. Fonts and libraries loaded from the web (a CDN) are missing.
+- Scripts run (slide frameworks need them), and get about 3 seconds of the page's time (timers, animations) before it is drawn. A page's scripts cannot read other files on the machine (`--allow-file-access-from-files` is not given).
+- **Pages**: the first screen of the page. A [reveal.js](https://revealjs.com/) deck gets a page per slide (vertical slides included), each drawn with all its fragments shown: `]` / `[` turn them like PDF pages, and the title shows `3/12`. A long page is not cut into pages yet: only its first screen is shown.
+- Drawing runs in the background ("Drawing…" meanwhile), one browser at a time; each run of the browser is stopped after 15 seconds. Moving the cursor to another file or closing the preview (`Esc`) stops it, with every process it started. Drawn pages are kept like converted documents (per file path, time and size, and the page size) and removed when kura exits; HTML files are drawn only when shown, never ahead.
+- `T` switches to the text: in the preview (`Enter`) it opens the text viewer, where `m` goes back to the image; in the `P` preview `T` switches between the image and the text, and the choice is kept as the cursor moves to other files (like Markdown).
+- The red pen (`a`) marks up the drawn page and saves `deck.annotated.png`, or `deck.p3.annotated.png` for slide 3 of a deck.
+- On an ssh host or inside an archive, the HTML file alone is copied out and drawn (within `[preview] remote_max_size`); the CSS, scripts and images next to it are not there, which the info line says, so it may look broken.
+- `[preview] html = false` shows HTML files as text again. `[preview] html_renderer` draws them with another command, e.g. `html_renderer = "wkhtmltoimage --width {width} {path} {out}"`: it gets `{path}`, `{url}` (the `file://` URL), `{out}` (the PNG to write, needed), `{width}` and `{height}`, is split into words like an external command's `run` (no shell), and its image is cut into pages as tall as the page size. kura does not cut the network for such a command. See [Configuration](@/docs/config.md#preview).
 
 ## PDF and Office documents
 

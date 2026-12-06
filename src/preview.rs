@@ -50,7 +50,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::SystemTime;
 
@@ -66,7 +66,7 @@ use ratatui_image::{
 };
 
 use crate::vfs::Fs;
-use crate::{document, media};
+use crate::{document, html, media};
 
 /// Largest file fetched from an ssh host for a preview, unless the config
 /// file sets `[preview] remote_max_size`. Local files have no limit; over
@@ -99,10 +99,17 @@ enum Lane {
 }
 
 /// The lane loading `target` takes: a file on a host is fetched first, so
-/// whether it was converted is not known yet.
-fn lane_of(target: &Target, cache: &Path) -> Lane {
+/// whether it was converted is not known yet. HTML files a browser has
+/// to draw take it too, so only one browser runs at a time.
+fn lane_of(target: &Target, cache: &Path, tools: &document::Tools) -> Lane {
     let slow = match target.host {
-        Some(_) => document::kind(&target.path) == Some(document::DocKind::Office),
+        Some(_) => {
+            document::kind(&target.path) == Some(document::DocKind::Office)
+                || html::is_html(&target.path)
+        }
+        None if html::is_html(&target.path) => {
+            html::needs_render(&target.path, target.page, cache, tools)
+        }
         None => document::needs_conversion(&target.path, cache),
     };
     if slow {
@@ -459,6 +466,9 @@ struct Jobs {
     converts: VecDeque<Job>,
     /// Targets being loaded right now (until the result is received).
     running: HashSet<Target>,
+    /// Set to stop drawing a running target nobody wants any more (an
+    /// HTML file's browser is killed, see [`html::Drawer`]).
+    cancels: HashMap<Target, Arc<AtomicBool>>,
     /// Jobs taken by a worker whose result has not been received yet.
     busy: usize,
     /// Inner area of the preview block at the last draw; loads encode for
@@ -513,10 +523,16 @@ impl Queue {
     /// converted documents are (to tell which still need converting).
     fn set_loads(&self, loads: Vec<(Target, Option<Fetch>)>, cache: &Path) {
         let mut jobs = self.lock();
+        // Running targets no longer asked for are stopped.
+        for (target, flag) in &jobs.cancels {
+            if !loads.iter().any(|(t, _)| t == target) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
         let (converts, loads): (Vec<_>, Vec<_>) = loads
             .into_iter()
             .filter(|(t, _)| !jobs.running.contains(t))
-            .partition(|(t, _)| lane_of(t, cache) == Lane::Convert);
+            .partition(|(t, _)| lane_of(t, cache, &self.tools) == Lane::Convert);
         let job = |(t, fetch)| Job::Load(t, fetch);
         jobs.loads = loads.into_iter().map(job).collect();
         jobs.converts = converts.into_iter().map(job).collect();
@@ -535,6 +551,28 @@ impl Queue {
         jobs.loads.clear();
         jobs.converts.clear();
         jobs.encodes.clear();
+        for flag in jobs.cancels.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Drop the pending loads of HTML files and stop the running ones: a
+    /// browser is not left drawing a file that is not shown.
+    fn cancel_html(&self) {
+        let mut jobs = self.lock();
+        let html_load = |job: &Job| matches!(job, Job::Load(t, _) if html::is_html(&t.path));
+        jobs.loads.retain(|j| !html_load(j));
+        jobs.converts.retain(|j| !html_load(j));
+        for (target, flag) in &jobs.cancels {
+            if html::is_html(&target.path) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The flag that stops loading `target` (see [`Jobs::cancels`]).
+    fn cancel_flag(&self, target: &Target) -> Arc<AtomicBool> {
+        self.lock().cancels.get(target).cloned().unwrap_or_default()
     }
 
     fn idle(&self) -> bool {
@@ -559,6 +597,7 @@ impl Queue {
             if let Some(job) = next {
                 if let Job::Load(target, _) = &job {
                     jobs.running.insert(target.clone());
+                    jobs.cancels.insert(target.clone(), Arc::default());
                 }
                 jobs.busy += 1;
                 return Some(job);
@@ -572,6 +611,7 @@ impl Queue {
         let mut jobs = self.lock();
         if let Some(target) = loaded {
             jobs.running.remove(target);
+            jobs.cancels.remove(target);
         }
         jobs.busy = jobs.busy.saturating_sub(1);
     }
@@ -627,9 +667,15 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
             };
             let fetch_error = source.as_ref().err().cloned();
             let local_source = source.as_ref().ok().cloned();
+            let stop = queue.cancel_flag(&target);
+            let cancelled = move || stop.load(Ordering::Relaxed);
+            let copied_html = target.host.is_some() && html::is_html(&target.path);
             let loaded = match source {
-                Ok(local) => {
-                    media::load_with(&local, target.page, cache, &queue.tools).map(|mut l| {
+                Ok(local) => media::load_with(&local, target.page, cache, &queue.tools, &cancelled)
+                    .map(|mut l| {
+                        if copied_html && l.image.is_some() {
+                            l.info.push(html::COPIED_NOTE.get().to_string());
+                        }
                         if target.turns != 0 {
                             l.image = l.image.map(|img| media::rotate(img, target.turns));
                         }
@@ -639,8 +685,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                             }
                         }
                         l
-                    })
-                }
+                    }),
                 Err(reason) => Some(media::Loaded {
                     title: target
                         .path
@@ -1009,6 +1054,8 @@ impl Previewer {
     /// instant. The next [`Previewer::show`] replaces what is still pending.
     pub fn hide(&mut self) {
         self.hidden = true;
+        // Except HTML files: their browser stops when they are not shown.
+        self.queue.cancel_html();
     }
 
     /// Make images with `picker` from now on (the cell size became known
@@ -1197,7 +1244,9 @@ impl Previewer {
         };
         // External commands convert documents; images just load (and
         // files on a host are fetched first).
-        let waiting = if document::is_document(&target.path) && target.host.is_none() {
+        let waiting = if html::is_html(&target.path) {
+            Tr::new("Drawing…", "描画中…")
+        } else if document::is_document(&target.path) && target.host.is_none() {
             Tr::new("Converting…", "変換中…")
         } else {
             Tr::new("Loading…", "読み込み中…")
@@ -1265,6 +1314,7 @@ impl Previewer {
 
 impl Drop for Previewer {
     fn drop(&mut self) {
+        self.queue.clear();
         self.queue.lock().closed = true;
         self.queue.ready.notify_all();
     }
@@ -1520,18 +1570,44 @@ mod tests {
         let pptx = dir.path().join("a.pptx");
         std::fs::write(&pptx, b"x").unwrap();
         let local = |p: &Path| Target::first(None, p.to_path_buf());
-        assert_eq!(lane_of(&local(&pptx), &cache), Lane::Convert);
-        assert_eq!(lane_of(&local(Path::new("/d/a.png")), &cache), Lane::Load);
-        assert_eq!(lane_of(&local(Path::new("/d/a.pdf")), &cache), Lane::Load);
+        assert_eq!(
+            lane_of(&local(&pptx), &cache, &document::Tools::default()),
+            Lane::Convert
+        );
+        assert_eq!(
+            lane_of(
+                &local(Path::new("/d/a.png")),
+                &cache,
+                &document::Tools::default()
+            ),
+            Lane::Load
+        );
+        assert_eq!(
+            lane_of(
+                &local(Path::new("/d/a.pdf")),
+                &cache,
+                &document::Tools::default()
+            ),
+            Lane::Load
+        );
         let host = |p: &str| Target::first(Some("web"), PathBuf::from(p));
-        assert_eq!(lane_of(&host("/srv/a.docx"), &cache), Lane::Convert);
-        assert_eq!(lane_of(&host("/srv/a.pdf"), &cache), Lane::Load);
+        assert_eq!(
+            lane_of(&host("/srv/a.docx"), &cache, &document::Tools::default()),
+            Lane::Convert
+        );
+        assert_eq!(
+            lane_of(&host("/srv/a.pdf"), &cache, &document::Tools::default()),
+            Lane::Load
+        );
         // Converted already: turning its pages does not wait for others.
         let meta = std::fs::metadata(&pptx).unwrap();
         let key = cache.join(document::cache_key(&pptx, meta.modified().ok(), meta.len()));
         std::fs::create_dir(&key).unwrap();
         std::fs::write(key.join("document.pdf"), b"%PDF").unwrap();
-        assert_eq!(lane_of(&local(&pptx), &cache), Lane::Load);
+        assert_eq!(
+            lane_of(&local(&pptx), &cache, &document::Tools::default()),
+            Lane::Load
+        );
     }
 
     /// #107: while LibreOffice converts one document (played by a script
@@ -2141,6 +2217,62 @@ exit 1",
         assert!(matches!(&jobs.loads[0], Job::Load(t, _) if t == &paths[2]));
         assert_eq!(jobs.converts.len(), 1);
         assert!(matches!(&jobs.converts[0], Job::Load(t, _) if t == &paths[3]));
+    }
+
+    #[test]
+    fn html_loads_take_the_conversion_lane_and_stop_when_not_wanted() {
+        let tools = document::Tools {
+            browser: Some(html::Browser {
+                program: PathBuf::from("/nonexistent/chrome"),
+                windows: false,
+            }),
+            ..document::Tools::default()
+        };
+        let q = Queue::new(Picker::halfblocks(), tools.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.html"), dir.path().join("b.html"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let (ta, tb) = (Target::first(None, a), Target::first(None, b));
+        assert_eq!(lane_of(&ta, dir.path(), &tools), Lane::Convert);
+        assert_eq!(
+            lane_of(
+                &Target::first(Some("web"), PathBuf::from("/x.htm")),
+                dir.path(),
+                &tools
+            ),
+            Lane::Convert
+        );
+        q.set_loads(vec![(ta.clone(), None), (tb.clone(), None)], dir.path());
+        let Some(Job::Load(running, _)) = q.take(Lane::Convert) else {
+            panic!("no conversion");
+        };
+        assert_eq!(running, ta);
+        let flag = q.cancel_flag(&ta);
+        // Still wanted: it goes on.
+        q.set_loads(vec![(ta.clone(), None), (tb.clone(), None)], dir.path());
+        assert!(!flag.load(Ordering::Relaxed));
+        // The cursor moved on: stopped.
+        q.set_loads(vec![(tb.clone(), None)], dir.path());
+        assert!(flag.load(Ordering::Relaxed));
+        q.finish(Some(&ta));
+        assert!(!q.lock().cancels.contains_key(&ta));
+        // Hiding the preview drops HTML loads and stops the running one.
+        let Some(Job::Load(running, _)) = q.take(Lane::Convert) else {
+            panic!("no conversion");
+        };
+        assert_eq!(running, tb);
+        let flag = q.cancel_flag(&tb);
+        q.set_loads(
+            vec![
+                (tb.clone(), None),
+                (Target::first(None, "c.html".into()), None),
+            ],
+            dir.path(),
+        );
+        q.cancel_html();
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(q.lock().converts.is_empty() && q.lock().loads.is_empty());
     }
 
     #[test]

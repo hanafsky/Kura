@@ -826,7 +826,11 @@ impl App {
                 crate::vfs::Location::Remote { host, path } => self.guard.denied_remote(host, path),
                 crate::vfs::Location::Archive { .. } => true,
             });
-        let page = crate::document::is_document(&path).then_some(page);
+        // An HTML file's page is named when it has several (slides).
+        let pages = self.preview.page().map_or(1, |(_, total)| total);
+        let paged =
+            crate::document::is_document(&path) || (crate::html::is_html(&path) && pages > 1);
+        let page = paged.then_some(page);
         let mut session = Session::new(path, remote, page, image, self.preview.picker());
         session.denied = denied;
         self.annotation = Some(Box::new(session));

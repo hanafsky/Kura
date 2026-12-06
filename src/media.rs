@@ -86,17 +86,18 @@ pub fn is_media(path: &Path) -> bool {
     is_image(path) || is_video(path)
 }
 
-/// An image, a video, or a document this machine has the commands to
-/// preview (see [`document::backend_for`]).
+/// An image, a video, a document this machine has the commands to
+/// preview (see [`document::backend_for`]), or an HTML file it draws
+/// with a browser ([`crate::html::previewable`]).
 pub fn is_previewable(path: &Path) -> bool {
-    is_media(path) || document::backend_for(path).is_some()
+    is_media(path) || document::backend_for(path).is_some() || crate::html::previewable(path)
 }
 
 /// Worth loading before it is shown: everything but Office documents,
-/// which start LibreOffice (seconds of CPU) for a file that may never be
-/// looked at.
+/// which start LibreOffice (seconds of CPU), and HTML files, which start
+/// a browser, for a file that may never be looked at.
 pub fn prefetchable(path: &Path) -> bool {
-    document::kind(path) != Some(document::DocKind::Office)
+    document::kind(path) != Some(document::DocKind::Office) && !crate::html::is_html(path)
 }
 
 pub fn is_video(path: &Path) -> bool {
@@ -228,15 +229,17 @@ pub fn rotate(img: DynamicImage, turns: u8) -> DynamicImage {
 /// under `cache` (see [`crate::document`]). Slow (image decoding, ffmpeg,
 /// document conversion): call it off the UI thread.
 pub fn load(path: &Path, page: usize, cache: &Path) -> Option<Loaded> {
-    load_with(path, page, cache, document::Tools::get())
+    load_with(path, page, cache, document::Tools::get(), &|| false)
 }
 
 /// [`load`] with the document commands `tools` (tests pass stand-ins).
+/// Drawing an HTML file stops when `cancelled` turns true: None then.
 pub fn load_with(
     path: &Path,
     page: usize,
     cache: &Path,
     tools: &document::Tools,
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<Loaded> {
     if is_image(path) {
         Some(load_image(path))
@@ -244,8 +247,67 @@ pub fn load_with(
         Some(load_video(path))
     } else if document::is_document(path) {
         Some(load_document(path, page, cache, tools))
+    } else if crate::html::is_html(path) {
+        load_html(path, page, cache, tools, cancelled)
     } else {
         None
+    }
+}
+
+fn load_html(
+    path: &Path,
+    page: usize,
+    cache: &Path,
+    tools: &document::Tools,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Loaded> {
+    let title = file_name(path);
+    let Some(renderer) = crate::html::renderer(tools) else {
+        return Some(Loaded {
+            title,
+            image: None,
+            info: vec![
+                Tr::new("HTML is shown as text", "HTML はテキストで表示する")
+                    .get()
+                    .to_string(),
+            ],
+            pages: None,
+        });
+    };
+    let size = crate::html::page_size();
+    let drawer = crate::html::Drawer {
+        renderer: &renderer,
+        cache,
+        size,
+        timeout: crate::html::HTML_TIMEOUT,
+        cancelled,
+    };
+    match drawer.render(path, page) {
+        Ok(r) => Some(Loaded {
+            title,
+            image: Some(shrink(r.image)),
+            info: vec![format!(
+                "HTML  {}x{}  {}  {}",
+                size.0,
+                size.1,
+                human_size(fs::metadata(path).map(|m| m.len()).unwrap_or(0)),
+                Tr::new("(T: text)", "(T: テキスト)").get()
+            )],
+            pages: Some(r.pages),
+        }),
+        // Not wanted any more: nothing to show or keep.
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => None,
+        Err(e) => Some(Loaded {
+            title,
+            image: None,
+            info: vec![
+                tf!("Cannot preview: {e}", "プレビューできない: {e}"),
+                Tr::new("T: show it as text", "T: テキストで表示")
+                    .get()
+                    .to_string(),
+            ],
+            pages: None,
+        }),
     }
 }
 
@@ -549,7 +611,7 @@ fn opener_command(opener: &Opener, path: &Path, win_path: Option<&str>) -> (Stri
     }
 }
 
-fn wslpath_windows(path: &Path) -> io::Result<String> {
+pub(crate) fn wslpath_windows(path: &Path) -> io::Result<String> {
     let out = Command::new("wslpath")
         .arg("-w")
         .arg(path)

@@ -1562,8 +1562,12 @@ impl App {
     }
 
     /// `m` in the text viewer, `T` in the file list (for the text
-    /// preview): rendered / source Markdown.
+    /// preview): rendered / source Markdown. For an HTML file (`T` in the
+    /// preview too): drawn as an image / its text.
     fn toggle_markdown(&mut self) {
+        if self.toggle_html() {
+            return;
+        }
         let source = match &mut self.mode {
             Mode::Viewer {
                 doc,
@@ -1587,6 +1591,54 @@ impl App {
             Some(false) => self.notify_info(Tr::new("Markdown: rendered", "Markdown: 整形表示")),
             None => self.notify_info(Tr::new("No Markdown shown", "Markdown を表示していない")),
         }
+    }
+
+    /// `T` (file list with the `P` preview, preview) and `m` (viewer) on
+    /// an HTML file a browser can draw: switch between the image and the
+    /// text. False when no HTML file is shown there.
+    fn toggle_html(&mut self) -> bool {
+        let Some(path) = self.selected_path() else {
+            return false;
+        };
+        if !crate::html::previewable(&path) || self.is_dir_in_pane(&path) {
+            return false;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let to_text = match &self.mode {
+            Mode::Filer => {
+                let Some(preview) = self.text_preview.as_mut() else {
+                    return false;
+                };
+                preview.html_source = !preview.html_source;
+                // Shown again (as an image, or read as text).
+                preview.hold(String::new());
+                let to_text = preview.html_source;
+                self.sync_text_preview();
+                to_text
+            }
+            Mode::Preview if self.preview.current() == Some(path.as_path()) => {
+                self.close_preview();
+                self.on_enter();
+                true
+            }
+            Mode::Viewer {
+                doc, diff: false, ..
+            } if !doc.is_markdown() && doc.title == name => {
+                self.mode = Mode::Filer;
+                self.open_preview(&path);
+                false
+            }
+            _ => return false,
+        };
+        self.notify_info(if to_text {
+            Tr::new("HTML: text", "HTML: テキスト")
+        } else {
+            Tr::new("HTML: image", "HTML: 画像")
+        });
+        true
     }
 
     /// `e` on the file list: Office documents and PDFs (see
@@ -1631,6 +1683,13 @@ impl App {
         {
             self.notify_info(hint);
             return;
+        }
+        // An HTML file without a browser to draw it: as text, as before.
+        let html = self
+            .selected_path()
+            .is_some_and(|p| crate::html::is_html(&p) && !self.is_dir_in_pane(&p));
+        if let Some(note) = crate::html::missing_browser_note().filter(|_| html) {
+            self.notify_info(note);
         }
         self.on_enter();
     }
@@ -3016,6 +3075,77 @@ mod tests {
         let _ = app.apply(Command::ToggleMarkdown);
         assert_eq!(message(&app), "Markdown: rendered");
         assert_eq!(viewer_doc(&app).renderer, Renderer::Markdown);
+    }
+
+    fn fake_browser() -> crate::html::TestBrowser {
+        crate::html::TestBrowser::set(Some(crate::html::Browser {
+            program: PathBuf::from("/nonexistent/chrome"),
+            windows: false,
+        }))
+    }
+
+    #[test]
+    fn html_without_a_browser_opens_as_text_and_says_why() {
+        let _none = crate::html::TestBrowser::set(None);
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("s.html"), "<h1>x</h1>\n").unwrap();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::Open);
+        assert_eq!(viewer_doc(&app).title, "s.html");
+        assert_eq!(
+            message(&app),
+            "No Chrome / Chromium / Edge found: HTML is shown as text"
+        );
+        // Nothing to switch to.
+        let _ = app.apply(Command::ToggleMarkdown);
+        assert_eq!(message(&app), "No Markdown shown");
+    }
+
+    #[test]
+    fn html_switches_between_the_image_and_the_text() {
+        let _browser = fake_browser();
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("s.html"), "<h1>x</h1>\n").unwrap();
+        let mut app = app_in(tmp.path());
+        let _ = app.apply(Command::Open);
+        assert!(matches!(app.mode, Mode::Preview));
+        let _ = app.apply(Command::ToggleMarkdown);
+        assert_eq!(message(&app), "HTML: text");
+        assert_eq!(viewer_doc(&app).title, "s.html");
+        assert!(app.preview.current().is_none(), "the preview is closed");
+        let _ = app.apply(Command::ToggleMarkdown);
+        assert_eq!(message(&app), "HTML: image");
+        assert!(matches!(app.mode, Mode::Preview));
+        assert_eq!(
+            app.preview.current(),
+            Some(tmp.path().join("s.html").as_path())
+        );
+    }
+
+    #[test]
+    fn pane_preview_switches_html_to_text_across_files() {
+        let _browser = fake_browser();
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.html"), "<p>a</p>\n").unwrap();
+        fs::write(tmp.path().join("b.htm"), "<p>b</p>\n").unwrap();
+        let mut app = app_in(tmp.path());
+        let first_line = |app: &App| match app.text_preview.as_ref().map(|p| &p.content) {
+            Some(PreviewContent::Text(doc)) => doc.lines[0].to_string(),
+            _ => panic!("no text preview"),
+        };
+        let _ = app.apply(Command::ToggleTextPreview);
+        assert!(app.pane_preview_shows_media());
+        let _ = app.apply(Command::ToggleMarkdown);
+        assert_eq!(message(&app), "HTML: text");
+        assert!(!app.pane_preview_shows_media());
+        assert_eq!(first_line(&app), "<p>a</p>");
+        // Kept for the next HTML file.
+        let _ = app.apply(Command::MoveDown(1));
+        app.sync_text_preview();
+        assert_eq!(first_line(&app), "<p>b</p>");
+        let _ = app.apply(Command::ToggleMarkdown);
+        assert_eq!(message(&app), "HTML: image");
+        assert!(app.pane_preview_shows_media());
     }
 
     #[test]

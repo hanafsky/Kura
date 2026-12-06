@@ -93,13 +93,13 @@ $ kura config check
 
 The exit status is 1 while there is a mistake, 0 when it prints `<file>: ok`. `--json` gives `{"file", "exists", "ok", "errors": [{"line", "item", "reason"}]}`.
 
-Then press **`Ctrl-r`** in kura's file list to read the file again (see [Reading it again](@/docs/config.md#reading-it-again)). A file with a mistake is not used; `[startup]`, `[preview]` (but `herdr_zoom` and `video_player`), `watch`, `input_source`, `mouse` and `send_confirm` need a restart.
+Then press **`Ctrl-r`** in kura's file list to read the file again (see [Reading it again](@/docs/config.md#reading-it-again)). A file with a mistake is not used; `[startup]`, `[preview]` (but `herdr_zoom`, `video_player` and the `html` settings), `watch`, `input_source`, `mouse` and `send_confirm` need a restart.
 
 ## Safety
 
 The agent writes a file that decides what kura runs and what an AI may touch through kura, so:
 
-- **A change of `[ai]`, of an external command, of `opener` or of `video_player` asks you first.** On `Ctrl-r`, kura lists the `[ai]` entries added or removed, the commands added or changed (name and what they run), a new `opener` or `video_player`, and `[log]` changes that let more into the log for AI (a `private` entry removed, `human_changes` turned on). `y` uses the file; any other key keeps the current config. Read the list before you press `y`.
+- **A change of `[ai]`, of an external command, of `opener`, of `video_player` or of `html_renderer` asks you first.** On `Ctrl-r`, kura lists the `[ai]` entries added or removed, the commands added or changed (name and what they run), a new `opener`, `video_player` or `html_renderer`, and `[log]` changes that let more into the log for AI (a `private` entry removed, `human_changes` turned on). `y` uses the file; any other key keeps the current config. Read the list before you press `y`.
 - Only your key reloads the config. An agent can run an external command through `kura msg run` only when its entry has `ai = true` — and a new `ai = true` is in the list `Ctrl-r` shows. Do not let the agent add it unless you want that.
 - A mistake that may drop `[ai] deny` makes kura refuse every request from an AI until it is fixed — another reason to run `kura config check`.
 
