@@ -28,6 +28,7 @@ mod ask_edit;
 mod bookmarks;
 mod bulk_rename;
 mod cdp;
+mod claude_diff;
 mod claude_ide;
 mod cleanup;
 mod cli;
@@ -182,7 +183,10 @@ fn run(
             Some(dir) => {
                 let home = app.config_file.home.clone();
                 let folders = claude_ide::workspace_folders(&app, home.as_deref());
-                app.claude_ide = Some(claude_ide::Ide::start(dir, folders));
+                let mut ide = claude_ide::Ide::start(dir, folders);
+                ide.confirm =
+                    ade::send_confirm_always(ade::AdeVars::current().send_confirm.as_deref());
+                app.claude_ide = Some(ide);
             }
             None => errors.push(i18n::tt!(
                 "Claude Code connection (claude_ide) off: no HOME",

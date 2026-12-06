@@ -280,8 +280,16 @@ pub enum Event {
     Failed(String),
     /// A Claude Code connected (finished `initialize`).
     Connected,
-    /// A connected Claude Code went away.
-    Disconnected,
+    /// The connected Claude Code `conn` went away.
+    Disconnected { conn: u64 },
+    /// Claude Code `conn` shows an edit it asks the user about
+    /// (`openDiff`); left unanswered, see [`crate::claude_diff`].
+    OpenDiff(Box<crate::claude_diff::Request>),
+    /// The user answered in Claude Code `conn`: the diff `tab` goes
+    /// (`close_tab`).
+    CloseDiff { conn: u64, tab: String },
+    /// Every diff of Claude Code `conn` goes (`closeAllDiffTabs`).
+    CloseAllDiffs { conn: u64 },
 }
 
 /// A connection, as the UI sees it.
@@ -318,6 +326,10 @@ pub struct Ide {
     events: Receiver<Event>,
     /// It failed: off from now on.
     failed: bool,
+    /// The edits Claude Code asks about, shown as diffs.
+    pub diffs: crate::claude_diff::Diffs,
+    /// `send_confirm = "always"`: `Y` asks before sending.
+    pub confirm: bool,
     /// Removes the lock file on SIGHUP, SIGTERM or a panic.
     cleanup: Option<crate::cleanup::Registered>,
 }
@@ -360,6 +372,8 @@ impl Ide {
             shared: Arc::clone(&shared),
             events,
             failed: false,
+            diffs: crate::claude_diff::Diffs::default(),
+            confirm: false,
             cleanup: None,
         };
         let fail_tx = event_tx.clone();
@@ -437,6 +451,15 @@ impl Ide {
             Sent { reached: 0, .. } => Err(SendError::Busy),
             sent => Ok(sent),
         }
+    }
+
+    /// Write `msg` to the connection `conn` (an answer kura held back).
+    /// Whether it was queued.
+    pub fn reply(&self, conn: u64, msg: &Value) -> bool {
+        locked(&self.shared.clients)
+            .iter()
+            .find(|c| c.id == conn)
+            .is_some_and(|c| c.tx.try_send(vec![msg.to_string()]).is_ok())
     }
 
     /// The lock file, once written.
@@ -712,6 +735,17 @@ fn connection(
                 let Ok(msg) = serde_json::from_str::<Value>(text.as_str()) else {
                     continue;
                 };
+                if ready {
+                    // An edit to show: not answered (the user answers in
+                    // Claude Code), unless kura cannot show it.
+                    if let Some(req) = crate::claude_diff::Request::parse(id, &msg) {
+                        let _ = events.send(Event::OpenDiff(Box::new(req)));
+                        continue;
+                    }
+                    if let Some(e) = diff_closing(id, &msg) {
+                        let _ = events.send(e);
+                    }
+                }
                 let reply = answer(&msg, &shared.folders);
                 if let Some(reply) = reply {
                     if ws.send(Message::text(reply.to_string())).is_err() {
@@ -749,12 +783,30 @@ fn connection(
     };
     drop(slot);
     if ready && ended {
-        let _ = events.send(Event::Disconnected);
+        let _ = events.send(Event::Disconnected { conn: id });
+    }
+}
+
+/// What a `close_tab` or `closeAllDiffTabs` call from `conn` closes.
+fn diff_closing(conn: u64, msg: &Value) -> Option<Event> {
+    if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    match msg.pointer("/params/name").and_then(Value::as_str)? {
+        "closeAllDiffTabs" => Some(Event::CloseAllDiffs { conn }),
+        "close_tab" => {
+            let tab = msg.pointer("/params/arguments/tab_name")?.as_str()?;
+            Some(Event::CloseDiff {
+                conn,
+                tab: tab.to_string(),
+            })
+        }
+        _ => None,
     }
 }
 
 /// The JSON-RPC error "method not found".
-fn not_found(id: &Value, method: &str) -> Value {
+pub fn not_found(id: &Value, method: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -986,14 +1038,23 @@ impl App {
                     "Claude Code との接続（claude_ide）を止めた: {error}"
                 )),
                 Event::Connected => self.notify_info(Tr::new(
-                    "Claude Code connected: Y sends @paths to it",
-                    "Claude Code が接続した: Y で @path を送る",
+                    "Claude Code connected: Y sends @paths to it; its edits show here as diffs",
+                    "Claude Code が接続した: Y で @path を送る。編集の差分はここに出る",
                 )),
-                Event::Disconnected => self.notify_info(Tr::new(
-                    "Claude Code disconnected",
-                    "Claude Code の接続が切れた",
-                )),
+                Event::Disconnected { conn } => {
+                    self.close_claude_diffs(conn, None);
+                    self.notify_info(Tr::new(
+                        "Claude Code disconnected",
+                        "Claude Code の接続が切れた",
+                    ));
+                }
+                Event::OpenDiff(req) => self.claude_diff_requested(*req),
+                Event::CloseDiff { conn, tab } => self.close_claude_diffs(conn, Some(&tab)),
+                Event::CloseAllDiffs { conn } => self.close_claude_diffs(conn, None),
             }
+        }
+        if self.poll_claude_diffs() {
+            said = true;
         }
         said
     }
@@ -1257,6 +1318,68 @@ pub mod tests {
         assert_eq!(read_json(&mut ws)["id"], 9);
     }
 
+    /// The `openDiff` call Claude Code makes before an edit.
+    pub fn open_diff(id: u64, old: &str, contents: &str, tab: &str) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+               "params": {"name": "openDiff", "arguments": {
+                   "old_file_path": old, "new_file_path": old,
+                   "new_file_contents": contents, "tab_name": tab}}})
+    }
+
+    /// A `tools/call` of `name` with `arguments`.
+    pub fn call(id: u64, name: &str, arguments: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+               "params": {"name": name, "arguments": arguments}})
+    }
+
+    /// The next message, after asking for a `ping` answer: what kura sent
+    /// before it, or the answer itself (`id` 999) when it sent nothing.
+    pub fn next_or_ping(ws: &mut tungstenite::WebSocket<TcpStream>) -> Value {
+        let ping = json!({"jsonrpc": "2.0", "id": 999, "method": "ping"});
+        ws.send(Message::text(ping.to_string())).unwrap();
+        read_json(ws)
+    }
+
+    #[test]
+    fn open_diff_is_left_for_the_user_to_answer_in_claude_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut ide, path, lock) = start(tmp.path(), vec![]);
+        let mut ws = connect_ready(&ide, &lock, &path);
+        let msg = open_diff(5, "/p/a", "x\n", "tab-1");
+        ws.send(Message::text(msg.to_string())).unwrap();
+        // Neither DIFF_ACCEPTED nor DIFF_REJECTED, nor anything: the
+        // user's Yes / No in Claude Code decides.
+        assert_eq!(next_or_ping(&mut ws)["id"], 999);
+        let mut events = Vec::new();
+        assert!(wait_for(|| {
+            events.extend(ide.poll());
+            events.iter().any(|e| matches!(e, Event::OpenDiff(_)))
+        }));
+        let Some(Event::OpenDiff(req)) = events.iter().find(|e| matches!(e, Event::OpenDiff(_)))
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!((req.tab.as_str(), req.id.clone()), ("tab-1", json!(5)));
+        // `close_tab` is answered, and closes it.
+        let close = call(6, "close_tab", json!({"tab_name": "tab-1"}));
+        ws.send(Message::text(close.to_string())).unwrap();
+        let reply = read_json(&mut ws);
+        assert_eq!(reply["result"]["content"][0]["text"], "TAB_CLOSED");
+        let conn = req.conn;
+        assert!(wait_for(|| ide.poll().contains(&Event::CloseDiff {
+            conn,
+            tab: "tab-1".into()
+        })));
+        ws.send(Message::text(
+            call(7, "closeAllDiffTabs", json!({})).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(read_json(&mut ws)["id"], 7);
+        assert!(wait_for(|| ide
+            .poll()
+            .contains(&Event::CloseAllDiffs { conn })));
+    }
+
     #[test]
     fn mentions_need_a_connection() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1278,7 +1401,10 @@ pub mod tests {
         assert!(wait_for(|| ide.poll().contains(&Event::Connected)));
         ws.close(None).unwrap();
         let _ = ws.flush();
-        assert!(wait_for(|| ide.poll().contains(&Event::Disconnected)));
+        assert!(wait_for(|| ide
+            .poll()
+            .iter()
+            .any(|e| matches!(e, Event::Disconnected { .. }))));
         assert!(!ide.connected());
     }
 

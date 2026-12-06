@@ -248,7 +248,7 @@ pub const SETTINGS: &[Setting] = &[
         "send_confirm",
         Kind::OneOf(&["auto", "always"]),
         Some("KURA_SEND_CONFIRM"),
-        "In herdr, ask which agent to send to even when there is only one (always)",
+        "In herdr, ask which agent to send to even when there is only one, and before `Y` sends to Claude Code connected with /ide (always)",
     ),
     setting(
         "agent",
@@ -269,7 +269,7 @@ pub const SETTINGS: &[Setting] = &[
         "claude_ide",
         Kind::Bool,
         None,
-        "Experimental: let Claude Code connect to kura with `/ide` (its unofficial IDE protocol), and `Y` send the marked entries to it as @ mentions while it is connected (default false)",
+        "Experimental: let Claude Code connect to kura with `/ide` (its unofficial IDE protocol), and `Y` send the marked entries to it as @ mentions while it is connected; its edits then show in kura as diffs, answered in Claude Code (default false)",
     ),
     setting(
         "startup",

@@ -110,9 +110,9 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 | --- | --- | --- | --- |
 | `clipboard` | `"auto"`（既定） · `"osc52"` · `"native"` | `KURA_CLIPBOARD` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。`native` なら ssh 越しでも `C` が手元のツールを使う。 |
 | `at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` | `Y` で書くパス。kura を起動したフォルダからの相対パスか、絶対パスか。 |
-| `send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` | herdr の中で `always` にすると、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
+| `send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` | herdr の中で `always` にすると、エージェントが 1 つでも `Y` で送り先を尋ねます。[`/ide`](@/docs/agents.ja.md#claude-ide) で Claude Code が接続しているときも、`Y` は送る前に尋ねます。 |
 | `log` | パス（`~/` はホームフォルダ） | `KURA_AGENT_LOG` | `A` が読む、エージェントが編集したファイルのログ。ログを書くフックはこのファイルを読まないので、フックにも同じパスを渡してください（[エージェント](@/docs/agents.ja.md) を参照）。 |
-| `claude_ide` | `false`（既定） · `true` | — | **実験的・非公式のプロトコル。** Claude Code が `/ide` で kura に接続できるようにし、接続している間は `Y` でマークしたエントリを `@` の参照として送ります（[Claude Code の `/ide`](@/docs/agents.ja.md#claude-ide) を参照）。起動時に読みます。 |
+| `claude_ide` | `false`（既定） · `true` | — | **実験的・非公式のプロトコル。** Claude Code が `/ide` で kura に接続できるようにし、接続している間は `Y` でマークしたエントリを `@` の参照として送ります。Claude Code の編集は kura に差分として出て、Yes / No は Claude Code で答えます（[Claude Code の `/ide`](@/docs/agents.ja.md#claude-ide) を参照）。起動時に読みます。 |
 | `on_done` | `"notify"`（既定） · `"open_changes"` · `"off"` | — | herdr や Herdr.app のエージェントが作業を終えたとき、ペイン（と開いていれば `A` の一覧）を読み直し、ステータスラインで知らせます。`open_changes` はファイル一覧だけが出ているときに `A` の一覧も開きます。`off` は何もしません。すぐ効き、`Ctrl-r` の後も同じです。[エージェント](@/docs/agents.ja.md#when-an-agent-finishes) を参照。 |
 
 ### `[search]` {#search}

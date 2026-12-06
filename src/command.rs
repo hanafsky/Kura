@@ -3632,7 +3632,9 @@ mod tests {
     #[cfg(unix)]
     mod claude_ide {
         use super::*;
-        use crate::claude_ide::tests::{connect_ready, read_json, start};
+        use crate::claude_ide::tests::{
+            call, connect_ready, next_or_ping, open_diff, read_json, start,
+        };
         use serde_json::{json, Value};
         use std::net::TcpStream;
         use tungstenite::WebSocket;
@@ -3770,6 +3772,138 @@ mod tests {
                 mentioned(s.ws.as_mut().unwrap(), 1),
                 [json!({"filePath": b})]
             );
+        }
+
+        fn send(ws: &mut WebSocket<TcpStream>, msg: &Value) {
+            ws.send(tungstenite::Message::text(msg.to_string()))
+                .unwrap();
+        }
+
+        /// Poll kura until `f` holds.
+        fn until(app: &mut App, mut f: impl FnMut(&App) -> bool) -> bool {
+            crate::claude_ide::tests::wait_for(|| {
+                let _ = app.poll_claude_ide();
+                f(app)
+            })
+        }
+
+        fn viewer_lines(app: &App) -> Vec<String> {
+            match &app.mode {
+                Mode::Viewer {
+                    doc, diff: true, ..
+                } => doc.lines.iter().map(ToString::to_string).collect(),
+                _ => Vec::new(),
+            }
+        }
+
+        fn in_diff(app: &App) -> bool {
+            matches!(app.mode, Mode::Viewer { diff: true, .. })
+        }
+
+        #[test]
+        fn claude_codes_edit_opens_as_a_diff_and_goes_when_answered() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            let ws = s.ws.as_mut().unwrap();
+            let a = tmp.path().join("a").to_str().unwrap().to_string();
+            send(ws, &open_diff(5, &a, "A\n", "t1"));
+            assert!(until(&mut s.app, in_diff));
+            let lines = viewer_lines(&s.app);
+            assert!(lines.contains(&"-a".to_string()), "{lines:?}");
+            assert!(lines.contains(&"+A".to_string()), "{lines:?}");
+            // kura answers nothing; the user answers in Claude Code.
+            assert_eq!(next_or_ping(ws)["id"], 999);
+            // Answered there: Claude Code closes it.
+            send(ws, &call(6, "close_tab", json!({"tab_name": "t1"})));
+            assert!(until(&mut s.app, |app| matches!(app.mode, Mode::Filer)));
+            // The file itself is untouched.
+            assert_eq!(fs::read_to_string(tmp.path().join("a")).unwrap(), "a");
+        }
+
+        #[test]
+        fn a_new_file_shows_all_its_lines_added() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            let ws = s.ws.as_mut().unwrap();
+            let n = tmp.path().join("new.txt").to_str().unwrap().to_string();
+            send(ws, &open_diff(5, &n, "1\n2\n", "t1"));
+            assert!(until(&mut s.app, in_diff));
+            let lines = viewer_lines(&s.app);
+            assert!(lines.contains(&"--- /dev/null".to_string()), "{lines:?}");
+            assert!(lines.contains(&"+1".to_string()) && lines.contains(&"+2".to_string()));
+            send(ws, &call(6, "closeAllDiffTabs", json!({})));
+            assert!(until(&mut s.app, |app| matches!(app.mode, Mode::Filer)));
+        }
+
+        #[test]
+        fn a_diff_waits_while_the_user_is_elsewhere() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            let _ = s.app.apply(Command::SortMenu);
+            let a = tmp.path().join("a").to_str().unwrap().to_string();
+            send(s.ws.as_mut().unwrap(), &open_diff(5, &a, "A\n", "t1"));
+            assert!(until(&mut s.app, |app| message(app)
+                .contains("back in the file list")));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = s.app.poll_claude_ide();
+            assert!(matches!(s.app.mode, Mode::Sort { .. }));
+            let _ = s.app.apply(Command::Back);
+            assert!(until(&mut s.app, in_diff));
+            // Closed by the user: it does not open again by itself.
+            let _ = s.app.apply(Command::Back);
+            let _ = s.app.poll_claude_ide();
+            assert!(matches!(s.app.mode, Mode::Filer));
+        }
+
+        #[test]
+        fn edits_kura_cannot_show_are_answered_not_implemented() {
+            let tmp = abcd();
+            let big = tmp.path().join("big");
+            fs::write(&big, vec![b'x'; 1 << 21]).unwrap();
+            let mut s = setup(tmp.path(), true);
+            s.app.guard = deny_policy(tmp.path(), &["a"]);
+            let ws = s.ws.as_mut().unwrap();
+            let path = |n: &str| tmp.path().join(n).to_str().unwrap().to_string();
+            for (id, file) in [(5, path("a")), (6, path("big")), (7, "rel/x".to_string())] {
+                send(ws, &open_diff(id, &file, "A\n", "t"));
+                assert!(until(&mut s.app, |app| message(app).contains("not shown here")));
+                let reply = read_json(ws);
+                assert_eq!(reply["id"], id);
+                // "Not implemented": Claude Code keeps its own Yes / No.
+                assert_eq!(reply["error"]["code"], -32601);
+                assert!(reply.get("result").is_none());
+                s.app.message = None;
+            }
+            assert!(matches!(s.app.mode, Mode::Filer));
+        }
+
+        #[test]
+        fn send_confirm_asks_before_y_sends_to_claude_code() {
+            let tmp = abcd();
+            let mut s = setup(tmp.path(), true);
+            s.app.claude_ide.as_mut().unwrap().confirm = true;
+            let _ = s.app.apply(Command::CopyAtPaths);
+            match &s.app.mode {
+                Mode::SendTarget { targets, .. } => {
+                    assert_eq!(targets.len(), 1);
+                    assert_eq!(targets[0].label(), "Claude Code (/ide)");
+                }
+                _ => panic!("no send dialog"),
+            }
+            // Cancelled: nothing sent.
+            let _ = s.app.apply(Command::Back);
+            assert!(matches!(s.app.mode, Mode::Filer));
+            let ws = s.ws.as_mut().unwrap();
+            assert_eq!(next_or_ping(ws)["id"], 999);
+            // Confirmed: sent.
+            let _ = s.app.apply(Command::CopyAtPaths);
+            let _ = s.app.apply(Command::SendConfirm);
+            let a = tmp.path().join("a").to_str().unwrap().to_string();
+            assert_eq!(
+                mentioned(s.ws.as_mut().unwrap(), 1),
+                [json!({"filePath": a})]
+            );
+            assert_eq!(message(&s.app), "Sent 1 path(s) to Claude Code");
         }
 
         #[test]
