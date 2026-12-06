@@ -591,7 +591,10 @@ impl<R: io::BufRead> Read for ZstdFrames<R> {
 
 /// Whether `e` came from the file system rather than from the contents.
 fn is_connection(e: &io::Error) -> bool {
-    use io::ErrorKind::*;
+    use io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, NotFound, PermissionDenied,
+        TimedOut,
+    };
     matches!(
         e.kind(),
         NotFound

@@ -636,7 +636,9 @@ impl Drop for Session {
 /// Whether `e` means the other end went away (which error depends on the
 /// platform and on what was left unread).
 fn is_disconnect(e: &io::Error) -> bool {
-    use io::ErrorKind::*;
+    use io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, UnexpectedEof,
+    };
     matches!(
         e.kind(),
         UnexpectedEof | BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected
