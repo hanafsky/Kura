@@ -603,6 +603,10 @@ pub struct Finished {
 }
 
 /// Wait for a background command, keeping the end of its output.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a panic of the reader thread carries nothing to show"
+)]
 fn wait_tail(mut child: std::process::Child) -> Result<Output, String> {
     let tail = |r: Option<Box<dyn io::Read + Send>>| {
         std::thread::spawn(move || match r {
@@ -702,6 +706,10 @@ impl App {
 
     /// The command with the panes filled in, or why it is not run (and
     /// whether that is an error).
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the message is built again, in both languages"
+    )]
     fn prepare_external(
         &mut self,
         origin: Origin,

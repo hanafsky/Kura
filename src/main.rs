@@ -172,6 +172,10 @@ fn run(
     Ok((app.exit_dir(), left_over))
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "the command line: kura prints here before or instead of the TUI"
+)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `--help` / `--version` / usage errors exit here, before the TUI starts.
     let cli = Cli::parse();
@@ -239,6 +243,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// `kura msg | config | log | mcp | agent-guide`. Returns the exit status.
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the command line: kura prints here before or instead of the TUI"
+)]
 fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
     // Like `print!`, but a closed pipe (`kura config schema | head`) is
     // no panic.
@@ -347,6 +356,11 @@ fn read_plan(file: &Path) -> Result<serde_json::Value, String> {
 ///
 /// `reveal` and `cd` print nothing on success and the reason on stderr;
 /// the others print kura's answer as one line of JSON.
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the command line: kura prints here before or instead of the TUI"
+)]
 fn send_message(target: &ipc::Target, message: Message, cwd: &Path) -> i32 {
     let json_out = |v: &serde_json::Value| println!("{v}");
     let request = match message {

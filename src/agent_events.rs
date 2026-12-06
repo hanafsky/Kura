@@ -280,6 +280,10 @@ fn herdr_loop(env: &HerdrEnv, tx: &Sender<Done>) {
 /// One subscription, until a pane is created or the connection is lost
 /// (`Err(whether the subscription had started)`).
 #[cfg(unix)]
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the caller only needs whether the subscription had started; it retries after any error"
+)]
 pub fn herdr_session(env: &HerdrEnv, tx: &Sender<Done>) -> Result<End, bool> {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;

@@ -844,6 +844,10 @@ impl SftpFs {
         Self::start_with_timeout(reader, writer, child, REPLY_TIMEOUT)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a closed channel means the session ended; the RecvError carries nothing"
+    )]
     fn start_with_timeout(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,

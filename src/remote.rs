@@ -197,6 +197,10 @@ impl App {
 /// Connect the active pane to `host` with `ssh`. The TUI is suspended
 /// meanwhile so that `ssh` can ask for a password, a passphrase or to
 /// trust the host key; it comes back once SFTP is set up (or failed).
+#[expect(
+    clippy::print_stdout,
+    reason = "the TUI is suspended: the line shows above ssh's prompts"
+)]
 pub fn connect<B: Backend<Error = io::Error>>(
     terminal: &mut Terminal<B>,
     app: &mut App,

@@ -889,6 +889,10 @@ const SIZE_UNITS: &[(&str, u64)] = &[
 /// A size: a whole number of bytes, optionally followed by a unit of
 /// [`SIZE_UNITS`] (`"64MiB"`, `"200 MB"`, `"1048576"`). The error is the
 /// reason for `kura config check`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the message names the accepted forms; the parse error adds nothing"
+)]
 pub fn parse_size(t: &str) -> Result<u64, Text> {
     let t = t.trim();
     let digits = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());

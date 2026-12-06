@@ -204,6 +204,10 @@ fn decode_native(path: &Path) -> io::Result<DynamicImage> {
     Ok(img)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "ffmpeg is only a fallback: the error to show is the native decoder's"
+)]
 fn decode_image(path: &Path) -> io::Result<DynamicImage> {
     match decode_native(path) {
         Ok(img) => Ok(img),

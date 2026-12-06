@@ -656,6 +656,10 @@ pub fn real_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// [`Resolved`] for an absolute `path`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a path that cannot be resolved is refused the same way, whatever failed"
+)]
 pub fn resolve(path: &Path) -> Result<Resolved, Refusal> {
     if !path.is_absolute() {
         return Err(Refusal::Unresolvable);
