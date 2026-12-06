@@ -35,13 +35,13 @@
 //! that are gone are removed at startup, those of other IDEs never.
 
 use std::ffi::OsString;
-use std::io::{self, Write as _};
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -57,17 +57,21 @@ use crate::mode::Mode;
 pub const IDE_NAME: &str = "kura";
 /// The header carrying the token.
 const AUTH_HEADER: &str = "x-claude-code-ide-authorization";
-/// Claude Codes connected at once (and upgrades waiting).
+/// Claude Codes connected at once.
 const MAX_CONNECTIONS: usize = 4;
+/// Upgrades not finished yet, counted apart from the connections: a new
+/// one past this closes the oldest, so that slow ones cannot keep Claude
+/// Code out.
+const MAX_HANDSHAKES: usize = 4;
 /// The largest message or frame read from a connection.
 const MAX_MESSAGE: usize = 1 << 20;
 /// The most entries one `Y` sends; more are refused, not sent in part.
 pub const MAX_MENTIONS: usize = 100;
-/// Messages waiting to be written to one connection; more are dropped.
-/// Room for one `Y` of [`MAX_MENTIONS`] and the next.
-const QUEUE: usize = 2 * MAX_MENTIONS + 16;
-/// How long an upgrade may take.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// `Y`s waiting to be written to one connection (each up to
+/// [`MAX_MENTIONS`] mentions); a connection with this many is skipped.
+const QUEUE: usize = 16;
+/// How long an upgrade may take in all, however its bytes trickle in.
+const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(3);
 /// How long a connection's thread waits for a message before it writes
 /// what the UI queued.
 const POLL: Duration = Duration::from_millis(50);
@@ -136,27 +140,23 @@ pub fn mention_json(path: &str) -> Value {
     })
 }
 
-/// The start folder and the local folders of both panes, once each.
-fn local_folders(app: &App) -> Vec<PathBuf> {
+/// The folders put in the lock file, which `/ide` matches against the
+/// folder Claude Code runs in: the start folder and the local folders of
+/// both panes at startup, once each. Fixed while kura runs, and never `/`
+/// or the home folder (`home`) or a folder denied to AI: a Claude Code
+/// started anywhere below one would take kura for its IDE.
+pub fn workspace_folders(app: &App, home: Option<&Path>) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = Vec::new();
     let panes = [&app.left, &app.right].map(|p| p.location.local_path().map(Path::to_path_buf));
     for dir in std::iter::once(Some(app.launch_dir.clone()))
         .chain(panes)
         .flatten()
     {
-        if !folders.contains(&dir) {
+        let too_wide = dir.parent().is_none() || Some(dir.as_path()) == home;
+        if !too_wide && !folders.contains(&dir) && app.guard.denied(&dir).is_none() {
             folders.push(dir);
         }
     }
-    folders
-}
-
-/// The folders put in the lock file, which `/ide` matches against the
-/// folder Claude Code runs in: [`local_folders`] without those denied to
-/// AI.
-pub fn workspace_folders(app: &App) -> Vec<PathBuf> {
-    let mut folders = local_folders(app);
-    folders.retain(|d| app.guard.denied(d).is_none());
     folders
 }
 
@@ -226,21 +226,48 @@ pub fn stale_kura_lock(text: &str, alive: impl Fn(u32) -> bool) -> bool {
     }
 }
 
-/// Remove the lock files in `dir` that kuras that are gone left behind.
+/// The pid in the name of a file [`write_lock`] writes first,
+/// `<port>.lock.tmp.<pid>`; None for any other name.
+pub fn tmp_lock_pid(name: &str) -> Option<u32> {
+    let (port, pid) = name.split_once(".lock.tmp.")?;
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    if !digits(port) || !digits(pid) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// Remove the lock files in `dir` that kuras that are gone left behind,
+/// and the files they were writing them through.
 fn remove_stale_locks(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten().take(MAX_LOCK_FILES) {
         let path = entry.path();
-        let is_lock = path.extension().is_some_and(|e| e == "lock");
         let small_file = entry
             .metadata()
             .is_ok_and(|m| m.is_file() && m.len() <= MAX_LOCK_SIZE);
-        if !is_lock || !small_file {
+        if !small_file {
             continue;
         }
-        if std::fs::read_to_string(&path).is_ok_and(|text| stale_kura_lock(&text, alive)) {
+        let name = entry.file_name();
+        let tmp_of_gone = name
+            .to_str()
+            .and_then(tmp_lock_pid)
+            .is_some_and(|pid| pid != std::process::id() && !alive(pid));
+        let stale = if tmp_of_gone {
+            // Cut short or whole; never one another IDE wrote.
+            std::fs::read_to_string(&path).is_ok_and(|text| {
+                serde_json::from_str::<Value>(&text).map_or(true, |v| {
+                    v.get("ideName").and_then(Value::as_str) == Some(IDE_NAME)
+                })
+            })
+        } else {
+            path.extension().is_some_and(|e| e == "lock")
+                && std::fs::read_to_string(&path).is_ok_and(|text| stale_kura_lock(&text, alive))
+        };
+        if stale {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -260,8 +287,8 @@ pub enum Event {
 /// A connection, as the UI sees it.
 struct Client {
     id: u64,
-    /// Messages to write to it.
-    tx: SyncSender<String>,
+    /// The mentions of each `Y`, to write to it.
+    tx: SyncSender<Vec<String>>,
     /// It finished `initialize`.
     ready: bool,
 }
@@ -269,15 +296,16 @@ struct Client {
 /// What the UI and the server's threads share.
 struct Shared {
     clients: Mutex<Vec<Client>>,
-    /// Upgrades not finished yet.
-    handshakes: Mutex<usize>,
+    /// Upgrades not finished yet, oldest first, with a handle on their
+    /// socket to close them early.
+    pending: Mutex<Vec<(u64, TcpStream)>>,
     /// The lock file written, removed when kura ends.
     lock_path: Mutex<Option<PathBuf>>,
     /// kura is ending: write no lock file, drop the connections.
     stop: AtomicBool,
     next_id: AtomicU64,
     /// The folders in the lock file, for `getWorkspaceFolders`.
-    folders: Mutex<Vec<PathBuf>>,
+    folders: Vec<PathBuf>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -288,17 +316,19 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct Ide {
     shared: Arc<Shared>,
     events: Receiver<Event>,
-    /// New workspace folders for the lock file.
-    folders_tx: Sender<Vec<PathBuf>>,
-    /// The folders last sent there.
-    folders: Vec<PathBuf>,
-    /// The [`local_folders`] they were made from: the AI guard (which
-    /// looks at the disk) is asked again only when these change.
-    seen: Option<Vec<PathBuf>>,
     /// It failed: off from now on.
     failed: bool,
     /// Removes the lock file on SIGHUP, SIGTERM or a panic.
     cleanup: Option<crate::cleanup::Registered>,
+}
+
+/// Where one `Y` went.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// The connected Claude Codes that took the mentions...
+    pub reached: usize,
+    /// ... of those connected.
+    pub connected: usize,
 }
 
 /// Why `Y` could not reach Claude Code.
@@ -306,7 +336,7 @@ pub struct Ide {
 pub enum SendError {
     /// No Claude Code is connected (any more).
     NotConnected,
-    /// The connections' queues are full.
+    /// The queues of all connections are full.
     Busy,
     /// More than [`MAX_MENTIONS`] at once.
     TooMany,
@@ -318,21 +348,17 @@ impl Ide {
     /// [`Event::Failed`].
     pub fn start(dir: PathBuf, folders: Vec<PathBuf>) -> Ide {
         let (event_tx, events) = mpsc::channel();
-        let (folders_tx, folders_rx) = mpsc::channel();
         let shared = Arc::new(Shared {
             clients: Mutex::new(Vec::new()),
-            handshakes: Mutex::new(0),
+            pending: Mutex::new(Vec::new()),
             lock_path: Mutex::new(None),
             stop: AtomicBool::new(false),
             next_id: AtomicU64::new(0),
-            folders: Mutex::new(folders.clone()),
+            folders,
         });
         let ide = Ide {
             shared: Arc::clone(&shared),
             events,
-            folders_tx,
-            folders: folders.clone(),
-            seen: None,
             failed: false,
             cleanup: None,
         };
@@ -342,7 +368,7 @@ impl Ide {
             .name("claude-ide".into())
             .spawn(move || {
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    serve(&dir, folders, &folders_rx, &shared, &event_tx)
+                    serve(&dir, &shared, &event_tx)
                 }));
                 let error = match ran {
                     Ok(Ok(())) => return,
@@ -384,44 +410,32 @@ impl Ide {
         out
     }
 
-    /// Put `folders` in the lock file when they changed.
-    pub fn set_folders(&mut self, folders: Vec<PathBuf>) {
-        if self.failed || folders == self.folders {
-            return;
-        }
-        self.folders.clone_from(&folders);
-        let _ = self.folders_tx.send(folders);
-    }
-
     /// Send `paths` (absolute, UTF-8) as `@` mentions to every connected
-    /// Claude Code. The number of them reached.
-    pub fn mention(&self, paths: &[String]) -> Result<usize, SendError> {
+    /// Claude Code: all of them to a connection, or none.
+    pub fn mention(&self, paths: &[String]) -> Result<Sent, SendError> {
         if self.failed {
             return Err(SendError::NotConnected);
         }
         if paths.len() > MAX_MENTIONS {
             return Err(SendError::TooMany);
         }
+        let batch: Vec<String> = paths.iter().map(|p| mention_json(p).to_string()).collect();
         let clients = locked(&self.shared.clients);
-        let mut reached = 0;
-        let mut any = false;
+        let mut sent = Sent {
+            reached: 0,
+            connected: 0,
+        };
         for client in clients.iter().filter(|c| c.ready) {
-            any = true;
-            let mut sent = true;
-            for p in paths {
-                match client.tx.try_send(mention_json(p).to_string()) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => sent = false,
-                }
-            }
-            if sent {
-                reached += 1;
+            sent.connected += 1;
+            match client.tx.try_send(batch.clone()) {
+                Ok(()) => sent.reached += 1,
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {}
             }
         }
-        match (any, reached) {
-            (false, _) => Err(SendError::NotConnected),
-            (true, 0) => Err(SendError::Busy),
-            (true, n) => Ok(n),
+        match sent {
+            Sent { connected: 0, .. } => Err(SendError::NotConnected),
+            Sent { reached: 0, .. } => Err(SendError::Busy),
+            sent => Ok(sent),
         }
     }
 
@@ -447,15 +461,9 @@ fn remove_lock(shared: &Shared) {
     }
 }
 
-/// The server's main thread: listen, write the lock file, accept on a
-/// thread of its own, and rewrite the lock file when the folders change.
-fn serve(
-    dir: &Path,
-    folders: Vec<PathBuf>,
-    folders_rx: &Receiver<Vec<PathBuf>>,
-    shared: &Arc<Shared>,
-    events: &Sender<Event>,
-) -> io::Result<()> {
+/// The server's first thread: listen, write the lock file, then accept on
+/// a thread of its own.
+fn serve(dir: &Path, shared: &Arc<Shared>, events: &Sender<Event>) -> io::Result<()> {
     // std makes its sockets close-on-exec.
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
@@ -464,12 +472,19 @@ fn serve(
     remove_stale_locks(dir);
     let path = dir.join(format!("{port}.lock"));
     let pid = std::process::id();
-    let mut lock_path = locked(&shared.lock_path);
     if shared.stop.load(Ordering::SeqCst) {
         return Ok(());
     }
-    write_lock(&path, &lock_json(pid, &folders, &token))?;
-    *lock_path = Some(path.clone());
+    // Written without holding the lock the UI takes (the disk may be
+    // slow); kura ending meanwhile is seen after, and the file removed.
+    write_lock(&path, &lock_json(pid, &shared.folders, &token))?;
+    let mut lock_path = locked(&shared.lock_path);
+    if shared.stop.load(Ordering::SeqCst) {
+        drop(lock_path);
+        let _ = std::fs::remove_file(&path);
+        return Ok(());
+    }
+    *lock_path = Some(path);
     drop(lock_path);
     let accept_shared = Arc::clone(shared);
     let accept_events = events.clone();
@@ -485,31 +500,61 @@ fn serve(
                 let _ = accept_events.send(Event::Failed("internal error".into()));
             }
         })?;
-    while let Ok(mut folders) = folders_rx.recv() {
-        // Only the latest matters.
-        while let Ok(newer) = folders_rx.try_recv() {
-            folders = newer;
-        }
-        let lock_path = locked(&shared.lock_path);
-        if shared.stop.load(Ordering::SeqCst) || lock_path.is_none() {
-            return Ok(());
-        }
-        write_lock(&path, &lock_json(pid, &folders, &token))?;
-        drop(lock_path);
-        *locked(&shared.folders) = folders;
-    }
     Ok(())
 }
 
-/// Count a new connection among the upgrades, unless
-/// [`MAX_CONNECTIONS`] are there already.
-fn take_slot(shared: &Shared) -> bool {
-    let mut handshakes = locked(&shared.handshakes);
-    if locked(&shared.clients).len().saturating_add(*handshakes) >= MAX_CONNECTIONS {
-        return false;
+/// Count a new connection `id` among the upgrades (`watch` is its
+/// socket); past [`MAX_HANDSHAKES`], the oldest is closed.
+fn add_pending(shared: &Shared, id: u64, watch: TcpStream) {
+    let mut pending = locked(&shared.pending);
+    while pending.len() >= MAX_HANDSHAKES {
+        let (_, oldest) = pending.remove(0);
+        let _ = oldest.shutdown(std::net::Shutdown::Both);
     }
-    *handshakes += 1;
-    true
+    pending.push((id, watch));
+}
+
+/// A socket whose reads and writes all end by `deadline` (None: each
+/// waits as long as the socket's own timeouts say).
+struct Timed {
+    stream: TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl Timed {
+    /// The time left, or an error once it is over.
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let Some(deadline) = self.deadline else {
+            return Ok(None);
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(Some(left))
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(left) = self.left()? {
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(left) = self.left()? {
+            self.stream.set_write_timeout(Some(left))?;
+        }
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 fn accept_loop(listener: &TcpListener, token: &str, shared: &Arc<Shared>, events: &Sender<Event>) {
@@ -520,9 +565,11 @@ fn accept_loop(listener: &TcpListener, token: &str, shared: &Arc<Shared>, events
         let Ok(stream) = stream else {
             continue;
         };
-        if !take_slot(shared) {
+        let Ok(watch) = stream.try_clone() else {
             continue;
-        }
+        };
+        let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
+        add_pending(shared, id, watch);
         let conn_shared = Arc::clone(shared);
         let events = events.clone();
         let token = token.to_string();
@@ -530,20 +577,20 @@ fn accept_loop(listener: &TcpListener, token: &str, shared: &Arc<Shared>, events
             .name("claude-ide-conn".into())
             .spawn(move || {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    connection(stream, &token, &conn_shared, &events);
+                    connection(stream, id, &token, &conn_shared, &events);
                 }));
             });
         if spawned.is_err() {
-            let mut handshakes = locked(&shared.handshakes);
-            *handshakes = handshakes.saturating_sub(1);
+            locked(&shared.pending).retain(|(p, _)| *p != id);
         }
     }
 }
 
-/// The answer to an upgrade request: 401 without the right token; the
-/// subprotocol asked for echoed.
+/// The answer to an upgrade request: 401 without the right token, 503
+/// when `full`; the subprotocol asked for echoed.
 fn check_upgrade(
     token: &str,
+    full: bool,
     req: &Request,
     mut resp: Response,
 ) -> Result<Response, ErrorResponse> {
@@ -554,6 +601,11 @@ fn check_upgrade(
     if !same_secret(given, token.as_bytes()) {
         let mut refused = ErrorResponse::new(Some("unauthorized".into()));
         *refused.status_mut() = tungstenite::http::StatusCode::UNAUTHORIZED;
+        return Err(refused);
+    }
+    if full {
+        let mut refused = ErrorResponse::new(Some("too many connections".into()));
+        *refused.status_mut() = tungstenite::http::StatusCode::SERVICE_UNAVAILABLE;
         return Err(refused);
     }
     if let Some(proto) = req.headers().get("sec-websocket-protocol") {
@@ -570,65 +622,69 @@ fn check_upgrade(
     Ok(resp)
 }
 
-/// A connection's place among the [`MAX_CONNECTIONS`], given back when
-/// its thread ends, also by a panic.
+/// A connection's place among the upgrades and the connections, given
+/// back when its thread ends, also by a panic.
 struct Slot<'a> {
     shared: &'a Shared,
     id: u64,
-    /// Still counted among the upgrades.
-    upgrading: bool,
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        if self.upgrading {
-            let mut handshakes = locked(&self.shared.handshakes);
-            *handshakes = handshakes.saturating_sub(1);
-        }
+        locked(&self.shared.pending).retain(|(p, _)| *p != self.id);
         locked(&self.shared.clients).retain(|c| c.id != self.id);
     }
 }
 
 /// One connection, from the upgrade to its end.
-fn connection(stream: TcpStream, token: &str, shared: &Arc<Shared>, events: &Sender<Event>) {
-    let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
-    let mut slot = Slot {
-        shared,
-        id,
-        upgrading: true,
-    };
+fn connection(
+    stream: TcpStream,
+    id: u64,
+    token: &str,
+    shared: &Arc<Shared>,
+    events: &Sender<Event>,
+) {
+    let slot = Slot { shared, id };
     let upgraded = (|| {
-        stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).ok()?;
-        stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).ok()?;
+        let stream = Timed {
+            stream,
+            deadline: Some(Instant::now() + HANDSHAKE_DEADLINE),
+        };
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
-        let ws = tungstenite::accept_hdr_with_config(
+        let mut ws = tungstenite::accept_hdr_with_config(
             stream,
-            |req: &Request, resp: Response| check_upgrade(token, req, resp),
+            |req: &Request, resp: Response| {
+                let full = locked(&shared.clients).len() >= MAX_CONNECTIONS;
+                check_upgrade(token, full, req, resp)
+            },
             Some(config),
         )
         .ok()?;
-        ws.get_ref().set_read_timeout(Some(POLL)).ok()?;
-        ws.get_ref().set_write_timeout(Some(WRITE_TIMEOUT)).ok()?;
+        ws.get_mut().deadline = None;
+        ws.get_ref().stream.set_read_timeout(Some(POLL)).ok()?;
+        ws.get_ref()
+            .stream
+            .set_write_timeout(Some(WRITE_TIMEOUT))
+            .ok()?;
         Some(ws)
     })();
-    let (tx, rx) = mpsc::sync_channel::<String>(QUEUE);
-    {
-        let mut handshakes = locked(&shared.handshakes);
-        *handshakes = handshakes.saturating_sub(1);
-        slot.upgrading = false;
-        if upgraded.is_some() {
-            locked(&shared.clients).push(Client {
-                id,
-                tx,
-                ready: false,
-            });
-        }
-    }
+    let (tx, rx) = mpsc::sync_channel::<Vec<String>>(QUEUE);
+    locked(&shared.pending).retain(|(p, _)| *p != id);
     let Some(mut ws) = upgraded else {
         return;
     };
+    let mut clients = locked(&shared.clients);
+    if clients.len() >= MAX_CONNECTIONS {
+        return;
+    }
+    clients.push(Client {
+        id,
+        tx,
+        ready: false,
+    });
+    drop(clients);
     let mut ready = false;
     let ended = loop {
         if shared.stop.load(Ordering::SeqCst) {
@@ -637,9 +693,14 @@ fn connection(stream: TcpStream, token: &str, shared: &Arc<Shared>, events: &Sen
             break false;
         }
         let mut failed = false;
-        while let Ok(text) = rx.try_recv() {
-            if ws.send(Message::text(text)).is_err() {
-                failed = true;
+        while let Ok(batch) = rx.try_recv() {
+            for text in batch {
+                if ws.send(Message::text(text)).is_err() {
+                    failed = true;
+                    break;
+                }
+            }
+            if failed {
                 break;
             }
         }
@@ -651,8 +712,7 @@ fn connection(stream: TcpStream, token: &str, shared: &Arc<Shared>, events: &Sen
                 let Ok(msg) = serde_json::from_str::<Value>(text.as_str()) else {
                     continue;
                 };
-                let folders = locked(&shared.folders).clone();
-                let reply = answer(&msg, &folders);
+                let reply = answer(&msg, &shared.folders);
                 if let Some(reply) = reply {
                     if ws.send(Message::text(reply.to_string())).is_err() {
                         break true;
@@ -760,6 +820,20 @@ pub fn answer(msg: &Value, folders: &[PathBuf]) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
+/// The `file://` URI of the absolute `path`, its bytes other than letters,
+/// digits, `-._~` and `/` percent-encoded.
+pub fn file_uri(path: &str) -> String {
+    let mut uri = String::from("file://");
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
+}
+
 /// `getWorkspaceFolders`' answer.
 fn workspace_folders_text(folders: &[PathBuf]) -> String {
     let list: Vec<Value> = folders
@@ -767,7 +841,7 @@ fn workspace_folders_text(folders: &[PathBuf]) -> String {
         .filter_map(|f| {
             let path = f.to_str()?;
             let name = f.file_name().map_or(path.into(), |n| n.to_string_lossy());
-            Some(json!({ "name": name, "uri": format!("file://{path}"), "path": path }))
+            Some(json!({ "name": name, "uri": file_uri(path), "path": path }))
         })
         .collect();
     let root = folders.first().and_then(|f| f.to_str());
@@ -809,6 +883,15 @@ pub fn send_paths(app: &mut App, paths: &[PathBuf]) {
         app.notify_error(LOCAL_ONLY);
         return;
     }
+    // Before anything looks at the disk.
+    if paths.len() > MAX_MENTIONS {
+        let (n, max) = (paths.len(), MAX_MENTIONS);
+        app.notify_error(tt!(
+            "Not sent: {n} paths; Claude Code takes {max} at a time",
+            "送らなかった: {n} 件。Claude Code に一度に送れるのは {max} 件まで"
+        ));
+        return;
+    }
     if paths.iter().any(|p| app.guard.denied(p).is_some()) {
         let (w_en, w_ja) = (crate::ade::DENIED_WARNING.en, crate::ade::DENIED_WARNING.ja);
         app.notify_error(tt!(
@@ -839,10 +922,15 @@ pub fn send_paths(app: &mut App, paths: &[PathBuf]) {
         return;
     }
     match ide.mention(&sendable) {
-        Ok(_) => {
+        Ok(Sent { reached, connected }) => {
             crate::actions::clear_sent_marks(app);
             let n = sendable.len();
-            if skipped == 0 {
+            if reached < connected {
+                app.notify_error(tt!(
+                    "Sent {n} path(s) to {reached} of {connected} Claude Code connections; the others are not reading",
+                    "{connected} 本中 {reached} 本の Claude Code に {n} 件送った。残りは受け取らない"
+                ));
+            } else if skipped == 0 {
                 app.notify_info(tt!(
                     "Sent {n} path(s) to Claude Code",
                     "Claude Code に {n} 件送った"
@@ -882,24 +970,12 @@ impl App {
         }
     }
 
-    /// The event loop's turn: say what the server did, keep the lock
-    /// file's folders up to date. Whether something was said.
+    /// The event loop's turn: say what the server did. Whether something
+    /// was said.
     pub fn poll_claude_ide(&mut self) -> bool {
-        let changed = match &self.claude_ide {
-            Some(ide) if !ide.failed => {
-                let seen = local_folders(self);
-                (ide.seen.as_ref() != Some(&seen)).then_some(seen)
-            }
-            _ => return false,
-        };
-        let folders = changed.as_ref().map(|_| workspace_folders(self));
         let Some(ide) = self.claude_ide.as_mut() else {
             return false;
         };
-        if let (Some(seen), Some(folders)) = (changed, folders) {
-            ide.seen = Some(seen);
-            ide.set_folders(folders);
-        }
         let events = ide.poll();
         let mut said = false;
         for e in events {
@@ -928,7 +1004,6 @@ impl App {
 pub mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
     use tungstenite::client::IntoClientRequest;
 
     /// A test client of the server on `port`, sending `token` (if any) and
@@ -1137,7 +1212,13 @@ pub mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (ide, path, lock) = start(tmp.path(), vec![]);
         let mut ws = connect_ready(&ide, &lock, &path);
-        assert_eq!(ide.mention(&["/p/a.rs".into(), "/p/dir".into()]), Ok(1));
+        assert_eq!(
+            ide.mention(&["/p/a.rs".into(), "/p/dir".into()]),
+            Ok(Sent {
+                reached: 1,
+                connected: 1
+            })
+        );
         for want in ["/p/a.rs", "/p/dir"] {
             let m = read_json(&mut ws);
             assert_eq!(m["method"], "at_mentioned");
@@ -1158,7 +1239,7 @@ pub mod tests {
             Err(SendError::TooMany)
         );
         // As many as allowed all arrive, and nothing of the refused ones.
-        assert_eq!(ide.mention(&paths(MAX_MENTIONS)), Ok(1));
+        assert!(ide.mention(&paths(MAX_MENTIONS)).is_ok());
         let got: Vec<String> = (0..MAX_MENTIONS)
             .map(|_| {
                 read_json(&mut ws)["params"]["filePath"]
@@ -1213,8 +1294,127 @@ pub mod tests {
         assert!(wait_for(
             || locked(&ide.shared.clients).len() == MAX_CONNECTIONS
         ));
-        assert!(connect(port, Some(token)).is_err());
+        assert_eq!(
+            connect(port, Some(token)).err().as_deref(),
+            Some("http 503")
+        );
         drop(open);
+    }
+
+    /// A socket sending the start of an upgrade request and no more.
+    fn half_upgrade(port: u16) -> TcpStream {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        s
+    }
+
+    #[test]
+    fn slow_upgrades_do_not_keep_claude_code_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ide, path, lock) = start(tmp.path(), vec![]);
+        let port = port_of(&path);
+        let mut slow: Vec<_> = (0..MAX_HANDSHAKES).map(|_| half_upgrade(port)).collect();
+        assert!(wait_for(
+            || locked(&ide.shared.pending).len() == MAX_HANDSHAKES
+        ));
+        // One more pushes out the oldest: never more than the limit.
+        slow.push(half_upgrade(port));
+        slow[0]
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut buf = [0u8; 16];
+        let closed = match slow[0].read(&mut buf) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ),
+        };
+        assert!(closed, "the oldest slow upgrade is still open");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(locked(&ide.shared.pending).len(), MAX_HANDSHAKES);
+        // Let in at once, well before the slow ones run out of time.
+        let started = Instant::now();
+        let _ws = connect_ready(&ide, &lock, &path);
+        assert!(started.elapsed() < HANDSHAKE_DEADLINE / 2);
+        drop(slow);
+    }
+
+    #[test]
+    fn an_upgrade_has_a_deadline_as_a_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_ide, path, _) = start(tmp.path(), vec![]);
+        let mut s = half_upgrade(port_of(&path));
+        s.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let started = Instant::now();
+        // A header line now and then, each well within any one wait.
+        let closed = loop {
+            if started.elapsed() > HANDSHAKE_DEADLINE * 2 {
+                break false;
+            }
+            if s.write_all(b"X-Slow: 1\r\n").is_err() {
+                break true;
+            }
+            let mut buf = [0u8; 64];
+            match s.read(&mut buf) {
+                Ok(0) => break true,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                _ => break true,
+            }
+        };
+        assert!(closed, "still open after {:?}", started.elapsed());
+        let took = started.elapsed();
+        assert!(
+            took >= HANDSHAKE_DEADLINE.saturating_sub(Duration::from_millis(200)),
+            "{took:?}"
+        );
+        assert!(
+            took < HANDSHAKE_DEADLINE + Duration::from_secs(1),
+            "{took:?}"
+        );
+    }
+
+    #[test]
+    fn a_connection_that_does_not_read_is_said_to_have_missed_a_mention() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ide, path, lock) = start(tmp.path(), vec![]);
+        let _ws = connect_ready(&ide, &lock, &path);
+        // A second one whose queue is full.
+        let (tx, _rx) = mpsc::sync_channel(1);
+        tx.try_send(vec![String::new()]).unwrap();
+        locked(&ide.shared.clients).push(Client {
+            id: u64::MAX,
+            tx,
+            ready: true,
+        });
+        assert_eq!(
+            ide.mention(&["/a".into()]),
+            Ok(Sent {
+                reached: 1,
+                connected: 2
+            })
+        );
+    }
+
+    #[test]
+    fn workspace_folders_uri_is_percent_encoded() {
+        assert_eq!(file_uri("/a b/日#%?"), "file:///a%20b/%E6%97%A5%23%25%3F");
+        assert_eq!(file_uri("/p/x-y_z.~1"), "file:///p/x-y_z.~1");
+    }
+
+    #[test]
+    fn only_kuras_own_temporary_lock_files_are_named_so() {
+        assert_eq!(tmp_lock_pid("123.lock.tmp.456"), Some(456));
+        // claudecode.nvim's: `<port>.lock.tmp.<pid>.<hrtime>`.
+        assert_eq!(tmp_lock_pid("123.lock.tmp.456.789"), None);
+        assert_eq!(tmp_lock_pid("123.lock"), None);
+        assert_eq!(tmp_lock_pid("x.lock.tmp.4"), None);
+        assert_eq!(tmp_lock_pid(".lock.tmp."), None);
     }
 
     #[test]
@@ -1227,20 +1427,6 @@ pub mod tests {
         assert!(wait_for(|| !ide.connected()));
         // The server still takes new ones.
         let _ws = connect_ready(&ide, &lock, &path);
-    }
-
-    #[test]
-    fn the_folders_in_the_lock_file_follow_the_panes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut ide, path, _) = start(tmp.path(), vec!["/a".into()]);
-        ide.set_folders(vec!["/a".into(), "/b".into()]);
-        let read =
-            || -> Value { serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap() };
-        assert!(wait_for(
-            || read()["workspaceFolders"] == json!(["/a", "/b"])
-        ));
-        // Same port and token.
-        assert!(path.exists());
     }
 
     #[test]
@@ -1278,11 +1464,21 @@ pub mod tests {
         write("2.lock", "Neovim", gone);
         write("3.lock", "kura", me);
         write("4.json", "kura", gone);
+        write("5.lock.tmp.99999999", "kura", gone);
+        std::fs::write(dir.join("6.lock.tmp.99999999"), "{\"pi").unwrap();
+        write("7.lock.tmp.99999999", "Neovim", gone);
+        write(&format!("8.lock.tmp.{me}"), "kura", me);
+        write("9.lock.tmp.99999999.1", "kura", gone);
         let (_ide, _, _) = start(dir, vec![]);
         assert!(!dir.join("1.lock").exists());
         assert!(dir.join("2.lock").exists());
         assert!(dir.join("3.lock").exists());
         assert!(dir.join("4.json").exists());
+        assert!(!dir.join("5.lock.tmp.99999999").exists());
+        assert!(!dir.join("6.lock.tmp.99999999").exists());
+        assert!(dir.join("7.lock.tmp.99999999").exists());
+        assert!(dir.join(format!("8.lock.tmp.{me}")).exists());
+        assert!(dir.join("9.lock.tmp.99999999.1").exists());
     }
 
     #[test]

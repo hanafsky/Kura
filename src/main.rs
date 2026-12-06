@@ -180,7 +180,8 @@ fn run(
         );
         match dir {
             Some(dir) => {
-                let folders = claude_ide::workspace_folders(&app);
+                let home = app.config_file.home.clone();
+                let folders = claude_ide::workspace_folders(&app, home.as_deref());
                 app.claude_ide = Some(claude_ide::Ide::start(dir, folders));
             }
             None => errors.push(i18n::tt!(

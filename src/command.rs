@@ -3773,22 +3773,27 @@ mod tests {
         }
 
         #[test]
-        fn the_lock_file_lists_the_panes_folders() {
+        fn the_lock_file_lists_the_start_folders_but_never_root_or_home() {
             let tmp = abcd();
             fs::create_dir(tmp.path().join("sub")).unwrap();
-            let mut s = setup(tmp.path(), false);
-            s.app.right = Pane::new(tmp.path().join("sub")).unwrap();
-            let _ = s.app.poll_claude_ide();
-            let path = s.app.claude_ide.as_ref().unwrap().lock_path().unwrap();
-            let want = json!([
-                tmp.path().to_str().unwrap(),
-                tmp.path().join("sub").to_str().unwrap()
-            ]);
-            assert!(crate::claude_ide::tests::wait_for(|| {
-                let lock: Value =
-                    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-                lock["workspaceFolders"] == want
-            }));
+            let mut app = app_in(tmp.path());
+            app.right = Pane::new(tmp.path().join("sub")).unwrap();
+            let folders =
+                |app: &App, home: &Path| crate::claude_ide::workspace_folders(app, Some(home));
+            let elsewhere = Path::new("/nonexistent-home");
+            assert_eq!(
+                folders(&app, elsewhere),
+                [tmp.path().to_path_buf(), tmp.path().join("sub")]
+            );
+            // A Claude Code anywhere below `/` or the home folder would
+            // take kura for its IDE.
+            app.right = Pane::new(PathBuf::from("/")).unwrap();
+            assert_eq!(folders(&app, elsewhere), [tmp.path().to_path_buf()]);
+            assert_eq!(folders(&app, tmp.path()), Vec::<PathBuf>::new());
+            // Nor a folder denied to AI.
+            app.right = Pane::new(tmp.path().join("sub")).unwrap();
+            app.guard = deny_policy(tmp.path(), &["sub"]);
+            assert_eq!(folders(&app, elsewhere), [tmp.path().to_path_buf()]);
         }
     }
 
