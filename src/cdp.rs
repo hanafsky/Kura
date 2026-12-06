@@ -6,11 +6,16 @@
 //! of the two pipes, can reach the browser's DevTools (a page cannot).
 //!
 //! - [`Cdp::call`] sends a command and waits for its reply, keeping the
-//!   events that come meanwhile for [`Cdp::wait_event`].
+//!   events that come meanwhile for [`Cdp::wait_event_until`].
+//! - While it waits it answers what the page asks for at once: a request
+//!   paused by `Fetch.enable` goes on only when its URL starts with
+//!   [`Cdp::allow`] (else it fails, without waiting for the network), and
+//!   a dialog (`alert()`, `confirm()`, …) is dismissed.
 //! - Every wait ends at [`Cdp::deadline`] ([`io::ErrorKind::TimedOut`]) or
 //!   when `cancelled` turns true ([`io::ErrorKind::Interrupted`]), checked
 //!   every 20 ms; the browser's process group is killed by its owner then.
-//! - A message longer than [`MAX_MESSAGE`] ends the session.
+//! - Messages are cut out as they come, each byte looked at once; one
+//!   longer than [`MAX_MESSAGE`] ends the session.
 
 use std::{
     collections::VecDeque,
@@ -21,12 +26,15 @@ use std::{
 
 use serde_json::{json, Value};
 
-/// Longest message read from the browser (a screenshot of 8192x8192 in
-/// base64 fits).
+/// Longest message read from the browser: a screenshot of 8192x8192 with
+/// little to compress (its PNG in base64 is about 4/3 of its bytes).
 pub const MAX_MESSAGE: usize = 512 << 20;
 
 /// How often a wait checks the deadline and `cancelled`.
 const POLL: Duration = Duration::from_millis(20);
+
+/// Most events kept unclaimed (the oldest go first).
+const MAX_EVENTS: usize = 256;
 
 /// The bytes of command `id`: `method` with `params`, sent to the page
 /// attached as `session` (none: to the browser).
@@ -49,9 +57,9 @@ pub enum Incoming {
     Event(String, Value),
 }
 
-/// Tell a message from the browser. None for what is neither a reply nor
-/// an event.
-pub fn decode(msg: Value) -> Option<Incoming> {
+/// Tell a message from the browser (taking its parts, not copying them).
+/// None for what is neither a reply nor an event.
+pub fn decode(mut msg: Value) -> Option<Incoming> {
     if let Some(id) = msg.get("id").and_then(Value::as_u64) {
         let result = match msg.get("error") {
             Some(err) => Err(err
@@ -59,38 +67,57 @@ pub fn decode(msg: Value) -> Option<Incoming> {
                 .and_then(Value::as_str)
                 .unwrap_or("error")
                 .to_string()),
-            None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+            None => Ok(msg.get_mut("result").map(Value::take).unwrap_or_default()),
         };
         return Some(Incoming::Reply(id, result));
     }
     let method = msg.get("method")?.as_str()?.to_string();
-    Some(Incoming::Event(
-        method,
-        msg.get("params").cloned().unwrap_or(Value::Null),
-    ))
+    let params = msg.get_mut("params").map(Value::take).unwrap_or_default();
+    Some(Incoming::Event(method, params))
 }
 
-/// Cut the NUL-ended messages out of `buf`, leaving a partial one there.
-/// Errors when one is longer than `max`.
-pub fn take_messages(buf: &mut Vec<u8>, max: usize) -> io::Result<Vec<Vec<u8>>> {
-    let mut out = Vec::new();
-    while let Some(end) = buf.iter().position(|&b| b == 0) {
-        let rest = buf.split_off(end + 1);
-        let mut msg = std::mem::replace(buf, rest);
-        msg.pop();
-        out.push(msg);
+/// Cuts the NUL-ended messages out of what is read, a chunk at a time:
+/// each byte is looked at once, however long a message is.
+pub struct Framer {
+    /// The message read so far (no NUL in it).
+    part: Vec<u8>,
+    max: usize,
+}
+
+impl Framer {
+    pub fn new(max: usize) -> Self {
+        Framer {
+            part: Vec::new(),
+            max,
+        }
     }
-    if buf.len() > max || out.iter().any(|m| m.len() > max) {
-        return Err(io::Error::other("The browser sent too long a message"));
+
+    /// The messages `chunk` ends. Errors when one is longer than `max`.
+    pub fn push(&mut self, chunk: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+        let too_long = || io::Error::other("The browser sent too long a message");
+        let mut out = Vec::new();
+        let mut rest = chunk;
+        while let Some(end) = rest.iter().position(|&b| b == 0) {
+            if self.part.len() + end > self.max {
+                return Err(too_long());
+            }
+            self.part.extend_from_slice(&rest[..end]);
+            out.push(std::mem::take(&mut self.part));
+            rest = &rest[end + 1..];
+        }
+        if self.part.len() + rest.len() > self.max {
+            return Err(too_long());
+        }
+        self.part.extend_from_slice(rest);
+        Ok(out)
     }
-    Ok(out)
 }
 
 /// Read messages from `pipe` until it ends, sending each to `tx`; an
 /// error ends it (and is sent).
 fn read_messages(mut pipe: impl Read, tx: mpsc::Sender<io::Result<Value>>) {
-    let mut buf = Vec::new();
-    let mut chunk = vec![0u8; 64 << 10];
+    let mut framer = Framer::new(MAX_MESSAGE);
+    let mut chunk = vec![0u8; 1 << 20];
     loop {
         let n = match pipe.read(&mut chunk) {
             Ok(0) => return,
@@ -101,8 +128,7 @@ fn read_messages(mut pipe: impl Read, tx: mpsc::Sender<io::Result<Value>>) {
                 return;
             }
         };
-        buf.extend_from_slice(&chunk[..n]);
-        let msgs = match take_messages(&mut buf, MAX_MESSAGE) {
+        let msgs = match framer.push(&chunk[..n]) {
             Ok(msgs) => msgs,
             Err(e) => {
                 let _ = tx.send(Err(e));
@@ -128,8 +154,11 @@ pub struct Cdp<'a> {
     events: VecDeque<(String, Value)>,
     /// When every wait gives up.
     pub deadline: Instant,
+    /// Requests paused by `Fetch.enable` go on when their URL starts with
+    /// this; others fail at once.
+    pub allow: String,
     cancelled: &'a dyn Fn() -> bool,
-    /// Named in errors ("Browser took longer than …").
+    /// Named in errors ("Browser took too long").
     what: &'a str,
 }
 
@@ -154,13 +183,15 @@ impl<'a> Cdp<'a> {
             session: None,
             events: VecDeque::new(),
             deadline,
+            allow: String::new(),
             cancelled,
             what,
         })
     }
 
-    /// The next message, or why there is none.
-    fn receive(&mut self) -> io::Result<Value> {
+    /// The next message by `until` (None then, when that is before the
+    /// deadline), or why there is none.
+    fn receive(&mut self, until: Instant) -> io::Result<Option<Value>> {
         loop {
             if (self.cancelled)() {
                 return Err(io::Error::new(
@@ -175,8 +206,12 @@ impl<'a> Cdp<'a> {
                     format!("{} took too long", self.what),
                 ));
             }
-            match self.incoming.recv_timeout(POLL.min(self.deadline - now)) {
-                Ok(msg) => return msg,
+            if now >= until {
+                return Ok(None);
+            }
+            let wait = POLL.min(self.deadline - now).min(until - now);
+            match self.incoming.recv_timeout(wait) {
+                Ok(msg) => return msg.map(Some),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(io::Error::new(
@@ -188,39 +223,84 @@ impl<'a> Cdp<'a> {
         }
     }
 
-    /// Send `method` with `params` (to the attached page, if any) and wait
-    /// for its result.
-    pub fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
+    /// Send `method` with `params` to the attached page (if any) without
+    /// waiting for the reply; its id.
+    fn send(&mut self, method: &str, params: &Value) -> io::Result<u64> {
         self.next += 1;
         let id = self.next;
-        let bytes = encode(id, method, &params, self.session.as_deref());
+        let bytes = encode(id, method, params, self.session.as_deref());
         self.out
             .write_all(&bytes)
             .and_then(|()| self.out.flush())
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", self.what)))?;
+        Ok(id)
+    }
+
+    /// The next message by `until` that is not answered here: a paused
+    /// request goes on or fails, a dialog is dismissed.
+    fn next_message(&mut self, until: Instant) -> io::Result<Option<Incoming>> {
         loop {
-            match decode(self.receive()?) {
+            let Some(msg) = self.receive(until)? else {
+                return Ok(None);
+            };
+            match decode(msg) {
+                Some(Incoming::Event(name, params)) if name == "Fetch.requestPaused" => {
+                    let url = params["request"]["url"].as_str().unwrap_or_default();
+                    let id = &params["requestId"];
+                    if !self.allow.is_empty() && url.starts_with(&self.allow) {
+                        self.send("Fetch.continueRequest", &json!({ "requestId": id }))?;
+                    } else {
+                        self.send(
+                            "Fetch.failRequest",
+                            &json!({ "requestId": id, "errorReason": "BlockedByClient" }),
+                        )?;
+                    }
+                }
+                Some(Incoming::Event(name, _)) if name == "Page.javascriptDialogOpening" => {
+                    self.send("Page.handleJavaScriptDialog", &json!({ "accept": false }))?;
+                }
+                other => return Ok(other),
+            }
+        }
+    }
+
+    /// Send `method` with `params` (to the attached page, if any) and wait
+    /// for its result.
+    pub fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
+        let id = self.send(method, &params)?;
+        let never = self.deadline;
+        loop {
+            match self.next_message(never)? {
                 Some(Incoming::Reply(got, result)) if got == id => {
                     return result
                         .map_err(|e| io::Error::other(format!("{}: {method}: {e}", self.what)))
                 }
-                Some(Incoming::Event(name, params)) => self.events.push_back((name, params)),
+                Some(Incoming::Event(name, params)) => self.keep(name, params),
                 _ => {}
             }
         }
     }
 
-    /// Wait for the event `method` (perhaps come already); its params.
-    pub fn wait_event(&mut self, method: &str) -> io::Result<Value> {
+    fn keep(&mut self, name: String, params: Value) {
+        if self.events.len() >= MAX_EVENTS {
+            self.events.pop_front();
+        }
+        self.events.push_back((name, params));
+    }
+
+    /// Wait for the event `method` (perhaps come already) until `until`
+    /// at most: its params, or None when that comes first (before the
+    /// deadline).
+    pub fn wait_event_until(&mut self, method: &str, until: Instant) -> io::Result<Option<Value>> {
         if let Some(i) = self.events.iter().position(|(m, _)| m == method) {
-            return Ok(self.events.remove(i).map(|(_, p)| p).unwrap_or_default());
+            return Ok(self.events.remove(i).map(|(_, p)| p));
         }
         loop {
-            if let Some(Incoming::Event(name, params)) = decode(self.receive()?) {
-                if name == method {
-                    return Ok(params);
-                }
-                self.events.push_back((name, params));
+            match self.next_message(until)? {
+                None => return Ok(None),
+                Some(Incoming::Event(name, params)) if name == method => return Ok(Some(params)),
+                Some(Incoming::Event(name, params)) => self.keep(name, params),
+                Some(Incoming::Reply(..)) => {}
             }
         }
     }
@@ -247,13 +327,17 @@ impl<'a> Cdp<'a> {
         Ok(())
     }
 
-    /// The value of the script `expression` run in the page (awaited when
-    /// a promise). A script that throws is an error.
-    pub fn evaluate(&mut self, expression: &str) -> io::Result<Value> {
-        let reply = self.call(
-            "Runtime.evaluate",
-            json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }),
-        )?;
+    /// The value of the script `expression` run in the page, in the
+    /// execution context `context` (an isolated world: the page's scripts
+    /// cannot change what it calls) or the page's own. Not awaited: a
+    /// promise the page never settles cannot hold it. A script that
+    /// throws is an error.
+    pub fn evaluate(&mut self, expression: &str, context: Option<i64>) -> io::Result<Value> {
+        let mut params = json!({ "expression": expression, "returnByValue": true });
+        if let Some(context) = context {
+            params["contextId"] = Value::from(context);
+        }
+        let mut reply = self.call("Runtime.evaluate", params)?;
         if let Some(e) = reply.get("exceptionDetails") {
             let text = e["exception"]["description"]
                 .as_str()
@@ -261,7 +345,7 @@ impl<'a> Cdp<'a> {
                 .unwrap_or("exception");
             return Err(io::Error::other(format!("{}: {text}", self.what)));
         }
-        Ok(reply["result"]["value"].clone())
+        Ok(reply["result"]["value"].take())
     }
 }
 
@@ -335,18 +419,134 @@ pub mod tests {
 
     #[test]
     fn messages_are_cut_at_nul_and_kept_whole() {
-        let mut buf = b"{\"id\":1}\0{\"id\":2}\0{\"id\"".to_vec();
-        let msgs = take_messages(&mut buf, 100).unwrap();
+        let mut framer = Framer::new(100);
+        let msgs = framer.push(b"{\"id\":1}\0{\"id\":2}\0{\"id\"").unwrap();
         assert_eq!(msgs, [b"{\"id\":1}".to_vec(), b"{\"id\":2}".to_vec()]);
-        assert_eq!(buf, b"{\"id\"");
-        buf.extend_from_slice(b":3}\0");
-        assert_eq!(take_messages(&mut buf, 100).unwrap().len(), 1);
-        assert!(buf.is_empty());
-        // Too long, ended or not.
-        let mut buf = vec![b'x'; 11];
-        assert!(take_messages(&mut buf, 10).is_err());
-        let mut buf = [vec![b'x'; 11], vec![0]].concat();
-        assert!(take_messages(&mut buf, 10).is_err());
+        assert!(framer.push(b":").unwrap().is_empty());
+        assert_eq!(framer.push(b"3}\0").unwrap(), [b"{\"id\":3}".to_vec()]);
+        assert_eq!(framer.push(b"\0").unwrap(), [Vec::<u8>::new()]);
+        // Too long, ended or not, at once or a piece at a time.
+        assert!(Framer::new(10).push(&[b'x'; 11]).is_err());
+        assert!(Framer::new(10)
+            .push(&[[b'x'; 11].as_slice(), &[0]].concat())
+            .is_err());
+        let mut framer = Framer::new(10);
+        assert!(framer.push(&[b'x'; 6]).is_ok());
+        assert!(framer.push(&[b'x'; 6]).is_err());
+        assert_eq!(
+            Framer::new(10)
+                .push(&[[b'x'; 10].as_slice(), &[0]].concat())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    /// A message as large as a screenshot of 3840x2160 (tens of MB) is cut
+    /// out in time linear in its length, read a chunk at a time.
+    #[test]
+    fn a_large_message_is_read_quickly() {
+        let size = 64 << 20;
+        let mut framer = Framer::new(MAX_MESSAGE);
+        let chunk = vec![b'a'; 1 << 20];
+        let start = Instant::now();
+        for _ in 0..size / chunk.len() {
+            assert!(framer.push(&chunk).unwrap().is_empty());
+        }
+        let msgs = framer.push(b"\0").unwrap();
+        assert_eq!(msgs[0].len(), size);
+        // Quadratic took minutes here; linear takes well under a second
+        // (an unoptimized build on a slow machine: a few).
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    /// Requests the page makes go on only to the allowed place, and fail
+    /// at once elsewhere; a dialog is dismissed; all while waiting.
+    #[test]
+    fn requests_are_let_through_or_failed_and_dialogs_dismissed() {
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let (out, input, _thread) = fake_browser(move |method, params, _| {
+            log.lock()
+                .unwrap()
+                .push((method.to_string(), params.clone()));
+            match method {
+                "Page.navigate" => vec![
+                    json!({"method": "Fetch.requestPaused", "params": {"requestId": "r1",
+                        "request": {"url": "http://127.0.0.1:9/t/page.html"}}}),
+                    json!({"method": "Fetch.requestPaused", "params": {"requestId": "r2",
+                        "request": {"url": "https://example.com/x.png"}}}),
+                    json!({"method": "Fetch.requestPaused", "params": {"requestId": "r3",
+                        "request": {"url": "http://127.0.0.1:99/t/page.html"}}}),
+                    json!({"method": "Page.javascriptDialogOpening", "params": {"type": "alert"}}),
+                    json!({"result": {"frameId": "F"}}),
+                ],
+                "Fetch.continueRequest" | "Fetch.failRequest" | "Page.handleJavaScriptDialog" => {
+                    vec![json!({"result": {}})]
+                }
+                _ => vec![json!({"result": {}})],
+            }
+        });
+        let never = || false;
+        let mut cdp = Cdp::new(
+            out,
+            input,
+            Instant::now() + Duration::from_secs(10),
+            &never,
+            "Browser",
+        )
+        .unwrap();
+        cdp.allow = "http://127.0.0.1:9/".into();
+        cdp.call("Page.navigate", json!({"url": "u"})).unwrap();
+        // The answers are sent before the next command.
+        cdp.call("Page.enable", json!({})).unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let answers: Vec<(String, String)> = seen
+            .iter()
+            .filter(|(m, _)| m.starts_with("Fetch."))
+            .map(|(m, p)| (m.clone(), p["requestId"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(
+            answers,
+            [
+                ("Fetch.continueRequest".to_string(), "r1".to_string()),
+                ("Fetch.failRequest".to_string(), "r2".to_string()),
+                ("Fetch.failRequest".to_string(), "r3".to_string()),
+            ]
+        );
+        assert!(seen
+            .iter()
+            .any(|(m, p)| m == "Page.handleJavaScriptDialog" && p["accept"] == false));
+        // Nothing is let through when nothing is allowed.
+        assert!(seen
+            .iter()
+            .filter(|(m, _)| m == "Fetch.failRequest")
+            .all(|(_, p)| p["errorReason"] == "BlockedByClient"));
+    }
+
+    #[test]
+    fn a_wait_can_end_before_the_deadline() {
+        let (out, input, _thread) = fake_browser(|_, _, _| Vec::new());
+        let never = || false;
+        let mut cdp = Cdp::new(
+            out,
+            input,
+            Instant::now() + Duration::from_secs(10),
+            &never,
+            "Browser",
+        )
+        .unwrap();
+        let start = Instant::now();
+        let got = cdp
+            .wait_event_until("Never", start + Duration::from_millis(100))
+            .unwrap();
+        assert_eq!(got, None);
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
@@ -370,15 +570,14 @@ pub mod tests {
         let (ev_r, mut ev_w) = io::pipe().unwrap();
         let thread = std::thread::spawn(move || {
             let mut cmd_r = cmd_r;
-            let mut buf = Vec::new();
+            let mut framer = Framer::new(MAX_MESSAGE);
             let mut chunk = [0u8; 4096];
             loop {
                 let n = match cmd_r.read(&mut chunk) {
                     Ok(0) | Err(_) => return,
                     Ok(n) => n,
                 };
-                buf.extend_from_slice(&chunk[..n]);
-                for msg in take_messages(&mut buf, MAX_MESSAGE).unwrap() {
+                for msg in framer.push(&chunk[..n]).unwrap() {
                     let msg: Value = serde_json::from_slice(&msg).unwrap();
                     let replies = answer(
                         msg["method"].as_str().unwrap(),
@@ -421,12 +620,16 @@ pub mod tests {
                 ]
             }
             "Runtime.evaluate" if params["expression"] == "1+1" => {
+                assert!(params.get("contextId").is_none());
                 vec![json!({"result": {"result": {"type": "number", "value": 2}}})]
             }
-            "Runtime.evaluate" => vec![json!({"result": {
-                "result": {"type": "object"},
-                "exceptionDetails": {"text": "Uncaught", "exception": {"description": "Error: boom"}}
-            }})],
+            "Runtime.evaluate" => {
+                assert_eq!(params["contextId"], 3);
+                vec![json!({"result": {
+                    "result": {"type": "object"},
+                    "exceptionDetails": {"text": "Uncaught", "exception": {"description": "Error: boom"}}
+                }})]
+            }
             _ => vec![json!({"error": {"message": format!("no {method}")}})],
         });
         let never = || false;
@@ -444,10 +647,13 @@ pub mod tests {
             json!({"policy": "pause", "budget": 10}),
         )
         .unwrap();
-        cdp.wait_event("Emulation.virtualTimeBudgetExpired")
-            .unwrap();
-        assert_eq!(cdp.evaluate("1+1").unwrap(), json!(2));
-        let err = cdp.evaluate("throw").unwrap_err();
+        let deadline = cdp.deadline;
+        assert!(cdp
+            .wait_event_until("Emulation.virtualTimeBudgetExpired", deadline)
+            .unwrap()
+            .is_some());
+        assert_eq!(cdp.evaluate("1+1", None).unwrap(), json!(2));
+        let err = cdp.evaluate("throw", Some(3)).unwrap_err();
         assert!(err.to_string().contains("Error: boom"), "{err}");
         let err = cdp.call("Nope.nope", json!({})).unwrap_err();
         assert!(err.to_string().contains("no Nope.nope"), "{err}");
@@ -483,7 +689,8 @@ pub mod tests {
             "Browser",
         )
         .unwrap();
-        let err = cdp.wait_event("Never").unwrap_err();
+        let deadline = cdp.deadline;
+        let err = cdp.wait_event_until("Never", deadline).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         assert!(start.elapsed() < Duration::from_secs(2));
     }

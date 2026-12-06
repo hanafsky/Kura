@@ -14,9 +14,11 @@
 //!   no port is opened, see [`crate::cdp`]), its view set to
 //!   `[preview] html_size` (1920x1080 by default), with a fresh profile
 //!   (`--user-data-dir`, only its owner may enter, removed afterwards) and
-//!   **no network**: every request goes to a proxy address that refuses
-//!   connections (a port kura holds bound, [`dead_proxy`]; loopback
-//!   included), host names do not resolve, and WebRTC sends UDP only
+//!   **no network**: a request to anywhere but kura's server fails at
+//!   once (paused over the DevTools protocol and failed, [`crate::cdp`]);
+//!   past that, every request goes to a proxy address that closes every
+//!   connection ([`DeadProxy`]; loopback included), host names do not
+//!   resolve, and WebRTC sends UDP only
 //!   through the proxy (a preference of the profile, [`write_preferences`]:
 //!   the command-line flag alone does not do it). The page is opened from
 //!   kura's own server ([`crate::html_serve`], the one address the proxy
@@ -29,11 +31,14 @@
 //!   a screen at a time and drawn each time ([`screen_count`], at most
 //!   [`MAX_SCREENS`], in one run of the browser), so `100vh` stays a
 //!   screen and what appears on scrolling is there. A reveal.js deck (told
-//!   by its DOM after the scripts ran, [`reveal_slides`]) has a page per
-//!   slide, drawn at `#/h/v` with every fragment shown; a Marp deck
-//!   ([`marp_slides`]) one per slide too: the bespoke template at
+//!   by its DOM after the scripts ran, [`deck_of`]) has a page per slide,
+//!   drawn at `#/h/v` with every fragment shown; a Marp deck one per slide
+//!   too: the bespoke template at
 //!   `?f=…#n` (every fragment shown, its controls hidden), the bare one
-//!   scrolled to the slide. Each slide is a run of the browser.
+//!   scrolled to the slide. Each slide is a run of the browser. kura's
+//!   scripts run in a world of their own in the page (the page's scripts
+//!   cannot change what they call), and read where the page is scrolled
+//!   to from the browser; a dialog is dismissed at once.
 //! - **`[preview] html_renderer`** replaces the browser with a command
 //!   writing a PNG at `{out}`; an image taller than the page size is cut
 //!   into pages of that height ([`split_pages`]).
@@ -56,7 +61,6 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -95,9 +99,6 @@ const STEP_TIME_MS: u32 = 1000;
 
 /// Fragment index past any slide's last: reveal.js shows them all.
 const ALL_FRAGMENTS: u32 = 9999;
-
-/// Largest part of the file read to tell whether it may be a slide deck.
-const SNIFF_BYTES: u64 = 4 << 20;
 
 /// Placeholders of `[preview] html_renderer`.
 pub const PATH_VAR: &str = "{path}";
@@ -301,7 +302,7 @@ pub fn missing_browser_note() -> Option<Tr> {
 /// `size` with the profile `profile`, driven over the DevTools pipe (fd 3
 /// / 4; no port), without the network but for kura's server on `port` of
 /// 127.0.0.1 ([`crate::html_serve`]): every other request goes to the
-/// proxy `dead_proxy`, an address that refuses connections. The page's
+/// proxy `dead_proxy`, an address that closes every connection. The page's
 /// URL is sent over the pipe, not given here.
 pub fn browser_args(
     profile: &OsStr,
@@ -396,65 +397,52 @@ pub fn custom_args(
     Ok((program.clone(), args))
 }
 
-/// A reveal.js deck's slides in the DOM `dom` (after its scripts ran), as
-/// `(horizontal, vertical)` indices: a `<section>` in the `slides` element
-/// is a slide, or a stack of the slides in it. Empty when `dom` is not a
-/// reveal.js deck.
-pub fn reveal_slides(dom: &str) -> Vec<(usize, usize)> {
-    static REVEAL: OnceLock<regex::Regex> = OnceLock::new();
-    static TAG: OnceLock<regex::Regex> = OnceLock::new();
-    let reveal = REVEAL.get_or_init(|| {
-        regex::Regex::new(
-            r#"(?s)class="[^"]*\breveal\b[^"]*".*?<div\b[^>]*\bclass="(?:[^"]*\s)?slides(?:\s[^"]*)?""#,
-        )
-        .expect("valid regex")
-    });
-    let tag =
-        TAG.get_or_init(|| regex::Regex::new(r"(?i)<(/?)(section|div)\b").expect("valid regex"));
-    let Some(found) = reveal.find(dom) else {
-        return Vec::new();
+/// A deck told by [`SURVEY`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Deck {
+    /// reveal.js: its slides as `(horizontal, vertical)` indices.
+    Reveal(Vec<(usize, usize)>),
+    /// Marp: its template and number of slides.
+    Marp(Marp, usize),
+}
+
+/// The deck the page's answer to [`SURVEY`] tells, after its scripts
+/// ran: a reveal.js deck when its `.reveal .slides` holds sections (each
+/// a slide, or a stack of the sections in it), else a Marp deck when it
+/// has `<svg data-marpit-svg>` slides (bespoke when the template's script
+/// marked it). At most [`MAX_PAGES`] slides; what the page says is not
+/// trusted further. None for a page.
+pub fn deck_of(answer: &serde_json::Value) -> Option<Deck> {
+    let count = |v: &serde_json::Value| {
+        v.as_u64()
+            .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX))
     };
+    let stacks = answer["reveal"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let mut slides = Vec::new();
-    // Depth in sections, and in the divs at the top (to find the end of
-    // the slides element).
-    let (mut depth, mut divs) = (0usize, 0usize);
-    let (mut h, mut v) = (0usize, 0usize);
-    for cap in tag.captures_iter(&dom[found.end()..]) {
-        let closing = &cap[1] == "/";
-        let section = cap[2].eq_ignore_ascii_case("section");
-        match (section, closing) {
-            (true, false) => {
-                depth += 1;
-                if depth == 2 {
-                    slides.push((h, v));
-                    v += 1;
-                }
+    'stacks: for (h, stack) in stacks.iter().enumerate() {
+        for v in 0..count(stack).max(1) {
+            if slides.len() >= MAX_PAGES {
+                break 'stacks;
             }
-            (true, true) => {
-                if depth == 1 {
-                    // A slide of its own when nothing was stacked in it.
-                    if v == 0 {
-                        slides.push((h, 0));
-                    }
-                    h += 1;
-                    v = 0;
-                }
-                depth = depth.saturating_sub(1);
-            }
-            (false, false) if depth == 0 => divs += 1,
-            (false, true) if depth == 0 => {
-                if divs == 0 {
-                    break;
-                }
-                divs -= 1;
-            }
-            _ => {}
-        }
-        if slides.len() >= MAX_PAGES {
-            break;
+            slides.push((h, v));
         }
     }
-    slides
+    if !slides.is_empty() {
+        return Some(Deck::Reveal(slides));
+    }
+    let n = count(&answer["marp"]).min(MAX_PAGES);
+    if n == 0 {
+        return None;
+    }
+    let kind = if answer["bespoke"] == serde_json::Value::Bool(true) {
+        Marp::Bespoke
+    } else {
+        Marp::Bare
+    };
+    Some(Deck::Marp(kind, n))
 }
 
 /// The URL fragment showing slide `(h, v)` with every fragment.
@@ -469,34 +457,6 @@ pub enum Marp {
     Bespoke,
     /// `--template bare`: the slides one under another, a screen each.
     Bare,
-}
-
-/// A Marp deck's template and number of slides in the DOM `dom` (after
-/// its scripts ran): each slide is an `<svg data-marpit-svg>`; the bespoke
-/// template's script marks the body `data-bespoke-view` and the deck
-/// `bespoke-marp-parent`. None when `dom` is not a Marp deck.
-pub fn marp_slides(dom: &str) -> Option<(Marp, usize)> {
-    static SLIDE: OnceLock<regex::Regex> = OnceLock::new();
-    static BESPOKE: OnceLock<regex::Regex> = OnceLock::new();
-    let slide = SLIDE.get_or_init(|| {
-        regex::Regex::new(r"(?i)<svg\b[^>]*\sdata-marpit-svg\b").expect("valid regex")
-    });
-    let bespoke = BESPOKE.get_or_init(|| {
-        regex::Regex::new(
-            r#"(?i)<body\b[^>]*\sdata-bespoke-view\b|\bclass="(?:[^"]*\s)?bespoke-marp-parent\b"#,
-        )
-        .expect("valid regex")
-    });
-    let n = slide.find_iter(dom).take(MAX_PAGES).count();
-    if n == 0 {
-        return None;
-    }
-    let kind = if bespoke.is_match(dom) {
-        Marp::Bespoke
-    } else {
-        Marp::Bare
-    };
-    Some((kind, n))
 }
 
 /// What follows the page's URL to show slide `page` (0-based) of a
@@ -521,7 +481,10 @@ pub fn screen_count(height: u64, view: u32) -> (usize, bool) {
 
 /// Rows at the top of a screen scrolled to `got` instead of `want` (the
 /// end of the page) that the screen before showed already. None when the
-/// page did not scroll that far down at all (nothing new to show).
+/// page did not scroll that far down at all (nothing new to show). Past
+/// `want` (the page moved itself on: kura turns scroll snapping off, so
+/// only its scripts do that) it is drawn from there, leaving out what
+/// lies between.
 pub fn overlap(want: u64, got: f64, view: u32) -> Option<u32> {
     let got = if got.is_finite() {
         got.max(0.0).round() as u64
@@ -549,14 +512,23 @@ pub fn split_pages(img: &DynamicImage, size: (u32, u32)) -> Vec<DynamicImage> {
         .collect()
 }
 
-/// Whether `path` may be a reveal.js or Marp deck (its first
-/// [`SNIFF_BYTES`] name reveal or marpit), worth reading its DOM for.
-fn may_be_deck(path: &Path) -> bool {
-    let mut head = Vec::new();
-    let read = fs::File::open(path).and_then(|f| f.take(SNIFF_BYTES).read_to_end(&mut head));
-    read.is_ok()
-        && (head.windows(6).any(|w| w.eq_ignore_ascii_case(b"reveal"))
-            || head.windows(6).any(|w| w.eq_ignore_ascii_case(b"marpit")))
+/// How long the screens of a page cut short for want of time are kept:
+/// shown again from the start after that, they are drawn again.
+const CUT_BY_TIME_KEPT: Duration = Duration::from_secs(30);
+
+/// Forget the screens drawn under `dir` when they were cut short for
+/// want of time a while ago (another try may draw them all).
+fn forget_cut_by_time(dir: &Path) {
+    let by_time = fs::read_to_string(dir.join("cut.txt")).is_ok_and(|t| t.starts_with("time"));
+    let old = fs::metadata(dir.join("pages.txt"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age >= CUT_BY_TIME_KEPT);
+    if by_time && old {
+        let _ = fs::remove_file(dir.join("pages.txt"));
+        let _ = fs::remove_file(dir.join("cut.txt"));
+    }
 }
 
 /// How the pages of a drawn HTML file were made (`layout.txt`).
@@ -664,6 +636,9 @@ impl Drawer<'_> {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
+        if page == 0 {
+            forget_cut_by_time(&dir);
+        }
         let pages = self.pages(path, &dir)?;
         if page >= pages {
             return Err(io::Error::other(format!("No page {}", page + 1)));
@@ -722,65 +697,80 @@ impl Drawer<'_> {
     /// Load `path`: a deck's slides are counted (and drawn later, one at a
     /// time), a page's screens drawn.
     fn survey(&self, browser: &Browser, path: &Path, dir: &Path) -> io::Result<usize> {
-        let deck = may_be_deck(path);
         self.session(browser, dir, path, |tab| {
             tab.open("")?;
-            if deck {
-                let dom = tab.dom()?;
-                let slides = reveal_slides(&dom);
-                if !slides.is_empty() {
+            match deck_of(&tab.eval(SURVEY)?) {
+                Some(Deck::Reveal(slides)) => {
                     let lines: Vec<String> =
                         slides.iter().map(|(h, v)| format!("{h} {v}")).collect();
                     fs::write(dir.join("slides.txt"), lines.join("\n"))?;
                     Layout::Reveal.write(dir)?;
-                    return Ok(slides.len());
+                    Ok(slides.len())
                 }
-                if let Some((kind, n)) = marp_slides(&dom) {
+                Some(Deck::Marp(kind, n)) => {
                     Layout::Marp(kind).write(dir)?;
-                    return Ok(n);
+                    Ok(n)
+                }
+                None => {
+                    let n = self.screens(tab, dir)?;
+                    Layout::Screens.write(dir)?;
+                    Ok(n)
                 }
             }
-            let n = self.screens(tab, dir)?;
-            Layout::Screens.write(dir)?;
-            Ok(n)
         })
     }
 
     /// Draw the screens of the page loaded in `tab`, scrolling down a
     /// screen at a time, into `page-N.png`: at most [`MAX_SCREENS`], and
     /// those drawn when the run's time ([`Drawer::timeout`]) runs out.
-    /// `cut.txt` tells when some were left out.
+    /// `cut.txt` tells when some were left out, and why. On another error
+    /// nothing is left.
     fn screens(&self, tab: &mut Tab, dir: &Path) -> io::Result<usize> {
-        let view = self.size.1;
-        let (n, mut cut) = screen_count(tab.content_height()?, view);
         let part = |i: usize| dir.join(format!("page-{}.part.png", i + 1));
         let mut drawn = 0;
-        for i in 0..n {
-            let shot = if i == 0 {
-                tab.capture().map(Some)
-            } else {
-                tab.screen(i as u64 * u64::from(view), view)
-            };
-            match shot {
-                Ok(Some(image)) => {
-                    fs::write(part(i), image)?;
-                    drawn += 1;
+        let result = (|| {
+            let view = self.size.1;
+            // Scrolled to exactly where kura asks.
+            tab.eval(UNSNAP)?;
+            let (n, mut cut) = screen_count(tab.content_height()?, view);
+            let mut why = "limit";
+            for i in 0..n {
+                let shot = if i == 0 {
+                    tab.capture().map(Some)
+                } else {
+                    tab.screen(i as u64 * u64::from(view), view)
+                };
+                match shot {
+                    Ok(Some(image)) => {
+                        fs::write(part(i), image)?;
+                        drawn += 1;
+                    }
+                    // The page ends sooner than it said.
+                    Ok(None) => break,
+                    Err(e) if e.kind() == io::ErrorKind::TimedOut && drawn > 0 => {
+                        (cut, why) = (true, "time");
+                        break;
+                    }
+                    Err(e) => return Err(e),
                 }
-                // The page ends sooner than it said.
-                Ok(None) => break,
-                Err(e) if e.kind() == io::ErrorKind::TimedOut && drawn > 0 => {
-                    cut = true;
-                    break;
-                }
-                Err(e) => return Err(e),
             }
-        }
+            Ok((cut, why))
+        })();
+        let (cut, why) = match result {
+            Ok(done) => done,
+            Err(e) => {
+                for i in 0..=drawn {
+                    let _ = fs::remove_file(part(i));
+                }
+                return Err(e);
+            }
+        };
         for i in 0..drawn {
             fs::rename(part(i), dir.join(page_name(i)))?;
         }
         let marker = dir.join("cut.txt");
         if cut {
-            fs::write(&marker, drawn.to_string())?;
+            fs::write(&marker, format!("{why} {drawn}"))?;
         } else {
             let _ = fs::remove_file(&marker);
         }
@@ -806,14 +796,14 @@ impl Drawer<'_> {
                 }
                 Layout::Marp(Marp::Bespoke) => {
                     tab.open(&marp_fragment(page))?;
-                    tab.cdp.evaluate(HIDE_MARP_CONTROLS)?;
+                    tab.eval(HIDE_MARP_CONTROLS)?;
                 }
                 Layout::Marp(Marp::Bare) => {
                     tab.open("")?;
-                    if tab.cdp.evaluate(&marp_scroll(page))? != json!(true) {
+                    if tab.eval(&marp_scroll(page))? != json!(true) {
                         return Err(missing());
                     }
-                    tab.settle(STEP_TIME_MS)?;
+                    tab.settle(STEP_TIME_MS, Some(STEP_REAL_TIME))?;
                 }
                 Layout::Screens => return Err(missing()),
             }
@@ -824,7 +814,8 @@ impl Drawer<'_> {
     /// Run the browser with a fresh profile (removed afterwards) and do
     /// `work` with its page, which `path` is opened in from kura's server
     /// for this run only: the browser sees the page's folder and nothing
-    /// else. The browser is killed with everything it started when done.
+    /// else. The browser is killed with everything it started when done,
+    /// within the run's time.
     fn session<T>(
         &self,
         browser: &Browser,
@@ -838,23 +829,32 @@ impl Drawer<'_> {
                 "Browser: cancelled",
             ));
         }
+        let deadline = Instant::now() + self.timeout;
         let server = crate::html_serve::Server::start(path, self.denied.clone())?;
         let profile = document::fresh_dir(dir, "profile")?;
         let _removed_if_killed = crate::cleanup::remove_on_kill(&profile);
         let result = (|| {
             prepare_profile(&profile)?;
-            let (dead, _held) = dead_proxy()?;
+            let proxy = DeadProxy::start()?;
             let args = browser_args(
                 &os_path(browser, &profile)?,
                 self.size,
                 server.port(),
-                &dead,
+                &proxy.addr,
             );
             let (mut running, to_browser, from_browser) =
                 launch(&browser.program, &args, &profile)?;
-            let out = self.drive(to_browser, from_browser, server.url(), work);
+            let allow = format!("http://127.0.0.1:{}/", server.port());
+            let out = self.drive(
+                to_browser,
+                from_browser,
+                deadline,
+                server.url(),
+                allow,
+                work,
+            );
             // Stopped before its stderr is read: it is complete then.
-            let said = running.stop();
+            let said = running.stop(deadline);
             out.map_err(|e| with_stderr(e, &said))
         })();
         drop(server);
@@ -863,37 +863,50 @@ impl Drawer<'_> {
     }
 
     /// Attach to the page of a browser just started (writing to
-    /// `to_browser`, reading from `from_browser`), set its view and do
-    /// `work` with `url` to open.
+    /// `to_browser`, reading from `from_browser`), set its view, let it
+    /// fetch nothing but what starts with `allow` (kura's server) and do
+    /// `work` with `url` to open, by `deadline`.
     fn drive<T>(
         &self,
         to_browser: io::PipeWriter,
         from_browser: io::PipeReader,
+        deadline: Instant,
         url: String,
+        allow: String,
         work: impl FnOnce(&mut Tab) -> io::Result<T>,
     ) -> io::Result<T> {
-        {
-            let started = Instant::now();
-            let cdp = Cdp::new(
-                to_browser,
-                from_browser,
-                started + self.timeout,
-                self.cancelled,
-                "Browser",
-            )?;
-            let mut tab = Tab { cdp, url };
-            tab.cdp.attach_page()?;
-            tab.cdp.call(
-                "Emulation.setDeviceMetricsOverride",
-                json!({
-                    "width": self.size.0,
-                    "height": self.size.1,
-                    "deviceScaleFactor": 1,
-                    "mobile": false,
-                }),
-            )?;
-            work(&mut tab)
-        }
+        let mut cdp = Cdp::new(
+            to_browser,
+            from_browser,
+            deadline,
+            self.cancelled,
+            "Browser",
+        )?;
+        cdp.allow = allow;
+        let mut tab = Tab {
+            cdp,
+            url,
+            world: None,
+        };
+        tab.cdp.attach_page()?;
+        // Requests elsewhere fail at once (the proxy is the last guard,
+        // and on some systems makes them wait), dialogs are dismissed
+        // (see `Cdp`).
+        tab.cdp.call(
+            "Fetch.enable",
+            json!({ "patterns": [{ "urlPattern": "*" }] }),
+        )?;
+        tab.cdp.call("Page.enable", json!({}))?;
+        tab.cdp.call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": self.size.0,
+                "height": self.size.1,
+                "deviceScaleFactor": 1,
+                "mobile": false,
+            }),
+        )?;
+        work(&mut tab)
     }
 
     /// Run `[preview] html_renderer` and cut its image into pages.
@@ -933,11 +946,28 @@ fn prepare_profile(profile: &Path) -> io::Result<()> {
 const HIDE_MARP_CONTROLS: &str = "(() => { const s = document.createElement('style'); \
      s.textContent = '.bespoke-marp-osc, .bespoke-progress-parent { display: none !important } \
      .bespoke-marp-parent { top: 0 !important }'; \
-     document.head.appendChild(s); })()";
+     (document.head || document.documentElement).appendChild(s); })()";
 
-/// Scrolls the page down to `y` at once; the place it got to.
+/// Turns scroll snapping and smooth scrolling off: the page goes where
+/// kura scrolls it, at once.
+const UNSNAP: &str = "(() => { const s = document.createElement('style'); \
+     s.textContent = 'html, body { scroll-snap-type: none !important; scroll-behavior: auto !important }'; \
+     (document.head || document.documentElement).appendChild(s); })()";
+
+/// Asks the page what deck it is ([`deck_of`]).
+const SURVEY: &str = "(() => { \
+     const max = 500; \
+     const sections = e => Array.from(e.children).filter(c => c.localName === 'section'); \
+     const slides = document.querySelector('.reveal .slides'); \
+     const reveal = slides ? sections(slides).slice(0, max).map(s => sections(s).length) : null; \
+     const marp = document.querySelectorAll('svg[data-marpit-svg]').length; \
+     const bespoke = !!(document.body && document.body.hasAttribute('data-bespoke-view')) \
+       || !!document.querySelector('.bespoke-marp-parent'); \
+     return { reveal, marp, bespoke }; })()";
+
+/// Scrolls the page down to `y` at once.
 fn scroll_script(y: u64) -> String {
-    format!("(() => {{ window.scrollTo({{top: {y}, left: 0, behavior: 'instant'}}); return window.scrollY; }})()")
+    format!("window.scrollTo({{top: {y}, left: 0, behavior: 'instant'}})")
 }
 
 /// Scrolls to slide `page` of a bare Marp deck (its body scrolls, not the
@@ -949,11 +979,18 @@ fn marp_scroll(page: usize) -> String {
     )
 }
 
+/// Longest real time a step (a scroll, a slide) waits for the page's
+/// virtual time to pass: a request that never ends cannot hold the rest.
+const STEP_REAL_TIME: Duration = Duration::from_secs(2);
+
 /// The page of a browser run by [`Drawer::session`].
 struct Tab<'a> {
     cdp: Cdp<'a>,
     /// The page's URL on kura's server.
     url: String,
+    /// kura's own world in the page ([`Tab::open`]): its scripts run
+    /// there, where the page's scripts cannot change what they call.
+    world: Option<i64>,
 }
 
 impl Tab<'_> {
@@ -968,29 +1005,41 @@ impl Tab<'_> {
         if let Some(e) = nav["errorText"].as_str() {
             return Err(io::Error::other(format!("Browser: {e}")));
         }
-        self.settle(VIRTUAL_TIME_MS)
+        self.settle(VIRTUAL_TIME_MS, None)?;
+        let world = self.cdp.call(
+            "Page.createIsolatedWorld",
+            json!({ "frameId": nav["frameId"], "worldName": "kura" }),
+        )?;
+        self.world = Some(
+            world["executionContextId"]
+                .as_i64()
+                .ok_or_else(|| io::Error::other("Browser: no world for kura"))?,
+        );
+        Ok(())
+    }
+
+    /// The value of `expression` run in kura's world of the page.
+    fn eval(&mut self, expression: &str) -> io::Result<serde_json::Value> {
+        self.cdp.evaluate(expression, self.world)
     }
 
     /// Let `ms` of the page's (virtual) time pass (sooner than that while
-    /// nothing is loading), then let it run on: a page whose time is
-    /// paused answers no more scripts.
-    fn settle(&mut self, ms: u32) -> io::Result<()> {
+    /// nothing is loading; not waiting longer than `real` when given),
+    /// then let it run on: a page whose time is paused answers no more
+    /// scripts.
+    fn settle(&mut self, ms: u32, real: Option<Duration>) -> io::Result<()> {
         self.cdp.call(
             "Emulation.setVirtualTimePolicy",
             json!({"policy": "pauseIfNetworkFetchesPending", "budget": ms}),
         )?;
-        self.cdp.wait_event("Emulation.virtualTimeBudgetExpired")?;
+        let until = real.map_or(self.cdp.deadline, |r| Instant::now() + r);
+        self.cdp
+            .wait_event_until("Emulation.virtualTimeBudgetExpired", until)?;
         self.cdp.call(
             "Emulation.setVirtualTimePolicy",
             json!({"policy": "advance"}),
         )?;
         Ok(())
-    }
-
-    /// The DOM after the scripts ran.
-    fn dom(&mut self) -> io::Result<String> {
-        let dom = self.cdp.evaluate("document.documentElement.outerHTML")?;
-        Ok(dom.as_str().unwrap_or_default().to_string())
     }
 
     /// The height of the page's content, in pixels (by the browser, not by
@@ -1010,6 +1059,18 @@ impl Tab<'_> {
         })
     }
 
+    /// Where the window is scrolled to (by the browser, not by the page's
+    /// scripts).
+    fn scrolled(&mut self) -> io::Result<f64> {
+        let m = self.cdp.call("Page.getLayoutMetrics", json!({}))?;
+        let viewport = if m["cssVisualViewport"].is_object() {
+            &m["cssVisualViewport"]
+        } else {
+            &m["visualViewport"]
+        };
+        Ok(viewport["pageY"].as_f64().unwrap_or(0.0))
+    }
+
     /// What the window shows, as a PNG.
     fn capture(&mut self) -> io::Result<Vec<u8>> {
         let shot = self
@@ -1025,16 +1086,23 @@ impl Tab<'_> {
     /// and drawn, without the rows the screen before showed (at the end
     /// of the page). None when the page does not go down that far.
     fn screen(&mut self, want: u64, view: u32) -> io::Result<Option<Vec<u8>>> {
-        self.cdp.evaluate(&scroll_script(want))?;
-        self.settle(STEP_TIME_MS)?;
-        // Read again: the page may have moved it (scroll snapping).
-        let got = self.cdp.evaluate("window.scrollY")?;
-        let Some(rows) = overlap(want, got.as_f64().unwrap_or(0.0), view) else {
+        self.eval(&scroll_script(want))?;
+        self.settle(STEP_TIME_MS, Some(STEP_REAL_TIME))?;
+        // Read again: the page may have moved it.
+        let got = self.scrolled()?;
+        let Some(rows) = overlap(want, got, view) else {
             return Ok(None);
         };
         let png = self.capture()?;
         if rows == 0 {
             return Ok(Some(png));
+        }
+        // Cutting a large image takes time too.
+        if Instant::now() >= self.cdp.deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Browser took too long",
+            ));
         }
         let img = image::load_from_memory(&png).map_err(io::Error::other)?;
         if rows >= img.height() {
@@ -1113,11 +1181,16 @@ struct Running {
 impl Running {
     /// Kill it with everything it started, and give what it wrote to
     /// stderr (not waiting long for a helper that may still hold it).
-    fn stop(&mut self) -> Vec<u8> {
+    /// Kill it and give what it wrote to stderr, waiting for that until
+    /// `deadline` at most (and 2 seconds: a helper may still hold it).
+    fn stop(&mut self, deadline: Instant) -> Vec<u8> {
         self.kill();
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(2));
         self.stderr
             .take()
-            .and_then(|rx| rx.recv_timeout(Duration::from_secs(2)).ok())
+            .and_then(|rx| rx.recv_timeout(wait).ok())
             .unwrap_or_default()
     }
 
@@ -1140,7 +1213,10 @@ impl Drop for Running {
 /// as working in `profile` ([`crate::cleanup`]), its fd 3 reading what
 /// kura writes to the returned writer and its fd 4 writing what kura
 /// reads from the returned reader (`--remote-debugging-pipe`). kura's
-/// ends close on exec: no other program kura runs gets them.
+/// ends close on exec: no other program kura runs gets them. (On Linux
+/// they are made so; on macOS, which has no `pipe2`, the flag is set just
+/// after: a program another thread of kura starts in that moment could
+/// get them, as it could any descriptor made so.)
 #[cfg(unix)]
 fn launch(
     program: &Path,
@@ -1237,55 +1313,51 @@ pub fn write_preferences(profile: &Path) -> io::Result<()> {
     )
 }
 
-/// A proxy address that refuses every connection, kept so while the
-/// returned socket lives: a port of 127.0.0.1 bound but not listening,
-/// so no other process can take it.
-#[cfg(unix)]
-fn dead_proxy() -> io::Result<(String, std::os::fd::OwnedFd)> {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    // SAFETY: socket(2), bind(2) and getsockname(2) on a fresh descriptor
-    // with a zeroed sockaddr_in; the descriptor is owned (closed on drop).
-    unsafe {
-        // Not handed to the browser (nor to any other child): closed on
-        // exec from the start where the system can (a program started by
-        // another thread meanwhile must not get it), else at once.
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let kind = libc::SOCK_STREAM;
-        let fd = libc::socket(libc::AF_INET, kind, 0);
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let owned = OwnedFd::from_raw_fd(fd);
-        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut addr: libc::sockaddr_in = std::mem::zeroed();
-        addr.sin_family = libc::AF_INET as libc::sa_family_t;
-        addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
-        addr.sin_port = 0;
-        let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-        if libc::bind(fd, (&addr as *const libc::sockaddr_in).cast(), len) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut got: libc::sockaddr_in = std::mem::zeroed();
-        let mut got_len = len;
-        if libc::getsockname(
-            fd,
-            (&mut got as *mut libc::sockaddr_in).cast(),
-            &mut got_len,
-        ) != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok((format!("127.0.0.1:{}", u16::from_be(got.sin_port)), owned))
+/// A proxy address that takes every connection and closes it at once
+/// (a port bound but not listening is not refused on every system: macOS
+/// lets the connection wait for seconds), held while this lives so that
+/// no other process can take the port.
+struct DeadProxy {
+    addr: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DeadProxy {
+    fn start() -> io::Result<DeadProxy> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Closed on exec (Rust's sockets are): no program kura runs gets it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?.to_string();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("dead-proxy".into())
+            .spawn(move || {
+                while !stopped.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        // Closed unread: the request fails.
+                        Ok((conn, _)) => drop(conn),
+                        Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                    }
+                }
+            })?;
+        Ok(DeadProxy {
+            addr,
+            stop,
+            thread: Some(thread),
+        })
     }
 }
 
-#[cfg(not(unix))]
-fn dead_proxy() -> io::Result<(String, ())> {
-    Ok(("127.0.0.1:9".to_string(), ()))
+impl Drop for DeadProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 fn read_slides(dir: &Path) -> Vec<(usize, usize)> {
@@ -1466,18 +1538,33 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    /// The proxy closes every connection at once (a port bound but not
+    /// listening made macOS wait for seconds), and keeps its port.
     #[test]
-    fn the_proxy_refuses_connections() {
-        let (addr, held) = dead_proxy().unwrap();
-        assert!(std::net::TcpStream::connect(&addr).is_err());
-        // Not inherited by the browser.
-        use std::os::fd::AsRawFd;
-        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) };
-        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+    fn the_proxy_closes_connections_at_once() {
+        use std::io::Write;
+        let proxy = DeadProxy::start().unwrap();
+        let start = Instant::now();
+        let mut conn = std::net::TcpStream::connect(&proxy.addr).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let _ = conn.write_all(b"GET http://example.com/ HTTP/1.1\r\n\r\n");
+        let mut buf = [0u8; 16];
+        // Closed: nothing comes back.
+        assert!(matches!(conn.read(&mut buf), Ok(0) | Err(_)));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
         // Nobody else can listen there meanwhile.
-        assert!(std::net::TcpListener::bind(&addr).is_err());
-        drop(held);
+        assert!(std::net::TcpListener::bind(&proxy.addr).is_err());
+        let addr = proxy.addr.clone();
+        drop(proxy);
+        let start = Instant::now();
+        let refused =
+            std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_secs(1));
+        // Gone with it (refused, or not answered).
+        assert!(refused.is_err() || start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
@@ -1522,20 +1609,42 @@ mod tests {
     }
 
     #[test]
-    fn finds_reveal_slides_and_stacks() {
-        let dom = r#"<html class="reveal-full-page"><body><div class="reveal slide center" role="application">
-<div class="slides"><section class="present"><h1>One</h1></section>
-<section class="stack future"><section>Two A</section><section><div>Two B</div></section></section>
-<section class="future"><div class="x"><p>Three</p></div></section>
-</div><div class="backgrounds"><section>bg</section></div></div></body></html>"#;
-        assert_eq!(reveal_slides(dom), [(0, 0), (1, 0), (1, 1), (2, 0)]);
-        assert_eq!(slide_fragment((1, 1)), "#/1/1/9999");
-        // Sections of an ordinary page are not slides.
-        let page = "<html><body><section>a</section><section>b</section></body></html>";
-        assert!(reveal_slides(page).is_empty());
-        assert!(
-            reveal_slides(r#"<div class="reveal"><div class="slides"></div></div>"#).is_empty()
+    fn tells_reveal_and_marp_decks_by_the_page_answer() {
+        // reveal.js: a slide, a stack of two, a slide.
+        assert_eq!(
+            deck_of(&json!({"reveal": [0, 2, 0], "marp": 0, "bespoke": false})),
+            Some(Deck::Reveal(vec![(0, 0), (1, 0), (1, 1), (2, 0)]))
         );
+        assert_eq!(slide_fragment((1, 1)), "#/1/1/9999");
+        // An empty `.reveal .slides` is no deck; Marp comes next.
+        assert_eq!(
+            deck_of(&json!({"reveal": [], "marp": 3, "bespoke": true})),
+            Some(Deck::Marp(Marp::Bespoke, 3))
+        );
+        assert_eq!(
+            deck_of(&json!({"reveal": null, "marp": 2, "bespoke": false})),
+            Some(Deck::Marp(Marp::Bare, 2))
+        );
+        assert_eq!(
+            deck_of(&json!({"reveal": null, "marp": 0, "bespoke": true})),
+            None
+        );
+        // What a page says is kept in bounds.
+        assert_eq!(deck_of(&json!("nonsense")), None);
+        assert_eq!(
+            deck_of(&json!({"reveal": ["x", -1, 1.5], "marp": 0})),
+            Some(Deck::Reveal(vec![(0, 0), (1, 0), (2, 0)]))
+        );
+        let Some(Deck::Reveal(many)) = deck_of(&json!({"reveal": [1_000_000_000u64, 3]})) else {
+            panic!("a deck");
+        };
+        assert_eq!(many.len(), MAX_PAGES);
+        assert_eq!(
+            deck_of(&json!({"marp": 1_000_000_000u64, "bespoke": "yes"})),
+            Some(Deck::Marp(Marp::Bare, MAX_PAGES))
+        );
+        assert_eq!(marp_fragment(0), "?f=9999#1");
+        assert_eq!(marp_fragment(11), "?f=9999#12");
     }
 
     #[test]
@@ -1570,36 +1679,11 @@ mod tests {
         assert_eq!(overlap(2160, 1620.0, 1080), Some(540));
         assert_eq!(overlap(2160, 1619.6, 1080), Some(540));
         assert_eq!(overlap(2160, 2170.0, 1080), Some(0));
+        // Moved on past it by the page itself: drawn from there.
+        assert_eq!(overlap(1080, 1200.0, 1080), Some(0));
         // Not scrolled at all (its body scrolls, not the window).
         assert_eq!(overlap(1080, 0.0, 1080), None);
         assert_eq!(overlap(1080, f64::NAN, 1080), None);
-    }
-
-    #[test]
-    fn finds_marp_decks_and_their_template() {
-        let slide = |n: usize| {
-            format!(
-                r#"<svg data-marpit-svg="" viewBox="0 0 1280 720"><foreignObject width="1280" height="720"><section id="{n}">S{n}</section></foreignObject></svg>"#
-            )
-        };
-        let bespoke = format!(
-            r#"<html><head></head><body data-bespoke-view=""><div class="bespoke-marp-osc"></div><div id=":$p" class="bespoke-marp-parent">{}{}{}</div></body></html>"#,
-            slide(1),
-            slide(2),
-            slide(3)
-        );
-        assert_eq!(marp_slides(&bespoke), Some((Marp::Bespoke, 3)));
-        let bare = format!("<html><body>{}{}</body></html>", slide(1), slide(2));
-        assert_eq!(marp_slides(&bare), Some((Marp::Bare, 2)));
-        // Not Marp: an SVG, a word in the text.
-        assert_eq!(
-            marp_slides("<body><svg viewBox='0 0 1 1'></svg><p>data-marpit-svg</p></body>"),
-            None
-        );
-        assert_eq!(marp_fragment(0), "?f=9999#1");
-        assert_eq!(marp_fragment(11), "?f=9999#12");
-        let many = slide(1).repeat(MAX_PAGES + 3);
-        assert_eq!(marp_slides(&many), Some((Marp::Bare, MAX_PAGES)));
     }
 
     fn renderer_for(program: &Path) -> Renderer {
@@ -1639,10 +1723,11 @@ mod tests {
     /// Run by the script of [`fake_browser`] as the browser: this test
     /// binary speaking the DevTools protocol on fd 3 / 4 like Chrome, as
     /// `KURA_FAKE_CDP` (a JSON file) says: `log` (what it was asked),
-    /// `dom`, `height` (of the page), `shot_ms` (time each screenshot
-    /// takes). Each screenshot is as large as the
-    /// view; its rows are shaded by their place on the page (green = the
-    /// row's y modulo 256).
+    /// `deck` (the page's answer to [`SURVEY`]), `height` (of the page),
+    /// `shot_ms` (time each screenshot takes). Loading the page asks for
+    /// it and for a picture on the web, and opens an `alert()`. Each
+    /// screenshot is as large as the view; its rows are shaded by their
+    /// place on the page (green = the row's y modulo 256).
     #[cfg(unix)]
     #[test]
     #[ignore]
@@ -1692,18 +1777,17 @@ mod tests {
                 .collect();
             digits.parse().unwrap()
         };
-        let mut buf = Vec::new();
+        let mut framer = crate::cdp::Framer::new(1 << 20);
         let mut chunk = [0u8; 4096];
         loop {
             let n = match input.read(&mut chunk) {
                 Ok(0) | Err(_) => return,
                 Ok(n) => n,
             };
-            buf.extend_from_slice(&chunk[..n]);
-            for msg in crate::cdp::take_messages(&mut buf, 1 << 20).unwrap() {
+            for msg in framer.push(&chunk[..n]).unwrap() {
                 let msg: serde_json::Value = serde_json::from_slice(&msg).unwrap();
                 let params = &msg["params"];
-                let mut event = None;
+                let mut events: Vec<serde_json::Value> = Vec::new();
                 let result = match msg["method"].as_str().unwrap() {
                     "Target.getTargets" => {
                         json!({"targetInfos": [{"type": "page", "targetId": "P"}]})
@@ -1717,18 +1801,44 @@ mod tests {
                     }
                     "Emulation.setVirtualTimePolicy" => {
                         if params.get("budget").is_some() {
-                            event = Some("Emulation.virtualTimeBudgetExpired");
+                            events.push(json!({"method": "Emulation.virtualTimeBudgetExpired"}));
                         }
+                        json!({})
+                    }
+                    "Page.enable" => json!({}),
+                    "Fetch.enable" => {
+                        writeln!(log, "fetch on").unwrap();
+                        json!({})
+                    }
+                    "Fetch.continueRequest" | "Fetch.failRequest" => {
+                        let how = &msg["method"].as_str().unwrap()[6..];
+                        writeln!(log, "{how} {}", params["requestId"].as_str().unwrap()).unwrap();
+                        json!({})
+                    }
+                    "Page.handleJavaScriptDialog" => {
+                        writeln!(log, "dialog dismissed").unwrap();
                         json!({})
                     }
                     "Page.navigate" => {
                         scroll = 0.0;
-                        writeln!(log, "navigate {}", params["url"].as_str().unwrap()).unwrap();
+                        let url = params["url"].as_str().unwrap();
+                        writeln!(log, "navigate {url}").unwrap();
+                        for (id, url) in [("page", url), ("web", "https://example.com/a.png")] {
+                            events.push(json!({"method": "Fetch.requestPaused", "params":
+                                {"requestId": id, "request": {"url": url}}}));
+                        }
+                        events.push(json!({"method": "Page.javascriptDialogOpening",
+                            "params": {"type": "alert", "message": "hi"}}));
                         json!({"frameId": "F"})
                     }
-                    "Page.getLayoutMetrics" => {
-                        json!({"cssContentSize": {"x": 0, "y": 0, "width": w, "height": height}})
+                    "Page.createIsolatedWorld" => {
+                        assert_eq!(params["frameId"], "F");
+                        json!({"executionContextId": 7})
                     }
+                    "Page.getLayoutMetrics" => json!({
+                        "cssContentSize": {"x": 0, "y": 0, "width": w, "height": height},
+                        "cssVisualViewport": {"pageX": 0, "pageY": scroll},
+                    }),
                     "Page.captureScreenshot" => {
                         let ms = spec["shot_ms"].as_u64().unwrap_or(0);
                         std::thread::sleep(Duration::from_millis(ms));
@@ -1744,18 +1854,19 @@ mod tests {
                     }
                     "Runtime.evaluate" => {
                         let expr = params["expression"].as_str().unwrap();
-                        let value = if expr.contains("outerHTML") {
-                            spec["dom"].clone()
-                        } else if expr.contains("scrollTo") {
-                            let want = number(expr, "top:");
-                            scroll = want.min((height - f64::from(h)).max(0.0));
-                            json!(scroll)
-                        } else if expr == "window.scrollY" {
-                            json!(scroll)
-                        } else if expr.contains("scrollIntoView") {
+                        if params["contextId"] != 7 {
+                            writeln!(log, "outside the world: {expr}").unwrap();
+                        }
+                        let value = if expr.contains("scrollIntoView") {
                             let slide = number(expr, "')[");
                             writeln!(log, "slide {slide}").unwrap();
                             json!(true)
+                        } else if expr == SURVEY {
+                            spec["deck"].clone()
+                        } else if expr.contains("scrollTo") {
+                            let want = number(expr, "top:");
+                            scroll = want.min((height - f64::from(h)).max(0.0));
+                            serde_json::Value::Null
                         } else {
                             writeln!(log, "script").unwrap();
                             serde_json::Value::Null
@@ -1764,12 +1875,14 @@ mod tests {
                     }
                     other => panic!("unexpected {other}"),
                 };
-                let mut reply = json!({"id": msg["id"], "result": result}).to_string();
-                reply.push('\0');
-                if let Some(event) = event {
-                    reply.push_str(&json!({"method": event, "params": {}}).to_string());
+                // Events before the reply, as Chrome may send them.
+                let mut reply = String::new();
+                for event in events {
+                    reply.push_str(&event.to_string());
                     reply.push('\0');
                 }
+                reply.push_str(&json!({"id": msg["id"], "result": result}).to_string());
+                reply.push('\0');
                 if out.write_all(reply.as_bytes()).is_err() {
                     return;
                 }
@@ -1778,24 +1891,29 @@ mod tests {
     }
 
     /// A stand-in browser: a script logging its arguments to `dir/log`
-    /// and running [`fake_cdp_browser`] with `dom` and a page `height`
-    /// tall.
+    /// and running [`fake_cdp_browser`] with `deck` (null: a page) and a
+    /// page `height` tall.
     #[cfg(unix)]
-    fn fake_browser(dir: &Path, dom: &str, height: u32) -> PathBuf {
-        slow_fake_browser(dir, dom, height, 0)
+    fn fake_browser(dir: &Path, deck: serde_json::Value, height: u32) -> PathBuf {
+        slow_fake_browser(dir, deck, height, 0)
     }
 
     /// [`fake_browser`] taking `shot_ms` for each screenshot.
     #[cfg(unix)]
-    fn slow_fake_browser(dir: &Path, dom: &str, height: u32, shot_ms: u64) -> PathBuf {
-        noisy_fake_browser(dir, dom, height, shot_ms, "")
+    fn slow_fake_browser(
+        dir: &Path,
+        deck: serde_json::Value,
+        height: u32,
+        shot_ms: u64,
+    ) -> PathBuf {
+        noisy_fake_browser(dir, deck, height, shot_ms, "")
     }
 
     /// [`slow_fake_browser`] running the shell command `before` first.
     #[cfg(unix)]
     fn noisy_fake_browser(
         dir: &Path,
-        dom: &str,
+        deck: serde_json::Value,
         height: u32,
         shot_ms: u64,
         before: &str,
@@ -1805,7 +1923,7 @@ mod tests {
         let spec = dir.join("spec.json");
         fs::write(
             &spec,
-            json!({"log": log, "dom": dom, "height": height, "shot_ms": shot_ms}).to_string(),
+            json!({"log": log, "deck": deck, "height": height, "shot_ms": shot_ms}).to_string(),
         )
         .unwrap();
         let exe = std::env::current_exe().unwrap();
@@ -1851,10 +1969,19 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let browser = fake_browser(dir.path(), "", 1080);
+        let browser = fake_browser(dir.path(), json!(null), 1080);
         let page = dir.path().join("my page.html");
         fs::write(&page, "<h1>hi</h1>").unwrap();
         let renderer = renderer_for(&browser);
+        // What this test process got already and passes to every program
+        // it runs (cargo's jobserver pipes), before kura made anything.
+        let inherited: Vec<i32> = (3..256)
+            .filter(|&fd| {
+                // SAFETY: F_GETFD only reads the descriptor's flags.
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                flags >= 0 && flags & libc::FD_CLOEXEC == 0
+            })
+            .collect();
         // The size `needs_render` looks for.
         let drawer = drawer_for(&renderer, &cache, DEFAULT_SIZE);
         let r = drawer.render(&page, 0).unwrap();
@@ -1871,21 +1998,21 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         // Its fds 3 and 4 are the pipes, and nothing else of kura's (the
         // server, the proxy's port) reached it.
         assert!(!log.contains("missing fd"), "{log}");
-        // But for what this test process got already and passes to every
-        // program it runs (cargo's jobserver pipes).
-        let inherited = |fd: i32| {
-            // SAFETY: F_GETFD only reads the descriptor's flags.
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-            flags >= 0 && flags & libc::FD_CLOEXEC == 0
-        };
         for line in log.lines() {
             if let Some(rest) = line.strip_prefix("leaked fd ") {
                 let fd: i32 = rest.split(' ').next().unwrap().parse().unwrap();
-                assert!(inherited(fd), "{log}");
+                assert!(inherited.contains(&fd), "{log}");
             }
         }
         assert!(log.contains("view 1920x1080"), "{log}");
-        assert!(!log.contains("outerHTML"), "not a deck: {log}");
+        // Only kura's server is reached; the web fails at once; a dialog
+        // is dismissed; kura's scripts run in its own world.
+        assert!(log.contains("fetch on"), "{log}");
+        assert!(log.contains("continueRequest page"), "{log}");
+        assert!(log.contains("failRequest web"), "{log}");
+        assert!(!log.contains("continueRequest web"), "{log}");
+        assert!(log.contains("dialog dismissed"), "{log}");
+        assert!(!log.contains("outside the world"), "{log}");
         // The command line has no URL; the server's secret path goes over
         // the pipe.
         let args = log.lines().find(|l| l.starts_with("args ")).unwrap();
@@ -1923,7 +2050,7 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
         // Two screens and a half.
-        let browser = fake_browser(dir.path(), "", 225);
+        let browser = fake_browser(dir.path(), json!(null), 225);
         let page = dir.path().join("long.html");
         fs::write(&page, "<p>long</p>").unwrap();
         let renderer = renderer_for(&browser);
@@ -1962,7 +2089,7 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let browser = fake_browser(dir.path(), "", 100 * 120);
+        let browser = fake_browser(dir.path(), json!(null), 100 * 120);
         let page = dir.path().join("endless.html");
         fs::write(&page, "x").unwrap();
         let renderer = renderer_for(&browser);
@@ -1970,6 +2097,8 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         let r = drawer.render(&page, MAX_SCREENS - 1).unwrap();
         assert_eq!(r.pages, MAX_SCREENS);
         assert!(drawer.cut(&page));
+        let cut = fs::read_to_string(the_key(&cache).join("cut.txt")).unwrap();
+        assert_eq!(cut, format!("limit {MAX_SCREENS}"));
         assert!(drawer.render(&page, MAX_SCREENS).is_err());
         assert_eq!(log_of(dir.path()).matches("shot at").count(), MAX_SCREENS);
     }
@@ -1982,7 +2111,7 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let browser = slow_fake_browser(dir.path(), "", 100 * 20, 400);
+        let browser = slow_fake_browser(dir.path(), json!(null), 100 * 20, 400);
         let page = dir.path().join("slow.html");
         fs::write(&page, "x").unwrap();
         let renderer = renderer_for(&browser);
@@ -2011,6 +2140,55 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         );
         assert!(!key.join("profile").exists());
         assert!(drawer.render(&page, r.pages).is_err());
+        assert!(fs::read_to_string(key.join("cut.txt"))
+            .unwrap()
+            .starts_with("time"));
+        // Kept a while, then drawn again when shown from the start.
+        drawer.render(&page, 0).unwrap();
+        assert_eq!(log_of(dir.path()).matches("args ").count(), 1);
+        let old = std::time::SystemTime::now() - CUT_BY_TIME_KEPT * 2;
+        fs::File::options()
+            .write(true)
+            .open(key.join("pages.txt"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        drawer.render(&page, 1).unwrap();
+        assert_eq!(
+            log_of(dir.path()).matches("args ").count(),
+            1,
+            "not from page 2"
+        );
+        drawer.render(&page, 0).unwrap();
+        assert_eq!(log_of(dir.path()).matches("args ").count(), 2);
+    }
+
+    /// Stopped while drawing the screens of a page: no screen is left
+    /// half done, nor said to be drawn.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_stopped_while_drawing_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let browser = slow_fake_browser(dir.path(), json!(null), 100 * 20, 300);
+        let page = dir.path().join("slow.html");
+        fs::write(&page, "x").unwrap();
+        let renderer = renderer_for(&browser);
+        let log = dir.path().join("log");
+        let cancelled =
+            || fs::read_to_string(&log).is_ok_and(|l| l.matches("shot at").count() >= 2);
+        let drawer = Drawer {
+            cancelled: &cancelled,
+            ..drawer_for(&renderer, &cache, (100, 100))
+        };
+        let err = drawer.render(&page, 0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted, "{err}");
+        let left: Vec<String> = fs::read_dir(the_key(&cache))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
@@ -2066,7 +2244,7 @@ exit 1"#,
         fs::create_dir(&cache).unwrap();
         let browser = noisy_fake_browser(
             dir.path(),
-            "",
+            json!(null),
             100,
             0,
             "head -c 1048576 /dev/zero | tr '\\0' x >&2",
@@ -2087,7 +2265,7 @@ exit 1"#,
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let browser = fake_browser(dir.path(), "", 200);
+        let browser = fake_browser(dir.path(), json!(null), 200);
         let page = dir.path().join("long.html");
         fs::write(&page, "x").unwrap();
         let renderer = renderer_for(&browser);
@@ -2104,8 +2282,8 @@ exit 1"#,
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let dom = r#"<div class="reveal"><div class="slides"><section>1</section><section><section>2a</section><section>2b</section></section></div></div>"#;
-        let browser = fake_browser(dir.path(), dom, 720);
+        // A slide, and a stack of two.
+        let browser = fake_browser(dir.path(), json!({"reveal": [0, 2], "marp": 0}), 720);
         let deck = dir.path().join("deck.html");
         fs::write(&deck, r#"<script src="reveal.js"></script>"#).unwrap();
         let renderer = renderer_for(&browser);
@@ -2129,8 +2307,7 @@ exit 1"#,
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let dom = r#"<html><body data-bespoke-view=""><div class="bespoke-marp-parent"><svg data-marpit-svg="" viewBox="0 0 1280 720"></svg><svg data-marpit-svg="" viewBox="0 0 1280 720"></svg></div></body></html>"#;
-        let browser = fake_browser(dir.path(), dom, 72);
+        let browser = fake_browser(dir.path(), json!({"marp": 2, "bespoke": true}), 72);
         let deck = dir.path().join("slides.html");
         fs::write(&deck, r#"<style>div.marpit > svg {}</style>"#).unwrap();
         let renderer = renderer_for(&browser);
@@ -2157,9 +2334,7 @@ exit 1"#,
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let svg = r#"<svg data-marpit-svg="" viewBox="0 0 1280 720"></svg>"#;
-        let dom = format!("<html><body>{}</body></html>", svg.repeat(3));
-        let browser = fake_browser(dir.path(), &dom, 72);
+        let browser = fake_browser(dir.path(), json!({"marp": 3, "bespoke": false}), 72);
         let deck = dir.path().join("bare.html");
         fs::write(&deck, r#"<style>div.marpit > svg {}</style>"#).unwrap();
         let renderer = renderer_for(&browser);
@@ -2605,6 +2780,134 @@ setTimeout(() => {{
         assert!(drawing.join().unwrap().is_err());
         std::thread::sleep(Duration::from_millis(300));
         assert!(pids().is_empty(), "a browser process is left");
+    }
+
+    /// A long page asking for pictures on the web is drawn whole and soon:
+    /// those requests fail at once instead of waiting on the proxy.
+    #[test]
+    #[ignore]
+    fn real_browser_does_not_wait_for_the_web() {
+        let Some(browser) = detect() else {
+            eprintln!("skipped: no browser");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let page = dir.path().join("web.html");
+        let screens: String = (0..10)
+            .map(|i| {
+                format!(
+                    r#"<div style="height:450px;background:rgb({},0,0)"><img loading="lazy" src="http://example.com/{i}.png" width="10" height="10"><img src="https://203.0.113.9/{i}.png" width="10" height="10"></div>"#,
+                    i * 20
+                )
+            })
+            .collect();
+        fs::write(&page, format!("<body style=margin:0>{screens}</body>")).unwrap();
+        let renderer = Renderer::Browser(browser);
+        let drawer = real_drawer(&renderer, &cache, (800, 450));
+        let start = Instant::now();
+        let r = drawer.render(&page, 0).unwrap();
+        eprintln!("10 screens asking the web: {:?}", start.elapsed());
+        assert_eq!(r.pages, 10);
+        assert!(!drawer.cut(&page));
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            start.elapsed()
+        );
+        let last = drawer.render(&page, 9).unwrap().image.to_rgb8();
+        assert_eq!(last.get_pixel(400, 300).0, [180, 0, 0]);
+    }
+
+    /// A page that changes what scripts call (`scrollTo`, `scrollY`),
+    /// opens an `alert()` and has no `<head>` is still drawn a screen at a
+    /// time, soon: kura's scripts run in a world of their own.
+    #[test]
+    #[ignore]
+    fn real_browser_is_not_fooled_by_the_page() {
+        let Some(browser) = detect() else {
+            eprintln!("skipped: no browser");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let page = dir.path().join("trap.html");
+        let bands: String = [[255, 0, 0], [0, 255, 0], [0, 0, 255]]
+            .iter()
+            .map(|[r, g, b]| {
+                format!(r#"<div style="height:450px;background:rgb({r},{g},{b})"></div>"#)
+            })
+            .collect();
+        fs::write(
+            &page,
+            format!(
+                r#"<body style="margin:0">{bands}<script>
+window.scrollTo = () => {{}};
+Object.defineProperty(window, 'scrollY', {{ get: () => 99999 }});
+window.Promise = function () {{}};
+document.head && document.head.remove();
+alert('hi');
+</script></body>"#
+            ),
+        )
+        .unwrap();
+        let renderer = Renderer::Browser(browser);
+        let drawer = real_drawer(&renderer, &cache, (800, 450));
+        let start = Instant::now();
+        let r = drawer.render(&page, 0).unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(r.pages, 3);
+        let colours: Vec<[u8; 3]> = (0..3)
+            .map(|p| {
+                drawer
+                    .render(&page, p)
+                    .unwrap()
+                    .image
+                    .to_rgb8()
+                    .get_pixel(400, 200)
+                    .0
+            })
+            .collect();
+        assert_eq!(colours, [[255, 0, 0], [0, 255, 0], [0, 0, 255]]);
+    }
+
+    /// The largest screen (`html_size` 8192x8192) of a page that does not
+    /// compress well is drawn within the time.
+    #[test]
+    #[ignore]
+    fn real_browser_draws_the_largest_screen() {
+        let Some(browser) = detect() else {
+            eprintln!("skipped: no browser");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let page = dir.path().join("noise.html");
+        fs::write(
+            &page,
+            r#"<body style="margin:0"><canvas id=c width=8192 height=8192></canvas><script>
+const c = document.getElementById('c').getContext('2d');
+const img = c.createImageData(8192, 8192);
+let x = 1;
+for (let i = 0; i < img.data.length; i++) { x = (x * 1103515245 + 12345) >>> 0; img.data[i] = i % 4 == 3 ? 255 : x >>> 24; }
+c.putImageData(img, 0, 0);
+</script></body>"#,
+        )
+        .unwrap();
+        let renderer = Renderer::Browser(browser);
+        let drawer = real_drawer(&renderer, &cache, (SIZE_MAX, SIZE_MAX));
+        let start = Instant::now();
+        let r = drawer.render(&page, 0).unwrap();
+        eprintln!("8192x8192 of noise: {:?}", start.elapsed());
+        assert_eq!((r.image.width(), r.image.height()), (8192, 8192));
+        assert!(start.elapsed() < HTML_TIMEOUT + Duration::from_secs(1));
     }
 
     /// The browser of this machine sees the page's folder only: files
