@@ -276,7 +276,7 @@ AI から届いた計画（`kura msg plan`。[AI の計画を承認する](@/doc
 
 ## パターンの入力 {#pattern-prompt}
 
-`+`・`-`・`|` を押したあと（[マーク](@/docs/basics.ja.md#maku)と[フィルタ](@/docs/basics.ja.md#huiruta)を参照）。どのキーもパターンの入力になり、`Backspace` で消し、`Enter` でマークを付ける・外す、またはマスクを決めます（空のマスクで全部の表示に戻ります）。`Esc` でやめます。
+`+`・`-`・`|` を押したあと（[マーク](@/docs/basics.ja.md#maku)と[フィルタ](@/docs/basics.ja.md#filters)を参照）。どのキーもパターンの入力になり、`Backspace` で消し、`Enter` でマークを付ける・外す、またはマスクを決めます（空のマスクで全部の表示に戻ります）。`Esc` でやめます。
 
 ## コピー中 {#copy-in-progress}
 

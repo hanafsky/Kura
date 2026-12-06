@@ -50,7 +50,7 @@ kura does not list these files, in every pane and on every OS ([`[startup] hide`
 
 1. `.` to list them (the title shows `[all shown]`).
 2. `+` and `*:Zone.Identifier` to mark them.
-3. `X` to delete them (`x` moves them to the trash where there is one; see [Trash](#trash)).
+3. `X` to delete them (after a confirmation, for good: it cannot be undone; `x` moves them to the trash where there is one; see [Trash](#trash)).
 
 ## Clipboard
 
