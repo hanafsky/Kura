@@ -6,9 +6,9 @@
 //!   `/Applications` and `~/Applications` (Google Chrome, Chromium,
 //!   Microsoft Edge), then on every system `google-chrome`, `chromium`,
 //!   `chromium-browser`, `microsoft-edge`, … on `PATH` (in WSL, a browser
-//!   on the Linux side). [`Places::windows_program_dirs`] can find Edge or
-//!   Chrome of Windows from WSL, run with Windows paths (`wslpath -w`),
-//!   but [`detect`] does not use it yet (untried).
+//!   on the Linux side; Edge or Chrome of Windows is not used: a Windows
+//!   program started from WSL cannot be handed the DevTools pipe on fd 3 /
+//!   4, and stopping it from Linux is not sure).
 //! - **Drawing** ([`browser_args`]): `--headless=new` driven over the
 //!   DevTools protocol on a pipe (`--remote-debugging-pipe`, fd 3 / 4:
 //!   no port is opened, see [`crate::cdp`]), its view set to
@@ -126,8 +126,6 @@ pub fn parse_size(text: &str) -> Option<(u32, u32)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Browser {
     pub program: PathBuf,
-    /// A Windows program run from WSL: paths are given as Windows paths.
-    pub windows: bool,
 }
 
 /// macOS apps: the folder name of the app and of its program.
@@ -143,12 +141,6 @@ const PATH_NAMES: &[&str] = &[
     "microsoft-edge-stable",
 ];
 
-/// Windows programs under `Program Files` (from WSL).
-const WINDOWS_PROGRAMS: &[&str] = &[
-    "Microsoft/Edge/Application/msedge.exe",
-    "Google/Chrome/Application/chrome.exe",
-];
-
 /// Where to look for a browser.
 #[derive(Clone, Debug, Default)]
 pub struct Places {
@@ -156,12 +148,10 @@ pub struct Places {
     pub path_var: Option<OsString>,
     /// Folders holding macOS apps (`/Applications`, `~/Applications`).
     pub mac_app_dirs: Vec<PathBuf>,
-    /// Windows `Program Files` folders seen from WSL; empty elsewhere.
-    pub windows_program_dirs: Vec<PathBuf>,
 }
 
 /// The first browser found in `places`: a macOS app, then a program on
-/// `PATH`, then (WSL) a Windows one.
+/// `PATH`.
 pub fn find_browser(places: &Places) -> Option<Browser> {
     let mac = places.mac_app_dirs.iter().flat_map(|dir| {
         MAC_APPS
@@ -171,24 +161,10 @@ pub fn find_browser(places: &Places) -> Option<Browser> {
     let linux = PATH_NAMES
         .iter()
         .filter_map(|name| document::find_program(name, places.path_var.as_deref(), &[]));
-    let native = mac
-        .filter(|p| document::is_executable(p))
+    mac.filter(|p| document::is_executable(p))
         .chain(linux)
-        .map(|program| Browser {
-            program,
-            windows: false,
-        });
-    let windows = places.windows_program_dirs.iter().flat_map(|dir| {
-        WINDOWS_PROGRAMS
-            .iter()
-            .map(move |p| dir.join(p))
-            .filter(|p| p.is_file())
-            .map(|program| Browser {
-                program,
-                windows: true,
-            })
-    });
-    native.chain(windows).next()
+        .map(|program| Browser { program })
+        .next()
 }
 
 /// The places of this machine.
@@ -200,13 +176,11 @@ fn places() -> Places {
             mac_app_dirs.push(PathBuf::from(home).join("Applications"));
         }
     }
-    // Windows' Edge / Chrome from WSL (`windows_program_dirs`) is not
-    // used yet: untried on a real WSL, and killing it from Linux may not
-    // stop it. A browser on the Linux side is.
+    // In WSL only a browser on the Linux side is looked for, not Windows'
+    // Edge / Chrome (see the module's notes).
     Places {
         path_var: std::env::var_os("PATH"),
         mac_app_dirs,
-        windows_program_dirs: Vec::new(),
     }
 }
 
@@ -293,10 +267,36 @@ pub fn previewable(path: &Path) -> bool {
 pub fn missing_browser_note() -> Option<Tr> {
     let settings = crate::config::settings();
     let wanted = settings.preview_html() && settings.html_renderer().is_none();
-    (wanted && machine_browser().is_none()).then_some(Tr::new(
-        "No Chrome / Chromium / Edge found: HTML is shown as text",
-        "Chrome・Chromium・Edge が見つからないので HTML はテキストで表示する",
-    ))
+    (wanted && machine_browser().is_none()).then(|| missing_browser_text(in_wsl()))
+}
+
+/// What [`missing_browser_note`] says: in WSL, where to install a browser,
+/// since one on Windows is not used.
+pub fn missing_browser_text(wsl: bool) -> Tr {
+    if wsl {
+        Tr::new(
+            "HTML is shown as text: install Chrome inside WSL (Linux side)",
+            "HTML はテキストで表示する：WSL の中（Linux 側）に Chrome を入れる",
+        )
+    } else {
+        Tr::new(
+            "No Chrome / Chromium / Edge found: HTML is shown as text",
+            "Chrome・Chromium・Edge が見つからないので HTML はテキストで表示する",
+        )
+    }
+}
+
+/// Whether kura runs in WSL. In tests, never: what they see does not
+/// depend on the machine running them.
+fn in_wsl() -> bool {
+    #[cfg(test)]
+    return false;
+    #[cfg(not(test))]
+    {
+        let distro = std::env::var("WSL_DISTRO_NAME").ok();
+        let osrelease = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
+        crate::media::is_wsl(distro.as_deref(), osrelease.as_deref())
+    }
 }
 
 /// The browser's arguments to start with an empty page in a window of
@@ -592,7 +592,7 @@ fn cache_key(path: &Path, meta: &fs::Metadata, renderer: &Renderer, size: (u32, 
 impl Renderer {
     fn hash_into(&self, h: &mut DefaultHasher) {
         match self {
-            Renderer::Browser(b) => (0u8, &b.program, b.windows).hash(h),
+            Renderer::Browser(b) => (0u8, &b.program).hash(h),
             Renderer::Custom(words) => (1u8, words).hash(h),
         }
     }
@@ -842,12 +842,7 @@ impl Drawer<'_> {
         let result = (|| {
             prepare_profile(&profile)?;
             let proxy = DeadProxy::start()?;
-            let args = browser_args(
-                &os_path(browser, &profile)?,
-                self.size,
-                server.port(),
-                &proxy.addr,
-            );
+            let args = browser_args(profile.as_os_str(), self.size, server.port(), &proxy.addr);
             let (mut running, to_browser, from_browser) =
                 launch(&browser.program, &args, &profile)?;
             let allow = format!("http://127.0.0.1:{}/", server.port());
@@ -1386,14 +1381,6 @@ fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// `path` as the browser takes it: a Windows path for a Windows browser.
-fn os_path(browser: &Browser, path: &Path) -> io::Result<OsString> {
-    if browser.windows {
-        return crate::media::wslpath_windows(path).map(OsString::from);
-    }
-    Ok(path.as_os_str().to_os_string())
-}
-
 /// Said under an HTML file copied out of an ssh host or an archive: the
 /// files next to it are not there.
 pub const COPIED_NOTE: Tr = Tr::new(
@@ -1432,32 +1419,39 @@ mod tests {
         write_script(path, "exit 0");
     }
 
+    #[test]
+    fn in_wsl_the_missing_browser_note_says_to_install_one_on_the_linux_side() {
+        let wsl = missing_browser_text(true);
+        let elsewhere = missing_browser_text(false);
+        assert_ne!(wsl, elsewhere);
+        // Both say the HTML is shown as text.
+        assert!(wsl.en.contains("HTML is shown as text"), "{}", wsl.en);
+        assert!(wsl.ja.contains("テキストで表示"), "{}", wsl.ja);
+        // In WSL: install one inside WSL, on the Linux side (not Windows').
+        assert!(wsl.en.contains("inside WSL (Linux side)"), "{}", wsl.en);
+        assert!(wsl.ja.contains("WSL の中（Linux 側）"), "{}", wsl.ja);
+        // Short enough that the advice is not cut off in a narrow status
+        // line (80 columns, with the position on its right).
+        assert!(wsl.en.chars().count() <= 64, "{}", wsl.en);
+        // Elsewhere nothing about WSL.
+        assert!(!elsewhere.en.contains("WSL") && !elsewhere.en.contains("Linux"));
+        assert!(!elsewhere.ja.contains("WSL") && !elsewhere.ja.contains("Linux"));
+    }
+
     #[cfg(unix)]
     #[test]
-    fn finds_a_mac_app_then_path_then_windows() {
+    fn finds_a_mac_app_then_path() {
         let dir = tempfile::tempdir().unwrap();
         let apps = dir.path().join("Applications");
         let bin = dir.path().join("bin");
-        let win = dir.path().join("Program Files");
         let none = Places::default();
         assert_eq!(find_browser(&none), None);
 
-        let edge_win = win.join("Microsoft/Edge/Application/msedge.exe");
-        fs::create_dir_all(edge_win.parent().unwrap()).unwrap();
-        fs::write(&edge_win, "").unwrap();
         let places = Places {
             path_var: Some(bin.clone().into_os_string()),
             mac_app_dirs: vec![apps.clone()],
-            windows_program_dirs: vec![win.clone()],
         };
-        // Windows programs are not executable from Linux's view: found as files.
-        assert_eq!(
-            find_browser(&places),
-            Some(Browser {
-                program: edge_win,
-                windows: true
-            })
-        );
+        assert_eq!(find_browser(&places), None);
 
         let chromium = bin.join("chromium");
         exe(&chromium);
@@ -1465,7 +1459,6 @@ mod tests {
             find_browser(&places),
             Some(Browser {
                 program: chromium.clone(),
-                windows: false
             })
         );
         // google-chrome comes before chromium on PATH.
@@ -1700,7 +1693,6 @@ mod tests {
     fn renderer_for(program: &Path) -> Renderer {
         Renderer::Browser(Browser {
             program: program.to_path_buf(),
-            windows: false,
         })
     }
 
@@ -2047,7 +2039,6 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
             &document::Tools {
                 browser: Some(Browser {
                     program: browser.clone(),
-                    windows: false
                 }),
                 ..document::Tools::default()
             }

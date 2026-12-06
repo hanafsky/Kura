@@ -3107,7 +3107,6 @@ mod tests {
     fn fake_browser() -> crate::html::TestBrowser {
         crate::html::TestBrowser::set(Some(crate::html::Browser {
             program: PathBuf::from("/nonexistent/chrome"),
-            windows: false,
         }))
     }
 

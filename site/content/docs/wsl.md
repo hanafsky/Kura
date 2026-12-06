@@ -1,6 +1,6 @@
 +++
 title = "WSL"
-description = "Using kura under WSL2: file watching on /mnt/c, the trash, opening files, files dropped from Windows, the clipboard and herdr."
+description = "Using kura under WSL2: file watching on /mnt/c, the trash, opening files, files dropped from Windows, HTML previews, sizes on /mnt/c, the clipboard and herdr."
 weight = 8
 +++
 
@@ -18,6 +18,12 @@ export KURA_WATCH=poll   # re-scan every second
 
 Or turn watching off with `KURA_WATCH=off` and press `R` to reload.
 
+## Sizes and free space on /mnt/c {#mnt-c-sizes}
+
+The free space in a pane's bottom border ([Size and date columns](@/docs/basics.md#size-and-date-columns)) is that of the disk the folder is on: under `/mnt/c` it is the free space of the Windows drive `C:`, elsewhere that of the distribution's own disk.
+
+`I` (adding up a folder) does not cross into another disk, like `du -x`: started on `/` or `/mnt`, it leaves out `/mnt/c` and the other Windows drives and says `other disks not counted`. Started on a folder under `/mnt/c`, it counts that folder on the `C:` drive. A symlink into `/mnt/c` (from your home folder, say) counts as the link itself.
+
 ## Trash
 
 `x` moves entries to the OS trash. If the trash is not available — as on WSL and some Linux setups — kura shows an error in the status line and **deletes nothing**. Use `X` for a permanent delete (after its confirmation dialog) when you mean it.
@@ -33,6 +39,10 @@ Install the Linux packages inside WSL (`sudo apt install poppler-utils libreoffi
 1. `pdftoppm -v` and `soffice --version` print their versions.
 2. In kura, `Enter` on a PDF shows its first page, and `]` the next one.
 3. `Enter` on a pptx or docx shows "Converting…", then its first page. The first conversion in a kura session takes longest, while LibreOffice sets up its profile.
+
+## HTML previews {#html}
+
+[HTML files](@/docs/preview.md#html) are drawn by a Chrome or Chromium installed **inside WSL, on the Linux side** (how to install Google Chrome's `.deb` is in that section). Edge or Chrome of Windows is not used: kura drives the browser over a pipe that a Windows program started from WSL cannot be given, and it could not be sure to stop it afterwards. Without a browser on the Linux side, HTML files are shown as text and `Enter` says `HTML is shown as text: install Chrome inside WSL (Linux side)`.
 
 ## Dropping files from Windows {#drop-from-windows}
 
