@@ -196,6 +196,7 @@ fn syntax_set() -> &'static SyntaxSet {
     SET.get_or_init(SyntaxSet::load_defaults_newlines)
 }
 
+#[expect(clippy::expect_used, reason = "the theme is bundled with syntect")]
 fn theme() -> &'static Theme {
     static THEME_CELL: OnceLock<Theme> = OnceLock::new();
     THEME_CELL.get_or_init(|| {
@@ -514,9 +515,9 @@ pub fn clamp_offset(doc: &TextDoc, width: u16, height: u16, offset: usize) -> us
 /// end shows the last full page (see [`clamp_offset`]).
 pub fn visible_rows(doc: &TextDoc, width: u16, height: u16, offset: usize) -> Vec<Line<'static>> {
     let offset = clamp_offset(doc, width, height, offset);
+    let text_width = text_width(width, height);
     let height = height as usize;
     let number_width = height.to_string().len().max(1);
-    let text_width = text_width(width, height as u16);
     // Only the lines on screen are wrapped, so scrolling stays fast in
     // large files: skip whole lines by counting their rows first.
     let mut skip = offset;
@@ -724,9 +725,7 @@ impl PanePreview {
 pub fn decode_prefix(bytes: &[u8]) -> Option<&str> {
     let text = match std::str::from_utf8(bytes) {
         Ok(s) => s,
-        Err(e) if e.error_len().is_none() => {
-            std::str::from_utf8(&bytes[..e.valid_up_to()]).expect("valid prefix")
-        }
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()?,
         Err(_) => return None,
     };
     (!looks_binary(text)).then_some(text)

@@ -791,6 +791,7 @@ impl Keymap {
 
     /// What the config file says about `key` in `mode`: `None` when it
     /// does not mention it, `Some(None)` when the key was unbound.
+    #[expect(clippy::option_option, reason = "three answers, see above")]
     pub fn lookup(&self, mode: KeyMode, key: Key) -> Option<Option<Command>> {
         self.modes
             .get(&mode)?

@@ -86,7 +86,7 @@ pub fn env_says_off(value: Option<&str>) -> bool {
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The operation a line is about.
@@ -911,7 +911,7 @@ fn short<'a>(path: &'a str, under: &[Under]) -> &'a str {
 pub fn local_offset(utc_ms: u64) -> i64 {
     #[cfg(unix)]
     {
-        let t = (utc_ms / 1000) as libc::time_t;
+        let t = libc::time_t::try_from(utc_ms / 1000).unwrap_or(libc::time_t::MAX);
         // SAFETY: localtime_r writes only into `tm`, which we own.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
         // SAFETY: `t` and `tm` are locals that outlive the call; the reentrant
@@ -935,7 +935,7 @@ pub fn local_time(time: &str, offset: &dyn Fn(u64) -> i64) -> String {
     let Some(ms) = parse_time(time) else {
         return time.to_string();
     };
-    let local = (ms as i64 + offset(ms) * 1000).max(0) as u64;
+    let local = ms.saturating_add_signed(offset(ms).saturating_mul(1000));
     crate::guard::utc_timestamp_ms(local)
         .trim_end_matches('Z')
         .replacen('T', " ", 1)

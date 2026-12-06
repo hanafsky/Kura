@@ -248,7 +248,7 @@ pub fn link_escapes(name: &str, target: &str) -> bool {
             .map(str::to_string)
             .collect()
     };
-    let mut depth = parts(name).len() as i64 - 1;
+    let mut depth = i64::try_from(parts(name).len()).unwrap_or(i64::MAX) - 1;
     for part in parts(target) {
         depth += if part == ".." { -1 } else { 1 };
         if depth < 0 {
@@ -741,8 +741,8 @@ fn zip_toc<R: Read + Seek>(r: &mut R) -> io::Result<Result<(u64, u64), Error>> {
     r.read_exact(&mut tail)?;
     let u16_at = |b: &[u8], i: usize| u64::from(u16::from_le_bytes([b[i], b[i + 1]]));
     let u32_at =
-        |b: &[u8], i: usize| u64::from(u32::from_le_bytes(b[i..i + 4].try_into().unwrap()));
-    let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        |b: &[u8], i: usize| u64::from(u32::from_le_bytes(std::array::from_fn(|k| b[i + k])));
+    let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(std::array::from_fn(|k| b[i + k]));
     // Any field at its largest says zip64 (the real values are in the
     // zip64 record).
     let zip64 = |i: usize| {
@@ -1118,11 +1118,11 @@ fn local_to_epoch(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32
     // SAFETY: all-zero is a valid `tm`; `mktime` only reads and normalises it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_year = year - 1900;
-    tm.tm_mon = month as i32 - 1;
-    tm.tm_mday = day as i32;
-    tm.tm_hour = hour as i32;
-    tm.tm_min = min as i32;
-    tm.tm_sec = sec as i32;
+    tm.tm_mon = i32::try_from(month).ok()? - 1;
+    tm.tm_mday = i32::try_from(day).ok()?;
+    tm.tm_hour = i32::try_from(hour).ok()?;
+    tm.tm_min = i32::try_from(min).ok()?;
+    tm.tm_sec = i32::try_from(sec).ok()?;
     tm.tm_isdst = -1;
     // SAFETY: `tm` is an initialised `tm` that we own; `mktime` reads and
     // normalises it in place and keeps no pointer to it.
@@ -1216,6 +1216,7 @@ impl<'a> RangeReader<'a> {
     }
 
     /// Fetch the block holding `self.pos`.
+    #[expect(clippy::expect_used, reason = "the stream was set just above")]
     fn fill(&mut self) -> io::Result<()> {
         if (self.cancelled)() {
             return Err(cancelled_error());
@@ -1274,7 +1275,8 @@ impl Read for RangeReader<'_> {
                 return Ok(0);
             }
         }
-        let from = (self.pos - self.block_at) as usize;
+        // Below `self.block.len()`, as checked above.
+        let from = usize::try_from(self.pos - self.block_at).unwrap_or(self.block.len());
         let n = buf.len().min(self.block.len() - from);
         buf[..n].copy_from_slice(&self.block[from..from + n]);
         self.pos += n as u64;
@@ -1853,7 +1855,7 @@ mod tests {
     #[test]
     fn a_compressed_tar_over_the_limit_is_not_read() {
         let tmp = tempfile::tempdir().unwrap();
-        let tar = tar_bytes(&[(b"a", tar::EntryType::Regular, &[3; 50_000], None)]);
+        let tar = tar_bytes(&[(b"a", tar::EntryType::Regular, &vec![3; 50_000], None)]);
         let gz = gzip(&tar);
         let path = tmp.path().join("t.tgz");
         std::fs::write(&path, &gz).unwrap();

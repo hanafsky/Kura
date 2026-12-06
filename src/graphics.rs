@@ -320,7 +320,7 @@ fn read_replies(kitty_queried: bool) -> Scan {
             events: libc::POLLIN,
             revents: 0,
         };
-        let ms = wait.as_millis().max(1) as libc::c_int;
+        let ms = libc::c_int::try_from(wait.as_millis().max(1)).unwrap_or(libc::c_int::MAX);
         // SAFETY: `pfd` is one `pollfd` that we own, and the count given is 1.
         let ready = unsafe { libc::poll(&raw mut pfd, 1, ms) };
         if ready < 0 {
@@ -336,10 +336,11 @@ fn read_replies(kitty_queried: bool) -> Scan {
         // SAFETY: `chunk` is a live buffer of `chunk.len()` bytes; `read` writes
         // at most that many.
         let n = unsafe { libc::read(libc::STDIN_FILENO, chunk.as_mut_ptr().cast(), chunk.len()) };
-        if n <= 0 {
-            return scan.finish();
-        }
-        buf.extend_from_slice(&chunk[..n as usize]);
+        let n = match usize::try_from(n) {
+            Ok(n) if n > 0 => n,
+            _ => return scan.finish(),
+        };
+        buf.extend_from_slice(&chunk[..n]);
     }
 }
 

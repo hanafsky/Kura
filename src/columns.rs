@@ -92,6 +92,10 @@ pub fn local_time(t: SystemTime) -> Option<LocalTime> {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "`localtime_r` gives the month, day, hour and minute in range"
+)]
 fn to_local(secs: i64) -> Option<LocalTime> {
     let t = libc::time_t::try_from(secs).ok()?;
     // SAFETY: `localtime_r` only writes to `tm`; all-zero is a valid `tm`.
@@ -119,6 +123,11 @@ fn to_local(secs: i64) -> Option<LocalTime> {
 #[cfg_attr(
     all(unix, not(test)),
     expect(dead_code, reason = "unix has the time zone database")
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the civil date parts are in range (day 1–31, month 1–12); the year of a file time fits in i32"
 )]
 fn utc(secs: i64) -> LocalTime {
     let days = secs.div_euclid(86_400);

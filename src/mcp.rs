@@ -304,7 +304,8 @@ fn show(link: &Link, args: &Map<String, Value>) -> Result<Vec<Value>, String> {
         Some(v) => Some(
             v.as_u64()
                 .filter(|&p| p >= 1)
-                .ok_or("page must be a whole number from 1")? as usize,
+                .and_then(|p| usize::try_from(p).ok())
+                .ok_or("page must be a whole number from 1")?,
         ),
     };
     let fullscreen = args
@@ -528,7 +529,8 @@ pub fn run(cwd: &Path) -> i32 {
     0
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::agent_msg::SentAnnotation;
@@ -707,7 +709,7 @@ mod tests {
     /// into the file (as the editor would) and says yes, `None` declines.
     struct FakeKura {
         _tmp: tempfile::TempDir,
-        _sockets: tempfile::TempDir,
+        sockets: tempfile::TempDir,
         _server: ipc::Server,
         stop: Arc<AtomicBool>,
         proj: PathBuf,
@@ -796,7 +798,7 @@ mod tests {
         };
         Some(FakeKura {
             _tmp: tmp,
-            _sockets: sockets,
+            sockets,
             _server: server,
             stop,
             proj,
@@ -842,7 +844,7 @@ mod tests {
         let Some(k) = fake_kura(false, None, copying) else {
             return;
         };
-        let socket = k._sockets.path().join(ipc::socket_name(4242));
+        let socket = k.sockets.path().join(ipc::socket_name(4242));
         let target = ipc::Target::Socket(socket);
         // `kura msg state`: at once, with the copy held at the gate.
         let start = std::time::Instant::now();

@@ -1074,7 +1074,8 @@ impl App {
                 .current_pane()
                 .mask
                 .as_ref()
-                .map_or_default(|m| m.as_str().to_string()),
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default(),
             PatternKind::Mark | PatternKind::Unmark => String::new(),
         };
         self.mode = Mode::Pattern { kind, buffer };
@@ -1615,7 +1616,8 @@ impl App {
         }
         let name = path
             .file_name()
-            .map_or_default(|n| n.to_string_lossy().into_owned());
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let to_text = match &self.mode {
             Mode::Filer => {
                 let Some(preview) = self.text_preview.as_mut() else {

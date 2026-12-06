@@ -761,7 +761,7 @@ impl KeyState {
                 self.prefix = self
                     .prefix
                     .saturating_mul(10)
-                    .saturating_add(c.to_digit(10).unwrap() as usize);
+                    .saturating_add(c.to_digit(10).map_or(0, |d| d as usize));
                 return None;
             }
         }

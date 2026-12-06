@@ -153,6 +153,11 @@ pub struct Outcome {
 const TEMP_PREFIX: &str = ".kura-rename-";
 
 /// A name in `dir` nothing has, for the `i`-th entry.
+#[expect(
+    clippy::expect_used,
+    clippy::maybe_infinite_iter,
+    reason = "numbers run out long after names that exist"
+)]
 fn temp_name(fs: &dyn Fs, dir: &Path, i: usize) -> String {
     let pid = std::process::id();
     (0..)

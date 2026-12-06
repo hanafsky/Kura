@@ -140,6 +140,10 @@ pub struct Agent {
     pub workspace_id: String,
     pub tab_id: String,
     /// Agent kind for display (`claude`, `codex`, ...).
+    #[expect(
+        clippy::struct_field_names,
+        reason = "the agent kind, as herdr names it"
+    )]
     pub agent: Option<String>,
     /// Name given to the agent, if any.
     pub name: Option<String>,

@@ -98,7 +98,7 @@ impl Frame {
     /// times, staying inside the image.
     pub fn moved(self, dir: Dir, n: usize, img: (u32, u32)) -> Frame {
         let (sx, sy) = step(img);
-        let n = n.min(u32::MAX as usize) as u32;
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
         let mut f = self;
         match dir {
             Dir::Left => f.x = f.x.saturating_sub(sx.saturating_mul(n)),
@@ -116,7 +116,7 @@ impl Frame {
     /// stays, the frame stays inside the image and at least one step big.
     pub fn resized(self, dir: Dir, n: usize, img: (u32, u32)) -> Frame {
         let (sx, sy) = step(img);
-        let n = n.min(u32::MAX as usize) as u32;
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
         let mut f = self;
         match dir {
             Dir::Left => f.w = f.w.saturating_sub(sx.saturating_mul(n)).max(sx),
@@ -161,7 +161,11 @@ pub fn next_number(marks: &[Mark]) -> usize {
 /// `①` … `⑳`, then `(21)` and so on.
 pub fn circled(n: usize) -> String {
     match n {
-        1..=20 => char::from_u32(0x2460 + n as u32 - 1).map_or_default(String::from),
+        1..=20 => u32::try_from(n)
+            .ok()
+            .and_then(|n| char::from_u32(0x2460 + n - 1))
+            .map(String::from)
+            .unwrap_or_default(),
         _ => format!("({n})"),
     }
 }
@@ -300,8 +304,11 @@ fn badge_radius(img: (u32, u32)) -> u32 {
 }
 
 fn put(img: &mut RgbaImage, x: i64, y: i64, color: Rgba<u8>) {
-    if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
-        img.put_pixel(x as u32, y as u32, color);
+    let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+        return;
+    };
+    if x < img.width() && y < img.height() {
+        img.put_pixel(x, y, color);
     }
 }
 
@@ -366,6 +373,11 @@ fn line(
 }
 
 /// The outline of `shape` in `f` (already in the pixels of `img`).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "float pixel positions: `as` saturates, and the shape lies within the image"
+)]
 fn outline(img: &mut RgbaImage, f: Frame, shape: Shape, width: u32, dashed: bool) {
     let mut counter = 0i64;
     let dash_len = i64::from(width * 3).max(6);
@@ -412,6 +424,10 @@ const DIGITS: [[u8; 5]; 10] = [
 ];
 
 /// A red disc of radius `r` around `(cx, cy)` with `number` in white.
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "a few digits and rows: far below i64::MAX"
+)]
 fn badge(img: &mut RgbaImage, cx: i64, cy: i64, r: i64, number: usize) {
     disc(img, cx, cy, r, RED);
     let digits: Vec<usize> = number
@@ -442,6 +458,11 @@ fn badge(img: &mut RgbaImage, cx: i64, cy: i64, r: i64, number: usize) {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a frame within the image, scaled: `as` saturates"
+)]
 fn scale_frame(f: Frame, scale: f64) -> Frame {
     let s = |v: u32| (f64::from(v) * scale).round() as u32;
     Frame {
@@ -456,6 +477,11 @@ fn scale_frame(f: Frame, scale: f64) -> Frame {
 /// if there is one. The marks are in pixels of an image `scale` times the
 /// size of `base` (1.0 when `base` is that image, less for the copy on
 /// the screen).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "sizes of the image, scaled: `as` saturates"
+)]
 pub fn compose(
     base: &RgbaImage,
     marks: &[Mark],
@@ -730,6 +756,11 @@ impl Session {
 
     /// The copy of the image for `area`: as large as fits, in pixels of
     /// the terminal's cells.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the scaled size fits the room, which is u32: `as` saturates"
+    )]
     fn fit(&self, area: Rect) -> View {
         let font = self.picker.font_size();
         let room = (

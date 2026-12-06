@@ -411,7 +411,8 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
         if b == b'%' {
             let hi = (bytes.next()? as char).to_digit(16)?;
             let lo = (bytes.next()? as char).to_digit(16)?;
-            out.push((hi * 16 + lo) as u8);
+            // Two hex digits: below 256.
+            out.push(u8::try_from(hi * 16 + lo).ok()?);
         } else {
             out.push(b);
         }

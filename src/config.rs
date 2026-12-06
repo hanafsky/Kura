@@ -523,7 +523,8 @@ impl Settings {
         let d = crate::human_log::Keep::default();
         crate::human_log::Keep {
             days: count("keep_days").unwrap_or(d.days),
-            lines: count("keep_lines").map_or(d.lines, |n| n as usize),
+            lines: count("keep_lines")
+                .map_or(d.lines, |n| usize::try_from(n).unwrap_or(usize::MAX)),
         }
     }
 
@@ -1182,7 +1183,8 @@ fn check_command(
                 DeValue::String(t) => t.to_string(),
                 _ => words
                     .as_ref()
-                    .map_or_default(|w| crate::external::join_words(w)),
+                    .map(|w| crate::external::join_words(w))
+                    .unwrap_or_default(),
             };
             match words.and_then(|w| Template::parse(&w)) {
                 Ok(t) => Some((t, text)),

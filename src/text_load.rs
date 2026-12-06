@@ -84,7 +84,8 @@ pub fn load(request: &Request, cancelled: &dyn Fn() -> bool) -> Option<Loaded> {
     let path = &request.path;
     let title = path
         .file_name()
-        .map_or_default(|n| n.to_string_lossy().into_owned());
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if request.limit.is_some() && request.fs.is_dir(path) {
         let text = Tr::new("Directory", "フォルダ");
         return Some(Loaded::Message(text.get().to_string()));
@@ -389,6 +390,10 @@ impl TextLoader {
 
     /// The worker to give a request to: a new one when there is none, it
     /// ended, or it is stuck (and not too many are stuck already).
+    #[expect(
+        clippy::expect_used,
+        reason = "a worker was kept or started just above"
+    )]
     fn worker(&mut self) -> Arc<Worker> {
         self.left.retain(|w| w.alive());
         let replace = match &self.worker {

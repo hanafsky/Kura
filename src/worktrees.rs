@@ -191,6 +191,7 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<String, Stri
         .spawn()
         .map_err(|e| format!("{name}: {e}"))?;
     // Read in a thread so a full pipe cannot block the child.
+    #[expect(clippy::expect_used, reason = "stdout was piped above")]
     let mut stdout = child.stdout.take().expect("piped");
     let reader = std::thread::spawn(move || {
         let mut s = String::new();

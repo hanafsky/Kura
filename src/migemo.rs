@@ -374,7 +374,7 @@ fn pair(a: char, b: char) -> &'static [String] {
         add('ぐ', 'ぁ', &["gwa"]);
         map
     });
-    pairs.get(&(a, b)).map(Vec::as_slice).unwrap_or(&[])
+    pairs.get(&(a, b)).map_or(&[], Vec::as_slice)
 }
 
 /// Whether `c` is a kana (or the long vowel mark) of a name.
@@ -592,6 +592,7 @@ pub struct Migemo {
     pub mode: Option<Mode>,
     /// The dictionary given; `None` reads [`DICT_ENV`] and `[search]
     /// migemo_dict` (tests set it).
+    #[expect(clippy::option_option, reason = "not given / given as none / a file")]
     pub dict: Option<Option<PathBuf>>,
     /// The places tried for the dictionary when none is given.
     pub candidates: &'static [&'static str],
@@ -600,6 +601,10 @@ pub struct Migemo {
     pub wait: Duration,
     process: Option<Process>,
     /// The dictionary setting the process (or the failure) is for.
+    #[expect(
+        clippy::option_option,
+        reason = "the same as `dict`; `None`: not started"
+    )]
     started_for: Option<Option<PathBuf>>,
     /// cmigemo could not be started, or stopped, for `started_for`.
     failed: bool,

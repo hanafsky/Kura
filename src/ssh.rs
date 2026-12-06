@@ -88,6 +88,10 @@ impl StderrLog {
 /// the filesystem and the directory the session starts in (the remote
 /// home), or the status line message for the failure. Blocks until `ssh`
 /// connected or gave up; the caller hands it the terminal meanwhile.
+#[expect(
+    clippy::expect_used,
+    reason = "the spawn above pipes stdin, stdout and stderr"
+)]
 pub fn connect(program: &OsStr, host: &str) -> Result<(SftpFs, PathBuf), String> {
     let mut child = Command::new(program)
         .args(ssh_args(host))

@@ -1141,6 +1141,7 @@ pub fn log_path_from_env() -> Option<PathBuf> {
 }
 
 /// `2026-11-30T12:34:56Z` for `secs` since the epoch.
+#[expect(clippy::cast_possible_wrap, reason = "u64::MAX / 86_400 fits in i64")]
 pub fn utc_timestamp(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;

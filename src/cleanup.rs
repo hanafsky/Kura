@@ -138,6 +138,11 @@ pub fn kill_all() {
 static SIGNAL_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 #[cfg(unix)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "signal numbers are small and positive"
+)]
 extern "C" fn on_signal(sig: libc::c_int) {
     let fd = SIGNAL_PIPE.load(std::sync::atomic::Ordering::Relaxed);
     if fd >= 0 {
@@ -221,7 +226,8 @@ fn ignored(sig: libc::c_int) -> bool {
 #[cfg(not(unix))]
 pub fn install_signal_handlers(_restore: fn()) {}
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::document::tests::write_script;

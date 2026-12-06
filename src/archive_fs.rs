@@ -641,7 +641,8 @@ impl Read for TarMember {
                     self.stopped = true;
                     return failed(self, error(io::ErrorKind::Other, STOPPED));
                 }
-                let want = (self.skip_to - cursor.pos).min(scratch.len() as u64) as usize;
+                let want = usize::try_from(self.skip_to - cursor.pos)
+                    .map_or(scratch.len(), |n| n.min(scratch.len()));
                 match cursor.reader.read(&mut scratch[..want]) {
                     Ok(0) => {
                         let e = io::Error::from(io::ErrorKind::UnexpectedEof);
@@ -1076,7 +1077,8 @@ impl crate::app::App {
         let cancel = Arc::new(AtomicBool::new(false));
         let name = path
             .file_name()
-            .map_or_default(|n| archive::shown(&n.to_string_lossy()));
+            .map(|n| archive::shown(&n.to_string_lossy()))
+            .unwrap_or_default();
         self.archives.opening = Some(Opening {
             left,
             from,
@@ -1153,7 +1155,9 @@ impl crate::app::App {
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => None,
         };
-        let opening = self.archives.opening.take().expect("checked");
+        let Some(opening) = self.archives.opening.take() else {
+            return false;
+        };
         let tree = match read {
             None => return true,
             Some(Err(e)) => {

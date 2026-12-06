@@ -78,7 +78,8 @@ pub fn sort_indicator(sort: Option<SortBy>, reverse: bool) -> String {
 fn sort_extension(name: &OsStr) -> String {
     Path::new(name)
         .extension()
-        .map_or_default(|ext| ext.to_string_lossy().to_lowercase())
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 /// Order a directory listing. Entries are first ordered by name (byte
@@ -216,6 +217,11 @@ fn split_extension(file_name: &OsStr) -> (&OsStr, Option<OsString>) {
 /// `dst_dir/file_name`. In that case the first free `(copy)` / `(copy n)`
 /// name is chosen using `exists`; otherwise the plain name is returned.
 /// Pure function: no filesystem access besides the injected `exists`.
+#[expect(
+    clippy::expect_used,
+    clippy::maybe_infinite_iter,
+    reason = "numbers run out long after names that exist"
+)]
 pub fn paste_destination(
     file_name: &OsStr,
     dst_dir: &Path,

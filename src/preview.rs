@@ -167,7 +167,9 @@ pub fn prefetch_around(is_media: &[bool], idx: usize, forward: bool) -> Vec<usiz
 
 /// Area of the image inside the preview block: everything above the info lines.
 pub fn image_area(inner: Rect, info_lines: usize) -> Rect {
-    let info_height = (info_lines as u16).min(inner.height);
+    let info_height = u16::try_from(info_lines)
+        .unwrap_or(u16::MAX)
+        .min(inner.height);
     Rect {
         height: inner.height - info_height,
         ..inner
@@ -726,7 +728,8 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     title: target
                         .path
                         .file_name()
-                        .map_or_default(|n| n.to_string_lossy().into_owned()),
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                     image: None,
                     info: vec![reason],
                     pages: None,
@@ -814,7 +817,7 @@ pub struct Previewer {
     image_rect: Option<Rect>,
     /// Converted documents; removed with the previewer (at exit), not by
     /// [`Previewer::close`], so opening a document again is quick.
-    _cache: SessionCache,
+    cache: SessionCache,
 }
 
 impl Previewer {
@@ -852,7 +855,7 @@ impl Previewer {
             reported: None,
             next_token: 0,
             image_rect: None,
-            _cache: cache,
+            cache,
         }
     }
 
@@ -1061,7 +1064,7 @@ impl Previewer {
                 (t.clone(), fetch)
             })
             .collect();
-        self.queue.set_loads(missing, &self._cache.dir);
+        self.queue.set_loads(missing, &self.cache.dir);
     }
 
     /// The shown page (0-based) and the number of pages, once known, of
@@ -1232,7 +1235,8 @@ impl Previewer {
             Some(e) => e.title.clone(),
             None => path
                 .file_name()
-                .map_or_default(|n| n.to_string_lossy().into_owned()),
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         };
         if let Some((page, total)) = self.page().filter(|&(_, total)| total > 1) {
             title.push_str(&format!("  {}/{total}", page + 1));
@@ -1282,7 +1286,7 @@ impl Previewer {
     /// running the browser now.
     pub fn html_needs_drawing(&self, source: &Path, page: usize) -> bool {
         html::is_html(source)
-            && html::needs_render(source, page, &self._cache.dir, &self.queue.tools)
+            && html::needs_render(source, page, &self.cache.dir, &self.queue.tools)
     }
 
     /// The picker images are made with.
@@ -1292,7 +1296,7 @@ impl Previewer {
 
     /// Where converted documents are kept (for [`media::load`]).
     pub fn cache_dir(&self) -> &Path {
-        &self._cache.dir
+        &self.cache.dir
     }
 
     /// Draw the shown preview's image (Tr::new("Loading…", "読み込み中…") until it is ready) and
@@ -1379,7 +1383,7 @@ impl Drop for Previewer {
         self.queue.ready.notify_all();
         // A browser still drawing (a page that never ends its script) is
         // killed now, not when its time is up: kura may be exiting.
-        crate::cleanup::kill_under(&self._cache.dir);
+        crate::cleanup::kill_under(&self.cache.dir);
     }
 }
 
@@ -1771,7 +1775,7 @@ exit 1",
         assert!(p.shown_info().unwrap()[0].starts_with("PDF  "));
         assert!(p.wanted.iter().all(|t| t.host.as_deref() == Some("web")));
         // Fetched once for all pages.
-        let fetched: Vec<PathBuf> = std::fs::read_dir(&p._cache.dir)
+        let fetched: Vec<PathBuf> = std::fs::read_dir(&p.cache.dir)
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|d| d.file_name().unwrap().to_string_lossy().starts_with("ssh-"))
@@ -1796,7 +1800,7 @@ exit 1",
         std::fs::write(&pdf, document::tests::tiny_pdf(3)).unwrap();
         let png = write_png(dir.path(), "z.png");
         let mut p = Previewer::new(Picker::halfblocks());
-        let cache = p._cache.dir.clone();
+        let cache = p.cache.dir.clone();
         assert!(cache.is_dir());
         p.show(pdf.clone(), vec![png.clone()]);
         // Nothing to turn before the page count is known.
@@ -1900,7 +1904,7 @@ exit 1",
     fn info_of(p: &Previewer, host: Option<&str>, path: &Path) -> Vec<String> {
         let target = Target::first(host, path.to_path_buf());
         let e = p.entries.iter().find(|e| e.target == target);
-        e.map_or_default(|e| e.info.clone())
+        e.map(|e| e.info.clone()).unwrap_or_default()
     }
 
     fn wait_for(p: &mut Previewer, host: Option<&str>, path: &Path) {
@@ -2051,7 +2055,7 @@ exit 1",
         assert!(matches!(e.image, Image::Ready(_)));
 
         // The copy keeps its name, under a directory keyed by the file.
-        let cache = p._cache.dir.clone();
+        let cache = p.cache.dir.clone();
         let m = fs.metadata(path).unwrap();
         let copy = cache
             .join(fetch_key("web", path, m.modified, m.len))

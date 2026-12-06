@@ -82,7 +82,7 @@ fn zip(members: &[Z]) -> Vec<u8> {
         out.extend_from_slice(&packed);
 
         le32(&mut central, 0x0201_4b50);
-        le16(&mut central, (3 << 8) | 20);
+        le16(&mut central, (3 << 8) | 0x14);
         le16(&mut central, 20);
         le16(&mut central, m.flags);
         le16(&mut central, m.method);
@@ -469,7 +469,10 @@ fn listed(app: &App) -> Vec<String> {
 }
 
 fn message(app: &App) -> String {
-    app.message.as_ref().map_or_default(|m| m.en.clone())
+    app.message
+        .as_ref()
+        .map(|m| m.en.clone())
+        .unwrap_or_default()
 }
 
 /// A folder with `a.zip` (`docs/readme.txt`, `docs/img/`, `top.txt`)

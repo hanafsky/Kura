@@ -875,7 +875,7 @@ fn endless(reads: Arc<std::sync::atomic::AtomicUsize>) -> SftpFs {
                         reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let mut b = Vec::new();
                         put_u32(&mut b, id);
-                        put_bytes(&mut b, &[b'a'; CHUNK]);
+                        put_bytes(&mut b, &vec![b'a'; CHUNK]);
                         packet(fxp::DATA, &b)
                     }
                     _ => status_reply(id, status::OK, ""),

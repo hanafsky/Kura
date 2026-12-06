@@ -10,7 +10,6 @@
 //! and is asked again later.
 
 use std::io;
-use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -89,7 +88,7 @@ impl FreeSpace {
         self.pending[i] = Some(place.clone());
         let tx = self.tx.clone();
         let work = move || {
-            let path: PathBuf = place.path().to_path_buf();
+            let path = place.path().to_path_buf();
             let free = fs.free_space(&path);
             let _ = tx.send((i, place, free));
         };
@@ -159,6 +158,7 @@ impl crate::app::App {
 mod tests {
     use super::*;
     use crate::vfs::LocalFs;
+    use std::path::PathBuf;
 
     #[test]
     fn the_local_disk_has_free_space() {

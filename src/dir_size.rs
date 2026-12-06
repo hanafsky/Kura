@@ -527,8 +527,7 @@ impl Sizes {
             let spawned = std::thread::Builder::new()
                 .name("kura-dir-size".into())
                 .spawn(work);
-            if let Err(e) = spawned {
-                let job = self.job.as_mut().expect("just set");
+            if let (Err(e), Some(job)) = (spawned, self.job.as_mut()) {
                 let path = job.roots[0].place.path().to_path_buf();
                 job.failed = Some((e, path));
                 job.answered = job.roots.len();
@@ -563,7 +562,8 @@ impl Sizes {
         let name = job
             .roots
             .first()
-            .map_or_default(|r| name_of(r.place.path()));
+            .map(|r| name_of(r.place.path()))
+            .unwrap_or_default();
         Some(Finished::Done {
             n: job.done,
             name,

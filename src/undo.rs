@@ -76,7 +76,7 @@ pub fn stamp(fs: &dyn Fs, path: &Path) -> io::Result<Stamp> {
         for entry in fs.read_dir_all(&dir)? {
             let entry = entry?;
             entries += 1;
-            if entries as usize > STAMP_LIMIT {
+            if usize::try_from(entries).map_or(true, |n| n > STAMP_LIMIT) {
                 return Err(io::Error::other("too many entries to check"));
             }
             let kind = entry.kind();

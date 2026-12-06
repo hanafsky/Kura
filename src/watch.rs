@@ -142,7 +142,7 @@ pub fn next_expiry(
         .filter(|&m| classify(m, now, session_start) == Some(Recency::Recent))
         .map(|m| {
             let age = now.duration_since(m).unwrap_or(Duration::ZERO);
-            RECENT_WINDOW - age
+            RECENT_WINDOW.saturating_sub(age)
         })
         .min()
 }

@@ -225,7 +225,12 @@ fn token() -> String {
             half.copy_from_slice(&h.finish().to_le_bytes());
         }
     }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(32), |mut s, b| {
+        // Writing to a String does not fail.
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 /// The `Content-Type` of a file, by extension.
@@ -233,7 +238,8 @@ pub fn content_type(path: &Path) -> &'static str {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .map_or_default(str::to_lowercase);
+        .map(str::to_lowercase)
+        .unwrap_or_default();
     match ext.as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "xhtml" => "application/xhtml+xml",

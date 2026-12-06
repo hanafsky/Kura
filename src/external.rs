@@ -547,7 +547,7 @@ pub fn help_rows(externals: &[External]) -> Vec<crate::keymap::HelpRow> {
     externals
         .iter()
         .map(|e| crate::keymap::HelpRow {
-            keys: e.key.map_or_default(|k| k.label()),
+            keys: e.key.map(|k| k.label()).unwrap_or_default(),
             action: HELP_ACTION,
             description: e.name.clone(),
         })

@@ -1,12 +1,16 @@
-// Test doubles implement the `Fs` and `Progress` traits with short
-// parameter names, and the tests assert `is_ok()` / `is_err()` to say
-// what they check.
+// The tests: their doubles implement the `Fs` and `Progress` traits with
+// short parameter names, they assert `is_ok()` / `is_err()` to say what
+// they check, and they build small archives and packets with `as` casts.
 #![cfg_attr(
     test,
     expect(
         clippy::renamed_function_params,
         clippy::assertions_on_result_states,
-        reason = "test doubles and assertions; see above"
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::format_collect,
+        reason = "the tests; see above"
     )
 )]
 
@@ -74,7 +78,8 @@ mod ssh;
 mod ssh_config;
 mod task;
 mod terminal;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod test_socket;
 mod text_load;
 mod text_view;

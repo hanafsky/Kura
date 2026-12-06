@@ -282,6 +282,10 @@ fn put_u64(buf: &mut Vec<u8>, v: u64) {
     buf.extend_from_slice(&v.to_be_bytes());
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "SFTP strings (names, paths, handles, chunks) are far below 4 GiB"
+)]
 fn put_bytes(buf: &mut Vec<u8>, b: &[u8]) {
     put_u32(buf, b.len() as u32);
     buf.extend_from_slice(b);
@@ -400,9 +404,9 @@ fn expect_attrs(reply: Reply) -> io::Result<Attrs> {
 /// The single name of a REALPATH / READLINK reply.
 fn expect_one_name(reply: Reply) -> io::Result<PathBuf> {
     match reply {
-        Reply::Name(mut names) if names.len() == 1 => {
-            let (name, _) = names.pop().expect("one name");
-            Ok(PathBuf::from(OsStr::from_bytes(&name)))
+        Reply::Name(names) if names.len() == 1 => {
+            let (name, _) = &names[0];
+            Ok(PathBuf::from(OsStr::from_bytes(name)))
         }
         Reply::Status(code, msg) => Err(status_error(code, &msg)),
         _ => Err(unexpected()),
@@ -495,7 +499,7 @@ fn wait_cancelling_after<T>(
         let elapsed = started.elapsed();
         let slice = match limit {
             Some(l) if elapsed >= l => return Err(Waited::TimedOut),
-            Some(l) => WAIT_SLICE.min(l - elapsed),
+            Some(l) => WAIT_SLICE.min(l.saturating_sub(elapsed)),
             None => WAIT_SLICE,
         };
         match rx.recv_timeout(slice) {
@@ -575,6 +579,10 @@ impl Session {
     }
 
     /// Send a request whose payload `body` writes; returns its id.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "kura's packets carry at most CHUNK bytes of data: far below 4 GiB"
+    )]
     fn send(&mut self, ty: u8, body: impl FnOnce(&mut Vec<u8>)) -> io::Result<u32> {
         self.check()?;
         let id = self.next_id;
@@ -1248,6 +1256,7 @@ struct SftpReader {
 
 impl SftpReader {
     /// Fetch the next bytes into `buf`.
+    #[expect(clippy::cast_possible_truncation, reason = "CHUNK is 32 KiB")]
     fn fill(&mut self) -> io::Result<()> {
         let mut s = self.fs.lock()?;
         let mut ids = Vec::with_capacity(self.pipeline);

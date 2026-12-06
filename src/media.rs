@@ -123,7 +123,8 @@ pub fn is_video(path: &Path) -> bool {
 
 fn file_name(path: &Path) -> String {
     path.file_name()
-        .map_or_default(|s| s.to_string_lossy().into_owned())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn human_size(bytes: u64) -> String {
@@ -424,6 +425,11 @@ fn get<'a>(pairs: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty() && *v != "N/A")
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a duration in seconds: `as` saturates"
+)]
 fn format_duration(secs: f64) -> String {
     let total = secs.round() as u64;
     format!(

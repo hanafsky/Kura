@@ -228,6 +228,7 @@ pub fn renderer(tools: &document::Tools) -> Option<Renderer> {
 thread_local! {
     /// The browser [`machine_browser`] gives on this thread instead of the
     /// one found ([`TestBrowser`]).
+    #[expect(clippy::option_option, reason = "not set / no browser / a browser")]
     static TEST_BROWSER: std::cell::RefCell<Option<Option<Browser>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -398,6 +399,10 @@ pub fn custom_args(
 /// `(horizontal, vertical)` indices: a `<section>` in the `slides` element
 /// is a slide, or a stack of the slides in it. Empty when `dom` is not a
 /// reveal.js deck.
+#[expect(
+    clippy::expect_used,
+    reason = "the patterns are constant and valid (see the tests)"
+)]
 pub fn reveal_slides(dom: &str) -> Vec<(usize, usize)> {
     static REVEAL: OnceLock<regex::Regex> = OnceLock::new();
     static TAG: OnceLock<regex::Regex> = OnceLock::new();
@@ -701,6 +706,10 @@ pub fn write_preferences(profile: &Path) -> io::Result<()> {
 /// returned socket lives: a port of 127.0.0.1 bound but not listening,
 /// so no other process can take it.
 #[cfg(unix)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "AF_INET and the size of `sockaddr_in` are small constants"
+)]
 fn dead_proxy() -> io::Result<(String, std::os::fd::OwnedFd)> {
     use std::os::fd::{FromRawFd, OwnedFd};
     // SAFETY: socket(2), bind(2) and getsockname(2) on a fresh descriptor
