@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "kura"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "bzip2",
  "clap",
