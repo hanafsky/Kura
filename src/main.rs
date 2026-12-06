@@ -27,6 +27,7 @@ mod archive_fs;
 mod ask_edit;
 mod bookmarks;
 mod bulk_rename;
+mod cdp;
 mod cleanup;
 mod cli;
 mod clipboard;

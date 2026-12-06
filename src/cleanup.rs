@@ -1,6 +1,7 @@
 //! Processes and folders kura must not leave behind when it ends (#211):
 //! the browsers drawing HTML files (each in a process group of its own,
-//! see [`crate::document::run_with`]) and their temporary folders.
+//! see [`crate::document::run_with`] and [`crate::html`]) and their
+//! temporary folders.
 //!
 //! - A running group is registered with the folder it works in
 //!   ([`register`]); the entry goes when it ends ([`Registered`]).

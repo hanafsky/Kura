@@ -1644,8 +1644,8 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
     if items.is_empty() {
         let text = Span::styled(
             Tr::new(
-                "No changes logged yet (see the README for the hook)",
-                "まだ変更の記録がない (フックは README を参照)",
+                "No changes logged yet (the hook: docs › Agent terminals › Files changed by the agent)",
+                "まだ変更の記録がない (フックはドキュメントの「エージェント用ターミナルとの連携」›「エージェントが変更したファイル」)",
             )
             .get(),
             Style::default().fg(Color::Gray),
