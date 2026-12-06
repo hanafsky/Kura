@@ -1509,9 +1509,9 @@ pc.createOffer().then(o => pc.setLocalDescription(o));
         let page = dir.path().join("page.html");
         fs::write(
             &page,
-            r#"<link rel=stylesheet href=style.css><body><p id=r>wait</p><script>
+            r"<link rel=stylesheet href=style.css><body><p id=r>wait</p><script>
 fetch('https://example.com',{mode:'no-cors'}).then(()=>{document.body.style.background='rgb(0,0,255)'},()=>{});
-</script></body>"#,
+</script></body>",
         )
         .unwrap();
         let renderer = Renderer::Browser(browser);
