@@ -833,14 +833,7 @@ impl App {
         };
         let step = row.step.clone();
         let chosen = row.chosen && row.refusal.is_none();
-        let outcome = if !chosen {
-            match &row.refusal {
-                Some(r) => {
-                    Outcome2::Refused(r.reason(), r.message(&format!("plan {}", step.op.name())))
-                }
-                None => Outcome2::Skipped,
-            }
-        } else {
+        let outcome = if chosen {
             let op = format!("plan {}", step.op.name());
             let checked = guard_check(&self.guard, &step);
             let mut logged = Ok(());
@@ -865,6 +858,13 @@ impl App {
                     }
                     Err(e) => Outcome2::Failed(e),
                 },
+            }
+        } else {
+            match &row.refusal {
+                Some(r) => {
+                    Outcome2::Refused(r.reason(), r.message(&format!("plan {}", step.op.name())))
+                }
+                None => Outcome2::Skipped,
             }
         };
         let Some(review) = self.plan.as_mut() else {

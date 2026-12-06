@@ -64,10 +64,10 @@ pub const DIRS_FIRST_ROW: usize = SORT_OPTIONS.len() + 1;
 /// descending. `None` (the default listing) is by name.
 pub fn sort_indicator(sort: Option<SortBy>, reverse: bool) -> String {
     let by = sort.unwrap_or(SortBy::Name);
-    let arrow = if by.descending() != reverse {
-        '↓'
-    } else {
+    let arrow = if by.descending() == reverse {
         '↑'
+    } else {
+        '↓'
     };
     format!("{} {arrow}", by.label())
 }
