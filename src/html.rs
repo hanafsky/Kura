@@ -9,7 +9,9 @@
 //!   on the Linux side). [`Places::windows_program_dirs`] can find Edge or
 //!   Chrome of Windows from WSL, run with Windows paths (`wslpath -w`),
 //!   but [`detect`] does not use it yet (untried).
-//! - **Drawing** ([`browser_args`]): `--headless=new --screenshot` at
+//! - **Drawing** ([`browser_args`]): `--headless=new` driven over the
+//!   DevTools protocol on a pipe (`--remote-debugging-pipe`, fd 3 / 4:
+//!   no port is opened, see [`crate::cdp`]), its view set to
 //!   `[preview] html_size` (1920x1080 by default), with a fresh profile
 //!   (`--user-data-dir`, only its owner may enter, removed afterwards) and
 //!   **no network**: every request goes to a proxy address that refuses
@@ -19,18 +21,25 @@
 //!   the command-line flag alone does not do it). The page is opened from
 //!   kura's own server ([`crate::html_serve`], the one address the proxy
 //!   lets through), which hands out only the page's folder, under a
-//!   random path the browser learns from a launch page in the profile
-//!   (never on the command line); over http a page cannot load `file://`
-//!   at all. Scripts run, as slide frameworks need them.
-//! - **Pages**: one page, what the window shows first. A reveal.js deck
-//!   (told by its DOM after the scripts ran, [`reveal_slides`]) has a page
-//!   per slide, drawn at `#/h/v` with every fragment shown. A long page is
-//!   not cut into pages yet (that needs the DevTools protocol).
+//!   random path sent over the pipe (never on the command line); over
+//!   http a page cannot load `file://` at all. Scripts run, as slide
+//!   frameworks need them, for [`VIRTUAL_TIME_MS`] of the page's own
+//!   (virtual) time.
+//! - **Pages** ([`Drawer::render`]): a page is cut into screens: scrolled
+//!   a screen at a time and drawn each time ([`screen_count`], at most
+//!   [`MAX_SCREENS`], in one run of the browser), so `100vh` stays a
+//!   screen and what appears on scrolling is there. A reveal.js deck (told
+//!   by its DOM after the scripts ran, [`reveal_slides`]) has a page per
+//!   slide, drawn at `#/h/v` with every fragment shown; a Marp deck
+//!   ([`marp_slides`]) one per slide too: the bespoke template at
+//!   `?f=…#n` (every fragment shown, its controls hidden), the bare one
+//!   scrolled to the slide. Each slide is a run of the browser.
 //! - **`[preview] html_renderer`** replaces the browser with a command
 //!   writing a PNG at `{out}`; an image taller than the page size is cut
 //!   into pages of that height ([`split_pages`]).
-//! - **Limits**: each run of the browser may take [`HTML_TIMEOUT`]; it runs
-//!   in a process group of its own, killed with everything it started when
+//! - **Limits**: each run of the browser may take [`HTML_TIMEOUT`] to load
+//!   and draw (the screens of a long page are cut where the time ran out);
+//!   it runs in a process group of its own, killed with everything it started when
 //!   it ends, times out, the preview no longer wants it (the cursor moved,
 //!   `Esc`) or kura ends ([`crate::cleanup`]: `q`, SIGHUP, SIGTERM, a
 //!   panic). The preview draws one HTML file at a time (the
@@ -48,11 +57,13 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::OnceLock,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use image::DynamicImage;
+use serde_json::json;
 
+use crate::cdp::Cdp;
 use crate::document::{self, Rendered};
 use crate::i18n::{tf, Tr};
 
@@ -70,10 +81,17 @@ pub const SIZE_MAX: u32 = 8192;
 /// Most pages (slides) an HTML file is shown with.
 pub const MAX_PAGES: usize = 500;
 
+/// Most screens a long page is cut into.
+pub const MAX_SCREENS: usize = 50;
+
 /// Virtual time the browser lets pass (timers, animations, a slide
 /// framework setting itself up) before it draws. Virtual: it does not
 /// take as long.
-const VIRTUAL_TIME_MS: u32 = 3000;
+pub const VIRTUAL_TIME_MS: u32 = 3000;
+
+/// Virtual time let pass after each scroll (images loaded lazily, effects
+/// shown on scrolling).
+const STEP_TIME_MS: u32 = 1000;
 
 /// Fragment index past any slide's last: reveal.js shows them all.
 const ALL_FRAGMENTS: u32 = 9999;
@@ -279,24 +297,15 @@ pub fn missing_browser_note() -> Option<Tr> {
     ))
 }
 
-/// What the browser is asked to do.
-#[derive(Clone, Copy, Debug)]
-pub enum Action<'a> {
-    /// Draw the window into a PNG.
-    Screenshot(&'a OsStr),
-    /// Print the DOM after the scripts ran.
-    DumpDom,
-}
-
-/// The browser's arguments to load `url` in a window of `size` with the
-/// profile `profile`, without the network but for kura's server on
-/// `port` of 127.0.0.1 ([`crate::html_serve`]): every other request goes
-/// to the proxy `dead_proxy`, an address that refuses connections.
+/// The browser's arguments to start with an empty page in a window of
+/// `size` with the profile `profile`, driven over the DevTools pipe (fd 3
+/// / 4; no port), without the network but for kura's server on `port` of
+/// 127.0.0.1 ([`crate::html_serve`]): every other request goes to the
+/// proxy `dead_proxy`, an address that refuses connections. The page's
+/// URL is sent over the pipe, not given here.
 pub fn browser_args(
     profile: &OsStr,
     size: (u32, u32),
-    action: Action,
-    url: &str,
     port: u16,
     dead_proxy: &str,
 ) -> Vec<OsString> {
@@ -305,6 +314,8 @@ pub fn browser_args(
     let mut args: Vec<OsString> = vec!["--headless=new".into(), user_data_dir];
     args.extend(
         [
+            // DevTools on fd 3 / 4 only: never `--remote-debugging-port`.
+            "--remote-debugging-pipe",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-background-networking",
@@ -334,16 +345,7 @@ pub fn browser_args(
     args.push(format!("--proxy-server={dead_proxy}").into());
     args.push(format!("--proxy-bypass-list=<-loopback>;127.0.0.1:{port}").into());
     args.push(format!("--window-size={},{}", size.0, size.1).into());
-    args.push(format!("--virtual-time-budget={VIRTUAL_TIME_MS}").into());
-    match action {
-        Action::Screenshot(out) => {
-            let mut arg = OsString::from("--screenshot=");
-            arg.push(out);
-            args.push(arg);
-        }
-        Action::DumpDom => args.push("--dump-dom".into()),
-    }
-    args.push(url.into());
+    args.push("about:blank".into());
     args
 }
 
@@ -460,6 +462,76 @@ pub fn slide_fragment((h, v): (usize, usize)) -> String {
     format!("#/{h}/{v}/{ALL_FRAGMENTS}")
 }
 
+/// The template of a Marp deck (made by marp-cli).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marp {
+    /// `--template bespoke` (the default): a slide at a time, `#n`.
+    Bespoke,
+    /// `--template bare`: the slides one under another, a screen each.
+    Bare,
+}
+
+/// A Marp deck's template and number of slides in the DOM `dom` (after
+/// its scripts ran): each slide is an `<svg data-marpit-svg>`; the bespoke
+/// template's script marks the body `data-bespoke-view` and the deck
+/// `bespoke-marp-parent`. None when `dom` is not a Marp deck.
+pub fn marp_slides(dom: &str) -> Option<(Marp, usize)> {
+    static SLIDE: OnceLock<regex::Regex> = OnceLock::new();
+    static BESPOKE: OnceLock<regex::Regex> = OnceLock::new();
+    let slide = SLIDE.get_or_init(|| {
+        regex::Regex::new(r"(?i)<svg\b[^>]*\sdata-marpit-svg\b").expect("valid regex")
+    });
+    let bespoke = BESPOKE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)<body\b[^>]*\sdata-bespoke-view\b|\bclass="(?:[^"]*\s)?bespoke-marp-parent\b"#,
+        )
+        .expect("valid regex")
+    });
+    let n = slide.find_iter(dom).take(MAX_PAGES).count();
+    if n == 0 {
+        return None;
+    }
+    let kind = if bespoke.is_match(dom) {
+        Marp::Bespoke
+    } else {
+        Marp::Bare
+    };
+    Some((kind, n))
+}
+
+/// What follows the page's URL to show slide `page` (0-based) of a
+/// bespoke Marp deck with every fragment: its `f` query and its number.
+/// A new query loads the page again (a new hash alone would show the
+/// slide's first fragment only).
+pub fn marp_fragment(page: usize) -> String {
+    format!("?f={ALL_FRAGMENTS}#{}", page + 1)
+}
+
+/// The screens of `view` pixels a page `height` pixels tall is cut into,
+/// at most [`MAX_SCREENS`], and whether that left some out. A page
+/// hardly taller than a screen is one (as in [`split_pages`]).
+pub fn screen_count(height: u64, view: u32) -> (usize, bool) {
+    let view = u64::from(view.max(1));
+    if height.saturating_mul(20) <= view * 21 {
+        return (1, false);
+    }
+    let n = usize::try_from(height.div_ceil(view)).unwrap_or(usize::MAX);
+    (n.min(MAX_SCREENS), n > MAX_SCREENS)
+}
+
+/// Rows at the top of a screen scrolled to `got` instead of `want` (the
+/// end of the page) that the screen before showed already. None when the
+/// page did not scroll that far down at all (nothing new to show).
+pub fn overlap(want: u64, got: f64, view: u32) -> Option<u32> {
+    let got = if got.is_finite() {
+        got.max(0.0).round() as u64
+    } else {
+        0
+    };
+    let rows = want.saturating_sub(got);
+    (rows < u64::from(view)).then_some(rows as u32)
+}
+
 /// Cut `img`, drawn `size.0` wide pages of `size`, into pages: as tall as
 /// `size` asks at the image's width (the last one shorter), at most
 /// [`MAX_PAGES`]. An image hardly taller than a page stays whole.
@@ -477,12 +549,52 @@ pub fn split_pages(img: &DynamicImage, size: (u32, u32)) -> Vec<DynamicImage> {
         .collect()
 }
 
-/// Whether `path` may be a reveal.js deck (its first [`SNIFF_BYTES`]
-/// name reveal), worth asking the browser for its slides.
-fn mentions_reveal(path: &Path) -> bool {
+/// Whether `path` may be a reveal.js or Marp deck (its first
+/// [`SNIFF_BYTES`] name reveal or marpit), worth reading its DOM for.
+fn may_be_deck(path: &Path) -> bool {
     let mut head = Vec::new();
     let read = fs::File::open(path).and_then(|f| f.take(SNIFF_BYTES).read_to_end(&mut head));
-    read.is_ok() && head.windows(6).any(|w| w.eq_ignore_ascii_case(b"reveal"))
+    read.is_ok()
+        && (head.windows(6).any(|w| w.eq_ignore_ascii_case(b"reveal"))
+            || head.windows(6).any(|w| w.eq_ignore_ascii_case(b"marpit")))
+}
+
+/// How the pages of a drawn HTML file were made (`layout.txt`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    /// The screens of a page, all drawn at once.
+    Screens,
+    /// reveal.js slides (`slides.txt`), drawn one at a time.
+    Reveal,
+    /// Marp slides, drawn one at a time.
+    Marp(Marp),
+}
+
+impl Layout {
+    fn name(self) -> &'static str {
+        match self {
+            Layout::Screens => "screens",
+            Layout::Reveal => "reveal",
+            Layout::Marp(Marp::Bespoke) => "marp-bespoke",
+            Layout::Marp(Marp::Bare) => "marp-bare",
+        }
+    }
+
+    fn read(dir: &Path) -> Option<Layout> {
+        let text = fs::read_to_string(dir.join("layout.txt")).ok()?;
+        [
+            Layout::Screens,
+            Layout::Reveal,
+            Layout::Marp(Marp::Bespoke),
+            Layout::Marp(Marp::Bare),
+        ]
+        .into_iter()
+        .find(|l| l.name() == text.trim())
+    }
+
+    fn write(self, dir: &Path) -> io::Result<()> {
+        fs::write(dir.join("layout.txt"), self.name())
+    }
 }
 
 /// The page size of the config file in use (`[preview] html_size`).
@@ -558,17 +670,16 @@ impl Drawer<'_> {
         }
         let png = dir.join(page_name(page));
         if !png.exists() {
-            let Renderer::Browser(browser) = self.renderer else {
+            // Only a slide is drawn alone: the screens of a page are all
+            // drawn by `pages`, and one missing is not drawn as another.
+            let (Renderer::Browser(browser), Some(Layout::Reveal | Layout::Marp(_))) =
+                (self.renderer, Layout::read(&dir))
+            else {
                 return Err(io::Error::other(format!("No page {}", page + 1)));
             };
-            let slide = read_slides(&dir).get(page).copied();
+            let image = self.slide(browser, &dir, path, page)?;
             let part = dir.join(format!("page-{}.part.png", page + 1));
-            let _ = fs::remove_file(&part);
-            let out = os_path(browser, &part)?;
-            self.browser(browser, &dir, Action::Screenshot(&out), path, slide)?;
-            if !part.exists() {
-                return Err(io::Error::other("The browser made no image"));
-            }
+            fs::write(&part, image)?;
             fs::rename(&part, &png)?;
         }
         Ok(Rendered {
@@ -578,9 +689,20 @@ impl Drawer<'_> {
         })
     }
 
+    /// Whether the screens of `path` were cut short ([`MAX_SCREENS`], or
+    /// the time ran out): the info line says so.
+    pub fn cut(&self, path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|meta| {
+            let key = cache_key(path, &meta, self.renderer, self.size);
+            self.cache.join(key).join("cut.txt").exists()
+        })
+    }
+
     /// The number of pages, found on the first call: the slides of a
-    /// reveal.js deck, else one; with `[preview] html_renderer`, what its
-    /// image is cut into (all pages are made then).
+    /// reveal.js or Marp deck, else the screens of the page (all drawn
+    /// then); with `[preview] html_renderer`, what its image is cut into
+    /// (all pages are made then). Written last: an interrupted call leaves
+    /// none.
     fn pages(&self, path: &Path, dir: &Path) -> io::Result<usize> {
         let saved = dir.join("pages.txt");
         if let Some(n) = fs::read_to_string(&saved)
@@ -590,52 +712,172 @@ impl Drawer<'_> {
             return Ok(n);
         }
         let n = match self.renderer {
-            Renderer::Browser(browser) if mentions_reveal(path) => {
-                let dom = self.browser(browser, dir, Action::DumpDom, path, None)?;
-                let slides = reveal_slides(&String::from_utf8_lossy(&dom));
-                let lines: Vec<String> = slides.iter().map(|(h, v)| format!("{h} {v}")).collect();
-                fs::write(dir.join("slides.txt"), lines.join("\n"))?;
-                slides.len().max(1)
-            }
-            Renderer::Browser(_) => 1,
+            Renderer::Browser(browser) => self.survey(browser, path, dir)?,
             Renderer::Custom(words) => self.custom(words, path, dir)?,
         };
         fs::write(&saved, n.to_string())?;
         Ok(n)
     }
 
-    /// Run the browser on `path` (at `slide` of a deck) with a fresh
-    /// profile (removed afterwards), served by kura's server for this run
-    /// only: the browser sees the page's folder and nothing else.
-    fn browser(
+    /// Load `path`: a deck's slides are counted (and drawn later, one at a
+    /// time), a page's screens drawn.
+    fn survey(&self, browser: &Browser, path: &Path, dir: &Path) -> io::Result<usize> {
+        let deck = may_be_deck(path);
+        self.session(browser, dir, path, |tab| {
+            tab.open("")?;
+            if deck {
+                let dom = tab.dom()?;
+                let slides = reveal_slides(&dom);
+                if !slides.is_empty() {
+                    let lines: Vec<String> =
+                        slides.iter().map(|(h, v)| format!("{h} {v}")).collect();
+                    fs::write(dir.join("slides.txt"), lines.join("\n"))?;
+                    Layout::Reveal.write(dir)?;
+                    return Ok(slides.len());
+                }
+                if let Some((kind, n)) = marp_slides(&dom) {
+                    Layout::Marp(kind).write(dir)?;
+                    return Ok(n);
+                }
+            }
+            let n = self.screens(tab, dir)?;
+            Layout::Screens.write(dir)?;
+            Ok(n)
+        })
+    }
+
+    /// Draw the screens of the page loaded in `tab`, scrolling down a
+    /// screen at a time, into `page-N.png`: at most [`MAX_SCREENS`], and
+    /// those drawn when the run's time ([`Drawer::timeout`]) runs out.
+    /// `cut.txt` tells when some were left out.
+    fn screens(&self, tab: &mut Tab, dir: &Path) -> io::Result<usize> {
+        let view = self.size.1;
+        let (n, mut cut) = screen_count(tab.content_height()?, view);
+        let part = |i: usize| dir.join(format!("page-{}.part.png", i + 1));
+        let mut drawn = 0;
+        for i in 0..n {
+            let shot = if i == 0 {
+                tab.capture().map(Some)
+            } else {
+                tab.screen(i as u64 * u64::from(view), view)
+            };
+            match shot {
+                Ok(Some(image)) => {
+                    fs::write(part(i), image)?;
+                    drawn += 1;
+                }
+                // The page ends sooner than it said.
+                Ok(None) => break,
+                Err(e) if e.kind() == io::ErrorKind::TimedOut && drawn > 0 => {
+                    cut = true;
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        for i in 0..drawn {
+            fs::rename(part(i), dir.join(page_name(i)))?;
+        }
+        let marker = dir.join("cut.txt");
+        if cut {
+            fs::write(&marker, drawn.to_string())?;
+        } else {
+            let _ = fs::remove_file(&marker);
+        }
+        Ok(drawn)
+    }
+
+    /// Slide `page` of the deck `path` (its layout read under `dir`), as a
+    /// PNG.
+    fn slide(
         &self,
         browser: &Browser,
         dir: &Path,
-        action: Action,
         path: &Path,
-        slide: Option<(usize, usize)>,
+        page: usize,
     ) -> io::Result<Vec<u8>> {
-        let server = crate::html_serve::Server::start(path, self.denied.clone())?;
-        let mut url = server.url();
-        if let Some(slide) = slide {
-            url.push_str(&slide_fragment(slide));
+        let missing = || io::Error::other(format!("No page {}", page + 1));
+        let layout = Layout::read(dir).ok_or_else(missing)?;
+        self.session(browser, dir, path, |tab| {
+            match layout {
+                Layout::Reveal => {
+                    let slide = read_slides(dir).get(page).copied().ok_or_else(missing)?;
+                    tab.open(&slide_fragment(slide))?;
+                }
+                Layout::Marp(Marp::Bespoke) => {
+                    tab.open(&marp_fragment(page))?;
+                    tab.cdp.evaluate(HIDE_MARP_CONTROLS)?;
+                }
+                Layout::Marp(Marp::Bare) => {
+                    tab.open("")?;
+                    if tab.cdp.evaluate(&marp_scroll(page))? != json!(true) {
+                        return Err(missing());
+                    }
+                    tab.settle(STEP_TIME_MS)?;
+                }
+                Layout::Screens => return Err(missing()),
+            }
+            tab.capture()
+        })
+    }
+
+    /// Run the browser with a fresh profile (removed afterwards) and do
+    /// `work` with its page, which `path` is opened in from kura's server
+    /// for this run only: the browser sees the page's folder and nothing
+    /// else. The browser is killed with everything it started when done.
+    fn session<T>(
+        &self,
+        browser: &Browser,
+        dir: &Path,
+        path: &Path,
+        work: impl FnOnce(&mut Tab) -> io::Result<T>,
+    ) -> io::Result<T> {
+        if (self.cancelled)() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Browser: cancelled",
+            ));
         }
+        let server = crate::html_serve::Server::start(path, self.denied.clone())?;
         let profile = document::fresh_dir(dir, "profile")?;
         let _removed_if_killed = crate::cleanup::remove_on_kill(&profile);
-        let result = prepare_profile(&profile, &url).and_then(|launch| {
+        let result = (|| {
+            prepare_profile(&profile)?;
             let (dead, _held) = dead_proxy()?;
-            let profile_arg = os_path(browser, &profile)?;
-            let mut cmd = Command::new(&browser.program);
-            cmd.args(browser_args(
-                &profile_arg,
+            let args = browser_args(
+                &os_path(browser, &profile)?,
                 self.size,
-                action,
-                &document::file_url(&launch),
                 server.port(),
                 &dead,
-            ));
-            document::run_with(cmd, self.timeout, "Browser", self.cancelled, Some(&profile))
-        });
+            );
+            let (running, to_browser, from_browser) = launch(&browser.program, &args, &profile)?;
+            let started = Instant::now();
+            let cdp = Cdp::new(
+                to_browser,
+                from_browser,
+                started + self.timeout,
+                self.cancelled,
+                "Browser",
+            )?;
+            let mut tab = Tab {
+                cdp,
+                url: server.url(),
+            };
+            tab.cdp.attach_page()?;
+            tab.cdp.call(
+                "Emulation.setDeviceMetricsOverride",
+                json!({
+                    "width": self.size.0,
+                    "height": self.size.1,
+                    "deviceScaleFactor": 1,
+                    "mobile": false,
+                }),
+            )?;
+            let out = work(&mut tab);
+            drop(tab);
+            drop(running);
+            out
+        })();
         drop(server);
         let _ = fs::remove_dir_all(&profile);
         result
@@ -664,25 +906,235 @@ impl Drawer<'_> {
 }
 
 /// Make the fresh profile `profile` only its owner may enter, with the
-/// settings the command line cannot give, and the page that sends the
-/// browser to `url` (returned). `url` holds the server's secret path: it
-/// goes in this file, not on the command line, which other users can
-/// see. The browser opens that page as a `file://` URL and goes on to
-/// `url` over http, where `file://` cannot be loaded.
-fn prepare_profile(profile: &Path, url: &str) -> io::Result<PathBuf> {
+/// settings the command line cannot give.
+fn prepare_profile(profile: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(profile, fs::Permissions::from_mode(0o700))?;
     }
-    write_preferences(profile)?;
-    let launch = profile.join("launch.html");
-    let target = serde_json::to_string(url).map_err(io::Error::other)?;
-    fs::write(
-        &launch,
-        format!("<!doctype html><script>location.replace({target})</script>\n"),
-    )?;
-    Ok(launch)
+    write_preferences(profile)
+}
+
+/// Hides the controls of a bespoke Marp deck (and its progress bar).
+const HIDE_MARP_CONTROLS: &str = "(() => { const s = document.createElement('style'); \
+     s.textContent = '.bespoke-marp-osc, .bespoke-progress-parent { display: none !important } \
+     .bespoke-marp-parent { top: 0 !important }'; \
+     document.head.appendChild(s); })()";
+
+/// Scrolls the page down to `y` at once; the place it got to.
+fn scroll_script(y: u64) -> String {
+    format!("(() => {{ window.scrollTo({{top: {y}, left: 0, behavior: 'instant'}}); return window.scrollY; }})()")
+}
+
+/// Scrolls to slide `page` of a bare Marp deck (its body scrolls, not the
+/// window); false when there is no such slide.
+fn marp_scroll(page: usize) -> String {
+    format!(
+        "(() => {{ const s = document.querySelectorAll('svg[data-marpit-svg]')[{page}]; \
+         if (!s) return false; s.scrollIntoView({{block: 'start', behavior: 'instant'}}); return true; }})()"
+    )
+}
+
+/// The page of a browser run by [`Drawer::session`].
+struct Tab<'a> {
+    cdp: Cdp<'a>,
+    /// The page's URL on kura's server.
+    url: String,
+}
+
+impl Tab<'_> {
+    /// Load the page (`suffix` after its URL: a query, a fragment) and let
+    /// [`VIRTUAL_TIME_MS`] of its time pass.
+    fn open(&mut self, suffix: &str) -> io::Result<()> {
+        // The page's time starts with the loading.
+        self.cdp
+            .call("Emulation.setVirtualTimePolicy", json!({"policy": "pause"}))?;
+        let url = format!("{}{suffix}", self.url);
+        let nav = self.cdp.call("Page.navigate", json!({ "url": url }))?;
+        if let Some(e) = nav["errorText"].as_str() {
+            return Err(io::Error::other(format!("Browser: {e}")));
+        }
+        self.settle(VIRTUAL_TIME_MS)
+    }
+
+    /// Let `ms` of the page's (virtual) time pass (sooner than that while
+    /// nothing is loading), then let it run on: a page whose time is
+    /// paused answers no more scripts.
+    fn settle(&mut self, ms: u32) -> io::Result<()> {
+        self.cdp.call(
+            "Emulation.setVirtualTimePolicy",
+            json!({"policy": "pauseIfNetworkFetchesPending", "budget": ms}),
+        )?;
+        self.cdp.wait_event("Emulation.virtualTimeBudgetExpired")?;
+        self.cdp.call(
+            "Emulation.setVirtualTimePolicy",
+            json!({"policy": "advance"}),
+        )?;
+        Ok(())
+    }
+
+    /// The DOM after the scripts ran.
+    fn dom(&mut self) -> io::Result<String> {
+        let dom = self.cdp.evaluate("document.documentElement.outerHTML")?;
+        Ok(dom.as_str().unwrap_or_default().to_string())
+    }
+
+    /// The height of the page's content, in pixels (by the browser, not by
+    /// the page's scripts).
+    fn content_height(&mut self) -> io::Result<u64> {
+        let m = self.cdp.call("Page.getLayoutMetrics", json!({}))?;
+        let size = if m["cssContentSize"].is_object() {
+            &m["cssContentSize"]
+        } else {
+            &m["contentSize"]
+        };
+        let h = size["height"].as_f64().unwrap_or(0.0);
+        Ok(if h.is_finite() && h > 0.0 {
+            h.ceil() as u64
+        } else {
+            0
+        })
+    }
+
+    /// What the window shows, as a PNG.
+    fn capture(&mut self) -> io::Result<Vec<u8>> {
+        let shot = self
+            .cdp
+            .call("Page.captureScreenshot", json!({"format": "png"}))?;
+        shot["data"]
+            .as_str()
+            .and_then(crate::cdp::base64_decode)
+            .ok_or_else(|| io::Error::other("The browser made no image"))
+    }
+
+    /// The screen from `want` down, `view` pixels tall: scrolled there
+    /// and drawn, without the rows the screen before showed (at the end
+    /// of the page). None when the page does not go down that far.
+    fn screen(&mut self, want: u64, view: u32) -> io::Result<Option<Vec<u8>>> {
+        self.cdp.evaluate(&scroll_script(want))?;
+        self.settle(STEP_TIME_MS)?;
+        // Read again: the page may have moved it (scroll snapping).
+        let got = self.cdp.evaluate("window.scrollY")?;
+        let Some(rows) = overlap(want, got.as_f64().unwrap_or(0.0), view) else {
+            return Ok(None);
+        };
+        let png = self.capture()?;
+        if rows == 0 {
+            return Ok(Some(png));
+        }
+        let img = image::load_from_memory(&png).map_err(io::Error::other)?;
+        if rows >= img.height() {
+            return Ok(None);
+        }
+        let rest = img.crop_imm(0, rows, img.width(), img.height() - rows);
+        let mut out = Vec::new();
+        rest.write_to(&mut io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .map_err(io::Error::other)?;
+        Ok(Some(out))
+    }
+}
+
+/// A browser started by [`launch`]: killed with its process group when
+/// dropped.
+struct Running {
+    child: std::process::Child,
+    pgid: i32,
+    _registered: Option<crate::cleanup::Registered>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        crate::cleanup::kill_group(self.pgid);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Start `program` with `args` in a process group of its own, registered
+/// as working in `profile` ([`crate::cleanup`]), its fd 3 reading what
+/// kura writes to the returned writer and its fd 4 writing what kura
+/// reads from the returned reader (`--remote-debugging-pipe`). kura's
+/// ends close on exec: no other program kura runs gets them.
+#[cfg(unix)]
+fn launch(
+    program: &Path,
+    args: &[OsString],
+    profile: &Path,
+) -> io::Result<(Running, io::PipeWriter, io::PipeReader)> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let (commands_in, commands) = io::pipe()?;
+    let (replies, replies_out) = io::pipe()?;
+    let (read, write) = (commands_in.as_raw_fd(), replies_out.as_raw_fd());
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    // SAFETY: `hand_pipes` makes only async-signal-safe calls (fcntl,
+    // dup2) on descriptors that stay open until the spawn returns.
+    unsafe {
+        cmd.pre_exec(move || hand_pipes(read, write));
+    }
+    let child = cmd
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("Browser: {e}")))?;
+    // The browser's ends: kura keeps none (the pipes end with it).
+    drop((commands_in, replies_out));
+    let pgid = i32::try_from(child.id()).unwrap_or(0);
+    let registered = crate::cleanup::register(pgid, profile);
+    let cancelled = registered.is_none();
+    let running = Running {
+        child,
+        pgid,
+        _registered: registered,
+    };
+    if cancelled {
+        // kura is ending: killed already.
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Browser: cancelled",
+        ));
+    }
+    Ok((running, commands, replies))
+}
+
+#[cfg(not(unix))]
+fn launch(
+    _program: &Path,
+    _args: &[OsString],
+    _profile: &Path,
+) -> io::Result<(Running, io::PipeWriter, io::PipeReader)> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Drawing HTML needs a Unix system",
+    ))
+}
+
+/// In the browser's process, before it runs: `read` becomes fd 3 and
+/// `write` fd 4, both kept on exec. Each is copied above fd 9 first (the
+/// copies close on exec), as either may be fd 3 or 4 itself.
+#[cfg(unix)]
+fn hand_pipes(read: i32, write: i32) -> io::Result<()> {
+    let high = |fd: i32| {
+        // SAFETY: fcntl(2) duplicating a descriptor that is open.
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10) };
+        if copy < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(copy)
+        }
+    };
+    let (read, write) = (high(read)?, high(write)?);
+    for (from, to) in [(read, 3), (write, 4)] {
+        // SAFETY: dup2(2) on open descriptors; the copy is kept on exec.
+        if unsafe { libc::dup2(from, to) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// The profile's preferences: WebRTC may send UDP only through the proxy
@@ -863,13 +1315,10 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_runs_without_network_and_with_its_own_profile() {
-        let out = OsString::from("/c/page-1.part.png");
+    fn the_browser_runs_without_network_with_its_own_profile_and_a_pipe() {
         let args = browser_args(
             OsStr::new("/c/profile"),
             (1920, 1080),
-            Action::Screenshot(&out),
-            "file:///c/profile/launch.html",
             4321,
             "127.0.0.1:5678",
         );
@@ -880,6 +1329,7 @@ mod tests {
         for want in [
             "--headless=new",
             "--user-data-dir=/c/profile",
+            "--remote-debugging-pipe",
             "--proxy-server=127.0.0.1:5678",
             "--disable-crash-reporter",
             "--proxy-bypass-list=<-loopback>;127.0.0.1:4321",
@@ -887,42 +1337,32 @@ mod tests {
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--disable-background-networking",
             "--window-size=1920,1080",
-            "--screenshot=/c/page-1.part.png",
         ] {
             assert!(args.iter().any(|a| a == want), "{want} missing: {args:?}");
         }
-        assert_eq!(args.last().unwrap(), "file:///c/profile/launch.html");
-        assert!(!args.iter().any(|a| a.contains("allow-file-access")));
-        let dump = browser_args(
-            OsStr::new("/p"),
-            (800, 600),
-            Action::DumpDom,
-            "file:///x",
-            1,
-            "127.0.0.1:2",
-        );
-        assert!(dump.contains(&OsString::from("--dump-dom")));
-        assert!(!dump
-            .iter()
-            .any(|a| a.to_string_lossy().starts_with("--screenshot")));
+        // The page's URL (and its secret path) goes over the pipe.
+        assert_eq!(args.last().unwrap(), "about:blank");
+        for no in [
+            "allow-file-access",
+            "remote-debugging-port",
+            "--screenshot",
+            "http",
+        ] {
+            assert!(!args.iter().any(|a| a.contains(no)), "{no}: {args:?}");
+        }
     }
 
     #[test]
-    fn the_profile_keeps_webrtc_behind_the_proxy_and_hides_the_url() {
+    fn the_profile_keeps_webrtc_behind_the_proxy() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
         fs::create_dir(&profile).unwrap();
-        let launch = prepare_profile(&profile, "http://127.0.0.1:1/t\"o/a.html").unwrap();
+        prepare_profile(&profile).unwrap();
         let prefs = fs::read_to_string(profile.join("Default/Preferences")).unwrap();
         let prefs: serde_json::Value = serde_json::from_str(&prefs).unwrap();
         assert_eq!(
             prefs["webrtc"]["ip_handling_policy"],
             "disable_non_proxied_udp"
-        );
-        let page = fs::read_to_string(&launch).unwrap();
-        assert!(
-            page.contains(r#"location.replace("http://127.0.0.1:1/t\"o/a.html")"#),
-            "{page}"
         );
         #[cfg(unix)]
         {
@@ -1018,6 +1458,56 @@ mod tests {
         assert_eq!(split_pages(&img, (100, 1)).len(), MAX_PAGES);
     }
 
+    #[test]
+    fn long_pages_are_cut_into_screens() {
+        assert_eq!(screen_count(0, 1080), (1, false));
+        assert_eq!(screen_count(1080, 1080), (1, false));
+        // 5% over: still one screen.
+        assert_eq!(screen_count(1134, 1080), (1, false));
+        assert_eq!(screen_count(1135, 1080), (2, false));
+        assert_eq!(screen_count(2700, 1080), (3, false));
+        assert_eq!(screen_count(1080 * 50, 1080), (50, false));
+        assert_eq!(screen_count(1080 * 50 + 1, 1080), (MAX_SCREENS, true));
+        assert_eq!(screen_count(u64::MAX, 1080), (MAX_SCREENS, true));
+        assert_eq!(screen_count(10, 0), (10, false));
+        // The last screen stops at the end of the page: the rows the one
+        // before showed are cut off.
+        assert_eq!(overlap(1080, 1080.0, 1080), Some(0));
+        assert_eq!(overlap(2160, 1620.0, 1080), Some(540));
+        assert_eq!(overlap(2160, 1619.6, 1080), Some(540));
+        assert_eq!(overlap(2160, 2170.0, 1080), Some(0));
+        // Not scrolled at all (its body scrolls, not the window).
+        assert_eq!(overlap(1080, 0.0, 1080), None);
+        assert_eq!(overlap(1080, f64::NAN, 1080), None);
+    }
+
+    #[test]
+    fn finds_marp_decks_and_their_template() {
+        let slide = |n: usize| {
+            format!(
+                r#"<svg data-marpit-svg="" viewBox="0 0 1280 720"><foreignObject width="1280" height="720"><section id="{n}">S{n}</section></foreignObject></svg>"#
+            )
+        };
+        let bespoke = format!(
+            r#"<html><head></head><body data-bespoke-view=""><div class="bespoke-marp-osc"></div><div id=":$p" class="bespoke-marp-parent">{}{}{}</div></body></html>"#,
+            slide(1),
+            slide(2),
+            slide(3)
+        );
+        assert_eq!(marp_slides(&bespoke), Some((Marp::Bespoke, 3)));
+        let bare = format!("<html><body>{}{}</body></html>", slide(1), slide(2));
+        assert_eq!(marp_slides(&bare), Some((Marp::Bare, 2)));
+        // Not Marp: an SVG, a word in the text.
+        assert_eq!(
+            marp_slides("<body><svg viewBox='0 0 1 1'></svg><p>data-marpit-svg</p></body>"),
+            None
+        );
+        assert_eq!(marp_fragment(0), "?f=9999#1");
+        assert_eq!(marp_fragment(11), "?f=9999#12");
+        let many = slide(1).repeat(MAX_PAGES + 3);
+        assert_eq!(marp_slides(&many), Some((Marp::Bare, MAX_PAGES)));
+    }
+
     fn renderer_for(program: &Path) -> Renderer {
         Renderer::Browser(Browser {
             program: program.to_path_buf(),
@@ -1025,86 +1515,268 @@ mod tests {
         })
     }
 
-    /// A stand-in browser: writes `png` to `--screenshot=`, prints `dom`
-    /// for `--dump-dom`, and logs its arguments to `log`.
+    /// The bytes as standard base64.
+    fn base64(bytes: &[u8]) -> String {
+        const DIGITS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for group in bytes.chunks(3) {
+            let n = group
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+            for i in 0..=group.len() {
+                out.push(DIGITS[(n >> (18 - 6 * i) & 63) as usize] as char);
+            }
+            for _ in group.len()..3 {
+                out.push('=');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn base64_round_trips() {
+        for text in [&b""[..], b"a", b"ab", b"abc", b"abcd", &[0, 255, 128, 7, 9]] {
+            assert_eq!(crate::cdp::base64_decode(&base64(text)).unwrap(), text);
+        }
+    }
+
+    /// Run by the script of [`fake_browser`] as the browser: this test
+    /// binary speaking the DevTools protocol on fd 3 / 4 like Chrome, as
+    /// `KURA_FAKE_CDP` (a JSON file) says: `log` (what it was asked),
+    /// `dom`, `height` (of the page), `shot_ms` (time each screenshot
+    /// takes). Each screenshot is as large as the
+    /// view; its rows are shaded by their place on the page (green = the
+    /// row's y modulo 256).
     #[cfg(unix)]
-    fn fake_browser(dir: &Path, png: &Path, dom: &str) -> PathBuf {
+    #[test]
+    #[ignore]
+    fn fake_cdp_browser() {
+        use std::io::Write;
+        use std::os::fd::FromRawFd;
+        let Some(spec) = std::env::var_os("KURA_FAKE_CDP") else {
+            return;
+        };
+        // Descriptors it got from kura: 3 and 4, and no others.
+        let mut notes = Vec::new();
+        for fd in 3..256 {
+            // SAFETY: F_GETFD only reads the descriptor's flags.
+            let open = unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0;
+            match (fd, open) {
+                (3 | 4, false) => notes.push(format!("missing fd {fd}")),
+                (3 | 4, true) => {}
+                (_, true) => notes.push(format!("leaked fd {fd}")),
+                _ => {}
+            }
+        }
+        let spec: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(spec).unwrap()).unwrap();
+        let mut log = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(spec["log"].as_str().unwrap())
+            .unwrap();
+        for note in notes {
+            writeln!(log, "{note}").unwrap();
+        }
+        // SAFETY: fd 3 and 4 are the pipes kura handed over, owned here.
+        let (mut input, mut out) = unsafe { (fs::File::from_raw_fd(3), fs::File::from_raw_fd(4)) };
+        let height = spec["height"].as_f64().unwrap_or(0.0);
+        let (mut w, mut h, mut scroll) = (800u32, 600u32, 0f64);
+        let number = |text: &str, after: &str| -> f64 {
+            let rest = &text[text.find(after).unwrap() + after.len()..];
+            let digits: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            digits.parse().unwrap()
+        };
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = match input.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            buf.extend_from_slice(&chunk[..n]);
+            for msg in crate::cdp::take_messages(&mut buf, 1 << 20).unwrap() {
+                let msg: serde_json::Value = serde_json::from_slice(&msg).unwrap();
+                let params = &msg["params"];
+                let mut event = None;
+                let result = match msg["method"].as_str().unwrap() {
+                    "Target.getTargets" => {
+                        json!({"targetInfos": [{"type": "page", "targetId": "P"}]})
+                    }
+                    "Target.attachToTarget" => json!({"sessionId": "S"}),
+                    "Emulation.setDeviceMetricsOverride" => {
+                        w = params["width"].as_u64().unwrap() as u32;
+                        h = params["height"].as_u64().unwrap() as u32;
+                        writeln!(log, "view {w}x{h}").unwrap();
+                        json!({})
+                    }
+                    "Emulation.setVirtualTimePolicy" => {
+                        if params.get("budget").is_some() {
+                            event = Some("Emulation.virtualTimeBudgetExpired");
+                        }
+                        json!({})
+                    }
+                    "Page.navigate" => {
+                        scroll = 0.0;
+                        writeln!(log, "navigate {}", params["url"].as_str().unwrap()).unwrap();
+                        json!({"frameId": "F"})
+                    }
+                    "Page.getLayoutMetrics" => {
+                        json!({"cssContentSize": {"x": 0, "y": 0, "width": w, "height": height}})
+                    }
+                    "Page.captureScreenshot" => {
+                        let ms = spec["shot_ms"].as_u64().unwrap_or(0);
+                        std::thread::sleep(Duration::from_millis(ms));
+                        let img = image::RgbImage::from_fn(w, h, |_, y| {
+                            image::Rgb([0, ((scroll as u32 + y) % 256) as u8, 0])
+                        });
+                        let mut png = Vec::new();
+                        DynamicImage::ImageRgb8(img)
+                            .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+                            .unwrap();
+                        writeln!(log, "shot at {scroll}").unwrap();
+                        json!({"data": base64(&png)})
+                    }
+                    "Runtime.evaluate" => {
+                        let expr = params["expression"].as_str().unwrap();
+                        let value = if expr.contains("outerHTML") {
+                            spec["dom"].clone()
+                        } else if expr.contains("scrollTo") {
+                            let want = number(expr, "top:");
+                            scroll = want.min((height - f64::from(h)).max(0.0));
+                            json!(scroll)
+                        } else if expr == "window.scrollY" {
+                            json!(scroll)
+                        } else if expr.contains("scrollIntoView") {
+                            let slide = number(expr, "')[");
+                            writeln!(log, "slide {slide}").unwrap();
+                            json!(true)
+                        } else {
+                            writeln!(log, "script").unwrap();
+                            serde_json::Value::Null
+                        };
+                        json!({"result": {"value": value}})
+                    }
+                    other => panic!("unexpected {other}"),
+                };
+                let mut reply = json!({"id": msg["id"], "result": result}).to_string();
+                reply.push('\0');
+                if let Some(event) = event {
+                    reply.push_str(&json!({"method": event, "params": {}}).to_string());
+                    reply.push('\0');
+                }
+                if out.write_all(reply.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// A stand-in browser: a script logging its arguments to `dir/log`
+    /// and running [`fake_cdp_browser`] with `dom` and a page `height`
+    /// tall.
+    #[cfg(unix)]
+    fn fake_browser(dir: &Path, dom: &str, height: u32) -> PathBuf {
+        slow_fake_browser(dir, dom, height, 0)
+    }
+
+    /// [`fake_browser`] taking `shot_ms` for each screenshot.
+    #[cfg(unix)]
+    fn slow_fake_browser(dir: &Path, dom: &str, height: u32, shot_ms: u64) -> PathBuf {
         let script = dir.join("chrome");
         let log = dir.join("log");
-        let dom_file = dir.join("dom.html");
-        fs::write(&dom_file, dom).unwrap();
+        let spec = dir.join("spec.json");
+        fs::write(
+            &spec,
+            json!({"log": log, "dom": dom, "height": height, "shot_ms": shot_ms}).to_string(),
+        )
+        .unwrap();
+        let exe = std::env::current_exe().unwrap();
         write_script(
             &script,
             &format!(
-                r#"last=""
-for a in "$@"; do last="$a"; done
-# The page the launch page sends the browser to.
-target=$(sed -n 's/.*location.replace("\([^"]*\)").*/\1/p' "${{last#file://}}")
-echo "$@ -> $target" >> '{log}'
-for a in "$@"; do
-  case "$a" in
-    --user-data-dir=*) [ -d "${{a#--user-data-dir=}}" ] || {{ echo "no profile" >&2; exit 2; }};;
-    --screenshot=*) cp '{png}' "${{a#--screenshot=}}";;
-    --dump-dom) cat '{dom}';;
-  esac
-done"#,
+                r#"echo "args $*" >> '{log}'
+KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --ignored --nocapture --test-threads=1"#,
                 log = log.display(),
-                png = png.display(),
-                dom = dom_file.display(),
+                spec = spec.display(),
+                exe = exe.display(),
             ),
         );
         script
     }
 
-    fn tiny_png(dir: &Path) -> PathBuf {
-        let png = dir.join("fixture.png");
-        DynamicImage::new_rgb8(16, 9).save(&png).unwrap();
-        png
+    #[cfg(unix)]
+    fn drawer_for<'a>(renderer: &'a Renderer, cache: &'a Path, size: (u32, u32)) -> Drawer<'a> {
+        Drawer {
+            renderer,
+            cache,
+            size,
+            timeout: HTML_TIMEOUT,
+            cancelled: &|| false,
+            denied: Arc::new(|_: &Path| false),
+        }
+    }
+
+    #[cfg(unix)]
+    fn log_of(dir: &Path) -> String {
+        fs::read_to_string(dir.join("log")).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn the_key(cache: &Path) -> PathBuf {
+        fs::read_dir(cache).unwrap().next().unwrap().unwrap().path()
     }
 
     #[cfg(unix)]
     #[test]
-    fn draws_a_page_once_and_removes_the_profile() {
+    fn draws_a_page_once_over_the_pipe_and_removes_the_profile() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let png = tiny_png(dir.path());
-        let browser = fake_browser(dir.path(), &png, "");
+        let browser = fake_browser(dir.path(), "", 1080);
         let page = dir.path().join("my page.html");
         fs::write(&page, "<h1>hi</h1>").unwrap();
         let renderer = renderer_for(&browser);
-        let drawer = Drawer {
-            renderer: &renderer,
-            cache: &cache,
-            size: DEFAULT_SIZE,
-            timeout: HTML_TIMEOUT,
-            cancelled: &|| false,
-            denied: Arc::new(|_: &Path| false),
-        };
+        // The size `needs_render` looks for.
+        let drawer = drawer_for(&renderer, &cache, DEFAULT_SIZE);
         let r = drawer.render(&page, 0).unwrap();
-        assert_eq!((r.pages, r.image.width()), (1, 16));
+        assert_eq!(
+            (r.pages, r.image.width(), r.image.height()),
+            (1, 1920, 1080)
+        );
+        assert!(!drawer.cut(&page));
         assert!(drawer.render(&page, 1).is_err());
         // Drawn from the cache the second time.
         drawer.render(&page, 0).unwrap();
-        let log = fs::read_to_string(dir.path().join("log")).unwrap();
-        assert_eq!(log.lines().count(), 1, "{log}");
-        assert!(log.contains("my%20page.html"), "{log}");
-        assert!(!log.contains("--dump-dom"), "not a deck: {log}");
-        // The command line has only the launch page; the server's secret
-        // path is in that page.
-        let (args, target) = log.trim().split_once(" -> ").unwrap();
+        let log = log_of(dir.path());
+        assert_eq!(log.matches("args ").count(), 1, "{log}");
+        // Its fds 3 and 4 are the pipes, and nothing else of kura's (the
+        // server, the proxy's port) reached it.
+        assert!(!log.contains("missing fd"), "{log}");
+        assert!(!log.contains("leaked fd"), "{log}");
+        assert!(log.contains("view 1920x1080"), "{log}");
+        assert!(!log.contains("outerHTML"), "not a deck: {log}");
+        // The command line has no URL; the server's secret path goes over
+        // the pipe.
+        let args = log.lines().find(|l| l.starts_with("args ")).unwrap();
         assert!(!args.contains("http://"), "{args}");
-        assert!(args.ends_with("/launch.html"), "{args}");
+        assert!(args.contains("--remote-debugging-pipe"), "{args}");
+        assert!(args.ends_with(" about:blank"), "{args}");
+        let target = log
+            .lines()
+            .find_map(|l| l.strip_prefix("navigate "))
+            .unwrap();
         let rest = target.strip_prefix("http://127.0.0.1:").unwrap();
         let token = rest.split('/').nth(1).unwrap();
         assert_eq!(token.len(), 32, "{target}");
         assert!(target.ends_with("/my%20page.html"), "{target}");
-        let key = fs::read_dir(&cache)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+        let key = the_key(&cache);
         assert!(!key.join("profile").exists());
         assert!(!needs_render(
             &page,
@@ -1122,31 +1794,188 @@ done"#,
 
     #[cfg(unix)]
     #[test]
+    fn a_long_page_is_drawn_a_screen_at_a_time_in_one_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        // Two screens and a half.
+        let browser = fake_browser(dir.path(), "", 225);
+        let page = dir.path().join("long.html");
+        fs::write(&page, "<p>long</p>").unwrap();
+        let renderer = renderer_for(&browser);
+        let drawer = drawer_for(&renderer, &cache, (160, 90));
+        let first = drawer.render(&page, 0).unwrap();
+        assert_eq!(first.pages, 3);
+        // Each page starts where the one before ended: the last one,
+        // scrolled to the end of the page, is cut to what is new.
+        let rows: Vec<(u32, u8)> = (0..3)
+            .map(|p| {
+                let img = drawer.render(&page, p).unwrap().image.to_rgb8();
+                (img.height(), img.get_pixel(5, 0)[1])
+            })
+            .collect();
+        assert_eq!(rows, [(90, 0), (90, 90), (45, 180)]);
+        let log = log_of(dir.path());
+        assert_eq!(log.matches("args ").count(), 1, "one run: {log}");
+        assert_eq!(log.matches("shot at").count(), 3, "{log}");
+        assert!(log.contains("shot at 135"), "{log}");
+        assert!(!drawer.cut(&page));
+        let key = the_key(&cache);
+        assert_eq!(
+            fs::read_to_string(key.join("layout.txt")).unwrap(),
+            "screens"
+        );
+        assert!(!fs::read_dir(&key).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".part.")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_very_long_page_stops_at_the_screen_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let browser = fake_browser(dir.path(), "", 100 * 120);
+        let page = dir.path().join("endless.html");
+        fs::write(&page, "x").unwrap();
+        let renderer = renderer_for(&browser);
+        let drawer = drawer_for(&renderer, &cache, (100, 100));
+        let r = drawer.render(&page, MAX_SCREENS - 1).unwrap();
+        assert_eq!(r.pages, MAX_SCREENS);
+        assert!(drawer.cut(&page));
+        assert!(drawer.render(&page, MAX_SCREENS).is_err());
+        assert_eq!(log_of(dir.path()).matches("shot at").count(), MAX_SCREENS);
+    }
+
+    /// The screens drawn when the run's time is up are kept, and said to
+    /// be cut short; the browser is stopped.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_long_page_keeps_the_screens_drawn_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let browser = slow_fake_browser(dir.path(), "", 100 * 20, 400);
+        let page = dir.path().join("slow.html");
+        fs::write(&page, "x").unwrap();
+        let renderer = renderer_for(&browser);
+        let drawer = Drawer {
+            timeout: Duration::from_secs(5),
+            ..drawer_for(&renderer, &cache, (100, 100))
+        };
+        let start = Instant::now();
+        let r = drawer.render(&page, 0).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(8));
+        assert!((1..20).contains(&r.pages), "{}", r.pages);
+        assert!(drawer.cut(&page));
+        let key = the_key(&cache);
+        let pngs = fs::read_dir(&key)
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("page-") && name.ends_with(".png") && !name.contains(".part.")
+            })
+            .count();
+        assert_eq!(pngs, r.pages);
+        assert_eq!(
+            fs::read_to_string(key.join("pages.txt")).unwrap(),
+            r.pages.to_string()
+        );
+        assert!(!key.join("profile").exists());
+        assert!(drawer.render(&page, r.pages).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_screen_is_not_drawn_as_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let browser = fake_browser(dir.path(), "", 200);
+        let page = dir.path().join("long.html");
+        fs::write(&page, "x").unwrap();
+        let renderer = renderer_for(&browser);
+        let drawer = drawer_for(&renderer, &cache, (100, 100));
+        assert_eq!(drawer.render(&page, 0).unwrap().pages, 2);
+        fs::remove_file(the_key(&cache).join("page-2.png")).unwrap();
+        assert!(drawer.render(&page, 1).is_err());
+        assert_eq!(log_of(dir.path()).matches("args ").count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_reveal_deck_has_a_page_per_slide() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let png = tiny_png(dir.path());
         let dom = r#"<div class="reveal"><div class="slides"><section>1</section><section><section>2a</section><section>2b</section></section></div></div>"#;
-        let browser = fake_browser(dir.path(), &png, dom);
+        let browser = fake_browser(dir.path(), dom, 720);
         let deck = dir.path().join("deck.html");
         fs::write(&deck, r#"<script src="reveal.js"></script>"#).unwrap();
         let renderer = renderer_for(&browser);
-        let drawer = Drawer {
-            renderer: &renderer,
-            cache: &cache,
-            size: (1280, 720),
-            timeout: HTML_TIMEOUT,
-            cancelled: &|| false,
-            denied: Arc::new(|_: &Path| false),
-        };
+        let drawer = drawer_for(&renderer, &cache, (128, 72));
         assert_eq!(drawer.render(&deck, 2).unwrap().pages, 3);
-        let log = fs::read_to_string(dir.path().join("log")).unwrap();
-        let lines: Vec<&str> = log.lines().collect();
-        assert_eq!(lines.len(), 2, "{log}");
-        assert!(lines[0].contains("--dump-dom"));
-        assert!(lines[1].ends_with("deck.html#/1/1/9999"), "{}", lines[1]);
-        assert!(lines[1].contains("--window-size=1280,720"));
+        let log = log_of(dir.path());
+        let navigated: Vec<&str> = log
+            .lines()
+            .filter_map(|l| l.strip_prefix("navigate "))
+            .collect();
+        assert_eq!(navigated.len(), 2, "{log}");
+        assert!(navigated[0].ends_with("deck.html"), "{log}");
+        assert!(navigated[1].ends_with("deck.html#/1/1/9999"), "{log}");
+        assert!(log.contains("view 128x72"));
+        assert_eq!(log.matches("args ").count(), 2, "{log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bespoke_marp_deck_has_a_page_per_slide_with_its_fragments() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let dom = r#"<html><body data-bespoke-view=""><div class="bespoke-marp-parent"><svg data-marpit-svg="" viewBox="0 0 1280 720"></svg><svg data-marpit-svg="" viewBox="0 0 1280 720"></svg></div></body></html>"#;
+        let browser = fake_browser(dir.path(), dom, 72);
+        let deck = dir.path().join("slides.html");
+        fs::write(&deck, r#"<style>div.marpit > svg {}</style>"#).unwrap();
+        let renderer = renderer_for(&browser);
+        let drawer = drawer_for(&renderer, &cache, (128, 72));
+        assert_eq!(drawer.render(&deck, 1).unwrap().pages, 2);
+        let log = log_of(dir.path());
+        let last = log
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix("navigate "))
+            .unwrap();
+        assert!(last.ends_with("slides.html?f=9999#2"), "{log}");
+        // The controls are hidden before it is drawn.
+        let rest = &log[log.rfind("navigate ").unwrap()..];
+        assert!(
+            rest.find("script").unwrap() < rest.find("shot at").unwrap(),
+            "{log}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_marp_deck_is_scrolled_to_each_slide() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let svg = r#"<svg data-marpit-svg="" viewBox="0 0 1280 720"></svg>"#;
+        let dom = format!("<html><body>{}</body></html>", svg.repeat(3));
+        let browser = fake_browser(dir.path(), &dom, 72);
+        let deck = dir.path().join("bare.html");
+        fs::write(&deck, r#"<style>div.marpit > svg {}</style>"#).unwrap();
+        let renderer = renderer_for(&browser);
+        let drawer = drawer_for(&renderer, &cache, (128, 72));
+        assert_eq!(drawer.render(&deck, 2).unwrap().pages, 3);
+        let log = log_of(dir.path());
+        assert!(log.contains("slide 2"), "{log}");
+        assert!(log.trim_end().ends_with("shot at 0"), "{log}");
     }
 
     #[cfg(unix)]
@@ -1328,6 +2157,262 @@ done"#,
             })
             .collect();
         assert_eq!(colours, [[255, 0, 0], [0, 255, 0], [0, 0, 255]]);
+    }
+
+    /// A drawer of the browser of this machine at `size`.
+    fn real_drawer<'a>(renderer: &'a Renderer, cache: &'a Path, size: (u32, u32)) -> Drawer<'a> {
+        Drawer {
+            renderer,
+            cache,
+            size,
+            timeout: HTML_TIMEOUT,
+            cancelled: &|| false,
+            denied: Arc::new(|_: &Path| false),
+        }
+    }
+
+    /// A long page drawn by the browser of this machine is cut into
+    /// screens: `100vh` stays a screen, what appears on scrolling is there,
+    /// the last screen holds what is left. A page of 60 screens stops at
+    /// [`MAX_SCREENS`]. `cargo test -- --ignored real_browser`.
+    #[test]
+    #[ignore]
+    fn real_browser_cuts_a_long_page_into_screens() {
+        let Some(browser) = detect() else {
+            eprintln!("skipped: no browser");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let page = dir.path().join("long.html");
+        fs::write(
+            &page,
+            r#"<style>body{margin:0}.hero{height:100vh;background:rgb(255,0,0)}
+.b{height:450px;background:rgb(0,255,0)}
+.c{height:225px;background:rgb(0,0,255);opacity:0;transition:opacity .3s}.c.in{opacity:1}</style>
+<div class=hero></div><div class=b></div><div class=c></div>
+<script>new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)e.target.classList.add('in')})).observe(document.querySelector('.c'))</script>"#,
+        )
+        .unwrap();
+        let renderer = Renderer::Browser(browser);
+        let drawer = real_drawer(&renderer, &cache, (800, 450));
+        let start = Instant::now();
+        let first = drawer.render(&page, 0).unwrap();
+        eprintln!("3 screens of 800x450: {:?}", start.elapsed());
+        assert_eq!(first.pages, 3);
+        let img = first.image.to_rgb8();
+        assert_eq!((img.width(), img.height()), (800, 450));
+        assert_eq!(img.get_pixel(400, 0).0, [255, 0, 0]);
+        assert_eq!(img.get_pixel(400, 449).0, [255, 0, 0], "100vh is a screen");
+        let second = drawer.render(&page, 1).unwrap().image.to_rgb8();
+        assert_eq!(second.get_pixel(400, 0).0, [0, 255, 0]);
+        assert_eq!(second.get_pixel(400, 449).0, [0, 255, 0]);
+        let last = drawer.render(&page, 2).unwrap().image.to_rgb8();
+        assert_eq!(last.height(), 225);
+        assert_eq!(
+            last.get_pixel(400, 100).0,
+            [0, 0, 255],
+            "shown on scrolling"
+        );
+        assert!(!drawer.cut(&page));
+
+        let endless = dir.path().join("endless.html");
+        fs::write(
+            &endless,
+            "<style>body{margin:0;height:6480vh;background:linear-gradient(red,blue)}</style>",
+        )
+        .unwrap();
+        let drawer = real_drawer(&renderer, &cache, (1920, 1080));
+        let start = Instant::now();
+        let r = drawer.render(&endless, 0).unwrap();
+        eprintln!("{} screens of 1920x1080: {:?}", r.pages, start.elapsed());
+        assert!(start.elapsed() < HTML_TIMEOUT);
+        assert_eq!(r.pages, MAX_SCREENS);
+        assert!(drawer.cut(&endless));
+    }
+
+    /// A Marp deck drawn by the browser of this machine, a page per slide:
+    /// the bare template as marp-cli writes it, and a stand-in of the
+    /// bespoke one (its DOM, `#n` and `?f=`; marp-cli is not here).
+    /// `KURA_TEST_MARP=<a deck made by marp-cli>` draws that one too.
+    #[test]
+    #[ignore]
+    fn real_browser_draws_marp_slides() {
+        let Some(browser) = detect() else {
+            eprintln!("skipped: no browser");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let slide = |colour: &str, inner: &str| {
+            format!(
+                r#"<svg data-marpit-svg="" viewBox="0 0 1280 720"><foreignObject width="1280" height="720"><section style="width:1280px;height:720px;margin:0;background:{colour}">{inner}</section></foreignObject></svg>"#
+            )
+        };
+        let fragment = r#"<p data-marpit-fragment="1" style="margin:0;width:200px;height:200px;background:rgb(0,0,255)">f</p>"#;
+        let slides = [
+            slide("rgb(255,0,0)", ""),
+            slide("rgb(0,255,0)", fragment),
+            slide("rgb(255,0,255)", ""),
+        ]
+        .concat();
+        // marp-cli's bare template (src/templates/bare/bare.scss).
+        let bare = dir.path().join("bare.html");
+        fs::write(
+            &bare,
+            format!(
+                r#"<!DOCTYPE html><html><head><meta charset="UTF-8"><style media="screen">html,body{{background:#000;height:100%;margin:0;overflow:auto;scroll-snap-type:y mandatory}}body>svg{{display:block;height:100%;scroll-snap-align:center center;width:100%}}</style><style>div.marpit>svg>foreignObject>section{{display:block}}</style></head><body>{slides}</body></html>"#
+            ),
+        )
+        .unwrap();
+        // The bespoke template: its controls, `#n` (from 1) and `?f=n`
+        // (fragments shown), as src/templates/bespoke/*.ts do.
+        let bespoke = dir.path().join("bespoke.html");
+        fs::write(
+            &bespoke,
+            format!(
+                r#"<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+html,body{{height:100%;margin:0}}body{{background:#000;overflow:hidden}}
+.bespoke-marp-parent{{position:absolute;inset:0}}
+.bespoke-marp-parent>.bespoke-marp-osc{{position:absolute;left:0;bottom:0;width:100%;height:60px;background:rgb(255,255,0);z-index:1}}
+svg.bespoke-marp-slide{{position:absolute;top:0;left:0;width:100%;height:100%;opacity:0}}
+svg.bespoke-marp-slide.bespoke-marp-active{{opacity:1}}
+[data-bespoke-marp-fragment=inactive]{{visibility:hidden}}
+div.marpit{{}}</style></head><body><div id=":$p"><div class="bespoke-marp-osc"></div>{slides}</div>
+<script>
+document.body.dataset.bespokeView = '';
+const parent = document.getElementById(':$p');
+parent.classList.add('bespoke-marp-parent');
+const slides = [...parent.querySelectorAll(':scope > svg')];
+slides.forEach(s => s.classList.add('bespoke-marp-slide'));
+setTimeout(() => {{
+  const n = (parseInt(location.hash.slice(1), 10) || 1) - 1;
+  const f = parseInt(new URLSearchParams(location.search).get('f') || '0', 10);
+  slides.forEach((s, i) => s.classList.toggle('bespoke-marp-active', i === n));
+  [...slides[n].querySelectorAll('[data-marpit-fragment]')].forEach((e, i) =>
+    e.setAttribute('data-bespoke-marp-fragment', i < f ? 'active' : 'inactive'));
+}}, 0);
+</script></body></html>"#
+            ),
+        )
+        .unwrap();
+        let renderer = Renderer::Browser(browser);
+        let drawer = real_drawer(&renderer, &cache, (800, 450));
+        for deck in [&bare, &bespoke] {
+            let pixels: Vec<([u8; 3], [u8; 3], [u8; 3])> = (0..3)
+                .map(|page| {
+                    let r = drawer.render(deck, page).unwrap();
+                    assert_eq!(r.pages, 3, "{}", deck.display());
+                    let img = r.image.to_rgb8();
+                    (
+                        img.get_pixel(400, 225).0,
+                        img.get_pixel(20, 20).0,
+                        img.get_pixel(400, 440).0,
+                    )
+                })
+                .collect();
+            let name = deck.display();
+            assert_eq!(pixels[0].0, [255, 0, 0], "{name}");
+            assert_eq!(pixels[1].0, [0, 255, 0], "{name}");
+            assert_eq!(pixels[1].1, [0, 0, 255], "{name}: the fragment is shown");
+            assert_eq!(pixels[2].0, [255, 0, 255], "{name}");
+            for (_, _, bottom) in &pixels {
+                assert_ne!(*bottom, [255, 255, 0], "{name}: the controls are hidden");
+            }
+        }
+        let layouts: Vec<String> = fs::read_dir(&cache)
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path().join("layout.txt")).unwrap())
+            .collect();
+        assert!(layouts.contains(&"marp-bare".to_string()), "{layouts:?}");
+        assert!(layouts.contains(&"marp-bespoke".to_string()), "{layouts:?}");
+
+        if let Some(deck) = std::env::var_os("KURA_TEST_MARP") {
+            let copy = dir.path().join("real-marp.html");
+            fs::copy(deck, &copy).unwrap();
+            let r = drawer.render(&copy, 0).unwrap();
+            assert!(r.pages >= 1);
+            let last = drawer.render(&copy, r.pages - 1).unwrap();
+            eprintln!("KURA_TEST_MARP: {} slides", last.pages);
+        }
+    }
+
+    /// The browser of this machine opens no port for DevTools (they go
+    /// over the pipe): none of its processes listens on TCP, and its
+    /// profile has no `DevToolsActivePort`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn real_browser_opens_no_devtools_port() {
+        let Some(browser) = detect() else {
+            eprintln!("skipped: no browser");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let page = dir.path().join("busy.html");
+        fs::write(
+            &page,
+            "<p>busy</p><script>setTimeout(() => { while (true) {} }, 500)</script>",
+        )
+        .unwrap();
+        let pids = || -> Vec<String> {
+            let out = std::process::Command::new("pgrep")
+                .args(["-f", &cache.to_string_lossy()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .map(String::from)
+                .collect()
+        };
+        let listening = |pid: &str| -> String {
+            let out = std::process::Command::new("lsof")
+                .args(["-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let drawing = {
+            let (cache, page) = (cache.clone(), page.clone());
+            std::thread::spawn(move || {
+                let renderer = Renderer::Browser(browser);
+                let drawer = real_drawer(&renderer, &cache, (400, 300));
+                drawer.render(&page, 0).map(|_| ())
+            })
+        };
+        let start = Instant::now();
+        while pids().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10), "no browser");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        // lsof sees listening sockets: kura's own server is one.
+        let me = std::process::id().to_string();
+        assert!(
+            listening(&me).contains("127.0.0.1"),
+            "lsof: {}",
+            listening(&me)
+        );
+        let running = pids();
+        assert!(running.len() >= 2, "{running:?}");
+        for pid in &running {
+            assert_eq!(listening(pid), "", "process {pid} listens");
+        }
+        let profiles: Vec<PathBuf> = fs::read_dir(&cache)
+            .unwrap()
+            .map(|e| e.unwrap().path().join("profile"))
+            .filter(|p| p.is_dir())
+            .collect();
+        assert_eq!(profiles.len(), 1);
+        assert!(!profiles[0].join("DevToolsActivePort").exists());
+        crate::cleanup::kill_under(&cache);
+        assert!(drawing.join().unwrap().is_err());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(pids().is_empty(), "a browser process is left");
     }
 
     /// The browser of this machine sees the page's folder only: files
