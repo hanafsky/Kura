@@ -611,6 +611,7 @@ fn changing_anything_inside_is_refused_before_asking() {
         Command::OpenEditor,
         Command::PlayVideo,
         Command::CopyAtPaths,
+        Command::CopyFiles,
         Command::CommandMenu,
     ] {
         app.message = None;
@@ -618,6 +619,8 @@ fn changing_anything_inside_is_refused_before_asking() {
         assert!(matches!(app.mode, Mode::Filer), "{cmd:?}");
         assert_eq!(message(&app), NOT_INSIDE.en, "{cmd:?}");
     }
+    // Nothing was handed to a clipboard tool.
+    assert!(!app.clip_files.running);
     assert!(tmp.path().join("a.zip").is_file());
 }
 

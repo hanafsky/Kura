@@ -62,7 +62,24 @@ weight = 2
 - `x` は確認のあと選択を OS のゴミ箱へ移し、`X` は「完全に削除する確認」ダイアログのあと完全に削除します。どちらのダイアログも `y` で実行、`n`・`Esc`・`Enter`・`q` で取り消しです。kura からゴミ箱の一覧や復元はできません。macOS では Finder のゴミ箱から「戻す」を使ってください。
 - ゴミ箱が使えない環境（WSL や一部の Linux など）では、`x` はステータスラインにエラーを出し、何も削除しません。
 
-`Y` は `y` とは別物で、選択をコーディングエージェント向けの `@path` の文字列としてコピーします（[エージェント用ターミナルとの連携](@/docs/agents.ja.md#y-ezientoni-path-wosong-ru) を参照）。
+`Y` は `y` とは別物で、選択をコーディングエージェント向けの `@path` の文字列としてコピーします（[エージェント用ターミナルとの連携](@/docs/agents.ja.md#y-ezientoni-path-wosong-ru) を参照）。`C` はファイルとしてシステムのクリップボードへコピーします（[下](#copy-files)を参照）。
+
+## ほかのアプリへファイルを渡す {#copy-files}
+
+今の端末からは、ファイルをほかのアプリへドラッグできません。代わりに `C` で、印を付けたエントリ（無ければカーソル下のもの）を**ファイルとして**システムのクリップボードに載せます。Finder・エクスプローラー・ファイルマネージャで ⌘V / Ctrl-V を押せばそこへコピーされ、Slack やメールに貼れば添付になります。ステータスラインに件数が出て（`3 件をファイルとしてクリップボードにコピー`）、印は外れます。フォルダも載せられます。
+
+方法は OS ごとに違います。シェルは通さず、名前は引数か標準入力で渡し、スクリプトの中には埋め込みません：
+
+| OS | コマンド | 無いとき |
+|---|---|---|
+| macOS | `osascript`（ペーストボードに file URL を書く） | macOS に入っている |
+| Linux（Wayland） | `wl-copy --type text/uri-list` | `sudo apt install wl-clipboard` |
+| Linux（X11） | `xclip -selection clipboard -t text/uri-list` | `sudo apt install xclip` |
+| WSL | Windows PowerShell（`powershell.exe`）の `Set-Clipboard -LiteralPath`。パスは `wslpath -w` で直す | Windows のコマンドを使えるようにする（[WSL](@/docs/wsl.ja.md#clipboard) を参照） |
+
+Linux では、クリップボードに `text/uri-list`（`file:///…`、パーセントエンコード）を載せます。ファイルのドロップを受け付けるアプリやファイルマネージャの多くはこれを読めますが、ファイルとして貼り付けられるかはファイルマネージャによります。
+
+`C` は手元のファイルだけに使えます。[ssh の接続先](@/docs/ssh.ja.md)のペインでは `ローカルのフォルダでのみ使える`、[圧縮ファイルの中](@/docs/preview.ja.md#inside-archives)では `圧縮ファイルの中では使えない。先に外へコピーする` と出ます。kura 自体が ssh の先で動いているとき（`SSH_CONNECTION`・`SSH_TTY`・`SSH_CLIENT` のどれかがある）は、そのクリップボードは手元のものではないので断ります。`KURA_CLIPBOARD=native` なら使います（`ssh -X` で X11 の画面を転送しているときなど）。
 
 ## 左右のフォルダを比べる {#comparing-the-two-folders}
 

@@ -62,7 +62,24 @@ Marks and the cursor stay on the same files when the list is reloaded or re-sort
 - `x` moves the selection to the OS trash after a confirmation; `X` deletes it permanently after a "Confirm Permanent Deletion" dialog. In both dialogs `y` confirms, and `n`, `Esc`, `Enter` or `q` cancel. kura cannot list or restore the trash; on macOS use the Trash in Finder ("Put Back").
 - If the trash is not available (for example on WSL or some Linux setups), `x` shows an error in the status line and deletes nothing.
 
-`Y` is different from `y`: it copies the selection as `@path` text for a coding agent, see [Agent terminals](@/docs/agents.md#y-send-path-to-an-agent).
+`Y` is different from `y`: it copies the selection as `@path` text for a coding agent, see [Agent terminals](@/docs/agents.md#y-send-path-to-an-agent). `C` copies it to the system clipboard as files, see [below](#copy-files).
+
+## Copying files to other apps {#copy-files}
+
+Terminals cannot drag files out to other applications yet, so `C` does the next best thing: it puts the marked entries (or the one under the cursor) on the system clipboard **as files**. Paste them with ⌘V / Ctrl-V in Finder, Explorer or a file manager to copy them there, or into Slack or a mail to attach them. The status line says how many (`Copied 3 file(s) to the clipboard as files`) and the marks are cleared. Folders work too.
+
+How kura does it depends on the system; no shell is involved, and the names are passed as arguments or on the standard input, never as part of a script:
+
+| System | Command | If it is missing |
+|---|---|---|
+| macOS | `osascript` (writes file URLs to the pasteboard) | part of macOS |
+| Linux, Wayland | `wl-copy --type text/uri-list` | `sudo apt install wl-clipboard` |
+| Linux, X11 | `xclip -selection clipboard -t text/uri-list` | `sudo apt install xclip` |
+| WSL | Windows PowerShell (`powershell.exe`): `Set-Clipboard -LiteralPath`, with the paths from `wslpath -w` | Windows interop must be on (see [WSL](@/docs/wsl.md#clipboard)) |
+
+On Linux the clipboard holds a `text/uri-list` (`file:///…`, percent-encoded). Most applications and file managers that take dropped files accept it; whether a particular file manager pastes it as files depends on that file manager.
+
+`C` works on local files only. In a pane on an [ssh host](@/docs/ssh.md) it says `Only available for local directories`, inside an [archive](@/docs/preview.md#inside-archives) `Not available inside an archive; copy the file out first`. When kura itself runs over ssh (`SSH_CONNECTION`, `SSH_TTY` or `SSH_CLIENT` set), the clipboard there is not yours, so `C` refuses too, unless `KURA_CLIPBOARD=native` (an X11 display forwarded with `ssh -X`, say).
 
 ## Comparing the two folders
 

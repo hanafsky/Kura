@@ -158,6 +158,7 @@ export const NOT_IN_GAME = {
     P: ["previews the file beside the list", "一覧の隣でプレビューする"],
     T: ["switches a Markdown preview to source, an HTML one to text", "Markdown をソース表示に、HTML をテキストに切り替える"],
     Y: ["sends @path to a coding agent", "エージェントに @path を送る"],
+    C: ["copies to the system clipboard as files", "ファイルとしてシステムのクリップボードへコピーする"],
     s: ["opens the sort menu", "並び替えのメニューを出す"],
     M: ["shows git changes only", "git の変更だけを表示する"],
     ".": ["toggles hidden files", "隠しファイルの表示を切り替える"],
