@@ -364,7 +364,7 @@ pub fn edit<B: ratatui::backend::Backend<Error = std::io::Error>>(
     let _ = app.right.refresh();
     // An AI asks for a local file only (the AI guard's paths).
     app.sizes
-        .invalidate(&crate::vfs::Location::Local(path.to_path_buf()));
+        .invalidate(&crate::vfs::Location::Local(path.clone()));
     app.panes_reread();
     app.finish_ask_edit(finished(ok, &before, &after));
     Ok(())

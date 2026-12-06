@@ -751,7 +751,7 @@ fn refuse_busy_at(app: &mut App, location: &Location, paths: &[PathBuf], writing
         .iter()
         .filter_map(|p| {
             app.tasks
-                .busy_with(&location.with_path(p.to_path_buf()), writing)
+                .busy_with(&location.with_path(p.clone()), writing)
                 .map(|job| (p, job))
         })
         .collect();
@@ -798,7 +798,7 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
         reads: Vec::new(),
         writes: items
             .iter()
-            .map(|p| location.with_path(p.to_path_buf()))
+            .map(|p| location.with_path(p.clone()))
             .collect(),
     };
     let paths = items.to_vec();
