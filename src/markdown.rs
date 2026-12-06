@@ -370,10 +370,7 @@ impl Renderer {
         if std::mem::take(&mut self.soft_break) {
             let before = self.inline.last().and_then(|s| s.content.chars().last());
             let after = text.chars().next();
-            let wide = |c: Option<char>| {
-                c.and_then(unicode_width::UnicodeWidthChar::width)
-                    .is_some_and(|w| w > 1)
-            };
+            let wide = |c: Option<char>| c.and_then(UnicodeWidthChar::width).is_some_and(|w| w > 1);
             if !(wide(before) && wide(after)) && before.is_some() {
                 self.inline.push(Span::styled(" ", self.style()));
             }

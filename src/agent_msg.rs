@@ -534,7 +534,7 @@ impl App {
         let marked: Vec<String> = pane
             .items
             .iter()
-            .map(super::vfs::Entry::path)
+            .map(crate::vfs::Entry::path)
             .filter(|p| pane.marked.contains(*p) && visible(p))
             .map(name)
             .collect();

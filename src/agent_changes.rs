@@ -211,7 +211,7 @@ impl App {
         let Some(done) = self
             .agent_watch
             .as_ref()
-            .map(super::agent_events::Watch::drain)
+            .map(crate::agent_events::Watch::drain)
         else {
             return false;
         };

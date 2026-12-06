@@ -61,10 +61,7 @@ fn real_server_lists_reads_and_writes() {
 
     let mut entries = fs.read_dir(&root).unwrap();
     entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
-    let names: Vec<_> = entries
-        .iter()
-        .map(super::super::vfs::Entry::file_name)
-        .collect();
+    let names: Vec<_> = entries.iter().map(crate::vfs::Entry::file_name).collect();
     assert_eq!(names, ["a.txt", "d", "ld"]);
     let [a, d, ld] = &entries[..] else {
         unreachable!()

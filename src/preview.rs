@@ -819,12 +819,12 @@ pub struct Previewer {
 
 impl Previewer {
     pub fn new(picker: Picker) -> Self {
-        #[allow(unused_mut)]
-        let mut tools = document::Tools::get().clone();
+        let tools = document::Tools::get().clone();
         // Tests draw HTML only with the stand-in of `html::TestBrowser`.
         #[cfg(test)]
-        {
-            tools.browser = html::machine_browser()
+        let tools = document::Tools {
+            browser: html::machine_browser(),
+            ..tools
         };
         Self::with_tools(picker, tools)
     }

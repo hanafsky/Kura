@@ -294,7 +294,7 @@ impl Pane {
         )?;
         self.items = self.filtered(entries);
         self.restore_cursor(cursor);
-        let present: HashSet<&Path> = self.items.iter().map(super::vfs::Entry::path).collect();
+        let present: HashSet<&Path> = self.items.iter().map(crate::vfs::Entry::path).collect();
         self.marked.retain(|p| present.contains(p.as_path()));
         Ok(())
     }
@@ -949,7 +949,7 @@ impl App {
         let upgraded = self
             .graphics_retry
             .as_ref()
-            .and_then(super::graphics::Retry::on_resize);
+            .and_then(crate::graphics::Retry::on_resize);
         if let Some((picker, info)) = upgraded {
             self.set_picker(picker, info);
         }
@@ -2052,7 +2052,7 @@ mod tests {
         let names: Vec<_> = pane
             .items
             .iter()
-            .map(super::super::vfs::Entry::file_name)
+            .map(crate::vfs::Entry::file_name)
             .collect();
         assert_eq!(names, ["dirty", "changed", "new"]); // directories first
         assert_eq!(pane.items[pane.selected].file_name(), "new");

@@ -39,7 +39,7 @@ pub fn target_paths(app: &App) -> Vec<PathBuf> {
     }
     pane.items
         .iter()
-        .map(super::vfs::Entry::path)
+        .map(crate::vfs::Entry::path)
         .filter(|p| pane.marked.contains(*p))
         .map(Path::to_path_buf)
         .collect()

@@ -2011,7 +2011,7 @@ fn draw_compare(
             let name = crate::keymap::action_name(&cmd).unwrap_or_default();
             crate::keymap::keys_for(crate::keymap::KeyMode::Compare, keymap, name)
                 .first()
-                .map_or_default(super::keymap::Key::label)
+                .map_or_default(crate::keymap::Key::label)
         })
         .collect();
     let key_width = keys

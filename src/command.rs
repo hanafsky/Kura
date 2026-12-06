@@ -1588,7 +1588,7 @@ impl App {
             Mode::Filer => self
                 .text_preview
                 .as_mut()
-                .and_then(super::text_view::PanePreview::toggle_markdown),
+                .and_then(crate::text_view::PanePreview::toggle_markdown),
             _ => return,
         };
         match source {
