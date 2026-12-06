@@ -1745,7 +1745,7 @@ fn diff_target(pane: &Pane) -> diff::Target {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::MessageLevel;
+    use crate::app::{Hiding, MessageLevel};
     use crate::fs_utils::SortBy;
     use crate::text_view::{PreviewContent, Renderer};
     use ratatui_image::picker::Picker;
@@ -2123,6 +2123,7 @@ mod tests {
         assert_eq!(app.current_pane().current_dir(), root);
         assert_eq!(app.message.as_ref().unwrap().level, MessageLevel::Error);
 
+        let _ = app.apply(Command::ToggleHidden);
         let _ = app.apply(Command::ToggleHidden);
         let _ = app.apply(Command::Reveal(root.join("sub/.hidden")));
         assert_eq!(app.current_pane().current_dir(), root.join("sub"));
@@ -2558,7 +2559,7 @@ mod tests {
         app.left.refresh().unwrap();
         app.left.selected = 0;
         assert_eq!(name_at(&app.left), ".h");
-        app.right.show_hidden = false;
+        app.right.hiding = crate::app::Hiding::All;
         let _ = app.apply(Command::SyncFromOther);
         assert_eq!(app.right.current_dir(), tmp.path());
         assert_eq!(app.right.selected, 0);
@@ -3972,6 +3973,7 @@ mod tests {
         let tmp = abcd();
         let mut app = app_in(tmp.path());
         let _ = app.apply(Command::ToggleHidden);
+        let _ = app.apply(Command::ToggleHidden);
         fs::write(tmp.path().join(".dot"), "").unwrap();
         fs::write(tmp.path().join("e"), "").unwrap();
         app.handle_fs_event(&changed(&[tmp.path().join(".dot"), tmp.path().join("e")]));
@@ -4157,17 +4159,37 @@ mod tests {
         let tmp = abcd();
         fs::write(tmp.path().join(".env"), "").unwrap();
         fs::create_dir(tmp.path().join(".cache")).unwrap();
+        fs::write(tmp.path().join("a:Zone.Identifier"), "").unwrap();
         let mut app = app_in(tmp.path());
-        assert!(app.current_pane().show_hidden); // shown by default
+        // Dot files are shown by default, `[startup] hide` is not (#214).
+        assert_eq!(app.current_pane().hiding, Hiding::Matches);
         assert_eq!(names(&app), [".cache", ".env", "a", "b", "c", "d"]);
-        let _ = app.apply(Command::ToggleMark); // .cache
-        let _ = app.apply(Command::MoveDown(3)); // b
-        let _ = app.apply(Command::ToggleMark);
+        // `.` once: everything.
         let _ = app.apply(Command::ToggleHidden);
+        assert_eq!(app.current_pane().hiding, Hiding::Nothing);
+        assert_eq!(
+            names(&app),
+            [".cache", ".env", "a", "a:Zone.Identifier", "b", "c", "d"]
+        );
+        assert_eq!(
+            app.message.as_ref().unwrap().text,
+            "Showing everything, also the names of [startup] hide"
+        );
+        let _ = app.apply(Command::ToggleMark); // .cache
+        let _ = app.apply(Command::MoveDown(3)); // a:Zone.Identifier
+        let _ = app.apply(Command::ToggleMark);
+        let _ = app.apply(Command::MoveDown(1)); // b
+        let _ = app.apply(Command::ToggleMark);
+        // `.` again: dot files and `[startup] hide`.
+        let _ = app.apply(Command::ToggleHidden);
+        assert_eq!(app.current_pane().hiding, Hiding::All);
         assert_eq!(names(&app), ["a", "b", "c", "d"]);
         assert_eq!(selected_name(&app), "b");
         assert_eq!(app.current_pane().marked, [tmp.path().join("b")].into());
-        assert_eq!(app.message.as_ref().unwrap().text, "Hiding hidden files");
+        assert_eq!(
+            app.message.as_ref().unwrap().text,
+            "Hiding hidden files and the names of [startup] hide"
+        );
 
         // Kept when changing directory; per pane.
         fs::create_dir(tmp.path().join("sub")).unwrap();
@@ -4177,15 +4199,40 @@ mod tests {
             .change_dir(tmp.path().join("sub"))
             .unwrap();
         assert_eq!(names(&app), ["y"]);
-        assert!(app.right.show_hidden);
+        assert_eq!(app.right.hiding, Hiding::Matches);
 
+        // `.` a third time: back to the start.
         let _ = app.apply(Command::ToggleHidden);
         assert_eq!(names(&app), [".x", "y"]);
-        assert_eq!(app.message.as_ref().unwrap().text, "Showing hidden files");
+        assert_eq!(
+            app.message.as_ref().unwrap().text,
+            "Showing hidden files, hiding the names of [startup] hide"
+        );
         // Ignored outside the file list.
         let _ = app.apply(Command::SortMenu);
         let _ = app.apply(Command::ToggleHidden);
-        assert!(app.current_pane().show_hidden);
+        assert_eq!(app.current_pane().hiding, Hiding::Matches);
+    }
+
+    #[test]
+    fn toggle_hidden_without_names_to_hide_only_flips_dot_files() {
+        let tmp = abcd();
+        fs::write(tmp.path().join(".env"), "").unwrap();
+        fs::write(tmp.path().join("a:Zone.Identifier"), "").unwrap();
+        let mut app = app_in(tmp.path());
+        // `[startup] hide = []`
+        app.left.set_hide(Vec::new()).unwrap();
+        assert_eq!(
+            names(&app),
+            [".env", "a", "a:Zone.Identifier", "b", "c", "d"]
+        );
+        let _ = app.apply(Command::ToggleHidden);
+        assert_eq!(app.current_pane().hiding, Hiding::All);
+        assert_eq!(names(&app), ["a", "a:Zone.Identifier", "b", "c", "d"]);
+        assert_eq!(app.message.as_ref().unwrap().text, "Hiding hidden files");
+        let _ = app.apply(Command::ToggleHidden);
+        assert_eq!(app.current_pane().hiding, Hiding::Matches);
+        assert_eq!(app.message.as_ref().unwrap().text, "Showing hidden files");
     }
 
     /// Type `text` into the open prompt and press `Enter` on it.
@@ -4324,6 +4371,7 @@ mod tests {
         assert_eq!(app.current_pane().mask.as_ref().unwrap().as_str(), "*.jpg");
 
         // Combined with `.`; marking acts on the listed entries only.
+        let _ = app.apply(Command::ToggleHidden);
         let _ = app.apply(Command::ToggleHidden);
         assert_eq!(names(&app), ["pics.jpg", "sub", "a.jpg"]);
         type_pattern(&mut app, Command::MarkPattern, "*;*/");
@@ -4765,6 +4813,7 @@ mod tests {
         let _ = app.apply(Command::ToggleGitFilter);
         assert_eq!(names(&app), ["c", "new"]);
         let _ = app.apply(Command::ToggleGitFilter);
+        let _ = app.apply(Command::ToggleHidden);
         let _ = app.apply(Command::ToggleHidden);
         assert_eq!(names(&app), ["a", "b", "c", "d", "new"]);
         let _ = app.apply(Command::ToggleHidden);
@@ -5677,6 +5726,28 @@ mod tests {
             type_pattern(&mut app, Command::Mask, "*.TXT");
             assert_eq!(names(&app), ["sub", "B.TXT"]);
             assert_eq!(info(&app), "Showing only *.TXT and the folders");
+        }
+
+        #[test]
+        fn startup_hide_works_on_a_host() {
+            let tmp = abcd();
+            let memfs = MemFs::with(
+                &["/r/sub"],
+                &[
+                    ("/r/a.txt", ""),
+                    ("/r/a.txt:Zone.Identifier", ""),
+                    ("/r/.env", ""),
+                ],
+            );
+            let mut app = app_with(tmp.path(), &memfs);
+            assert_eq!(names(&app), ["sub", ".env", "a.txt"]);
+            let _ = app.apply(Command::ToggleHidden);
+            assert_eq!(
+                names(&app),
+                ["sub", ".env", "a.txt", "a.txt:Zone.Identifier"]
+            );
+            let _ = app.apply(Command::ToggleHidden);
+            assert_eq!(names(&app), ["sub", "a.txt"]);
         }
 
         #[test]

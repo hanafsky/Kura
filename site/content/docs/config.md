@@ -60,6 +60,7 @@ sort = "mtime"
 reverse = true
 hidden = false
 columns = false
+hide = ["*:Zone.Identifier", ".DS_Store"]
 
 [keys.filer]
 "Q" = "quit"          # in the file list, quit with Q ...
@@ -151,7 +152,8 @@ How both panes start. The keys still change them afterwards (`s`, `.`, `L`).
 | `sort` | `"name"` · `"ext"` · `"size"` · `"mtime"` · `"ctime"` | Sort order, as shown in the pane title. Unset: by name in byte order. |
 | `reverse` | `true` · `false` (default) | Reverse the sort order. |
 | `dirs_first` | `true` (default) · `false` | List folders before files. |
-| `hidden` | `true` (default) · `false` | Show hidden (dot) files. |
+| `hidden` | `true` (default) · `false` | Show hidden (dot) files. `false` starts with them and the names of `hide` hidden, as after `.` twice. |
+| `hide` | a list of name patterns (default `["*:Zone.Identifier"]`) | Names not listed, shown again by `.` (see [Filters](@/docs/basics.md#filters)). Written like the patterns of `+`: `*`, `?`, `[abc]`, `;` between alternatives, a trailing `/` for folders (`"__MACOSX/"`). Matched in every pane: local folders, ssh hosts and inside archives. `[]` hides nothing. `Ctrl-r` reads it again. |
 | `columns` | `true` (default) · `false` | Show the size and date columns. |
 | `pane_ratio` | a whole number from `10` to `90` (default `50`) | Width of the left pane in percent of the screen. `{` / `}` / `_` and dragging the border change it while kura runs (not saved). |
 

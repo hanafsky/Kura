@@ -261,7 +261,10 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
     (
         "toggle_hidden",
         Command::ToggleHidden,
-        Tr::new("Show / hide hidden files", "隠しファイルの表示／非表示"),
+        Tr::new(
+            "Hidden files: show all / hide / back",
+            "隠しファイル: すべて表示／隠す／戻す",
+        ),
     ),
     (
         "toggle_ignored",

@@ -39,8 +39,11 @@ pub struct Pane {
     pub git: Option<GitStatus>,
     /// Show only entries with git changes (toggled with `M`).
     pub git_filter: bool,
-    /// List hidden entries (names starting with `.`; toggled with `.`, on by default).
-    pub show_hidden: bool,
+    /// What is hidden: the names of `[startup] hide` (default), nothing,
+    /// or those and the dot files (goes round with `.`).
+    pub hiding: Hiding,
+    /// The names hidden with the dot files (`[startup] hide`, #214).
+    pub hide: Vec<Pattern>,
     /// Hide entries ignored by git (toggled with `i`; only inside a repository).
     pub hide_ignored: bool,
     /// Show the size and modified-time columns (toggled with `L`; on by default).
@@ -78,6 +81,62 @@ fn entry_status(git: Option<&GitStatus>, e: &Entry) -> Option<FileStatus> {
     git?.lookup(&e.file_name().to_string_lossy(), e.kind() == FileKind::Dir)
 }
 
+/// The names hidden when `[startup] hide` is not given (#214): what
+/// Windows leaves next to a file put into WSL (its Mark of the Web).
+pub const DEFAULT_HIDE: &[&str] = &["*:Zone.Identifier"];
+
+/// The patterns of `[startup] hide` (each one a [`Pattern`]; one that
+/// is not, which the config check reports, is left out).
+pub fn hide_patterns<S: AsRef<str>>(sources: &[S]) -> Vec<Pattern> {
+    sources
+        .iter()
+        .filter_map(|s| Pattern::parse(s.as_ref()))
+        .collect()
+}
+
+/// What `.` hides. It goes round [`Hiding::Matches`] (the start) →
+/// [`Hiding::Nothing`] → [`Hiding::All`] → [`Hiding::Matches`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hiding {
+    /// Only the names of `[startup] hide`; dot files are listed.
+    #[default]
+    Matches,
+    /// Nothing: dot files and the names of `[startup] hide` are listed.
+    Nothing,
+    /// Dot files and the names of `[startup] hide`.
+    All,
+}
+
+impl Hiding {
+    /// The next state of `.`. Without names to hide (`hide = []`) the
+    /// first two are the same, so `.` only shows and hides dot files.
+    pub fn next(self, has_patterns: bool) -> Hiding {
+        match self {
+            Hiding::Matches if has_patterns => Hiding::Nothing,
+            Hiding::Matches | Hiding::Nothing => Hiding::All,
+            Hiding::All => Hiding::Matches,
+        }
+    }
+}
+
+/// Whether the entry `e` is one of the names `patterns` hides. Inside an
+/// archive a name shown changed ([`crate::archive_fs::safe_parts`]:
+/// `!a：Zone.Identifier`) is matched as it is in the archive.
+pub fn hidden_by(patterns: &[Pattern], e: &Entry, in_archive: bool, ignore_case: bool) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let shown = e.file_name().to_string_lossy();
+    let name = if in_archive {
+        crate::archive_fs::name_in_archive(&shown)
+    } else {
+        std::borrow::Cow::Borrowed(&*shown)
+    };
+    patterns
+        .iter()
+        .any(|p| p.matches(&name, e.is_dir, ignore_case))
+}
+
 /// Which entries a pane lists. Every field is the filter actually in
 /// effect (git filters are off outside a repository).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +145,8 @@ pub struct ListFilter {
     pub changed_only: bool,
     /// Hide names starting with `.` (`.`).
     pub hide_hidden: bool,
+    /// Hide the names of `[startup] hide` (`.`).
+    pub hide_matches: bool,
     /// Hide entries ignored by git (`i`).
     pub hide_ignored: bool,
 }
@@ -110,12 +171,14 @@ pub fn mask_lists(mask: &Pattern, e: &Entry, ignore_case: bool) -> bool {
     e.is_dir || mask.matches(&e.file_name().to_string_lossy(), false, ignore_case)
 }
 
-/// Keep only the entries `filter` and the display mask `mask` let through.
+/// Keep only the entries `filter`, the names to hide `hide` (with
+/// [`ListFilter::hide_matches`]) and the display mask `mask` let through.
 fn filter_entries(
     entries: Vec<Entry>,
     git: Option<&GitStatus>,
     filter: ListFilter,
-    mask: Option<(&Pattern, bool)>,
+    hide: HideNames,
+    mask: Option<&Pattern>,
 ) -> Vec<Entry> {
     if filter == ListFilter::default() && mask.is_none() {
         return entries;
@@ -127,9 +190,19 @@ fn filter_entries(
                 &e.file_name().to_string_lossy(),
                 entry_status(git, e),
                 filter,
-            ) && mask.is_none_or(|(m, ignore_case)| mask_lists(m, e, ignore_case))
+            ) && !(filter.hide_matches
+                && hidden_by(hide.patterns, e, hide.in_archive, hide.ignore_case))
+                && mask.is_none_or(|m| mask_lists(m, e, hide.ignore_case))
         })
         .collect()
+}
+
+/// How [`filter_entries`] matches names in the listed folder.
+#[derive(Clone, Copy)]
+struct HideNames<'a> {
+    patterns: &'a [Pattern],
+    in_archive: bool,
+    ignore_case: bool,
 }
 
 impl Pane {
@@ -142,8 +215,8 @@ impl Pane {
     pub fn with_fs(fs: Arc<dyn Fs>, location: Location) -> io::Result<Self> {
         let entries = read_entries(&*fs, location.path(), None, false, true)?;
         let git = location.local_path().and_then(git::read_status);
-        Ok(Self {
-            items: entries,
+        let mut pane = Self {
+            items: Vec::new(),
             selected: 0,
             marked: HashSet::new(),
             sort: None,
@@ -151,7 +224,9 @@ impl Pane {
             dirs_first: true,
             git,
             git_filter: false,
-            show_hidden: true,
+            hiding: Hiding::default(),
+            // `[startup] hide` (the default before the config is read).
+            hide: crate::config::settings().hide_patterns(),
             hide_ignored: false,
             show_columns: true,
             mask: None,
@@ -159,7 +234,25 @@ impl Pane {
             history: DirHistory::new(location.clone()),
             location,
             fs,
-        })
+        };
+        pane.items = pane.filtered(entries);
+        Ok(pane)
+    }
+
+    /// The entries of the listed folder the pane lists.
+    fn filtered(&self, entries: Vec<Entry>) -> Vec<Entry> {
+        let hide = HideNames {
+            patterns: &self.hide,
+            in_archive: self.location.archive().is_some(),
+            ignore_case: self.ignores_case(),
+        };
+        filter_entries(
+            entries,
+            self.git.as_ref(),
+            self.list_filter(),
+            hide,
+            self.mask.as_ref(),
+        )
     }
 
     /// The listed directory, as a path on [`Pane::fs`].
@@ -199,12 +292,7 @@ impl Pane {
             self.reverse,
             self.dirs_first,
         )?;
-        self.items = filter_entries(
-            entries,
-            self.git.as_ref(),
-            self.list_filter(),
-            self.mask.as_ref().map(|m| (m, self.ignores_case())),
-        );
+        self.items = self.filtered(entries);
         self.restore_cursor(cursor);
         let present: HashSet<&Path> = self.items.iter().map(|e| e.path()).collect();
         self.marked.retain(|p| present.contains(p.as_path()));
@@ -232,7 +320,8 @@ impl Pane {
     pub fn list_filter(&self) -> ListFilter {
         ListFilter {
             changed_only: self.git_filter_active(),
-            hide_hidden: !self.show_hidden,
+            hide_hidden: self.hiding == Hiding::All,
+            hide_matches: self.hiding != Hiding::Nothing && !self.hide.is_empty(),
             hide_ignored: self.ignore_filter_active(),
         }
     }
@@ -271,9 +360,23 @@ impl Pane {
         self.toggle_flag(|p| &mut p.git_filter)
     }
 
-    /// Toggle listing hidden (dot) entries.
+    /// `.`: go on to the next [`Hiding`] and re-list using the cached git
+    /// status; the old one is kept if the directory cannot be read.
     pub fn toggle_hidden(&mut self) -> io::Result<()> {
-        self.toggle_flag(|p| &mut p.show_hidden)
+        let old = self.hiding;
+        self.hiding = old.next(!self.hide.is_empty());
+        let result = self.reload();
+        if result.is_err() {
+            self.hiding = old;
+        }
+        result
+    }
+
+    /// Hide the names of `patterns` from now on (`[startup] hide`, read
+    /// at startup and by `Ctrl-r`) and list the folder again.
+    pub fn set_hide(&mut self, patterns: Vec<Pattern>) -> io::Result<()> {
+        self.hide = patterns;
+        self.reload()
     }
 
     /// Toggle hiding git-ignored entries using the cached git status.
@@ -351,12 +454,7 @@ impl Pane {
         self.fs = fs;
         self.history.record(&location);
         self.location = location;
-        self.items = filter_entries(
-            entries,
-            self.git.as_ref(),
-            self.list_filter(),
-            self.mask.as_ref().map(|m| (m, self.ignores_case())),
-        );
+        self.items = self.filtered(entries);
         self.selected = 0;
         self.marked.clear();
         Ok(())
@@ -984,10 +1082,23 @@ impl App {
             self.notify_error(fs_error_message(&e, &dir));
             return;
         }
-        let text = if pane.show_hidden {
-            Tr::new("Showing hidden files", "隠しファイルを表示")
-        } else {
-            Tr::new("Hiding hidden files", "隠しファイルを隠す")
+        let text = match (pane.hiding, pane.hide.is_empty()) {
+            (Hiding::Matches, false) => Tr::new(
+                "Showing hidden files, hiding the names of [startup] hide",
+                "隠しファイルを表示 (設定で隠す名前は隠す)",
+            ),
+            (Hiding::Matches | Hiding::Nothing, true) => {
+                Tr::new("Showing hidden files", "隠しファイルを表示")
+            }
+            (Hiding::Nothing, false) => Tr::new(
+                "Showing everything, also the names of [startup] hide",
+                "すべて表示 (設定で隠す名前も)",
+            ),
+            (Hiding::All, false) => Tr::new(
+                "Hiding hidden files and the names of [startup] hide",
+                "隠しファイルと設定で隠す名前を隠す",
+            ),
+            (Hiding::All, true) => Tr::new("Hiding hidden files", "隠しファイルを隠す"),
         };
         self.notify_info(text);
     }
@@ -1706,6 +1817,91 @@ mod tests {
         };
         assert!(!is_visible(".github", modified, both));
         assert!(is_visible("src", modified, both));
+    }
+
+    #[test]
+    fn hiding_goes_round_three_states_or_two_without_names() {
+        assert_eq!(Hiding::default(), Hiding::Matches);
+        assert_eq!(Hiding::Matches.next(true), Hiding::Nothing);
+        assert_eq!(Hiding::Nothing.next(true), Hiding::All);
+        assert_eq!(Hiding::All.next(true), Hiding::Matches);
+        // `hide = []`: only the dot files.
+        assert_eq!(Hiding::Matches.next(false), Hiding::All);
+        assert_eq!(Hiding::All.next(false), Hiding::Matches);
+        assert_eq!(Hiding::Nothing.next(false), Hiding::All);
+    }
+
+    #[test]
+    fn hide_patterns_match_names_like_the_marking_patterns() {
+        let entry =
+            |name: &str, is_dir: bool| Entry::new(PathBuf::from("/d").join(name), None, is_dir);
+        let default = hide_patterns(DEFAULT_HIDE);
+        let hides = |ps: &[Pattern], name: &str| hidden_by(ps, &entry(name, false), false, false);
+        assert!(hides(&default, "photo.png:Zone.Identifier"));
+        assert!(hides(&default, ":Zone.Identifier"));
+        assert!(!hides(&default, "photo.png"));
+        assert!(!hides(&default, "Zone.Identifier"));
+        assert!(!hides(&default, "a:Zone.Identifier.txt"));
+        // Case as the filesystem has it.
+        assert!(!hides(&default, "a:zone.identifier"));
+        assert!(hidden_by(
+            &default,
+            &entry("a:zone.identifier", false),
+            false,
+            true
+        ));
+        // Several, `;` and folders (`/`).
+        let ps = hide_patterns(&[".DS_Store", "*.tmp;~$*", "__MACOSX/"]);
+        assert!(hides(&ps, ".DS_Store"));
+        assert!(hides(&ps, "x.tmp") && hides(&ps, "~$a.docx"));
+        assert!(!hides(&ps, "__MACOSX"));
+        assert!(hidden_by(&ps, &entry("__MACOSX", true), false, false));
+        assert!(!hidden_by(&ps, &entry(".DS_Store", true), false, false));
+        // Nothing to hide.
+        assert!(!hides(&[], "a:Zone.Identifier"));
+        // A source that is not a pattern is left out.
+        assert_eq!(hide_patterns(&[";", "a"]).len(), 1);
+        // Inside an archive, the name as it is there.
+        assert!(hidden_by(
+            &default,
+            &entry("!a\u{ff1a}Zone.Identifier", false),
+            true,
+            false
+        ));
+        assert!(!hidden_by(
+            &default,
+            &entry("!a\u{ff1a}Zone.Identifier", false),
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn a_new_pane_hides_the_default_names() {
+        let root = temp_dir("hide-default");
+        for n in [".env", "a", "a:Zone.Identifier"] {
+            fs::write(root.join(n), "").unwrap();
+        }
+        let mut pane = Pane::new(root.clone()).unwrap();
+        let names = |p: &Pane| -> Vec<String> {
+            p.items
+                .iter()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names(&pane), [".env", "a"]);
+        pane.toggle_hidden().unwrap();
+        assert_eq!(names(&pane), [".env", "a", "a:Zone.Identifier"]);
+        pane.toggle_hidden().unwrap();
+        assert_eq!(names(&pane), ["a"]);
+        pane.toggle_hidden().unwrap();
+        assert_eq!(names(&pane), [".env", "a"]);
+        // Kept when moving to another folder.
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("sub/b:Zone.Identifier"), "").unwrap();
+        pane.change_dir(root.join("sub")).unwrap();
+        assert!(pane.items.is_empty());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

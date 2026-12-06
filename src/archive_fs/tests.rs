@@ -1205,3 +1205,40 @@ fn links_left_out_of_a_folder_copy_are_told() {
         message(&app)
     );
 }
+
+#[test]
+fn startup_hide_matches_names_inside_as_they_are_in_the_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bytes = zip(&[
+        z("a.png", 0, b"png"),
+        z("a.png:Zone.Identifier", 0, b"[ZoneTransfer]"),
+        z(".DS_Store", 0, b"ds"),
+        z("__MACOSX/", 0, b""),
+        z("__MACOSX/._a.png", 0, b""),
+    ]);
+    fs::write(tmp.path().join("w.zip"), bytes).unwrap();
+    let mut app = app_in(tmp.path());
+    app.left
+        .set_hide(crate::app::hide_patterns(&[
+            "*:Zone.Identifier",
+            "__MACOSX/",
+        ]))
+        .unwrap();
+    select(&mut app, "w.zip");
+    let _ = app.apply(Command::Open);
+    assert_eq!(listed(&app), [".DS_Store", "a.png"]);
+    // `.` once lists them, under the names they are shown with.
+    let _ = app.apply(Command::ToggleHidden);
+    assert_eq!(
+        listed(&app),
+        // (sorted by `names`)
+        [
+            "!a.png\u{ff1a}Zone.Identifier",
+            ".DS_Store",
+            "__MACOSX",
+            "a.png"
+        ]
+    );
+    let _ = app.apply(Command::ToggleHidden);
+    assert_eq!(listed(&app), ["a.png"]);
+}
