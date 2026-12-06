@@ -23,7 +23,7 @@
 //! kura itself running over ssh (the tool would fill that host's
 //! clipboard), unless `KURA_CLIPBOARD=native` says otherwise.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -294,21 +294,38 @@ enum Ended {
     Failed(String),
 }
 
-/// Run `inv` (the program found in `path_var`) with its stdin written,
+/// Where the tools are looked up, and what is set in their environment.
+#[derive(Debug, Clone, Default)]
+pub struct Tools {
+    /// `PATH` to look the tools up in.
+    pub path_var: Option<OsString>,
+    /// Set for the tools (the tests point `HOME`, `XDG_*` and `TMPDIR` to
+    /// a temporary folder).
+    pub envs: Vec<(OsString, OsString)>,
+}
+
+impl Tools {
+    fn find(&self, name: &str) -> Option<PathBuf> {
+        crate::document::find_program(name, self.path_var.as_deref(), &[])
+    }
+
+    fn command(&self, program: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.envs(self.envs.iter().map(|(k, v)| (k, v)));
+        cmd
+    }
+}
+
+/// Run `inv` (the program found by `tools`) with its stdin written,
 /// giving up after `timeout`. A program that forks a clipboard server
 /// (`forks_server`) has its stdout and stderr on null: the server would
 /// hold the pipes open (and must outlive this call: its process group
 /// is killed only when the program did not end in time).
-fn run(
-    inv: &Invocation,
-    path_var: Option<&OsStr>,
-    timeout: Duration,
-    forks_server: bool,
-) -> Result<(), Text> {
-    let Some(program) = crate::document::find_program(inv.program, path_var, &[]) else {
+fn run(inv: &Invocation, tools: &Tools, timeout: Duration, forks_server: bool) -> Result<(), Text> {
+    let Some(program) = tools.find(inv.program) else {
         return Err(not_found_message(inv.program));
     };
-    let mut cmd = Command::new(&program);
+    let mut cmd = tools.command(&program);
     cmd.args(&inv.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -384,13 +401,13 @@ fn run(
 /// `wslpath -w` of each path, each within the time limit. A result with
 /// a NUL or a line break (which the PowerShell script would split at) is
 /// refused.
-fn windows_paths(paths: &[PathBuf], path_var: Option<&OsStr>) -> Result<Vec<PathBuf>, Text> {
-    let Some(wslpath) = crate::document::find_program("wslpath", path_var, &[]) else {
+fn windows_paths(paths: &[PathBuf], tools: &Tools) -> Result<Vec<PathBuf>, Text> {
+    let Some(wslpath) = tools.find("wslpath") else {
         return Err(not_found_message("wslpath"));
     };
     let mut out = Vec::with_capacity(paths.len());
     for path in paths {
-        let mut cmd = Command::new(&wslpath);
+        let mut cmd = tools.command(&wslpath);
         // An absolute path starts with `/`: it cannot be taken for an
         // option (wslpath knows no `--`).
         cmd.arg("-w").arg(path);
@@ -412,17 +429,17 @@ fn windows_paths(paths: &[PathBuf], path_var: Option<&OsStr>) -> Result<Vec<Path
 }
 
 /// Put `paths` on the clipboard by `way`. Returns how many.
-pub fn copy_files(way: Way, paths: &[PathBuf], path_var: Option<&OsStr>) -> Result<usize, Text> {
+pub fn copy_files(way: Way, paths: &[PathBuf], tools: &Tools) -> Result<usize, Text> {
     let converted;
     let paths = if way == Way::PowerShell {
-        converted = windows_paths(paths, path_var)?;
+        converted = windows_paths(paths, tools)?;
         &converted
     } else {
         paths
     };
     run(
         &invocation(way, paths),
-        path_var,
+        tools,
         way.timeout(),
         way.forks_a_server(),
     )?;
@@ -442,10 +459,10 @@ pub struct ClipFiles {
     rx: mpsc::Receiver<Done>,
     /// A copy runs (one at a time).
     pub running: bool,
-    /// `PATH` the tools are looked up in: the environment's, but none in
-    /// the tests (so that no test writes the real clipboard by accident;
-    /// they set their own).
-    pub path_var: Option<OsString>,
+    /// Where the tools are looked up: the environment's `PATH`, but none
+    /// in the tests (so that no test writes the real clipboard by
+    /// accident; they set their own).
+    pub tools: Tools,
     /// The environment that decides the [`Way`] (`None`: this one).
     pub env: Option<ClipEnv>,
 }
@@ -457,10 +474,13 @@ impl Default for ClipFiles {
             tx,
             rx,
             running: false,
-            path_var: if cfg!(test) {
-                None
-            } else {
-                std::env::var_os("PATH")
+            tools: Tools {
+                path_var: if cfg!(test) {
+                    None
+                } else {
+                    std::env::var_os("PATH")
+                },
+                envs: Vec::new(),
             },
             env: None,
         }
@@ -495,13 +515,13 @@ impl App {
                 return;
             }
         };
-        let path_var = self.clip_files.path_var.clone();
+        let tools = self.clip_files.tools.clone();
         let tx = self.clip_files.tx.clone();
         let pane = self.active;
         self.clip_files.running = true;
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                copy_files(way, &paths, path_var.as_deref())
+                copy_files(way, &paths, &tools)
             }))
             .unwrap_or_else(|_| {
                 Err(Text::from(Tr::new(
@@ -569,6 +589,30 @@ mod tests {
 
     fn env() -> ClipEnv {
         ClipEnv::default()
+    }
+
+    /// Tools looked up in `path_var`, with `HOME`, `XDG_*` and `TMPDIR`
+    /// in `home`.
+    fn isolated(path_var: Option<OsString>, home: &Path) -> Tools {
+        let var = |k: &str, v: PathBuf| (OsString::from(k), v.into_os_string());
+        Tools {
+            path_var,
+            envs: vec![
+                var("HOME", home.to_path_buf()),
+                var("XDG_CONFIG_HOME", home.join("config")),
+                var("XDG_CACHE_HOME", home.join("cache")),
+                var("XDG_DATA_HOME", home.join("data")),
+                var("XDG_STATE_HOME", home.join("state")),
+                var("TMPDIR", home.to_path_buf()),
+            ],
+        }
+    }
+
+    /// The tools of `bin` only (fakes), isolated in `bin/home`.
+    fn tools_in(bin: &Path) -> Tools {
+        let home = bin.join("home");
+        let _ = fs::create_dir_all(&home);
+        isolated(Some(bin.as_os_str().to_owned()), &home)
     }
 
     #[test]
@@ -641,6 +685,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_name_that_is_not_utf8_keeps_its_bytes() {
+        use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
         let p = PathBuf::from(OsStr::from_bytes(b"/tmp/\xff\xfe"));
         assert_eq!(file_uri(&p), "file:///tmp/%FF%FE");
@@ -703,7 +748,7 @@ mod tests {
     fn fake(bin: &Path, name: &str, log: &Path, then: &str) {
         use std::os::unix::fs::PermissionsExt;
         let script = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}.args'; done\ncat > '{log}.stdin'\n{then}\n",
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}.args'; done\ncat > '{log}.stdin'\nprintf '%s' \"$HOME\" > '{log}.home'\n{then}\n",
             log = log.display()
         );
         let p = bin.join(name);
@@ -725,8 +770,8 @@ mod tests {
             pwned.display()
         ));
         let paths = vec![work.path().join("日本 語.txt"), evil.clone()];
-        let path_var = bin.path().as_os_str();
-        assert_eq!(copy_files(Way::Pasteboard, &paths, Some(path_var)), Ok(2));
+        let tools = tools_in(bin.path());
+        assert_eq!(copy_files(Way::Pasteboard, &paths, &tools), Ok(2));
         let args = fs::read_to_string(work.path().join("log.args")).unwrap();
         let args: Vec<&str> = args.lines().collect();
         let n = args.len();
@@ -734,9 +779,12 @@ mod tests {
         assert_eq!(args[n - 2], paths[0].to_str().unwrap());
         assert_eq!(args[n - 1], evil.to_str().unwrap());
         assert!(!pwned.exists());
+        // Run with a home of their own, not the user's.
+        let home = fs::read_to_string(work.path().join("log.home")).unwrap();
+        assert_eq!(Path::new(&home), bin.path().join("home"));
 
         fake(bin.path(), "xclip", &log, "exit 0");
-        assert_eq!(copy_files(Way::Xclip, &paths, Some(path_var)), Ok(2));
+        assert_eq!(copy_files(Way::Xclip, &paths, &tools), Ok(2));
         let stdin = fs::read(work.path().join("log.stdin")).unwrap();
         assert_eq!(stdin, uri_list(&paths).into_bytes());
         assert!(!pwned.exists());
@@ -760,7 +808,7 @@ mod tests {
         fs::set_permissions(&wslpath, fs::Permissions::from_mode(0o755)).unwrap();
         let paths = vec![PathBuf::from("/home/u/a b.txt"), PathBuf::from("/tmp/日本")];
         assert_eq!(
-            copy_files(Way::PowerShell, &paths, Some(bin.path().as_os_str())),
+            copy_files(Way::PowerShell, &paths, &tools_in(bin.path())),
             Ok(2)
         );
         let stdin = fs::read(work.path().join("log.stdin")).unwrap();
@@ -775,7 +823,7 @@ mod tests {
     fn a_missing_tool_says_how_to_get_it() {
         let empty = tempfile::tempdir().unwrap();
         let p = [PathBuf::from("/tmp/a")];
-        let none = Some(empty.path().as_os_str());
+        let none = &tools_in(empty.path());
         let err = copy_files(Way::WlCopy, &p, none).unwrap_err();
         assert!(err.en.contains("apt install wl-clipboard"), "{}", err.en);
         let err = copy_files(Way::Xclip, &p, none).unwrap_err();
@@ -798,7 +846,7 @@ mod tests {
         let err = copy_files(
             Way::Pasteboard,
             &[PathBuf::from("/tmp/a")],
-            Some(bin.path().as_os_str()),
+            &tools_in(bin.path()),
         )
         .unwrap_err();
         assert!(
@@ -826,7 +874,7 @@ mod tests {
         let started = Instant::now();
         let err = run(
             &inv,
-            Some(bin.path().as_os_str()),
+            &tools_in(bin.path()),
             Duration::from_millis(300),
             false,
         )
@@ -858,7 +906,7 @@ mod tests {
             copy_files(
                 Way::WlCopy,
                 &[PathBuf::from("/tmp/a")],
-                Some(bin.path().as_os_str())
+                &tools_in(bin.path())
             ),
             Ok(1)
         );
@@ -877,6 +925,7 @@ mod tests {
     #[test]
     fn osascript_puts_file_urls_on_a_pasteboard() {
         let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
         let a = dir.path().join("a b 日本.txt");
         let d = dir.path().join("dir \"q\"");
         fs::write(&a, "x").unwrap();
@@ -887,7 +936,7 @@ mod tests {
         let inv = invocation_with(Way::Pasteboard, &paths, &board);
         run(
             &inv,
-            std::env::var_os("PATH").as_deref(),
+            &isolated(std::env::var_os("PATH"), home.path()),
             Duration::from_secs(20),
             false,
         )
@@ -922,13 +971,14 @@ mod tests {
     #[ignore = "writes the user's clipboard"]
     fn osascript_general_pasteboard() {
         let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
         let a = dir.path().join("a b.txt");
         fs::write(&a, "x").unwrap();
         assert_eq!(
             copy_files(
                 Way::Pasteboard,
                 std::slice::from_ref(&a),
-                std::env::var_os("PATH").as_deref()
+                &isolated(std::env::var_os("PATH"), home.path())
             ),
             Ok(1)
         );
@@ -953,7 +1003,7 @@ mod tests {
 
     #[test]
     fn the_tests_never_find_the_real_tools() {
-        assert_eq!(ClipFiles::default().path_var, None);
+        assert_eq!(ClipFiles::default().tools.path_var, None);
     }
 
     #[cfg(unix)]
@@ -968,7 +1018,7 @@ mod tests {
             fs::write(dir.path().join(name), "x").unwrap();
         }
         let mut app = app_in(dir.path());
-        app.clip_files.path_var = Some(bin.path().as_os_str().to_owned());
+        app.clip_files.tools = tools_in(bin.path());
         app.clip_files.env = Some(ClipEnv { x11: true, ..env() });
         let a = dir.path().join("a.txt");
         let bc = dir.path().join("b c.txt");
@@ -995,7 +1045,7 @@ mod tests {
         fake(bin.path(), "wl-copy", &log, "exit 0");
         fs::write(dir.path().join("only.txt"), "x").unwrap();
         let mut app = app_in(dir.path());
-        app.clip_files.path_var = Some(bin.path().as_os_str().to_owned());
+        app.clip_files.tools = tools_in(bin.path());
         app.clip_files.env = Some(ClipEnv {
             wayland: true,
             ..env()
@@ -1016,7 +1066,7 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x").unwrap();
         let mut app = app_in(dir.path());
-        app.clip_files.path_var = Some(empty.path().as_os_str().to_owned());
+        app.clip_files.tools = tools_in(empty.path());
         app.clip_files.env = Some(ClipEnv { x11: true, ..env() });
         let a = dir.path().join("a.txt");
         app.current_pane_mut().marked.insert(a.clone());

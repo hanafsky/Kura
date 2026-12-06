@@ -830,9 +830,9 @@ fn poll_timeout(highlight_expiry: Option<Duration>, loading: bool) -> Duration {
 }
 
 /// Whether a preview, the text viewer or an archive being entered loads
-/// in the background.
+/// in the background, or files are being put on the clipboard (`C`).
 fn loading(app: &App) -> bool {
-    app.preview.busy() || app.text_loading() || app.archives.active()
+    app.preview.busy() || app.text_loading() || app.archives.active() || app.clip_files.running
 }
 
 /// Main event loop: wait for a key, a directory change or the expiry of a
