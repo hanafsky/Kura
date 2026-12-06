@@ -1023,8 +1023,8 @@ mod tests {
     #[test]
     fn only_the_end_of_the_output_is_kept() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-        assert_eq!(read_tail(&data[..], 10).unwrap(), &data[data.len() - 10..]);
-        assert_eq!(read_tail(&data[..], 1 << 20).unwrap(), data);
+        assert_eq!(read_tail((&*data), 10).unwrap(), &data[data.len() - 10..]);
+        assert_eq!(read_tail((&*data), 1 << 20).unwrap(), data);
         assert_eq!(read_tail(&b""[..], 10).unwrap(), b"");
     }
 

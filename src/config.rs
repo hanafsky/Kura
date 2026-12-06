@@ -1887,7 +1887,7 @@ remote = "refuse"
 "#,
         );
         assert!(errs.is_empty(), "{errs:?}");
-        let [zip, shell] = &config.commands[..] else {
+        let [zip, shell] = &*config.commands else {
             panic!("{:?}", config.commands);
         };
         assert_eq!(zip.name, "Zip");

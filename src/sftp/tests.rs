@@ -63,7 +63,7 @@ fn real_server_lists_reads_and_writes() {
     entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
     let names: Vec<_> = entries.iter().map(crate::vfs::Entry::file_name).collect();
     assert_eq!(names, ["a.txt", "d", "ld"]);
-    let [a, d, ld] = &entries[..] else {
+    let [a, d, ld] = &*entries else {
         unreachable!()
     };
     assert_eq!(a.path(), root.join("a.txt"));

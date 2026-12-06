@@ -2035,7 +2035,7 @@ mod tests {
             ..Limits::default()
         };
         let listing = read_tar_stream(
-            flate2::read::GzDecoder::new(&gz[..]),
+            flate2::read::GzDecoder::new((&*gz)),
             Kind::TarGz,
             gz.len() as u64,
             &limits,
@@ -2052,7 +2052,7 @@ mod tests {
         );
         // Within the limit: to the end.
         let listing = read_tar_stream(
-            flate2::read::GzDecoder::new(&gz[..]),
+            flate2::read::GzDecoder::new((&*gz)),
             Kind::TarGz,
             gz.len() as u64,
             &Limits::default(),
@@ -2080,7 +2080,7 @@ mod tests {
             ..Limits::default()
         };
         let listing = read_tar_stream(
-            flate2::read::GzDecoder::new(&gz[..]),
+            flate2::read::GzDecoder::new((&*gz)),
             Kind::TarGz,
             gz.len() as u64,
             &limits,

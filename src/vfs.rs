@@ -920,7 +920,7 @@ mod tests {
         entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
         let names: Vec<_> = entries.iter().map(super::Entry::file_name).collect();
         assert_eq!(names, ["d", "dangling", "f", "ld"]);
-        let [d, dangling, f, ld] = &entries[..] else {
+        let [d, dangling, f, ld] = &*entries else {
             unreachable!()
         };
         assert_eq!(d.path(), root.join("d"));
