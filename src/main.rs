@@ -98,7 +98,7 @@ use std::sync::mpsc::Receiver;
 /// Run the TUI. Returns the directory for `--last-dir-path` (see
 /// [`App::exit_dir`]). `private` starts it in private mode (`--private`,
 /// `KURA_LOG=off`).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the options of the command line")]
 fn run(
     left: PathBuf,
     right: PathBuf,

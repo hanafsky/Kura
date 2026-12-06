@@ -372,7 +372,7 @@ fn unquote(word: &str) -> &str {
 /// `file://` URL of this machine.
 /// Not used yet: for a terminal drag and drop protocol (kitty's), whose
 /// drops come as `text/uri-list`.
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "not used yet, see above"))]
 pub fn uri_list(text: &str) -> Option<Vec<PathBuf>> {
     let paths: Option<Vec<PathBuf>> = text
         .lines()

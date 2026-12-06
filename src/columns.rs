@@ -114,7 +114,10 @@ fn to_local(secs: i64) -> Option<LocalTime> {
 }
 
 /// `secs` since the epoch, in UTC.
-#[cfg_attr(unix, allow(dead_code))]
+#[cfg_attr(
+    all(unix, not(test)),
+    expect(dead_code, reason = "unix has the time zone database")
+)]
 fn utc(secs: i64) -> LocalTime {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);

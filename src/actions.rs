@@ -1060,7 +1060,10 @@ fn host_cancel_message(removal: &Removal, done: usize, failed: usize) -> String 
 /// (AppleScript) method: it needs no Automation permission, is silent and does
 /// not start one `osascript` per item.
 pub(crate) fn trash_context() -> trash::TrashContext {
-    #[allow(unused_mut)]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_mut, reason = "set only on macOS")
+    )]
     let mut ctx = trash::TrashContext::default();
     #[cfg(target_os = "macos")]
     {

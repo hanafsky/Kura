@@ -1125,8 +1125,10 @@ fn local_to_epoch(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32
     tm.tm_sec = sec as i32;
     tm.tm_isdst = -1;
     let t = unsafe { libc::mktime(&raw mut tm) };
-    // `time_t` is 32 bits wide on some systems.
-    #[allow(clippy::useless_conversion)]
+    #[expect(
+        clippy::useless_conversion,
+        reason = "`time_t` is 32 bits wide on some systems"
+    )]
     (t != -1).then_some(i64::from(t))
 }
 

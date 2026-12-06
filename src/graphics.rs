@@ -214,7 +214,7 @@ fn picker_for(
     replied: Option<ProtocolType>,
     forced: Option<ProtocolType>,
 ) -> Picker {
-    #[allow(deprecated)]
+    #[expect(deprecated, reason = "the font size is known: no terminal query")]
     let mut picker = Picker::from_fontsize(ratatui_image::FontSize::new(w, h));
     if let Some(p) = forced.or(replied) {
         picker.set_protocol_type(p);
@@ -229,7 +229,7 @@ fn query_terminal() -> Query {
 
     // Only for its side effects: tmux detection and enabling tmux
     // passthrough, which must happen before the query is sent.
-    #[allow(deprecated)]
+    #[expect(deprecated, reason = "only for its side effects, see above")]
     let is_tmux = Picker::from_fontsize(FontSize::new(10, 20)).tmux_detected();
 
     // Like ratatui-image: WezTerm and Konsole get iTerm2 (from the env)

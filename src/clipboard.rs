@@ -238,14 +238,20 @@ fn native_payload(method: Method, text: &str) -> Vec<u8> {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the tests do not touch the clipboard")
+)]
 fn write_osc52(text: &str) -> io::Result<()> {
     let mut out = io::stdout();
     out.write_all(osc52_sequence(text).as_bytes())?;
     out.flush()
 }
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the tests do not touch the clipboard")
+)]
 fn run_native(method: Method, text: &str) -> io::Result<()> {
     let Some((program, args)) = native_command(method) else {
         return Err(io::Error::other("not a native method"));
@@ -270,7 +276,10 @@ fn run_native(method: Method, text: &str) -> io::Result<()> {
 }
 
 /// Write `text` as the plan says. Succeeds if any write succeeded.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the tests do not touch the clipboard")
+)]
 fn copy_text(text: &str, plan: &Plan) -> Result<(), String> {
     let mut ok = false;
     let mut last_err = String::from("no clipboard method available");

@@ -31,8 +31,10 @@ use crate::pattern::Pattern;
 use crate::preview::{prefetch_around, step_media};
 use crate::text_view::{self, TextDoc};
 
-// `CommandMenu` keeps the action name `command_menu`.
-#[allow(clippy::enum_variant_names)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "`CommandMenu` keeps the action name `command_menu`"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Exit kura.

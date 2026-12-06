@@ -169,7 +169,7 @@ pub fn cell_to_image_px(
 /// with SGR-Pixels (mode 1016) report it: `cell_px` is the size of a cell
 /// (width, height) in pixels.
 /// Not used yet: the red pen takes cells (see [`crate::annotate`]).
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "not used yet, see above"))]
 pub fn screen_px_to_image_px(
     image: Rect,
     image_px: (u32, u32),

@@ -1260,7 +1260,7 @@ impl Previewer {
     }
 
     /// Where the image was drawn at the last draw, in cells.
-    #[allow(dead_code)] // the red pen keeps its own (see `annotate`)
+    #[expect(dead_code, reason = "the red pen keeps its own (see `annotate`)")]
     pub fn image_rect(&self) -> Option<Rect> {
         self.image_rect
     }
@@ -1529,7 +1529,7 @@ mod tests {
         p.show(a.clone(), vec![b.clone()]);
         wait_loaded(&mut p, &a);
 
-        #[allow(deprecated)]
+        #[expect(deprecated, reason = "a test: the font size is given")]
         let mut kitty = Picker::from_fontsize(ratatui_image::FontSize::new(12, 32));
         kitty.set_protocol_type(ProtocolType::Kitty);
         p.set_picker(kitty);

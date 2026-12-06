@@ -484,7 +484,7 @@ fn private_file(path: &Path, append: bool) -> io::Result<std::fs::File> {
 /// An exclusive lock on the lock file next to the log, held until
 /// dropped. `flock` locks belong to the open file, so two threads of one
 /// process exclude each other too.
-struct Lock(#[allow(dead_code)] std::fs::File);
+struct Lock(#[expect(dead_code, reason = "held for its lock")] std::fs::File);
 
 impl Lock {
     fn take(log: &Path) -> io::Result<Lock> {

@@ -549,7 +549,13 @@ impl Fs for LocalFs {
 
 /// Bytes free for the user on the disk holding `path` (`statfs` on macOS,
 /// whose `statvfs` counts blocks in 32 bits; `statvfs` elsewhere).
-#[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        clippy::unnecessary_cast,
+        reason = "the fields are 64 bits on 64-bit Linux, not everywhere"
+    )
+)]
 fn local_free_space(path: &Path) -> io::Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes())

@@ -170,7 +170,6 @@ fn merge_back(
 }
 
 /// The trash of the OS ([`trash`] crate).
-#[cfg_attr(test, allow(dead_code))]
 pub struct OsBin;
 
 impl Bin for OsBin {
