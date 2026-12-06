@@ -152,9 +152,9 @@ impl Ended {
     /// `cancelled` if so, else `failed` if any failed, else `ok`.
     pub fn new(cancelled: bool, done: usize, failed: usize, skipped: usize) -> Self {
         let result = match () {
-            _ if cancelled => "cancelled",
-            _ if failed > 0 => "failed",
-            _ => "ok",
+            () if cancelled => "cancelled",
+            () if failed > 0 => "failed",
+            () => "ok",
         };
         Ended {
             result,

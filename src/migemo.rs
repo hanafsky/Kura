@@ -743,7 +743,7 @@ impl Migemo {
         let process = self.process.as_mut()?;
         if !process.pending.iter().any(|q| q == query) {
             if writeln!(process.stdin, "{query}")
-                .and_then(|_| process.stdin.flush())
+                .and_then(|()| process.stdin.flush())
                 .is_err()
             {
                 self.failed = true;

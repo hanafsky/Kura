@@ -245,7 +245,7 @@ fn query_terminal() -> Query {
     let mut out = std::io::stdout();
     let replies = if out
         .write_all(query.as_bytes())
-        .and_then(|_| out.flush())
+        .and_then(|()| out.flush())
         .is_ok()
     {
         read_replies(pixel_protocols_ok)

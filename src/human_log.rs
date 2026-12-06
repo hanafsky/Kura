@@ -532,8 +532,8 @@ pub fn append(path: &Path, lines: &str, trim: Option<(u64, Keep)>) -> io::Result
             name.push(format!(".{}.tmp", std::process::id()));
             let tmp = path.with_file_name(name);
             let res = private_file(&tmp, false)
-                .and_then(|mut f| f.write_all(kept.as_bytes()).and_then(|_| f.sync_all()))
-                .and_then(|_| std::fs::rename(&tmp, path));
+                .and_then(|mut f| f.write_all(kept.as_bytes()).and_then(|()| f.sync_all()))
+                .and_then(|()| std::fs::rename(&tmp, path));
             if res.is_err() {
                 let _ = std::fs::remove_file(&tmp);
             }

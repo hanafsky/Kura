@@ -303,7 +303,7 @@ pub fn path_style() -> PathStyle {
 pub fn copy_paths(app: &mut App, paths: &[PathBuf]) -> bool {
     let text = format_at_paths(paths, &app.launch_dir, path_style());
     match deliver(&text, &choose_plan(&ClipEnv::current())) {
-        Ok(_) => {
+        Ok(()) => {
             crate::actions::clear_sent_marks(app);
             app.notify_info(tt!(
                 "Copied {} path(s)",
@@ -323,7 +323,7 @@ pub fn copy_paths(app: &mut App, paths: &[PathBuf]) -> bool {
 /// whether it was copied (the caller says what was).
 pub fn copy_text_for(app: &mut App, text: &str) -> bool {
     match deliver(text, &choose_plan(&ClipEnv::current())) {
-        Ok(_) => true,
+        Ok(()) => true,
         Err(e) => {
             app.notify_error(tt!("Copy failed: {e}", "コピーできなかった: {e}"));
             false
