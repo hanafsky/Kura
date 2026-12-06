@@ -959,7 +959,7 @@ mod tests {
     #[test]
     fn action_names_are_unique() {
         let mut names: Vec<&str> = ACTIONS.iter().map(|(n, _, _)| *n).collect();
-        names.sort();
+        names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), ACTIONS.len());
         assert!(action_by_name(UNBIND).is_none());
@@ -995,7 +995,7 @@ mod tests {
             assert!(ai_action(name).is_some(), "{name}");
         }
         let mut names = AI_ACTIONS.to_vec();
-        names.sort();
+        names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), AI_ACTIONS.len());
         for name in [
