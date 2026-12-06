@@ -516,7 +516,6 @@ mod tests {
 
     // --- `A` list through `App::apply` ---
 
-    use crate::app::MessageLevel;
     use crate::command::Command;
     use ratatui_image::picker::Picker;
 

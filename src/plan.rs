@@ -283,7 +283,6 @@ pub enum Problem {
 
 impl Problem {
     pub fn text(self) -> crate::i18n::Tr {
-        use crate::i18n::Tr;
         match self {
             Problem::MissingSource => Tr::new("source missing", "元がない"),
             Problem::MissingFolder => Tr::new("folder missing", "フォルダがない"),

@@ -116,7 +116,6 @@ pub enum DirListKind {
 impl DirListKind {
     /// Title of the list's frame.
     pub fn title(self) -> crate::i18n::Tr {
-        use crate::i18n::Tr;
         match self {
             DirListKind::History => Tr::new(" History ", " 履歴 "),
             DirListKind::Bookmarks => Tr::new(" Bookmarks ", " お気に入り "),

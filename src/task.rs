@@ -925,7 +925,6 @@ pub mod gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn local(p: &str) -> Location {
         Location::Local(PathBuf::from(p))
@@ -1157,7 +1156,6 @@ mod threaded {
     use crate::command::Command;
     use crate::ipc::Request;
     use std::fs;
-    use std::path::PathBuf;
     use std::time::Instant;
 
     struct World {

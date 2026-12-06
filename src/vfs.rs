@@ -561,7 +561,7 @@ fn local_free_space(path: &Path) -> io::Result<u64> {
         if unsafe { libc::statfs(c.as_ptr(), &raw mut s) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((s.f_bavail as u64).saturating_mul(u64::from(s.f_bsize)))
+        Ok(s.f_bavail.saturating_mul(u64::from(s.f_bsize)))
     }
     #[cfg(not(target_os = "macos"))]
     {

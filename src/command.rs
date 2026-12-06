@@ -5825,7 +5825,6 @@ mod tests {
         use super::*;
         use crate::vfs::{mem::MemFs, Fs, Location};
         use crate::watch::FsEvent;
-        use std::sync::Arc;
 
         fn remote(path: &str) -> Location {
             Location::Remote {
@@ -7027,7 +7026,6 @@ mod tests {
 
     mod ai_guard {
         use super::*;
-        use crate::guard::Origin;
 
         /// The start folder `proj` (with `a.txt`, `.env`, `secrets/key`), a
         /// folder `out` outside it, and an app started in `proj` whose AI
@@ -7256,7 +7254,6 @@ mod tests {
     /// the other pane; see [`crate::drop`].
     mod drops {
         use super::*;
-        use crate::drop::{DropChoice, DropFrom};
 
         /// The left pane lists `dst` (active), the right one `other`; the
         /// files dropped from outside are in a third folder.
@@ -7543,7 +7540,6 @@ mod tests {
 
     mod drops_elsewhere {
         use super::*;
-        use crate::drop::DropChoice;
         use crate::vfs::{mem::MemFs, Location};
 
         #[test]

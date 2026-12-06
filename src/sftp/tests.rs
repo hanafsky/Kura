@@ -283,7 +283,7 @@ fn replies_out_of_order_reach_their_requests() {
                 put_bytes(&mut b, name);
                 put_bytes(&mut b, name);
                 put_u32(&mut b, attr::PERMISSIONS);
-                put_u32(&mut b, 0o120777);
+                put_u32(&mut b, 0o120_777);
             }
             s.write_all(&packet(fxp::NAME, &b)).unwrap();
             let (_, rd) = request(s).unwrap();
@@ -300,8 +300,8 @@ fn replies_out_of_order_reach_their_requests() {
                 packet(fxp::ATTRS, &b)
             };
             // l2 (a file) answered first, then l1 (a directory).
-            s.write_all(&attrs(st2, 0o100644)).unwrap();
-            s.write_all(&attrs(st1, 0o040755)).unwrap();
+            s.write_all(&attrs(st2, 0o100_644)).unwrap();
+            s.write_all(&attrs(st1, 0o040_755)).unwrap();
             let _ = request(s);
         },
         REPLY_TIMEOUT,
@@ -1020,7 +1020,7 @@ fn files_reply(id: u32, start: usize, n: usize) -> Vec<u8> {
         put_bytes(&mut b, name.as_bytes());
         put_u32(&mut b, attr::SIZE | attr::PERMISSIONS);
         put_u64(&mut b, 10);
-        put_u32(&mut b, 0o100644);
+        put_u32(&mut b, 0o100_644);
     }
     packet(fxp::NAME, &b)
 }
@@ -1029,7 +1029,7 @@ fn dir_attrs_reply(id: u32) -> Vec<u8> {
     let mut b = Vec::new();
     put_u32(&mut b, id);
     put_u32(&mut b, attr::PERMISSIONS);
-    put_u32(&mut b, 0o040755);
+    put_u32(&mut b, 0o040_755);
     packet(fxp::ATTRS, &b)
 }
 

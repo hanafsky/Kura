@@ -673,7 +673,7 @@ fn prepare_profile(profile: &Path, url: &str) -> io::Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(profile, fs::Permissions::from_mode(0o700))?
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o700))?;
     };
     write_preferences(profile)?;
     let launch = profile.join("launch.html");

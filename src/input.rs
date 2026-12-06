@@ -1195,7 +1195,6 @@ fn csi_key(params: &[u8], fin: u8) -> Option<KeyCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::delete_confirm::DeleteKind;
     use crate::mode::PatternKind;
     use crate::paste::{ConflictChoice, Resolution};
     use crate::text_view::TextDoc;

@@ -153,7 +153,7 @@ extern "C" fn on_signal(sig: libc::c_int) {
 /// kura as the signal does by default. Installed once, at startup.
 #[cfg(unix)]
 pub fn install_signal_handlers(restore: fn()) {
-    let mut fds = [0 as libc::c_int; 2];
+    let mut fds: [libc::c_int; 2] = [0; 2];
     // SAFETY: pipe(2) fills the two descriptors.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return;

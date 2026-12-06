@@ -194,9 +194,9 @@ struct Attrs {
 
 impl Attrs {
     fn kind(&self) -> FileKind {
-        match self.permissions.map(|p| p & 0o170000) {
-            Some(0o040000) => FileKind::Dir,
-            Some(0o120000) => FileKind::Symlink,
+        match self.permissions.map(|p| p & 0o170_000) {
+            Some(0o040_000) => FileKind::Dir,
+            Some(0o120_000) => FileKind::Symlink,
             _ => FileKind::File,
         }
     }

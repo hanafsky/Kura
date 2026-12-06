@@ -474,7 +474,7 @@ pub fn resolve_paste_conflict(app: &mut App, choice: ConflictChoice) {
             let busy = std::cell::Cell::new(None);
             {
                 let taken_now = taken(app, &pending, &busy);
-                pending.planner.resolve(res, all, &taken_now)
+                pending.planner.resolve(res, all, &taken_now);
             };
             if refuse_host_busy(app, busy.take()) {
                 return;
@@ -1065,7 +1065,7 @@ pub(crate) fn trash_context() -> trash::TrashContext {
     #[cfg(target_os = "macos")]
     {
         use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        ctx.set_delete_method(DeleteMethod::NsFileManager)
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
     };
     ctx
 }

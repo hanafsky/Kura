@@ -73,9 +73,15 @@ impl Kind {
 /// `.epub`, `.jar`, ... are zip files too, but are not listed as archives.
 pub fn kind(path: &Path) -> Option<Kind> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
-    if name.ends_with(".zip") {
+    if std::path::Path::new(&name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
         Some(Kind::Zip)
-    } else if name.ends_with(".tar") {
+    } else if std::path::Path::new(&name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tar"))
+    {
         Some(Kind::Tar)
     } else if [".tar.gz", ".tgz"].iter().any(|e| name.ends_with(e)) {
         Some(Kind::TarGz)
@@ -2661,7 +2667,7 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(Error::TocTooLarge { .. }) | Err(Error::Unreadable(_))
+                Err(Error::TocTooLarge { .. } | Error::Unreadable(_))
             ),
             "{:?}",
             result.map(|l| l.count)

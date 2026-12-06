@@ -113,7 +113,7 @@ impl App {
         {
             config::init(config.settings.clone());
             // `[general] lang` may have changed.
-            crate::i18n::init()
+            crate::i18n::init();
         };
         // The log's private places, from the (maybe rebuilt) guard.
         let sensitive = crate::human_log::sensitive(

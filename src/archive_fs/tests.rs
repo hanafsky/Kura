@@ -97,7 +97,7 @@ fn zip(members: &[Z]) -> Vec<u8> {
         le16(&mut central, 0);
         le16(&mut central, 0);
         let dir = m.name.ends_with(b"/");
-        let mode = m.mode.unwrap_or(if dir { 0o040755 } else { 0o100644 });
+        let mode = m.mode.unwrap_or(if dir { 0o040_755 } else { 0o100_644 });
         le32(&mut central, (mode << 16) | if dir { 0x10 } else { 0 });
         le32(&mut central, offset);
         central.extend_from_slice(m.name);
@@ -628,7 +628,7 @@ fn a_zip_slip_archive_copied_out_stays_in_the_destination() {
         z("C:\\drive.txt", 0, b"4"),
         z("ok/../../up.txt", 0, b"5"),
         Z {
-            mode: Some(0o120777),
+            mode: Some(0o120_777),
             ..z("link", 0, b"/etc/passwd")
         },
     ]);
@@ -1183,7 +1183,7 @@ fn the_kept_decompressor_is_let_go_of() {
 fn links_left_out_of_a_folder_copy_are_told() {
     let tmp = tempfile::tempdir().unwrap();
     let link = Z {
-        mode: Some(0o120777),
+        mode: Some(0o120_777),
         ..z("d/l", 0, b"f")
     };
     let bytes = zip(&[z("d/", 0, b""), z("d/f", 0, b"file"), link]);

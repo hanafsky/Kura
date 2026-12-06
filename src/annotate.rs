@@ -1286,8 +1286,6 @@ mod tests {
     }
     // ── The red pen in the app ──────────────────────────────────────────
 
-    use crate::mode::AnnotateStep;
-
     /// A folder with a white `a.png` (64 × 32) and `b.mp4`; the preview
     /// is open on `name` and loaded.
     fn app_on(name: &str) -> (tempfile::TempDir, App) {

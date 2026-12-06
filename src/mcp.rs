@@ -345,9 +345,10 @@ fn ask_edit(link: &Link, args: &Map<String, Value>) -> Result<Vec<Value>, String
         timeout,
     })?;
     // Nothing but the word, whatever kura says.
-    let word = match data.get("result").and_then(Value::as_str) {
-        Some(w @ ("saved" | "cancelled" | "timeout")) => w,
-        _ => return Err("kura gave no answer".into()),
+    let Some(word @ ("saved" | "cancelled" | "timeout")) =
+        data.get("result").and_then(Value::as_str)
+    else {
+        return Err("kura gave no answer".into());
     };
     Ok(vec![text_content(json_text(&json!({
         "path": args.get("path"),

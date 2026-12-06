@@ -917,7 +917,7 @@ pub fn local_offset(utc_ms: u64) -> i64 {
         if unsafe { libc::localtime_r(&raw const t, &raw mut tm) }.is_null() {
             return 0;
         }
-        tm.tm_gmtoff as i64
+        tm.tm_gmtoff
     }
     #[cfg(not(unix))]
     {

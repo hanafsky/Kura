@@ -1073,13 +1073,11 @@ impl Sensitive {
                     continue;
                 }
                 seen.push(file.path.clone());
-                let deny = match std::fs::read_to_string(&file.path)
+                let Ok(deny) = std::fs::read_to_string(&file.path)
                     .map_err(|e| e.to_string())
                     .and_then(|t| parse_claude_settings(&t))
-                {
-                    Ok(deny) => deny,
-                    // Unreadable: everything of that project is private.
-                    Err(_) => return true,
+                else {
+                    return true;
                 };
                 let rules = claude_read_patterns(&deny, &file.base, self.home.as_deref());
                 if rules
