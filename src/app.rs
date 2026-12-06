@@ -849,6 +849,10 @@ pub struct App {
     /// What [`App::preview_fullscreen`] was before `show` turned it on,
     /// given back when that preview closes.
     pub fullscreen_after_preview: Option<bool>,
+    /// Claude Code's IDE connection (`[agent] claude_ide`, see
+    /// [`crate::claude_ide`]); started by `main` only, never in tests
+    /// unless they start one.
+    pub claude_ide: Option<crate::claude_ide::Ide>,
 }
 
 impl App {
@@ -943,6 +947,7 @@ impl App {
             annotations_sent: Vec::new(),
             wanted_page: None,
             fullscreen_after_preview: None,
+            claude_ide: None,
         })
     }
 

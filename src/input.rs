@@ -950,6 +950,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         if app.poll_clip_files() {
             dirty = true;
         }
+        if app.poll_claude_ide() {
+            dirty = true;
+        }
         if app.poll_agent_done() {
             dirty = true;
         }

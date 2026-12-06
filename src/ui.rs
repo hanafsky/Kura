@@ -1617,8 +1617,9 @@ fn fit_hints(line: &str, width: usize) -> String {
 /// Key hints under the agent changes list. `Y` sends to an agent inside
 /// TUI herdr and copies to the clipboard everywhere else
 /// ([`crate::ade::send_at_paths`]).
-fn changes_footer(ade: &crate::ade::Ade, keymap: &crate::keymap::Keymap) -> String {
-    let send = matches!(ade, crate::ade::Ade::Herdr(_));
+/// `ide`: Claude Code is connected with `/ide` ([`crate::claude_ide`]).
+fn changes_footer(ade: &crate::ade::Ade, ide: bool, keymap: &crate::keymap::Keymap) -> String {
+    let send = ide || matches!(ade, crate::ade::Ade::Herdr(_));
     crate::hints::changes(keymap, send)
 }
 
@@ -1640,7 +1641,14 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ))
-        .title_bottom(hint_footer(&changes_footer(&app.ade, &app.keymap), area));
+        .title_bottom(hint_footer(
+            &changes_footer(
+                &app.ade,
+                app.claude_ide_route() == crate::claude_ide::Route::Ide,
+                &app.keymap,
+            ),
+            area,
+        ));
     if items.is_empty() {
         let text = Span::styled(
             Tr::new(
@@ -3067,12 +3075,14 @@ mod tests {
             send_confirm_always: false,
         });
         let km = crate::keymap::Keymap::default();
-        assert!(changes_footer(&herdr, &km).contains("Y: send @path"));
+        assert!(changes_footer(&herdr, false, &km).contains("Y: send @path"));
         let core = Ade::HerdrCore {
             terminal_id: "t1".into(),
         };
         for ade in [Ade::None, core] {
-            assert!(changes_footer(&ade, &km).contains("Y: copy @path"));
+            assert!(changes_footer(&ade, false, &km).contains("Y: copy @path"));
+            // Claude Code connected with `/ide`.
+            assert!(changes_footer(&ade, true, &km).contains("Y: send @path"));
         }
     }
 

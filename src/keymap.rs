@@ -206,8 +206,8 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         "copy_at_paths",
         Command::CopyAtPaths,
         Tr::new(
-            "Send @paths to an agent / clipboard",
-            "@path をエージェント／クリップボードへ",
+            "Send @paths to an agent / Claude Code (/ide) / clipboard",
+            "@path をエージェント／Claude Code（/ide）／クリップボードへ",
         ),
     ),
     (

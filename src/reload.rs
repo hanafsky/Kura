@@ -12,7 +12,7 @@
 //! are used at once.
 //!
 //! Settings that kura reads at startup only (`[startup]`, `[preview]`
-//! but `herdr_zoom`, `video_player` and `html*`, `watch`, `input_source`, `mouse`, `send_confirm`) take effect at the next
+//! but `herdr_zoom`, `video_player` and `html*`, `watch`, `input_source`, `mouse`, `send_confirm`, `claude_ide`) take effect at the next
 //! start.
 
 use crate::app::App;

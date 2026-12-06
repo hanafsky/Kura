@@ -167,11 +167,32 @@ impl Agent {
 
     /// One line for the target dialog and the status line.
     pub fn label(&self) -> String {
+        if self.is_claude_ide() {
+            return "Claude Code (/ide)".to_string();
+        }
         let kind = self.agent.as_deref().unwrap_or("agent");
         match &self.name {
             Some(name) if name != kind => format!("{kind} \"{name}\" ({})", self.pane_id),
             _ => format!("{kind} ({})", self.pane_id),
         }
+    }
+
+    /// The target that stands for Claude Code connected with `/ide`
+    /// ([`crate::claude_ide`]), asked about with `send_confirm`.
+    pub fn claude_ide() -> Agent {
+        Agent {
+            pane_id: CLAUDE_IDE_TARGET.to_string(),
+            workspace_id: String::new(),
+            tab_id: String::new(),
+            agent: Some("Claude Code".to_string()),
+            name: None,
+            cwd: None,
+        }
+    }
+
+    /// Whether this is [`Agent::claude_ide`] (no herdr pane id looks so).
+    pub fn is_claude_ide(&self) -> bool {
+        self.pane_id == CLAUDE_IDE_TARGET
     }
 
     /// Short name for result messages.
@@ -322,12 +343,45 @@ pub const DENIED_WARNING: Tr = Tr::new(
     "AI に禁じられた path を含む ([ai] deny / Claude Code)",
 );
 
+/// The pane id of [`Agent::claude_ide`]: herdr's ids are `w1:p2` and alike.
+const CLAUDE_IDE_TARGET: &str = "(claude-ide)";
+
 /// `Y`: send the marked entries (or the cursor entry) as `@path`
 /// references to an agent pane in herdr; elsewhere copy them to the
 /// clipboard. With several agents a dialog asks which one.
+/// With `[agent] claude_ide` and Claude Code connected, they go to it as
+/// `@` mentions instead ([`crate::claude_ide`]).
 pub fn send_at_paths(app: &mut App) {
     let paths = target_paths(app);
-    send_or_copy(app, paths, None, false);
+    match app.claude_ide_route() {
+        // `send_confirm = "always"`: asked first, like an agent pane.
+        crate::claude_ide::Route::Ide
+            if !paths.is_empty() && app.claude_ide.as_ref().is_some_and(|i| i.confirm) =>
+        {
+            let back = Box::new(std::mem::replace(&mut app.mode, Mode::Filer));
+            app.mode = Mode::SendTarget {
+                targets: vec![Agent::claude_ide()],
+                selected: 0,
+                paths,
+                request: None,
+                back,
+            };
+        }
+        crate::claude_ide::Route::Ide => crate::claude_ide::send_paths(app, &paths),
+        crate::claude_ide::Route::Usual { waiting } => {
+            // The note below goes on what this `Y` said, not on an
+            // older message.
+            app.message = None;
+            send_or_copy(app, paths, None, false);
+            if waiting && matches!(app.mode, Mode::Filer | Mode::Changes { .. }) {
+                if let Some(m) = app.message.as_mut() {
+                    let note = crate::claude_ide::NOT_CONNECTED;
+                    m.text = format!("{} ({})", m.text, note.get());
+                    m.en = format!("{} ({})", m.en, note.en);
+                }
+            }
+        }
+    }
 }
 
 /// The red pen saved `image`: ask an agent to fix what is marked on it,
@@ -442,6 +496,10 @@ pub fn confirm_send_target(app: &mut App) {
         return;
     };
     app.mode = *back;
+    if targets.get(selected).is_some_and(Agent::is_claude_ide) {
+        crate::claude_ide::send_paths(app, &paths);
+        return;
+    }
     let (Ade::Herdr(env), Some(agent)) = (app.ade.clone(), targets.get(selected)) else {
         return;
     };

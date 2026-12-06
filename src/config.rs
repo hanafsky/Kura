@@ -248,7 +248,7 @@ pub const SETTINGS: &[Setting] = &[
         "send_confirm",
         Kind::OneOf(&["auto", "always"]),
         Some("KURA_SEND_CONFIRM"),
-        "In herdr, ask which agent to send to even when there is only one (always)",
+        "In herdr, ask which agent to send to even when there is only one, and before `Y` sends to Claude Code connected with /ide (always)",
     ),
     setting(
         "agent",
@@ -263,6 +263,13 @@ pub const SETTINGS: &[Setting] = &[
         Kind::OneOf(ON_DONE),
         None,
         "When an agent in herdr / Herdr.app finishes its work: re-read the panes and say so (notify), also open the `A` list (open_changes), or nothing (off)",
+    ),
+    setting(
+        "agent",
+        "claude_ide",
+        Kind::Bool,
+        None,
+        "Experimental: let Claude Code connect to kura with `/ide` (its unofficial IDE protocol), and `Y` send the marked entries to it as @ mentions while it is connected; its edits then show in kura as diffs, answered in Claude Code (default false)",
     ),
     setting(
         "startup",
@@ -494,6 +501,11 @@ impl Settings {
             Some("off") => OnDone::Off,
             _ => OnDone::Notify,
         }
+    }
+
+    /// `[agent] claude_ide` (default false).
+    pub fn claude_ide(&self) -> bool {
+        self.flag("agent", "claude_ide").unwrap_or(false)
     }
 
     /// `[startup] pane_ratio`: the left pane's share of the width in
