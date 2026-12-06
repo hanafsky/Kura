@@ -850,7 +850,29 @@ impl Drawer<'_> {
                 server.port(),
                 &dead,
             );
-            let (running, to_browser, from_browser) = launch(&browser.program, &args, &profile)?;
+            let (mut running, to_browser, from_browser) =
+                launch(&browser.program, &args, &profile)?;
+            let out = self.drive(to_browser, from_browser, server.url(), work);
+            // Stopped before its stderr is read: it is complete then.
+            let said = running.stop();
+            out.map_err(|e| with_stderr(e, &said))
+        })();
+        drop(server);
+        let _ = fs::remove_dir_all(&profile);
+        result
+    }
+
+    /// Attach to the page of a browser just started (writing to
+    /// `to_browser`, reading from `from_browser`), set its view and do
+    /// `work` with `url` to open.
+    fn drive<T>(
+        &self,
+        to_browser: io::PipeWriter,
+        from_browser: io::PipeReader,
+        url: String,
+        work: impl FnOnce(&mut Tab) -> io::Result<T>,
+    ) -> io::Result<T> {
+        {
             let started = Instant::now();
             let cdp = Cdp::new(
                 to_browser,
@@ -859,10 +881,7 @@ impl Drawer<'_> {
                 self.cancelled,
                 "Browser",
             )?;
-            let mut tab = Tab {
-                cdp,
-                url: server.url(),
-            };
+            let mut tab = Tab { cdp, url };
             tab.cdp.attach_page()?;
             tab.cdp.call(
                 "Emulation.setDeviceMetricsOverride",
@@ -873,14 +892,8 @@ impl Drawer<'_> {
                     "mobile": false,
                 }),
             )?;
-            let out = work(&mut tab);
-            drop(tab);
-            drop(running);
-            out
-        })();
-        drop(server);
-        let _ = fs::remove_dir_all(&profile);
-        result
+            work(&mut tab)
+        }
     }
 
     /// Run `[preview] html_renderer` and cut its image into pages.
@@ -1035,19 +1048,91 @@ impl Tab<'_> {
     }
 }
 
+/// Most of the browser's stderr kept; the rest is read and dropped (a
+/// full pipe would stop the browser).
+const STDERR_KEPT: u64 = 64 << 10;
+
+/// Longest line of the browser's stderr shown, in characters.
+const STDERR_LINE: usize = 200;
+
+/// The first line of the browser's stderr worth showing: not blank,
+/// control and direction characters made `?`, cut at [`STDERR_LINE`].
+pub fn stderr_line(said: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(said);
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = crate::archive::shown(line);
+    if line.chars().count() <= STDERR_LINE {
+        return Some(line);
+    }
+    let mut cut: String = line.chars().take(STDERR_LINE).collect();
+    cut.push('…');
+    Some(cut)
+}
+
+/// `e` with the browser's own word for it when the browser ended (it
+/// failed to start, or crashed).
+fn with_stderr(e: io::Error, said: &[u8]) -> io::Error {
+    let ended = matches!(
+        e.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+    );
+    match stderr_line(said) {
+        Some(line) if ended => io::Error::new(e.kind(), format!("Browser: {line}")),
+        _ => e,
+    }
+}
+
+/// Read `pipe` to its end on a thread of its own, keeping the first
+/// [`STDERR_KEPT`] bytes (sent when it ends).
+fn drain(pipe: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("browser-stderr".into())
+        .spawn(move || {
+            let mut pipe = pipe;
+            let mut kept = Vec::new();
+            let _ = (&mut pipe).take(STDERR_KEPT).read_to_end(&mut kept);
+            let _ = io::copy(&mut pipe, &mut io::sink());
+            let _ = tx.send(kept);
+        });
+    let _ = spawned;
+    rx
+}
+
 /// A browser started by [`launch`]: killed with its process group when
-/// dropped.
+/// stopped or dropped.
 struct Running {
     child: std::process::Child,
     pgid: i32,
     _registered: Option<crate::cleanup::Registered>,
+    /// What it writes to stderr ([`drain`]).
+    stderr: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+    stopped: bool,
+}
+
+impl Running {
+    /// Kill it with everything it started, and give what it wrote to
+    /// stderr (not waiting long for a helper that may still hold it).
+    fn stop(&mut self) -> Vec<u8> {
+        self.kill();
+        self.stderr
+            .take()
+            .and_then(|rx| rx.recv_timeout(Duration::from_secs(2)).ok())
+            .unwrap_or_default()
+    }
+
+    fn kill(&mut self) {
+        if !std::mem::replace(&mut self.stopped, true) {
+            crate::cleanup::kill_group(self.pgid);
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        crate::cleanup::kill_group(self.pgid);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.kill();
     }
 }
 
@@ -1071,16 +1156,17 @@ fn launch(
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .process_group(0);
     // SAFETY: `hand_pipes` makes only async-signal-safe calls (fcntl,
     // dup2) on descriptors that stay open until the spawn returns.
     unsafe {
         cmd.pre_exec(move || hand_pipes(read, write));
     }
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("Browser: {e}")))?;
+    let stderr = child.stderr.take().map(drain);
     // The browser's ends: kura keeps none (the pipes end with it).
     drop((commands_in, replies_out));
     let pgid = i32::try_from(child.id()).unwrap_or(0);
@@ -1090,6 +1176,8 @@ fn launch(
         child,
         pgid,
         _registered: registered,
+        stderr,
+        stopped: false,
     };
     if cancelled {
         // kura is ending: killed already.
@@ -1700,6 +1788,18 @@ mod tests {
     /// [`fake_browser`] taking `shot_ms` for each screenshot.
     #[cfg(unix)]
     fn slow_fake_browser(dir: &Path, dom: &str, height: u32, shot_ms: u64) -> PathBuf {
+        noisy_fake_browser(dir, dom, height, shot_ms, "")
+    }
+
+    /// [`slow_fake_browser`] running the shell command `before` first.
+    #[cfg(unix)]
+    fn noisy_fake_browser(
+        dir: &Path,
+        dom: &str,
+        height: u32,
+        shot_ms: u64,
+        before: &str,
+    ) -> PathBuf {
         let script = dir.join("chrome");
         let log = dir.join("log");
         let spec = dir.join("spec.json");
@@ -1713,6 +1813,7 @@ mod tests {
             &script,
             &format!(
                 r#"echo "args $*" >> '{log}'
+{before}
 KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --ignored --nocapture --test-threads=1"#,
                 log = log.display(),
                 spec = spec.display(),
@@ -1910,6 +2011,74 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         );
         assert!(!key.join("profile").exists());
         assert!(drawer.render(&page, r.pages).is_err());
+    }
+
+    #[test]
+    fn the_first_line_of_stderr_is_shown_harmless_and_short() {
+        assert_eq!(stderr_line(b""), None);
+        assert_eq!(stderr_line(b"\n  \n"), None);
+        assert_eq!(
+            stderr_line(b"\n  Missing X server\nmore\n").as_deref(),
+            Some("Missing X server")
+        );
+        assert_eq!(
+            stderr_line("\x1b[31mbad\x07 \u{202e}txt".as_bytes()).as_deref(),
+            Some("?[31mbad? ?txt")
+        );
+        let long = stderr_line("é".repeat(500).as_bytes()).unwrap();
+        assert_eq!(long.chars().count(), STDERR_LINE + 1);
+        assert!(long.ends_with('…'));
+        assert_eq!(stderr_line(&[0xff, b'a']).as_deref(), Some("\u{fffd}a"));
+    }
+
+    /// A browser that cannot start says why, as before the pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_browser_failing_to_start_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let browser = dir.path().join("chrome");
+        write_script(
+            &browser,
+            r#"printf '\n\033[31mMissing X server or $DISPLAY\n[ERROR:ozone] more\n' >&2
+exit 1"#,
+        );
+        let page = dir.path().join("a.html");
+        fs::write(&page, "x").unwrap();
+        let renderer = renderer_for(&browser);
+        let drawer = drawer_for(&renderer, &cache, (100, 100));
+        let err = drawer.render(&page, 0).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Browser: ?[31mMissing X server or $DISPLAY",
+            "{err}"
+        );
+        assert!(!the_key(&cache).join("profile").exists());
+    }
+
+    /// A browser writing much to stderr is not stopped by a full pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_chatty_browser_still_draws() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        let browser = noisy_fake_browser(
+            dir.path(),
+            "",
+            100,
+            0,
+            "head -c 1048576 /dev/zero | tr '\\0' x >&2",
+        );
+        let page = dir.path().join("a.html");
+        fs::write(&page, "x").unwrap();
+        let renderer = renderer_for(&browser);
+        let drawer = Drawer {
+            timeout: Duration::from_secs(10),
+            ..drawer_for(&renderer, &cache, (100, 100))
+        };
+        assert_eq!(drawer.render(&page, 0).unwrap().pages, 1);
     }
 
     #[cfg(unix)]
