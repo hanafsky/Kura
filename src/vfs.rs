@@ -564,6 +564,8 @@ fn local_free_space(path: &Path) -> io::Result<u64> {
     {
         // SAFETY: `statfs` only writes to `s`; all-zero is a valid `statfs`.
         let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `c` is a NUL-terminated string that outlives the call, and
+        // `statfs` only writes to `s`, which we own.
         if unsafe { libc::statfs(c.as_ptr(), &raw mut s) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -573,6 +575,8 @@ fn local_free_space(path: &Path) -> io::Result<u64> {
     {
         // SAFETY: `statvfs` only writes to `s`; all-zero is a valid `statvfs`.
         let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `c` is a NUL-terminated string that outlives the call, and
+        // `statvfs` only writes to `s`, which we own.
         if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
             return Err(io::Error::last_os_error());
         }

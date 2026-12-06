@@ -241,6 +241,8 @@ mod tests {
     #[test]
     fn an_ignored_signal_is_told() {
         // SIGUSR2: no other test uses it.
+        // SAFETY: only `SIG_IGN`, `SIG_DFL` and the disposition from before are
+        // installed, so no handler runs Rust code; no other test uses SIGUSR2.
         unsafe {
             let before = libc::signal(libc::SIGUSR2, libc::SIG_IGN);
             assert!(ignored(libc::SIGUSR2));

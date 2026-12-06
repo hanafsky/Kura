@@ -934,6 +934,8 @@ mod tests {
         assert!(std::net::TcpStream::connect(&addr).is_err());
         // Not inherited by the browser.
         use std::os::fd::AsRawFd;
+        // SAFETY: `F_GETFD` only reads the flags of a descriptor that `held`
+        // keeps open.
         let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) };
         assert_ne!(flags & libc::FD_CLOEXEC, 0);
         // Nobody else can listen there meanwhile.

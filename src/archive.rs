@@ -1124,6 +1124,8 @@ fn local_to_epoch(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32
     tm.tm_min = min as i32;
     tm.tm_sec = sec as i32;
     tm.tm_isdst = -1;
+    // SAFETY: `tm` is an initialised `tm` that we own; `mktime` reads and
+    // normalises it in place and keeps no pointer to it.
     let t = unsafe { libc::mktime(&raw mut tm) };
     #[expect(
         clippy::useless_conversion,

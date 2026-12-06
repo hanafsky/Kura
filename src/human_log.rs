@@ -914,6 +914,8 @@ pub fn local_offset(utc_ms: u64) -> i64 {
         let t = (utc_ms / 1000) as libc::time_t;
         // SAFETY: localtime_r writes only into `tm`, which we own.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: `t` and `tm` are locals that outlive the call; the reentrant
+        // `localtime_r` reads `t`, writes only into `tm` and keeps neither pointer.
         if unsafe { libc::localtime_r(&raw const t, &raw mut tm) }.is_null() {
             return 0;
         }

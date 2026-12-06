@@ -92,6 +92,7 @@ pub fn save() -> Saved {
     {
         // SAFETY: `termios` is plain data, filled in by `tcgetattr`.
         let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: `t` is a `termios` that we own; `tcgetattr` only writes to it.
         let ok = unsafe { libc::tcgetattr(libc::STDIN_FILENO, &raw mut t) } == 0;
         Saved {
             termios: ok.then_some(t),

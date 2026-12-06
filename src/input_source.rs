@@ -54,6 +54,13 @@ mod imp {
         let Ok(c_id) = CString::new(id) else {
             return false;
         };
+        // SAFETY: `c_id` is a NUL-terminated string that outlives the call that
+        // copies it. Every object from a Create function is checked for null
+        // before use and released once, after its last use. `keys` and `values`
+        // hold one element each, as the count says, and live through
+        // `CFDictionaryCreate`, which retains what it keeps. The source from
+        // `CFArrayGetValueAtIndex` is taken only when the list is not empty and
+        // is used before the list is released.
         unsafe {
             let cf_id = CFStringCreateWithCString(
                 std::ptr::null(),
