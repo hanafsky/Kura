@@ -2676,7 +2676,7 @@ mod tests {
         let mut pane = Pane::new(tmp.path().to_path_buf()).unwrap();
         pane.git = None;
         // 2025-03-14 12:00 UTC: not this year in any time zone.
-        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_741_953_600);
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_hours(483876);
         let meta = |kind, len| Metadata {
             kind,
             len,
