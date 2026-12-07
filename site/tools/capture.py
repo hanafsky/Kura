@@ -40,6 +40,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -258,20 +259,34 @@ class Term:
         except OSError:
             pass  # kura has already quit
         finally:
+            if not end_child(self.pid, self.fd):
+                print(f"kura (pid {self.pid}) did not end", file=sys.stderr)
+
+
+def end_child(pid, fd, wait=0.0):
+    """Close the pty `fd` and end the process group of `pid` (made by
+    pty.fork, so its own group); whether it ended. Never waits for ever.
+
+    The master is closed first: a process whose output is left unread
+    would otherwise wait on exit for the pty to drain it. Waits `wait`
+    seconds for it to end by itself, then sends SIGTERM, then SIGKILL."""
+    with contextlib.suppress(OSError):
+        os.close(fd)
+    for sig, limit in ((None, wait), (signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
+        if sig is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, sig)
+        end = time.monotonic() + limit
+        while True:
             try:
-                os.kill(self.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            # Keep reading while kura ends: on macOS a process whose last
-            # output is left unread waits on exit for the pty to drain it,
-            # and a bare waitpid would wait for ever.
-            end = time.time() + 5
-            while not os.waitpid(self.pid, os.WNOHANG)[0]:
-                if time.time() > end:
-                    os.kill(self.pid, signal.SIGKILL)
-                    os.waitpid(self.pid, 0)
-                    break
-                self.pump(0.1)
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    return True
+            except ChildProcessError:
+                return True
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.02)
+    return False
 
 
 def assert_clean(text, home):

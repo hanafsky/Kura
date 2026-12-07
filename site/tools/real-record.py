@@ -435,6 +435,32 @@ def kura_env(home, run, tools):
     }
 
 
+def end_child(pid, fd, wait=0.0):
+    """Close the pty `fd` and end the process group of `pid` (made by
+    pty.fork, so its own group); whether it ended. Never waits for ever.
+
+    The master is closed first: a process whose output is left unread
+    would otherwise wait on exit for the pty to drain it. Waits `wait`
+    seconds for it to end by itself, then sends SIGTERM, then SIGKILL."""
+    with contextlib.suppress(OSError):
+        os.close(fd)
+    for sig, limit in ((None, wait), (signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
+        if sig is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, sig)
+        end = time.monotonic() + limit
+        while True:
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    return True
+            except ChildProcessError:
+                return True
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.02)
+    return False
+
+
 # What the relay takes from the terminal it runs in (Ghostty's own).
 PASS_ENV = ["TERM", "TERMINFO", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"]
 
@@ -786,8 +812,10 @@ def dry_run(job_dir, relay_cmd, video, home):
             due = None
         if (job_dir / "error").exists():
             sys.exit(f"the relay failed:\n{(job_dir / 'error').read_text()}")
-    with contextlib.suppress(ChildProcessError):
-        os.waitpid(pid, 0)
+    # The relay ends kura and itself when the script is done; give it a
+    # moment, then end it (it never hangs this script).
+    if not end_child(pid, fd, wait=5.0):
+        print(f"the relay (pid {pid}) did not end", file=sys.stderr)
     show("end")
     if not (job_dir / "done").exists():
         sys.exit("the relay did not finish the script")
