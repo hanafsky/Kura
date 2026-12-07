@@ -451,6 +451,44 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         ),
     ),
     (
+        "zoom_in",
+        Command::ZoomIn,
+        Tr::new(
+            "Zoom the image in (made again with more pixels)",
+            "画像を拡大する（細かく作り直す）",
+        ),
+    ),
+    (
+        "zoom_out",
+        Command::ZoomOut,
+        Tr::new("Zoom the image out", "画像を縮小する"),
+    ),
+    (
+        "zoom_reset",
+        Command::ZoomReset,
+        Tr::new("Show the whole image again", "画像の全体に戻す"),
+    ),
+    (
+        "pan_left",
+        Command::PanLeft,
+        Tr::new("Move the zoomed view left", "拡大した表示を左へ動かす"),
+    ),
+    (
+        "pan_down",
+        Command::PanDown,
+        Tr::new("Move the zoomed view down", "拡大した表示を下へ動かす"),
+    ),
+    (
+        "pan_up",
+        Command::PanUp,
+        Tr::new("Move the zoomed view up", "拡大した表示を上へ動かす"),
+    ),
+    (
+        "pan_right",
+        Command::PanRight,
+        Tr::new("Move the zoomed view right", "拡大した表示を右へ動かす"),
+    ),
+    (
         "narrow_pane",
         Command::NarrowPane,
         Tr::new("Make this pane narrower", "このペインを狭める"),
@@ -1164,6 +1202,11 @@ mod tests {
         let row = |action: &str| rows.iter().find(|r| r.action == action).cloned();
         assert_eq!(row("rotate_right").unwrap().keys, "r");
         assert_eq!(row("rotate_left").unwrap().keys, "R");
+        assert_eq!(row("zoom_in").unwrap().keys, "+");
+        assert_eq!(row("zoom_out").unwrap().keys, "-");
+        assert_eq!(row("zoom_reset").unwrap().keys, "=");
+        assert_eq!(row("pan_left").unwrap().keys, "H");
+        assert_eq!(row("pan_right").unwrap().keys, "L");
     }
 
     #[test]

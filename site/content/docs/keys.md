@@ -168,6 +168,8 @@ After `Enter` on an image, a video or a document.
 | `a` | Red pen: mark up the image or page and send it to the agent (see [Red pen](@/docs/preview.md#red-pen)) |
 | `f` | Over the whole screen / back in the pane (see [Full screen](@/docs/preview.md#full-screen)) |
 | `r` / `R` | Turn the image 90° clockwise / counterclockwise; the file is not changed (see [Rotating](@/docs/preview.md#rotate)) |
+| `+` / `-` / `=` | Zoom the image in / out / back to the whole image (see [Zoom](@/docs/preview.md#zoom)) |
+| `H` / `J` / `K` / `L` | Move the zoomed view left / down / up / right |
 | `T` | An HTML file: open its text in the viewer (`m` there comes back; see [HTML files](@/docs/preview.md#html)) |
 | `{` / `}` / `_` | Make the file list narrower / wider / as wide as the preview |
 | `Enter` / `Esc` / `q` | Back to the file list |

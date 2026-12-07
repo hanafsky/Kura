@@ -112,6 +112,10 @@ fn kind_schema(kind: Kind) -> Value {
             "maximum": config::WHEEL_ROWS_MAX,
         }),
         Kind::Count => json!({"type": "integer", "minimum": 1}),
+        Kind::Scale => json!({"oneOf": [
+            {"type": "integer", "minimum": 1, "maximum": crate::zoom::SCALE_MAX},
+            {"const": "auto"},
+        ]}),
         Kind::Command => json!({"oneOf": [
             {"type": "string", "minLength": 1},
             {"type": "array", "items": {"type": "string"}, "minItems": 1},

@@ -54,6 +54,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::SystemTime;
 
+use image::DynamicImage;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect, Size},
     style::{Color, Modifier, Style},
@@ -61,11 +62,11 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
     Frame,
 };
-use ratatui_image::{
-    picker::Picker, protocol::StatefulProtocol, Resize, ResizeEncodeRender, StatefulImage,
-};
+use ratatui_image::picker::Picker;
 
+use crate::pic::{self, Pic, ViewKey};
 use crate::vfs::Fs;
+use crate::zoom::{Crop, Pan, Zoom};
 use crate::{document, html, html_serve, media};
 
 /// Largest file fetched from an ssh host for a preview, unless the config
@@ -119,8 +120,6 @@ fn lane_of(target: &Target, cache: &Path, tools: &document::Tools) -> Lane {
     }
 }
 
-const RESIZE: Resize = Resize::Fit(None);
-
 /// Index of the `n`-th media entry after (`forward`) or before `from`, and
 /// how many steps were actually taken. Fewer than `n` steps means the end of
 /// the list was reached; with 0 steps the index is `from`.
@@ -173,29 +172,6 @@ pub fn image_area(inner: Rect, info_lines: usize) -> Rect {
     Rect {
         height: inner.height - info_height,
         ..inner
-    }
-}
-
-/// Encode `protocol` for the image area `area`, exactly as the
-/// `StatefulImage` widget would when drawing it into the fitted rect (so the
-/// draw does not encode again on the UI thread). An empty area is skipped
-/// (nothing is drawn there).
-fn encode_for(protocol: &mut StatefulProtocol, area: Size) -> Result<(), String> {
-    if area.width == 0 || area.height == 0 {
-        return Ok(());
-    }
-    let fitted = protocol.size_for(RESIZE, area);
-    match protocol.needs_resize(&RESIZE, fitted) {
-        Some(size) => encode(protocol, size),
-        None => Ok(()),
-    }
-}
-
-fn encode(protocol: &mut StatefulProtocol, size: Size) -> Result<(), String> {
-    protocol.resize_encode(&RESIZE, size);
-    match protocol.last_encoding_result() {
-        Some(Err(e)) => Err(tf!("Cannot encode image: {e}", "画像を変換できない: {e}")),
-        _ => Ok(()),
     }
 }
 
@@ -423,9 +399,89 @@ impl Drop for SessionCache {
 enum Image {
     /// No image could be produced (the info lines say why).
     None,
-    Ready(Box<StatefulProtocol>),
-    /// Being re-encoded on a worker; the result carries this token.
-    Encoding(u64),
+    /// Decoded, not made for the terminal yet (the pane size was not
+    /// known when it loaded).
+    Unbuilt,
+    /// Made for this area and zoom.
+    Ready(Box<Pic>, ViewKey),
+    /// Being made again on a worker for `key`; the result carries this
+    /// token. The image made before is shown meanwhile, when it can be
+    /// drawn without encoding on the UI thread.
+    Encoding {
+        token: u64,
+        key: ViewKey,
+        old: Option<Box<Pic>>,
+    },
+}
+
+impl Image {
+    /// The image made last, to show while it is made again.
+    fn take_pic(&mut self) -> Option<Box<Pic>> {
+        match std::mem::replace(self, Image::None) {
+            Image::Ready(pic, _) | Image::Encoding { old: Some(pic), .. } => Some(pic),
+            _ => None,
+        }
+    }
+}
+
+/// Where a zoomed part of an image can be drawn again with more pixels
+/// than the decoded image has (#227).
+#[derive(Clone, Debug)]
+enum Finer {
+    /// A photo larger than [`media::MAX_PREVIEW_EDGE`]: decoded again.
+    Image { path: PathBuf, turns: u8 },
+    /// A page of a PDF (or of an Office document's PDF): drawn again.
+    Page { path: PathBuf, page: usize },
+}
+
+impl Finer {
+    /// For `target` loaded from the local file `source`. Videos, HTML
+    /// files and files with nothing finer to draw have none.
+    fn of(target: &Target, source: Option<&Path>) -> Option<Finer> {
+        let path = source?.to_path_buf();
+        if media::is_image(&target.path) {
+            Some(Finer::Image {
+                path,
+                turns: target.turns,
+            })
+        } else if document::is_document(&target.path) {
+            Some(Finer::Page {
+                path,
+                page: target.page,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Whether to draw finer for `zoom`: a page also when it is shown
+    /// whole (it was drawn at [`media::MAX_PREVIEW_EDGE`], fewer pixels than
+    /// a large pane with `image_scale` wants), a photo only when zoomed (it
+    /// would be decoded twice on every load).
+    fn wanted(self, zoom: Zoom) -> Option<Finer> {
+        match self {
+            Finer::Image { .. } if zoom.is_whole() => None,
+            f => Some(f),
+        }
+    }
+
+    /// `crop` of the decoded image of `base` pixels, drawn again `size`
+    /// pixels large (about).
+    fn draw(
+        &self,
+        base: (u32, u32),
+        crop: Crop,
+        size: (u32, u32),
+        cache: &Path,
+        tools: &document::Tools,
+    ) -> Option<DynamicImage> {
+        match self {
+            Finer::Image { path, turns } => media::decode_finer(path, *turns, base, crop),
+            Finer::Page { path, page } => {
+                document::draw_finer(path, *page, cache, tools, base, crop, size)
+            }
+        }
+    }
 }
 
 struct Entry {
@@ -440,6 +496,11 @@ struct Entry {
     /// The local file it was loaded from (the fetched copy of a file on a
     /// host), to decode again for the red pen.
     source: Option<PathBuf>,
+    /// The decoded image, made again from for another size or zoom.
+    picture: Option<Arc<DynamicImage>>,
+    /// Kitty image id: kept when the image is made again, so the terminal
+    /// replaces it rather than keeping every version.
+    id: u32,
     image: Image,
     /// Estimated memory: decoded pixels plus about as much for the encoding.
     bytes: usize,
@@ -447,14 +508,29 @@ struct Entry {
     generation: u64,
 }
 
+impl Entry {
+    /// Estimated memory: [`Entry::bytes`] plus a Kitty transmission not
+    /// sent yet.
+    fn held(&self) -> usize {
+        let pic = match &self.image {
+            Image::Ready(pic, _) | Image::Encoding { old: Some(pic), .. } => pic.bytes(),
+            _ => 0,
+        };
+        self.bytes.saturating_add(pic)
+    }
+}
+
 enum Job {
     /// Load a target; files on a host are fetched first.
     Load(Target, Option<Fetch>),
+    /// Make the decoded image of `target` for `key` again.
     Encode {
         target: Target,
         token: u64,
-        protocol: Box<StatefulProtocol>,
-        size: Size,
+        picture: Arc<DynamicImage>,
+        key: ViewKey,
+        id: u32,
+        finer: Option<Finer>,
     },
 }
 
@@ -463,8 +539,9 @@ enum Done {
     Encoded {
         target: Target,
         token: u64,
-        /// The encoded protocol, or why encoding failed.
-        result: Result<Box<StatefulProtocol>, String>,
+        key: ViewKey,
+        /// The image made, or why it could not be.
+        result: Result<Box<Pic>, String>,
     },
 }
 
@@ -526,6 +603,17 @@ impl Queue {
             .1
     }
 
+    /// The cell size images are made for.
+    fn cell(&self) -> (u16, u16) {
+        pic::cell(
+            &self
+                .picker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0,
+        )
+    }
+
     fn set_picker(&self, picker: Picker) {
         let mut current = self
             .picker
@@ -562,7 +650,14 @@ impl Queue {
     }
 
     fn push_encode(&self, job: Job) {
-        self.lock().encodes.push_back(job);
+        let mut jobs = self.lock();
+        // An older request for the same image is not wanted any more.
+        if let Job::Encode { target, .. } = &job {
+            jobs.encodes
+                .retain(|j| !matches!(j, Job::Encode { target: t, .. } if t == target));
+        }
+        jobs.encodes.push_back(job);
+        drop(jobs);
         // All: the conversion worker waits on the same condition and does
         // not take encodes.
         self.ready.notify_all();
@@ -738,23 +833,40 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
             let done = loaded.map(|loaded| {
                 let bytes = loaded.image.as_ref().map_or(0, |i| i.as_bytes().len() * 2);
                 let mut info = loaded.info;
-                let image = match loaded.image {
-                    Some(img) => {
-                        let mut protocol = picker.new_resize_protocol(img);
-                        let area = queue.lock().area;
-                        let encoded = area.map_or(Ok(()), |area| {
-                            let inner = Rect::new(0, 0, area.width, area.height);
-                            encode_for(&mut protocol, image_area(inner, info.len()).as_size())
-                        });
-                        match encoded {
-                            Ok(()) => Image::Ready(Box::new(protocol)),
-                            Err(e) => {
-                                info.push(e);
-                                Image::None
+                let id = crate::kitty::new_id();
+                let picture = loaded.image.map(Arc::new);
+                let area = queue.lock().area;
+                let image = match (&picture, area) {
+                    (None, _) => Image::None,
+                    (Some(_), None) => Image::Unbuilt,
+                    (Some(img), Some(area)) => {
+                        let inner = Rect::new(0, 0, area.width, area.height);
+                        let key = ViewKey {
+                            area: image_area(inner, info.len()).as_size(),
+                            zoom: Zoom::default(),
+                        };
+                        if key.area.width == 0 || key.area.height == 0 {
+                            Image::Unbuilt
+                        } else {
+                            let scale = crate::config::settings().image_scale();
+                            let finer = Finer::of(&target, local_source.as_deref())
+                                .and_then(|f| f.wanted(key.zoom));
+                            let base = (img.width(), img.height());
+                            let draw = |crop: Crop, size: (u32, u32)| {
+                                finer
+                                    .as_ref()
+                                    .and_then(|f| f.draw(base, crop, size, cache, &queue.tools))
+                            };
+                            let detail: pic::Detail = finer.is_some().then_some(&draw);
+                            match pic::build(&picker, scale, img, key, id, detail) {
+                                Ok(p) => Image::Ready(Box::new(p), key),
+                                Err(e) => {
+                                    info.push(e);
+                                    Image::None
+                                }
                             }
                         }
                     }
-                    None => Image::None,
                 };
                 Done::Loaded(Box::new(Entry {
                     target: target.clone(),
@@ -764,6 +876,8 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     pages: loaded.pages,
                     fetch_error,
                     source: local_source.clone(),
+                    picture,
+                    id,
                     image,
                     bytes,
                     generation,
@@ -774,18 +888,41 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
         Job::Encode {
             target,
             token,
-            mut protocol,
-            size,
+            picture,
+            key,
+            id,
+            finer,
         } => {
-            let result = encode(&mut protocol, size).map(|()| protocol);
+            let (picker, _) = queue.picker();
+            let scale = crate::config::settings().image_scale();
+            let base = (picture.width(), picture.height());
+            let draw = |crop: Crop, size: (u32, u32)| {
+                finer
+                    .as_ref()
+                    .and_then(|f| f.draw(base, crop, size, cache, &queue.tools))
+            };
+            let detail: pic::Detail = finer.is_some().then_some(&draw);
+            let result = pic::build(&picker, scale, &picture, key, id, detail).map(Box::new);
             let done = Done::Encoded {
                 target: target.clone(),
                 token,
+                key,
                 result,
             };
             (target, Some(done))
         }
     }
+}
+
+/// Why the shown image could not be zoomed or moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomStop {
+    /// Nothing with an image is shown (yet).
+    NoImage,
+    /// Already zoomed in or out as far as it goes.
+    Limit,
+    /// `H` / `J` / `K` / `L` before zooming in.
+    NotZoomed,
 }
 
 /// The preview shown in the pane opposite to the active one, with its
@@ -811,6 +948,12 @@ pub struct Previewer {
     /// [`Previewer::take_fetch_error`]).
     reported: Option<Target>,
     next_token: u64,
+    /// How far the shown image is zoomed (`+` / `-`), and where it looks.
+    /// Back to the whole image when another file or page is shown.
+    zoom: Zoom,
+    /// The image area at the last draw, to keep a zoomed view inside the
+    /// image.
+    last_area: Option<Size>,
     /// Cells the image took at the last draw (`None`: no image shown), for
     /// turning a mouse position into a pixel of the image (#144, see
     /// [`crate::mouse::cell_to_image_px`]).
@@ -854,6 +997,8 @@ impl Previewer {
             remote_max: crate::config::settings().remote_preview_max(),
             reported: None,
             next_token: 0,
+            zoom: Zoom::default(),
+            last_area: None,
             image_rect: None,
             cache,
         }
@@ -981,6 +1126,68 @@ impl Previewer {
         }
     }
 
+    /// The decoded size of the shown image, once it is shown (None for a
+    /// file without an image, or while it loads).
+    fn shown_dims(&self) -> Option<(u32, u32)> {
+        let shown = self.wanted.first().filter(|_| !self.hidden)?;
+        let e = self.entries.iter().find(|e| &e.target == shown)?;
+        if matches!(e.image, Image::None) {
+            return None;
+        }
+        e.picture.as_ref().map(|p| (p.width(), p.height()))
+    }
+
+    /// How far the shown image is zoomed.
+    pub fn zoom(&self) -> Zoom {
+        self.zoom
+    }
+
+    /// `+`: zoom the shown image in a step.
+    pub fn zoom_in(&mut self) -> Result<Zoom, ZoomStop> {
+        self.shown_dims().ok_or(ZoomStop::NoImage)?;
+        self.zoom = self.zoom.zoomed_in().ok_or(ZoomStop::Limit)?;
+        Ok(self.zoom)
+    }
+
+    /// `-`: zoom the shown image out a step (back to the whole image at
+    /// the last), keeping the view inside it.
+    pub fn zoom_out(&mut self) -> Result<Zoom, ZoomStop> {
+        let dims = self.shown_dims().ok_or(ZoomStop::NoImage)?;
+        let out = self.zoom.zoomed_out().ok_or(ZoomStop::Limit)?;
+        self.zoom = match self.last_area {
+            Some(area) => out.clamped(dims, area, self.queue.cell()),
+            None => out,
+        };
+        Ok(self.zoom)
+    }
+
+    /// `=`: the whole image again. False if it was not zoomed.
+    pub fn zoom_reset(&mut self) -> bool {
+        !std::mem::take(&mut self.zoom).is_whole()
+    }
+
+    /// `H` / `J` / `K` / `L`: move the zoomed view a quarter of what is
+    /// shown. Ok(false) at the edge of the image.
+    pub fn pan(&mut self, dir: Pan) -> Result<bool, ZoomStop> {
+        let dims = self.shown_dims().ok_or(ZoomStop::NoImage)?;
+        if self.zoom.is_whole() {
+            return Err(ZoomStop::NotZoomed);
+        }
+        let Some(area) = self.last_area else {
+            return Ok(false);
+        };
+        let moved = self.zoom.panned(dir, dims, area, self.queue.cell());
+        let changed = moved != self.zoom;
+        self.zoom = moved;
+        Ok(changed)
+    }
+
+    /// The `Enter` preview closed with the `P` pane on, which goes on
+    /// showing the same file: not zoomed there.
+    pub fn unzoom(&mut self) {
+        self.zoom = Zoom::default();
+    }
+
     /// Quarter turns clockwise the shown image is turned by (0–3).
     pub fn turns(&self) -> u8 {
         self.wanted
@@ -1031,6 +1238,10 @@ impl Previewer {
     }
 
     fn set_wanted(&mut self, wanted: Vec<Target>) {
+        // Another file, page or turn: the whole image again.
+        if self.wanted.first() != wanted.first() {
+            self.zoom = Zoom::default();
+        }
         self.wanted = wanted;
         // Forget cached entries whose file changed since.
         let stale: Vec<Target> = self
@@ -1127,6 +1338,7 @@ impl Previewer {
     /// Stop showing and drop the cache and pending work.
     pub fn close(&mut self) {
         self.hidden = false;
+        self.zoom = Zoom::default();
         self.wanted.clear();
         self.entries.clear();
         self.queue.clear();
@@ -1169,18 +1381,22 @@ impl Previewer {
                 Done::Encoded {
                     target,
                     token,
+                    key,
                     result,
                 } => {
                     if let Some(e) = self.entries.iter_mut().find(|e| {
-                        e.target == target && matches!(e.image, Image::Encoding(t) if t == token)
+                        e.target == target
+                            && matches!(e.image, Image::Encoding { token: t, .. } if t == token)
                     }) {
                         e.image = match result {
-                            Ok(protocol) => Image::Ready(protocol),
+                            Ok(pic) => Image::Ready(pic, key),
                             Err(msg) => {
                                 e.info.push(msg);
                                 Image::None
                             }
                         };
+                        // A Kitty image waiting to be sent counts too.
+                        self.evict();
                     }
                 }
             }
@@ -1212,7 +1428,7 @@ impl Previewer {
     /// Drop least recently used entries beyond the limits, never the shown one.
     fn evict(&mut self) {
         loop {
-            let total: usize = self.entries.iter().map(|e| e.bytes).sum();
+            let total: usize = self.entries.iter().map(Entry::held).sum();
             if self.entries.len() <= CACHE_ENTRIES && total <= CACHE_BYTES {
                 return;
             }
@@ -1243,6 +1459,9 @@ impl Previewer {
         }
         if shown.turns != 0 {
             title.push_str(&format!("  ↻{}°", u16::from(shown.turns) * 90));
+        }
+        if !self.zoom.is_whole() {
+            title.push_str(&format!("  {}", self.zoom.label()));
         }
         Some(title)
     }
@@ -1324,43 +1543,66 @@ impl Previewer {
         let img_area = image_area(inner, entry.info.len());
         // No room for the image (e.g. a low pane filled by video info).
         let room = img_area.width > 0 && img_area.height > 0;
-        if let (Image::Ready(protocol), true) = (&entry.image, room) {
-            let fitted = protocol.size_for(RESIZE, img_area.as_size());
-            // The pane size changed: re-encode on a worker instead of in
-            // the widget (which would block the UI thread).
-            if let Some(size) = protocol.needs_resize(&RESIZE, fitted) {
+        let key = ViewKey {
+            area: img_area.as_size(),
+            zoom: self.zoom,
+        };
+        if room {
+            self.last_area = Some(key.area);
+            let cell = self.queue.cell();
+            let dims = entry
+                .picture
+                .as_ref()
+                .map_or((0, 0), |p| (p.width(), p.height()));
+            let rebuild = match &mut entry.image {
+                Image::Unbuilt => true,
+                Image::Ready(pic, built) => {
+                    let again = pic.needs_build(*built, key, dims, cell);
+                    if !again {
+                        // The same image: compared quickly next time.
+                        *built = key;
+                    }
+                    again
+                }
+                Image::Encoding { key: asked, .. } => *asked != key,
+                Image::None => false,
+            };
+            // Made again on a worker instead of in the widget (which would
+            // block the UI thread).
+            if let (true, Some(picture)) = (rebuild, entry.picture.clone()) {
                 self.next_token += 1;
                 let token = self.next_token;
-                if let Image::Ready(protocol) =
-                    std::mem::replace(&mut entry.image, Image::Encoding(token))
-                {
-                    self.queue.push_encode(Job::Encode {
-                        target: target.clone(),
-                        token,
-                        protocol,
-                        size,
-                    });
-                }
+                let old = entry.image.take_pic();
+                entry.image = Image::Encoding { token, key, old };
+                self.queue.push_encode(Job::Encode {
+                    target: target.clone(),
+                    token,
+                    picture,
+                    key,
+                    id: entry.id,
+                    finer: Finer::of(&target, entry.source.as_deref())
+                        .and_then(|f| f.wanted(key.zoom)),
+                });
             }
         }
-        match &mut entry.image {
-            Image::Ready(protocol) if room => {
-                // Center the fitted image inside the available area.
-                let fitted = protocol.size_for(RESIZE, img_area.as_size());
-                let x = img_area.x + img_area.width.saturating_sub(fitted.width) / 2;
-                let y = img_area.y + img_area.height.saturating_sub(fitted.height) / 2;
-                let centered = Rect::new(x, y, fitted.width, fitted.height);
-                self.image_rect = Some(centered);
-                f.render_stateful_widget(
-                    StatefulImage::default().resize(RESIZE),
-                    centered,
-                    protocol.as_mut(),
-                );
-            }
-            Image::Encoding(_) => {
+        let area = img_area.as_size();
+        let shown = match &mut entry.image {
+            Image::Ready(pic, _) if room => Some(pic),
+            Image::Encoding { old: Some(pic), .. } if room && !pic.needs_resize(area) => Some(pic),
+            Image::Encoding { .. } | Image::Unbuilt => {
                 draw_loading(f, img_area, Tr::new("Loading…", "読み込み中…").get());
+                None
             }
-            Image::Ready(_) | Image::None => {}
+            Image::Ready(..) | Image::None => None,
+        };
+        if let Some(pic) = shown {
+            // Center the fitted image inside the available area.
+            let fitted = pic.fitted(area);
+            let x = img_area.x + img_area.width.saturating_sub(fitted.width) / 2;
+            let y = img_area.y + img_area.height.saturating_sub(fitted.height) / 2;
+            let centered = Rect::new(x, y, fitted.width, fitted.height);
+            self.image_rect = Some(centered);
+            pic.render(centered, f.buffer_mut());
         }
 
         let lines: Vec<Line> = entry
@@ -1404,6 +1646,8 @@ fn draw_loading(f: &mut Frame, area: Rect, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pic::{encode_for, RESIZE};
+    use ratatui_image::ResizeEncodeRender;
     use std::time::{Duration, Instant};
 
     const T: bool = true;
@@ -1485,6 +1729,11 @@ mod tests {
         assert!(protocol.last_encoding_result().is_none());
     }
 
+    /// Whether `e` has an image (made for the terminal or not yet).
+    fn has_image(e: &Entry) -> bool {
+        !matches!(e.image, Image::None) && e.picture.is_some()
+    }
+
     fn write_png(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
         image::DynamicImage::new_rgb8(16, 8).save(&path).unwrap();
@@ -1511,7 +1760,7 @@ mod tests {
         wait_loaded(&mut p, &a);
         wait_loaded(&mut p, &b);
         let e = p.entries.iter().find(|e| e.target.path == a).unwrap();
-        assert!(matches!(e.image, Image::Ready(_)));
+        assert!(has_image(e));
         assert_eq!(e.info.len(), 1);
 
         // Stepping to the prefetched one needs no new load.
@@ -1525,11 +1774,13 @@ mod tests {
 
     #[test]
     fn a_new_picker_reloads_the_wanted_images_with_it() {
-        use ratatui_image::{picker::ProtocolType, protocol::StatefulProtocolType};
+        use ratatui_image::picker::ProtocolType;
         let dir = tempfile::tempdir().unwrap();
         let a = write_png(dir.path(), "a.png");
         let b = write_png(dir.path(), "b.png");
         let mut p = Previewer::new(Picker::halfblocks());
+        // The pane size is known: loads make the image for it.
+        p.queue.lock().area = Some(Size::new(40, 20));
         p.show(a.clone(), vec![b.clone()]);
         wait_loaded(&mut p, &a);
 
@@ -1544,13 +1795,10 @@ mod tests {
         for path in [&a, &b] {
             let e = p.entries.iter().find(|e| &e.target.path == path).unwrap();
             assert_eq!(e.generation, 1);
-            let Image::Ready(protocol) = &e.image else {
+            let Image::Ready(pic, _) = &e.image else {
                 panic!("no image");
             };
-            assert!(matches!(
-                protocol.protocol_type(),
-                StatefulProtocolType::Kitty(_)
-            ));
+            assert!(matches!(**pic, Pic::Kitty(_)));
         }
     }
 
@@ -1604,13 +1852,12 @@ mod tests {
         wait_loaded(&mut p, &a);
         assert!(!p.busy());
         let e = p.entries.iter().find(|e| e.target.path == a).unwrap();
-        let Image::Ready(protocol) = &e.image else {
+        let Image::Ready(pic, _) = &e.image else {
             panic!("no image");
         };
         // Already encoded for the area the draw will use.
         let img = image_area(Rect::new(0, 0, inner.width, inner.height), e.info.len());
-        let fitted = protocol.size_for(RESIZE, img.as_size());
-        assert_eq!(protocol.needs_resize(&RESIZE, fitted), None);
+        assert!(!pic.needs_resize(img.as_size()));
     }
 
     #[test]
@@ -1789,6 +2036,259 @@ exit 1",
     }
 
     /// Needs poppler (`pdftoppm`, `pdfinfo`); skipped without it.
+    fn kitty_picker() -> Picker {
+        use ratatui_image::picker::ProtocolType;
+        #[expect(deprecated, reason = "a test: the font size is given")]
+        let mut kitty = Picker::from_fontsize(ratatui_image::FontSize::new(8, 16));
+        kitty.set_protocol_type(ProtocolType::Kitty);
+        kitty
+    }
+
+    /// Draw `p` into a `w` x `h` screen; the cells drawn.
+    fn draw(p: &mut Previewer, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| p.draw_body(f, f.area())).unwrap();
+        term.backend().buffer().clone()
+    }
+
+    /// Draw until the shown image is made for what is drawn.
+    fn draw_until_ready(p: &mut Previewer, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        let start = Instant::now();
+        loop {
+            let buf = draw(p, w, h);
+            let shown = p.wanted[0].clone();
+            let e = p.entries.iter().find(|e| e.target == shown);
+            if let Some(Image::Ready(_, key)) = e.map(|e| &e.image) {
+                if key.zoom == p.zoom {
+                    return buf;
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "not made");
+            p.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The value of `key` (`c`, `r`, `s`, `v`) of the Kitty transmission
+    /// drawn into `buf`.
+    fn stated(buf: &ratatui::buffer::Buffer, key: &str) -> Option<u32> {
+        let all: String = buf
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        let first = all.split("\x1b_G").nth(1)?;
+        let keys = first.split(';').next()?;
+        keys.split(',')
+            .find_map(|kv| kv.strip_prefix(&format!("{key}=")))
+            .and_then(|v| v.parse().ok())
+    }
+
+    /// The `c=` and `r=` of the Kitty transmission drawn into `buf`.
+    fn stated_cells(buf: &ratatui::buffer::Buffer) -> Option<(u16, u16)> {
+        let n = |k| stated(buf, k).and_then(|v| u16::try_from(v).ok());
+        Some((n("c")?, n("r")?))
+    }
+
+    /// Placeholder cells in `buf`: (columns of the widest row, rows).
+    fn placeholder_grid(buf: &ratatui::buffer::Buffer) -> (u16, u16) {
+        let area = buf.area;
+        let mut rows = 0;
+        let mut widest = 0;
+        for y in 0..area.height {
+            let n = (0..area.width)
+                .filter(|&x| buf[(x, y)].symbol().contains('\u{10EEEE}'))
+                .count();
+            if n > 0 {
+                rows += 1;
+                widest = widest.max(u16::try_from(n).unwrap());
+            }
+        }
+        (widest, rows)
+    }
+
+    #[test]
+    fn kitty_draws_the_cells_it_states_zoomed_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.png");
+        std::fs::write(&a, png_bytes(800, 400)).unwrap();
+        let mut p = Previewer::new(kitty_picker());
+        p.show(a.clone(), vec![]);
+        p.wait_idle();
+        // 40x21 cells, one line of info: 40x20 for the image (320x320
+        // px): 320x160 px, 40x10 cells.
+        let buf = draw_until_ready(&mut p, 40, 21);
+        assert_eq!(stated_cells(&buf), Some((40, 10)));
+        assert_eq!(placeholder_grid(&buf), (40, 10));
+
+        // Zoomed ×2: 640x320 px, 320x320 of it shown, the whole area.
+        p.zoom_in().unwrap();
+        p.zoom_in().unwrap();
+        let buf = draw_until_ready(&mut p, 40, 21);
+        assert_eq!(stated_cells(&buf), Some((40, 20)));
+        assert_eq!(placeholder_grid(&buf), (40, 20));
+        assert_eq!(p.title().as_deref(), Some("a.png  ×2"));
+    }
+
+    #[test]
+    fn the_old_image_stays_while_the_zoomed_one_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.png");
+        std::fs::write(&a, png_bytes(800, 400)).unwrap();
+        let mut p = Previewer::new(kitty_picker());
+        p.show(a.clone(), vec![]);
+        p.wait_idle();
+        draw_until_ready(&mut p, 40, 21);
+        p.zoom_in().unwrap();
+        // Asked for but not received: the image made before is drawn.
+        let buf = draw(&mut p, 40, 21);
+        assert!(matches!(p.entries[0].image, Image::Encoding { .. }));
+        assert_eq!(placeholder_grid(&buf), (40, 10));
+    }
+
+    #[test]
+    fn panning_keeps_the_view_inside_the_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.png");
+        std::fs::write(&a, png_bytes(800, 400)).unwrap();
+        let mut p = Previewer::new(kitty_picker());
+        p.show(a.clone(), vec![]);
+        p.wait_idle();
+        draw_until_ready(&mut p, 40, 21);
+        assert_eq!(p.pan(Pan::Left), Err(ZoomStop::NotZoomed));
+        for _ in 0..3 {
+            p.zoom_in().unwrap();
+        }
+        let area = p.last_area.unwrap();
+        let mut moved = 0;
+        while p.pan(Pan::Right).unwrap() {
+            moved += 1;
+            assert!(moved < 100, "never stops");
+        }
+        assert!(moved > 0);
+        let l = crate::zoom::layout((800, 400), area, (8, 16), p.zoom).unwrap();
+        assert_eq!(l.crop.x + l.crop.w, 800, "at the right edge, not past it");
+        // Zoomed out from the edge: still inside.
+        p.zoom_out().unwrap();
+        let l = crate::zoom::layout((800, 400), area, (8, 16), p.zoom).unwrap();
+        assert!(l.crop.x + l.crop.w <= 800);
+        // And it is drawn so.
+        let buf = draw_until_ready(&mut p, 40, 21);
+        assert!(stated_cells(&buf).is_some());
+    }
+
+    #[test]
+    fn showing_the_same_file_again_keeps_the_zoom() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_png(dir.path(), "a.png");
+        let b = write_png(dir.path(), "b.png");
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show(a.clone(), vec![b.clone()]);
+        assert_eq!(p.zoom_in(), Err(ZoomStop::NoImage), "not loaded yet");
+        p.wait_idle();
+        p.zoom_in().unwrap();
+        // The `P` pane asks again on every draw.
+        p.show(a.clone(), vec![b.clone()]);
+        assert!(!p.zoom().is_whole());
+        p.show(b.clone(), vec![a.clone()]);
+        assert!(p.zoom().is_whole());
+    }
+
+    #[test]
+    fn a_large_photo_is_decoded_again_when_zoomed() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("big.png");
+        // Wider than the preview keeps it (2048): 4096x64, a gradient.
+        let mut img = image::RgbImage::new(4096, 64);
+        for (x, _, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgb([(x / 16 % 256) as u8, 0, 0]);
+        }
+        img.save(&a).unwrap();
+        let base = (2048, 32);
+        let crop = Crop {
+            x: 1024,
+            y: 0,
+            w: 512,
+            h: 32,
+        };
+        let finer = media::decode_finer(&a, 0, base, crop).unwrap();
+        assert_eq!((finer.width(), finer.height()), (1024, 64));
+        // The same part: it starts at x = 2048 of the file.
+        assert_eq!(
+            finer.to_rgb8().get_pixel(0, 0)[0],
+            128,
+            "x = 2048: 2048 / 16"
+        );
+        // A file no larger than the preview has nothing finer.
+        assert!(media::decode_finer(&a, 0, (4096, 64), crop).is_none());
+    }
+
+    #[test]
+    fn a_pdf_page_is_drawn_again_when_zoomed() {
+        if !poppler() {
+            eprintln!("skipped: pdftoppm / pdfinfo not found");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("doc.pdf");
+        std::fs::write(&pdf, document::tests::tiny_pdf(1)).unwrap();
+        let mut p = Previewer::new(kitty_picker());
+        p.show(pdf.clone(), vec![]);
+        p.wait_idle();
+        draw_until_ready(&mut p, 40, 21);
+        let e = &p.entries[0];
+        let base = e.picture.as_ref().map(|i| (i.width(), i.height())).unwrap();
+        let crop = Crop {
+            x: base.0 / 4,
+            y: base.1 / 4,
+            w: base.0 / 8,
+            h: base.1 / 8,
+        };
+        let size = (crop.w * 3, crop.h * 3);
+        let finer = Finer::of(&e.target, e.source.as_deref()).expect("a page");
+        let img = finer
+            .draw(base, crop, size, &p.cache.dir, &p.queue.tools)
+            .expect("drawn again");
+        // About the size asked for, from the crop only.
+        assert!(img.width().abs_diff(size.0) <= 2, "{}", img.width());
+        assert!(img.height().abs_diff(size.1) <= 2, "{}", img.height());
+        // Its working file is gone.
+        let left: Vec<_> = std::fs::read_dir(&p.cache.dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("finer-"))
+            .collect();
+        assert!(left.is_empty());
+        // Zoomed, the preview asks for it and gets an image.
+        for _ in 0..4 {
+            p.zoom_in().unwrap();
+        }
+        let buf = draw_until_ready(&mut p, 40, 21);
+        assert!(stated_cells(&buf).is_some());
+    }
+
+    /// A whole page in a large pane: drawn again with the pixels the
+    /// scale asks for, more than the 2048 it was first drawn at.
+    #[test]
+    fn a_whole_pdf_page_gets_the_pixels_the_scale_asks_for() {
+        if !poppler() {
+            eprintln!("skipped: pdftoppm / pdfinfo not found");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("doc.pdf");
+        std::fs::write(&pdf, document::tests::tiny_pdf(1)).unwrap();
+        let mut p = Previewer::new(kitty_picker());
+        p.show(pdf.clone(), vec![]);
+        p.wait_idle();
+        let buf = draw_until_ready(&mut p, 250, 141);
+        let page = p.entries[0].picture.as_ref().unwrap();
+        assert_eq!(page.width().max(page.height()), 2048);
+        let (w, h) = (stated(&buf, "s").unwrap(), stated(&buf, "v").unwrap());
+        assert!(w.max(h) > 2048, "{w}x{h}");
+        assert!(u64::from(w) * u64::from(h) <= crate::kitty::MAX_PIXELS);
+    }
+
     #[test]
     fn turns_document_pages_and_prefetches_the_next_one() {
         if !poppler() {
@@ -1814,10 +2314,12 @@ exit 1",
         assert_eq!(pages, [0, 1, 0]);
         assert!(p.entries.iter().any(|e| e.target.page == 1));
         let e = p.entries.iter().find(|e| e.target.path == pdf).unwrap();
-        assert!(matches!(e.image, Image::Ready(_)));
+        assert!(has_image(e));
         assert!(e.info[0].starts_with("PDF  "), "{:?}", e.info);
 
+        p.zoom_in().unwrap();
         assert_eq!(p.step_page(1, true), Some(1));
+        assert!(p.zoom().is_whole(), "another page: the whole page");
         // Page 2 was prefetched: only page 3 is left to load.
         let loads: Vec<usize> = p
             .queue
@@ -1917,13 +2419,15 @@ exit 1",
         }
     }
 
-    /// Cells the entry of `target` takes in a large area, once loaded.
+    /// The decoded size of the entry of `target`, once loaded.
     fn cells(p: &Previewer, target: &Target) -> Size {
         let e = p.entries.iter().find(|e| &e.target == target).unwrap();
-        match &e.image {
-            Image::Ready(protocol) => protocol.size_for(RESIZE, Size::new(200, 200)),
-            _ => panic!("no image"),
-        }
+        assert!(has_image(e), "no image");
+        let pic = e.picture.as_ref().expect("decoded");
+        Size::new(
+            u16::try_from(pic.width()).unwrap(),
+            u16::try_from(pic.height()).unwrap(),
+        )
     }
 
     #[test]
@@ -2052,7 +2556,7 @@ exit 1",
         wait_for(&mut p, Some("web"), path);
         assert!(info_of(&p, Some("web"), path)[0].starts_with("32x8  PNG"));
         let e = p.entries.iter().find(|e| e.target.path == path).unwrap();
-        assert!(matches!(e.image, Image::Ready(_)));
+        assert!(has_image(e));
 
         // The copy keeps its name, under a directory keyed by the file.
         let cache = p.cache.dir.clone();
@@ -2373,6 +2877,8 @@ exit 1",
                 pages: None,
                 fetch_error: None,
                 source: None,
+                picture: None,
+                id: 0,
                 image: Image::None,
                 bytes: 1,
                 generation: 0,

@@ -95,7 +95,8 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 | 設定 | 値 | 環境変数 | 効果 |
 | --- | --- | --- | --- |
 | `image_protocol` | `"auto"`（既定） · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` | プレビューの画像プロトコル。`auto` は判定します。 |
-| `cell_size` | ピクセル単位の `"幅x高さ"`（例 `"12x32"`） | `KURA_CELL_SIZE` | 画像のプレビューに使う文字のセルの大きさ。端末が教えてくれないときに指定します。 |
+| `cell_size` | ピクセル単位の `"幅x高さ"`（例 `"12x32"`） | `KURA_CELL_SIZE` | 画像のプレビューに使う文字のセルの大きさ。端末が教えてくれないときに指定します。herdr などのマルチプレクサの中では、まず外して試してください。Kitty では画像が何セル分かを kura が端末に伝えるので、マルチプレクサが仮定するセルの大きさで画像が切れることはもうありません。マルチプレクサが知らせる値と違う `cell_size` は、画像を粗く（または重く）するだけです（[くっきり表示](@/docs/preview.ja.md#sharper) を参照）。 |
+| `image_scale` | `"auto"`（既定） · `1`〜`4` | — | Kitty のプロトコルで、画像を、占めるセルのピクセル数のこの倍で作ります。端末がセルに合わせて縮めるので、セルが小さい（または 8x16 と仮定された）画面でくっきりします。`auto` は 8x16 のセルで 2、6x12 で 3、12x32 以上で 1。元の画像より多いピクセルにはしません。Sixel・iTerm2・ハーフブロックでは効きません。`Ctrl-r` で読み直すと、その後に作る画像から効きます（[くっきり表示](@/docs/preview.ja.md#sharper) を参照）。 |
 | `remote_max_size` | 大きさ：`"64MiB"`（既定）、`"200MB"` など（単位は `B`・`KB`・`MB`・`GB`・`KiB`・`MiB`・`GiB`。`MB` は 1000²、`MiB` は 1024²）、またはバイト数の整数 | — | 画像・動画・文書のプレビューのために ssh の接続先から取ってくるファイルの上限（[ssh の接続先](@/docs/ssh.ja.md) を参照）。0 より大きい値にします。「無制限」の書き方はないので、大きな値を書いてください。 |
 | `fullscreen` | `false`（既定） · `true` | — | 画像・動画・文書のプレビューを全画面で開く。kura の実行中は `f` で切り替えられ、次のプレビューは前回の状態で開きます（[全画面](@/docs/preview.ja.md#full-screen) を参照）。起動時に読みます。 |
 | `herdr_zoom` | `true`（既定） · `false` | — | herdr の中で、全画面のプレビューの間と動画の再生中（`w`）は kura のペインを拡大し、終わったら元に戻す（もともと拡大していたらそのまま）。Herdr.app や herdr の外では何もしません。`Ctrl-r` で反映します。 |
@@ -365,6 +366,13 @@ mode = "background"
 | `toggle_fullscreen` | プレビューを全画面／反対のペインで見る（`f`） | preview |
 | `rotate_right` | 画像を右に 90° 回して見る。ファイルは変えない（`r`） | preview |
 | `rotate_left` | 画像を左に 90° 回して見る。ファイルは変えない（`R`） | preview |
+| `zoom_in` | 画像を拡大する。細かく作り直す（`+`） | preview |
+| `zoom_out` | 画像を縮小する（`-`） | preview |
+| `zoom_reset` | 画像の全体に戻す（`=`） | preview |
+| `pan_left` | 拡大した表示を左へ動かす（`H`） | preview |
+| `pan_down` | 拡大した表示を下へ動かす（`J`） | preview |
+| `pan_up` | 拡大した表示を上へ動かす（`K`） | preview |
+| `pan_right` | 拡大した表示を右へ動かす（`L`） | preview |
 | `narrow_pane` | このペインを狭める（`{`） | filer, preview |
 | `widen_pane` | このペインを広げる（`}`） | filer, preview |
 | `equal_panes` | 左右のペインを同じ幅に戻す（`_`） | filer, preview |

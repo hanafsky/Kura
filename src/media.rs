@@ -218,6 +218,35 @@ fn decode_image(path: &Path) -> io::Result<DynamicImage> {
     }
 }
 
+/// The part `crop` of the image `path`, cut out of the file at its full
+/// size, for a zoomed preview (#227). `crop` is in pixels of the preview
+/// image of `base` pixels (at most [`MAX_PREVIEW_EDGE`]) turned by
+/// `turns`. None when the file has no more pixels than that, or cannot be
+/// decoded. Slow (the whole file is decoded again): call it off the UI
+/// thread.
+pub fn decode_finer(
+    path: &Path,
+    turns: u8,
+    base: (u32, u32),
+    crop: crate::zoom::Crop,
+) -> Option<DynamicImage> {
+    let full = rotate(decode_native(path).ok()?, turns);
+    let (fw, fh) = (full.width(), full.height());
+    if (fw <= base.0 && fh <= base.1) || base.0 == 0 || base.1 == 0 {
+        return None;
+    }
+    let to_full = |v: u32, total: u32, base: u32| {
+        u32::try_from(u64::from(v) * u64::from(total) / u64::from(base))
+            .unwrap_or(total)
+            .min(total)
+    };
+    let x = to_full(crop.x, fw, base.0);
+    let y = to_full(crop.y, fh, base.1);
+    let w = to_full(crop.w, fw, base.0).clamp(1, fw - x.min(fw - 1));
+    let h = to_full(crop.h, fh, base.1).clamp(1, fh - y.min(fh - 1));
+    Some(full.crop_imm(x, y, w, h))
+}
+
 /// Quarter turns clockwise (0–3) the preview is turned by (`r` / `R`).
 pub fn rotate(img: DynamicImage, turns: u8) -> DynamicImage {
     match turns % 4 {
