@@ -147,6 +147,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     setting(
         "general",
+        "line_numbers",
+        Kind::OneOf(crate::line_numbers::CHOICES),
+        None,
+        "Numbers on the left of the file list: \"relative\" (default: the cursor row its own number, the others how far they are from it, for `12j`), \"absolute\" or \"off\"",
+    ),
+    setting(
+        "general",
         "mouse",
         Kind::Bool,
         Some("KURA_MOUSE"),
@@ -522,6 +529,13 @@ impl Settings {
         self.text("general", "wheel_rows")
             .and_then(|t| t.parse::<usize>().ok())
             .unwrap_or(crate::mouse::WHEEL_ROWS)
+    }
+
+    /// `[general] line_numbers` (default relative, #228).
+    pub fn line_numbers(&self) -> crate::line_numbers::LineNumbers {
+        self.text("general", "line_numbers")
+            .and_then(crate::line_numbers::LineNumbers::from_name)
+            .unwrap_or(crate::line_numbers::LineNumbers::Relative)
     }
 
     /// `[log] human_changes` (default true).
@@ -2543,6 +2557,26 @@ run = "tar --files={files}"
             assert_eq!(errs[0].item, "startup.pane_ratio", "{bad}");
             assert_eq!(ratio(&text), 500);
         }
+    }
+
+    #[test]
+    fn line_numbers_are_relative_unless_set() {
+        use crate::line_numbers::LineNumbers;
+        let mode = |text: &str| parse(text).0.settings.line_numbers();
+        assert_eq!(mode(""), LineNumbers::Relative);
+        for (name, want) in [
+            ("relative", LineNumbers::Relative),
+            ("absolute", LineNumbers::Absolute),
+            ("off", LineNumbers::Off),
+        ] {
+            let text = format!("[general]\nline_numbers = \"{name}\"\n");
+            assert_eq!(errors(&text), [], "{name}");
+            assert_eq!(mode(&text), want);
+        }
+        // A mistake is reported and keeps the default.
+        let text = "[general]\nline_numbers = \"on\"\n";
+        assert_eq!(errors(text)[0].item, "general.line_numbers");
+        assert_eq!(mode(text), LineNumbers::Relative);
     }
 
     #[test]

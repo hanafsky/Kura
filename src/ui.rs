@@ -13,6 +13,7 @@ use crate::{
     delete_confirm::{dialog_lines, dialog_title, DeleteKind},
     git::FileStatus,
     i18n::{tf, Tr},
+    line_numbers::{self, LineNumbers},
     mode::Mode,
     mode::PaneType,
     mode::PatternKind,
@@ -1423,16 +1424,31 @@ fn recency_style(recency: Option<Recency>) -> Style {
 
 /// What a pane shows besides its listing: the folder totals (`I`) and
 /// the free space of its disk.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct PaneExtras<'a> {
     sizes: Option<&'a crate::dir_size::Sizes>,
     free: Option<u64>,
+    /// `[general] line_numbers` (#228).
+    numbers: LineNumbers,
+}
+
+/// Nothing besides the listing; no line numbers (the setting's default
+/// comes from [`pane_extras`]).
+impl Default for PaneExtras<'_> {
+    fn default() -> Self {
+        PaneExtras {
+            sizes: None,
+            free: None,
+            numbers: LineNumbers::Off,
+        }
+    }
 }
 
 fn pane_extras<'a>(app: &'a App, pane: &Pane) -> PaneExtras<'a> {
     PaneExtras {
         sizes: Some(&app.sizes),
         free: app.free_space.of(&pane.location),
+        numbers: app.config_file.settings.line_numbers(),
     }
 }
 
@@ -1491,10 +1507,23 @@ fn draw_pane(
         let style = Style::default().fg(Color::DarkGray);
         block = block.title_bottom(Line::from(Span::styled(free, style)).right_aligned());
     }
+    // The rows shown: scrolled only as far as needed to show the cursor.
+    let inner = block.inner(area);
+    let height = usize::from(inner.height);
+    let len = pane.items.len();
+    let cursor = pane.selected.min(len.saturating_sub(1));
+    let first = line_numbers::first_row(cursor, height);
     // Cells left for the name: the borders, `>> `, the marker and the git
     // status column (inside a repository) are fixed.
     let fixed = 2 + 3 + 2 + if pane.git.is_some() { 2 } else { 0 };
     let avail = (area.width as usize).saturating_sub(fixed);
+    // The line numbers (#228) go before the columns, but not when they
+    // would leave the name hardly any room.
+    let numbers_width = match line_numbers::width(extras.numbers, len, cursor, first, height) {
+        w if avail.saturating_sub(w) >= line_numbers::NAME_ROOM => w,
+        _ => 0,
+    };
+    let avail = avail.saturating_sub(numbers_width);
     let columns = if pane.show_columns {
         Columns::fit(avail)
     } else {
@@ -1570,13 +1599,35 @@ fn draw_pane(
             ListItem::new(Line::from(spans))
         })
         .collect();
-    let mut state = ListState::default();
+    let mut state = ListState::default().with_offset(first);
     state.select(Some(pane.selected));
     let list = List::new(items)
-        .block(block)
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(">> ");
-    f.render_stateful_widget(list, area, &mut state);
+    f.render_widget(block, area);
+    // The numbers on the left, outside the highlighted row; the list keeps
+    // the rows (and so the mouse, which only looks at them) as they were.
+    let numbers_width = u16::try_from(numbers_width).unwrap_or(0).min(inner.width);
+    let [numbers_area, list_area] =
+        Layout::horizontal([Constraint::Length(numbers_width), Constraint::Fill(1)]).areas(inner);
+    f.render_stateful_widget(list, list_area, &mut state);
+    if numbers_width > 0 {
+        let lines: Vec<Line> = (first..len.min(first.saturating_add(height)))
+            .filter_map(|row| {
+                let n = line_numbers::number(extras.numbers, row, cursor)?;
+                let style = if row == cursor {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::DarkGray)
+                };
+                Some(Line::from(Span::styled(
+                    line_numbers::label(n, usize::from(numbers_width)),
+                    style,
+                )))
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines), numbers_area);
+    }
     state.offset()
 }
 
@@ -2760,6 +2811,215 @@ mod tests {
             .collect()
     }
 
+    /// The rows of the pane drawn `w` cells wide with line numbers
+    /// `numbers` and the cursor on `cursor`.
+    fn numbered_cells(
+        pane: &mut Pane,
+        w: u16,
+        numbers: LineNumbers,
+        cursor: usize,
+    ) -> Vec<Vec<String>> {
+        pane.selected = cursor;
+        let h = pane.items.len() as u16 + 2;
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let extras = PaneExtras {
+            numbers,
+            ..PaneExtras::default()
+        };
+        term.draw(|f| {
+            draw_pane(f, f.area(), pane, true, SystemTime::now(), &[], extras);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        (1..h - 1)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn line_numbers_come_first_and_keep_the_columns_in_line() {
+        let (_tmp, mut pane, _) = columns_pane();
+        let w = 50;
+        let plain = numbered_cells(&mut pane, w, LineNumbers::Off, 2);
+        let rel = numbered_cells(&mut pane, w, LineNumbers::Relative, 2);
+        let abs = numbered_cells(&mut pane, w, LineNumbers::Absolute, 2);
+        // Off: as before, the row starts with the cursor mark or blanks.
+        assert_eq!(text(&plain[2][1..4]), ">> ");
+        assert_eq!(text(&plain[0][1..4]), "   ");
+        // Two digits and a space before `>> `: the cursor row its own
+        // number, the others how far they are.
+        let starts: Vec<String> = rel.iter().map(|r| text(&r[1..7])).collect();
+        assert_eq!(starts, [" 2    ", " 1    ", " 3 >> ", " 1    "]);
+        let starts: Vec<String> = abs.iter().map(|r| text(&r[1..7])).collect();
+        assert_eq!(starts, [" 1    ", " 2    ", " 3 >> ", " 4    "]);
+        // The columns stay where they were, on every row; the name is the
+        // one that gives up the room.
+        for rows in [&rel, &abs] {
+            for (i, row) in rows.iter().enumerate() {
+                // The size and the date, with the space before each.
+                let columns = w as usize - 1 - (1 + columns::SIZE_WIDTH + 1 + columns::DATE_WIDTH);
+                assert_eq!(tail(row, columns), tail(&plain[i], columns), "{i}");
+                assert!(text(row).contains(['*', ' ']));
+            }
+            assert!(text(&rows[1]).contains("notes.txt"));
+            assert!(text(&rows[2]).contains('…'), "{}", text(&rows[2]));
+        }
+    }
+
+    #[test]
+    fn line_numbers_are_left_out_of_a_very_narrow_pane() {
+        let (_tmp, mut pane, _) = columns_pane();
+        pane.show_columns = false;
+        // Borders 2, `>> ` 3, marker 2, numbers 3: the name needs 8 more.
+        let enough = 2 + 3 + 2 + 3 + line_numbers::NAME_ROOM as u16;
+        let rows = numbered_cells(&mut pane, enough, LineNumbers::Relative, 0);
+        assert_eq!(text(&rows[0][1..4]), " 1 ", "{rows:?}");
+        let rows = numbered_cells(&mut pane, enough - 1, LineNumbers::Relative, 0);
+        assert_eq!(text(&rows[0][1..4]), ">> ", "{rows:?}");
+        assert_eq!(text(&rows[1][1..4]), "   ", "{rows:?}");
+    }
+
+    /// An app listing `n` files (`f00`, `f01`, ...) with the config file
+    /// `config` in use.
+    fn numbered_app(n: usize, config: &str) -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("work");
+        std::fs::create_dir(&dir).unwrap();
+        for i in 0..n {
+            std::fs::write(dir.join(format!("f{i:02}")), "").unwrap();
+        }
+        let file = tmp.path().join("config.toml");
+        std::fs::write(&file, config).unwrap();
+        let (config, errors) = crate::config::read_file(&file, true);
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut app = App::with_dir(ratatui_image::picker::Picker::halfblocks(), dir).unwrap();
+        app.config_file.settings = config.settings;
+        (tmp, app)
+    }
+
+    /// The number at the left of each row of the left pane (rows 2.. of
+    /// the screen), `None` where there is none.
+    fn left_numbers(rows: &[String]) -> Vec<Option<usize>> {
+        rows[2..rows.len() - 2]
+            .iter()
+            .map(|r| {
+                let digits: String = r
+                    .chars()
+                    .skip(1)
+                    .skip_while(|c| *c == ' ')
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                digits.parse().ok()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_file_list_numbers_rows_relative_to_the_cursor_by_default() {
+        let (_tmp, mut app) = numbered_app(5, "");
+        app.left.selected = 2;
+        // Header, border, 5 rows, border, status line.
+        let rows = full_screen(&mut app, 60, 9);
+        assert_eq!(
+            left_numbers(&rows),
+            [Some(2), Some(1), Some(3), Some(1), Some(2)],
+            "{rows:#?}"
+        );
+        let (_tmp, mut app) = numbered_app(5, "[general]\nline_numbers = \"off\"\n");
+        app.left.selected = 2;
+        let rows = full_screen(&mut app, 60, 9);
+        assert_eq!(left_numbers(&rows), [None; 5], "{rows:#?}");
+    }
+
+    #[test]
+    fn a_shown_number_with_j_or_k_goes_to_its_row() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for config in ["", "[general]\nline_numbers = \"relative\"\n"] {
+            // Longer than the screen, with the cursor scrolled down.
+            let (_tmp, mut app) = numbered_app(40, config);
+            let cursor = 23;
+            app.left.selected = cursor;
+            // Header, border, 12 rows, border, status line.
+            let rows = full_screen(&mut app, 60, 16);
+            let first = app.screen.left.unwrap().offset;
+            assert_eq!(first, cursor - 11, "scrolled only to show the cursor");
+            let numbers = left_numbers(&rows);
+            assert_eq!(numbers.len(), 12);
+            for (i, n) in numbers.into_iter().enumerate() {
+                let row = first + i;
+                let n = n.unwrap_or_else(|| panic!("no number on row {row}: {rows:#?}"));
+                // Each row is the file it says it is.
+                let name = format!("f{row:02}");
+                assert!(rows[2 + i].contains(&name), "{name}: {}", rows[2 + i]);
+                if row == cursor {
+                    assert_eq!(n, cursor + 1);
+                    continue;
+                }
+                let key = if row > cursor { 'j' } else { 'k' };
+                let mut keys = crate::input::KeyState::default();
+                let typed: Vec<char> = n.to_string().chars().chain([key]).collect();
+                let mut cmd = None;
+                for c in typed {
+                    cmd = keys.translate(
+                        &app.mode,
+                        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+                    );
+                }
+                let _ = app.apply(cmd.expect("a move"));
+                assert_eq!(app.left.selected, row, "{n}{key} from {cursor}");
+                app.left.selected = cursor;
+            }
+        }
+    }
+
+    #[test]
+    fn absolute_numbers_are_the_rows_from_one() {
+        let (_tmp, mut app) = numbered_app(40, "[general]\nline_numbers = \"absolute\"\n");
+        app.left.selected = 23;
+        let rows = full_screen(&mut app, 60, 16);
+        let first = app.screen.left.unwrap().offset;
+        let want: Vec<Option<usize>> = (first + 1..=first + 12).map(Some).collect();
+        assert_eq!(left_numbers(&rows), want, "{rows:#?}");
+    }
+
+    #[test]
+    fn a_click_on_the_number_or_the_name_picks_the_row_shown_there() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let (_tmp, mut app) = numbered_app(40, "");
+        app.left.selected = 23;
+        let rows = full_screen(&mut app, 60, 16);
+        let first = app.screen.left.unwrap().offset;
+        let y = 6u16;
+        let row = first + usize::from(y) - 2;
+        assert!(rows[usize::from(y)].contains(&format!("f{row:02}")));
+        for x in [1u16, 2, 3, 12, 20] {
+            let ev = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            };
+            let action = crate::mouse::MouseState::default()
+                .translate(
+                    &app.screen,
+                    &app.mode,
+                    app.pane_ratio,
+                    false,
+                    ev,
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+            assert_eq!(
+                action.commands,
+                [crate::command::Command::ClickPane {
+                    pane: PaneType::Left,
+                    row: Some(row),
+                }],
+                "{x}"
+            );
+        }
+    }
+
     /// A row as text: the cell after a wide character is skipped.
     fn text(row: &[String]) -> String {
         let mut out = String::new();
@@ -2828,6 +3088,7 @@ mod tests {
             let extras = PaneExtras {
                 sizes: Some(&sizes),
                 free,
+                ..PaneExtras::default()
             };
             term.draw(|f| {
                 draw_pane(f, f.area(), pane, true, SystemTime::now(), &[], extras);
