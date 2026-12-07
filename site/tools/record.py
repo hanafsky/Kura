@@ -9,7 +9,13 @@ chapter are typed one by one; after each key the screen is read back with
 pyte once kura has stopped drawing, and the rows that changed are stored.
 Nothing is drawn by hand.
 
-Setup as in capture.py, then from the repository root:
+Setup as in capture.py (once; nothing is installed globally):
+
+    cargo build --release --locked
+    python3 -m venv .tools/venv
+    .tools/venv/bin/pip install pyte==0.8.2 wcwidth==0.9.6
+
+then from the repository root:
 
     .tools/venv/bin/python -I site/tools/record.py [--kura target/release/kura] [--dump]
 
@@ -140,6 +146,9 @@ def prepare(home):
     for f in [*p.rglob("*"), *wt.rglob("*"), home / "backup"]:
         if ".git" not in f.parts:
             os.utime(f, (OLD, OLD), follow_symlinks=False)
+    # The lists show .git too (the folder, and the worktree's file).
+    for f in [p / ".git", wt / ".git"]:
+        os.utime(f, (OLD, OLD), follow_symlinks=False)
     return p
 
 

@@ -142,7 +142,11 @@ impl FreeSpace {
 impl crate::app::App {
     /// Ask for the free space of the panes' disks when due, and keep the
     /// answers. Called in the event loop; whether the screen changed.
+    /// With `[general] free_space = false` nothing is asked.
     pub fn poll_free_space(&mut self) -> bool {
+        if !self.config_file.settings.free_space() {
+            return self.free_space.poll();
+        }
         let now = Instant::now();
         for (i, pane) in [&self.left, &self.right].into_iter().enumerate() {
             if self.free_space.due(i, &pane.location, now) {

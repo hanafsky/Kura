@@ -135,6 +135,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     setting(
         "general",
+        "free_space",
+        Kind::Bool,
+        None,
+        "Show the free space of each pane's disk in the bottom border of the pane (default true)",
+    ),
+    setting(
+        "general",
         "input_source",
         Kind::Text,
         None,
@@ -552,6 +559,12 @@ impl Settings {
         self.text("general", "line_numbers")
             .and_then(crate::line_numbers::LineNumbers::from_name)
             .unwrap_or(crate::line_numbers::LineNumbers::Relative)
+    }
+
+    /// `[general] free_space`: show the free space of the panes' disks
+    /// (default true).
+    pub fn free_space(&self) -> bool {
+        self.flag("general", "free_space").unwrap_or(true)
     }
 
     /// `[log] human_changes` (default true).
@@ -2643,6 +2656,17 @@ run = "tar --files={files}"
             assert_eq!(errs[0].item, "general.wheel_rows", "{bad}");
             assert_eq!(rows(&text), 1, "{bad}");
         }
+    }
+
+    #[test]
+    fn free_space_is_shown_unless_turned_off() {
+        let shown = |text: &str| parse(text).0.settings.free_space();
+        assert!(shown(""));
+        assert!(shown("[general]\nfree_space = true\n"));
+        assert!(!shown("[general]\nfree_space = false\n"));
+        let errs = errors("[general]\nfree_space = \"off\"\n");
+        assert_eq!(errs[0].item, "general.free_space");
+        assert!(shown("[general]\nfree_space = \"off\"\n"));
     }
 
     #[test]

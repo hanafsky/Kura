@@ -82,6 +82,7 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 | --- | --- | --- | --- |
 | `opener` | コマンド（例 `"code -r"`） | `KURA_OPENER` | `o` で使うプログラム。空白で区切り、`<program> <args...> <path>` の形で実行します。 |
 | `watch` | `"native"`（既定） · `"poll"` · `"off"` | `KURA_WATCH` | ペインが変更に気づく方法。OS のイベント、1 秒ごとの読み直し、監視なし（`R` で読み直す）。 |
+| `free_space` | `true`（既定） · `false` | — | ペインの下の枠に、そのディスクの空き容量を出す（[サイズと更新日時の列](@/docs/basics.ja.md#size-and-date-columns)を参照）。`false` で出さなくなり、枠のためのディスクや ssh の接続先への問い合わせもしません。圧縮ファイルから取り出すときの容量の確認は、そのまま行います。`Ctrl-r` で変更が効きます。 |
 | `input_source` | 入力ソースの ID、または `"off"` | — | macOS のみ。kura の起動時に選ぶ入力ソース（Vim 風のキーがすぐ効くように）。既定は `"com.apple.keylayout.ABC"`（英数）。`"off"` で切り替えません。 |
 | `lang` | `"auto"`（既定） · `"en"` · `"ja"` | `KURA_LANG` | 画面の言語（ステータスライン、ダイアログ、一覧のタイトル、下端のキーの案内、キーの一覧 `?`）。`auto` は `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に設定されているものが `ja` で始まれば日本語、それ以外は英語。キー名・ファイル名・OS のエラー・操作名・設定の項目名はそのまま、プログラムが読むもの（`kura msg`・`kura config check`・agent-guide）は英語のままです。`Ctrl-r` で変更が効きます。 |
 | `wheel_rows` | `1` から `20` までの整数（既定 `1`） | — | マウスのホイール 1 回で一覧のカーソルが動く行数、テキストビューアと差分がスクロールする行数（[マウス](@/docs/keys.ja.md#mouse)を参照）。プレビューのファイル送り・ページ送りはこの値によらず 1 枚ずつです。`Ctrl-r` で変更が効きます。 |

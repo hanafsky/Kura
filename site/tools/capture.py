@@ -9,7 +9,7 @@ Setup (once; nothing is installed globally):
 
     cargo build --release --locked
     python3 -m venv .tools/venv
-    .tools/venv/bin/pip install pyte==0.8.2
+    .tools/venv/bin/pip install pyte==0.8.2 wcwidth==0.9.6
 
 Run from the repository root:
 
@@ -20,7 +20,9 @@ a new temporary directory (removed again at the end), which is also kura's
 HOME and XDG_RUNTIME_DIR, so kura shows it as ~/storehouse. kura gets a
 minimal environment (no HERDR_* / HC_* / KURA_* / TMUX / SSH_* from the
 calling shell, and a PATH without hc or herdr), so the capture never talks
-to a real herdr, Herdr.app or another kura.
+to a real herdr, Herdr.app or another kura. Its config file there (in
+XDG_CONFIG_HOME, also in the temporary directory) turns off the free space
+of the disk, which differs from machine to machine.
 
 site/tools/record.py uses the same pieces to record the demo player.
 """
@@ -38,6 +40,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -181,6 +184,9 @@ def make_project(home):
     for f in sorted(p.rglob("*"), reverse=True):
         if ".git" not in f.relative_to(p).parts:
             os.utime(f, (OLD, OLD), follow_symlinks=False)
+    # .git too: the file list shows its date (kura's own git calls take no
+    # optional locks, so they leave it as it is).
+    os.utime(p / ".git", (OLD, OLD))
     os.utime(p, (OLD, OLD))
     return p
 
@@ -193,6 +199,7 @@ def base_env(home):
         "HOME": str(home),
         "XDG_RUNTIME_DIR": str(home / "run"),
         "XDG_STATE_HOME": str(home / "state"),
+        "XDG_CONFIG_HOME": str(home / "config"),
         "TERM": "xterm-256color",
         "LANG": "en_US.UTF-8",
         "LC_ALL": "en_US.UTF-8",
@@ -252,11 +259,34 @@ class Term:
         except OSError:
             pass  # kura has already quit
         finally:
+            if not end_child(self.pid, self.fd):
+                print(f"kura (pid {self.pid}) did not end", file=sys.stderr)
+
+
+def end_child(pid, fd, wait=0.0):
+    """Close the pty `fd` and end the process group of `pid` (made by
+    pty.fork, so its own group); whether it ended. Never waits for ever.
+
+    The master is closed first: a process whose output is left unread
+    would otherwise wait on exit for the pty to drain it. Waits `wait`
+    seconds for it to end by itself, then sends SIGTERM, then SIGKILL."""
+    with contextlib.suppress(OSError):
+        os.close(fd)
+    for sig, limit in ((None, wait), (signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
+        if sig is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, sig)
+        end = time.monotonic() + limit
+        while True:
             try:
-                os.kill(self.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            os.waitpid(self.pid, 0)
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    return True
+            except ChildProcessError:
+                return True
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.02)
+    return False
 
 
 def assert_clean(text, home):
@@ -349,12 +379,18 @@ SHOTS = [
      ["src"], ["j", "D"]),
 ]
 
+# kura's config file in the demo HOME. The free space of the disk differs
+# from machine to machine (and tells about it), so it is not shown.
+SITE_CONFIG = "[general]\nfree_space = false\n"
+
+
 @contextlib.contextmanager
 def demo_home():
     """A new temporary directory to be kura's HOME; removed at the end."""
     root = Path(tempfile.mkdtemp(prefix="kura-site-")).resolve()
     try:
         (root / "run").mkdir(mode=0o700)
+        write(root / "config" / "kura" / "config.toml", SITE_CONFIG)
         yield root
     finally:
         shutil.rmtree(root, ignore_errors=True)
