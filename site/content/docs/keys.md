@@ -129,7 +129,7 @@ After `V` in the file list.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `↓` / `↑` | Extend the range down / up |
+| `j` / `k`, `↓` / `↑` | Extend the range down / up (with a count: `4j`) |
 | `V` / `Esc` | Leave visual mode; the range stays marked |
 
 ## Text viewer

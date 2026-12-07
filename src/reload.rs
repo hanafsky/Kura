@@ -220,6 +220,25 @@ mod tests {
     }
 
     #[test]
+    fn line_numbers_follow_a_reload() {
+        use crate::line_numbers::LineNumbers;
+        let (tmp, mut app) = setup("");
+        assert_eq!(
+            app.config_file.settings.line_numbers(),
+            LineNumbers::Relative
+        );
+        for (name, want) in [
+            ("off", LineNumbers::Off),
+            ("absolute", LineNumbers::Absolute),
+        ] {
+            write(&tmp, &format!("[general]\nline_numbers = \"{name}\"\n"));
+            let _ = app.apply(Command::ReloadConfig);
+            assert_eq!(status(&app), RELOADED.en);
+            assert_eq!(app.config_file.settings.line_numbers(), want);
+        }
+    }
+
+    #[test]
     fn keys_and_settings_are_used_at_once() {
         let (tmp, mut app) = setup(ZIP);
         write(

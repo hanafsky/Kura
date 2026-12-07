@@ -65,6 +65,7 @@ mod input_source;
 mod ipc;
 mod keymap;
 mod kitty;
+mod line_numbers;
 mod markdown;
 mod mcp;
 mod media;
