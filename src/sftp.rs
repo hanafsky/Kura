@@ -121,6 +121,25 @@ pub const BUSY: Tr = Tr::new(
 /// in between: long enough for that at 256 KiB/s, so that browsing during
 /// an ordinary upload is not refused, short of [`CANCEL_AFTER`].
 const BUSY_AFTER: Duration = Duration::from_secs(2);
+
+/// How long a connection waits: [`REPLY_TIMEOUT`], [`CANCEL_AFTER`] and
+/// [`BUSY_AFTER`] ([`Limits::default`]); the tests pass shorter ones.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    reply: Duration,
+    cancel_after: Duration,
+    busy_after: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            reply: REPLY_TIMEOUT,
+            cancel_after: CANCEL_AFTER,
+            busy_after: BUSY_AFTER,
+        }
+    }
+}
 /// Longest a request and the walk of `I` wait for each other's turn
 /// ([`Inner::lock_yielding`]).
 const WALK_TURN: Duration = Duration::from_millis(100);
@@ -483,12 +502,8 @@ enum Waited {
 }
 
 /// The next value from `rx`, waiting at most `limit` (`None`: forever).
-/// After [`CANCEL_AFTER`], a cancelled task (or `Esc`) gives the wait up.
-fn wait<T>(rx: &mpsc::Receiver<T>, limit: Option<Duration>) -> Result<T, Waited> {
-    wait_cancelling_after(rx, limit, CANCEL_AFTER)
-}
-
-/// [`wait`], which may be given up once `cancel_after` has passed.
+/// After `cancel_after` ([`CANCEL_AFTER`]), a cancelled task (or `Esc`)
+/// gives the wait up.
 fn wait_cancelling_after<T>(
     rx: &mpsc::Receiver<T>,
     limit: Option<Duration>,
@@ -528,6 +543,8 @@ struct Session {
     /// How long to wait for a reply, or for a request to be written
     /// (`None`: forever).
     timeout: Option<Duration>,
+    /// When a wait may be given up ([`CANCEL_AFTER`]).
+    cancel_after: Duration,
     /// The `ssh` process, stopped when the session ends or breaks.
     child: Option<Child>,
 }
@@ -568,7 +585,7 @@ impl Session {
         if self.requests.send(packet).is_err() {
             return Err(self.fail(closed()));
         }
-        match wait(&self.written, self.timeout) {
+        match wait_cancelling_after(&self.written, self.timeout, self.cancel_after) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => {
                 let e = if is_disconnect(&e) { closed() } else { e };
@@ -603,7 +620,8 @@ impl Session {
                 return Ok(reply);
             }
             self.check()?;
-            let packet = match wait(&self.replies, self.timeout) {
+            let packet = match wait_cancelling_after(&self.replies, self.timeout, self.cancel_after)
+            {
                 Ok(p) => p,
                 Err(why) => return Err(self.give_up(why)),
             };
@@ -675,6 +693,8 @@ struct Inner {
     /// Requests off a task's thread served so far (how the walk knows
     /// one went in).
     served: AtomicU64,
+    /// How long a request waits for a task or a walk ([`BUSY_AFTER`]).
+    busy_after: Duration,
 }
 
 /// The connection, held for a request; says when a task's thread lets go.
@@ -769,7 +789,7 @@ impl Inner {
             let walk = self.walk_holds.load(Ordering::SeqCst);
             if !task && !walk {
                 held_since = None;
-            } else if held_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_AFTER {
+            } else if held_since.get_or_insert_with(Instant::now).elapsed() >= self.busy_after {
                 return Err(if task { busy() } else { busy_counting() });
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -807,7 +827,7 @@ impl Inner {
             }
             if !self.task_holds.load(Ordering::SeqCst) {
                 task_since = None;
-            } else if task_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_AFTER {
+            } else if task_since.get_or_insert_with(Instant::now).elapsed() >= self.busy_after {
                 self.walk_turn.store(false, Ordering::SeqCst);
                 return Err(busy());
             }
@@ -849,18 +869,18 @@ impl SftpFs {
         writer: impl Write + Send + 'static,
         child: Option<Child>,
     ) -> io::Result<(SftpFs, PathBuf)> {
-        Self::start_with_timeout(reader, writer, child, REPLY_TIMEOUT)
+        Self::start_with(reader, writer, child, Limits::default())
     }
 
     #[expect(
         clippy::map_err_ignore,
         reason = "a closed channel means the session ended; the RecvError carries nothing"
     )]
-    fn start_with_timeout(
+    fn start_with(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
         child: Option<Child>,
-        timeout: Duration,
+        limits: Limits,
     ) -> io::Result<(SftpFs, PathBuf)> {
         let (requests, written) = spawn_writer(writer);
         let mut session = Session {
@@ -871,6 +891,7 @@ impl SftpFs {
             next_id: 1,
             broken: None,
             timeout: None,
+            cancel_after: limits.cancel_after,
             child,
         };
         // INIT carries a version instead of a request id.
@@ -888,7 +909,7 @@ impl SftpFs {
         }
         let statvfs = extensions(Cursor { buf: c.buf })
             .any(|(name, version)| name == STATVFS.as_bytes() && version == b"2");
-        session.timeout = Some(timeout);
+        session.timeout = Some(limits.reply);
         let home = session.call(fxp::REALPATH, |b| put_bytes(b, b"."))?;
         let home = expect_one_name(home)?;
         let fs = SftpFs {
@@ -900,6 +921,7 @@ impl SftpFs {
                 walk_holds: AtomicBool::new(false),
                 walk_turn: AtomicBool::new(false),
                 served: AtomicU64::new(0),
+                busy_after: limits.busy_after,
             }),
         };
         Ok((fs, home))

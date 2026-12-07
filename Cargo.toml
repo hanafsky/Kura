@@ -151,3 +151,60 @@ manual_assert_eq = "allow"
 # Several versions of a crate come in with the dependencies (cargo-deny
 # reports them, deny.toml).
 multiple_crate_versions = "allow"
+
+# The tests decode, resize and encode images (and draw the screen) in the
+# debug build: these dependencies are built with optimizations, kura itself
+# stays at opt-level 0. Level 1, not 2: at 1 the dependencies share their
+# generic code (`-Z share-generics` is on up to opt-level 1), so the image
+# functions kura instantiates come optimized from them instead of being
+# compiled again at kura's level. Only these crates: every dependency at
+# level 1 makes the first build (no cache) about 50 s longer; these, about
+# 7 s (#233).
+[profile.dev.package.image]
+opt-level = 1
+[profile.dev.package.png]
+opt-level = 1
+[profile.dev.package.zune-jpeg]
+opt-level = 1
+[profile.dev.package.zune-core]
+opt-level = 1
+[profile.dev.package.fdeflate]
+opt-level = 1
+[profile.dev.package.miniz_oxide]
+opt-level = 1
+[profile.dev.package.simd-adler32]
+opt-level = 1
+[profile.dev.package.adler2]
+opt-level = 1
+[profile.dev.package.crc32fast]
+opt-level = 1
+[profile.dev.package.flate2]
+opt-level = 1
+[profile.dev.package.gif]
+opt-level = 1
+[profile.dev.package.image-webp]
+opt-level = 1
+[profile.dev.package.tiff]
+opt-level = 1
+[profile.dev.package.weezl]
+opt-level = 1
+[profile.dev.package.moxcms]
+opt-level = 1
+[profile.dev.package.half]
+opt-level = 1
+[profile.dev.package.ratatui-image]
+opt-level = 1
+[profile.dev.package.icy_sixel]
+opt-level = 1
+[profile.dev.package.quantette]
+opt-level = 1
+[profile.dev.package.wide]
+opt-level = 1
+[profile.dev.package.base64-simd]
+opt-level = 1
+[profile.dev.package.chacha20]
+opt-level = 1
+[profile.dev.package.ratatui-core]
+opt-level = 1
+[profile.dev.package.compact_str]
+opt-level = 1

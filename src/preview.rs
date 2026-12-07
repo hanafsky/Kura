@@ -2047,26 +2047,30 @@ mod tests {
     }
 
     /// #107: while LibreOffice converts one document (played by a script
-    /// that sleeps), an image still loads, the document the cursor passed
-    /// is not converted, and LibreOffice never runs twice at once.
+    /// that waits for the file `go`), an image still loads, the document
+    /// the cursor passed is not converted, and LibreOffice never runs
+    /// twice at once.
     #[cfg(unix)]
     #[test]
     fn images_load_while_a_document_converts() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let soffice = d.join("soffice");
-        let (lock, started, runs, overlap) = (
+        let (lock, started, runs, overlap, go) = (
             d.join("lock"),
             d.join("started"),
             d.join("runs"),
             d.join("overlap"),
+            d.join("go"),
         );
+        // Converts until `go` exists (20 seconds at most).
         document::tests::write_script(
             &soffice,
             &format!(
                 "mkdir '{lock}' 2>/dev/null || echo overlap >> '{overlap}'
 touch '{started}'
-sleep 3
+i=0
+while [ ! -e '{go}' ] && [ $i -lt 2000 ]; do sleep 0.01; i=$((i+1)); done
 echo run >> '{runs}'
 rmdir '{lock}'
 echo 'Error: fake LibreOffice' >&2
@@ -2074,7 +2078,8 @@ exit 1",
                 lock = lock.display(),
                 started = started.display(),
                 runs = runs.display(),
-                overlap = overlap.display()
+                overlap = overlap.display(),
+                go = go.display()
             ),
         );
         // Never run: the conversion fails first.
@@ -2101,10 +2106,12 @@ exit 1",
         p.show(b.clone(), vec![]);
         std::thread::sleep(Duration::from_millis(100));
         p.show(png.clone(), vec![]);
+        // The conversion goes on until `go`: an image shown meanwhile did
+        // not wait for it.
         let start = Instant::now();
         while p.shown_info().is_none() {
             assert!(
-                start.elapsed() < Duration::from_secs(2),
+                start.elapsed() < Duration::from_secs(5),
                 "the image waited for the conversion"
             );
             p.poll();
@@ -2113,6 +2120,7 @@ exit 1",
         assert!(!runs.exists(), "the conversion is still running");
         assert!(p.busy() || !p.queue.idle());
 
+        std::fs::write(&go, "").unwrap();
         p.wait_idle();
         let runs = std::fs::read_to_string(&runs).unwrap();
         assert_eq!(runs.lines().count(), 1, "b.pptx was not converted");
@@ -2354,7 +2362,9 @@ exit 1",
     fn a_turned_photo_is_cut_out_where_it_is_shown() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("big.png");
-        let mut img = image::RgbImage::new(4096, 2560);
+        // Wider than tall, so that a quarter turn shows; the part asked
+        // for lies inside the preview whichever way it is turned.
+        let mut img = image::RgbImage::new(1000, 800);
         for (x, y, px) in img.enumerate_pixels_mut() {
             *px = image::Rgb([
                 (x % 251) as u8,

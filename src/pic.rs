@@ -294,8 +294,13 @@ mod tests {
     use ratatui_image::FontSize;
 
     fn kitty_picker() -> Picker {
+        kitty_picker_with(10, 20)
+    }
+
+    /// A Kitty picker with cells of `w` x `h` pixels.
+    fn kitty_picker_with(w: u16, h: u16) -> Picker {
         #[expect(deprecated, reason = "a known font size, no terminal query")]
-        let mut p = Picker::from_fontsize(FontSize::new(10, 20));
+        let mut p = Picker::from_fontsize(FontSize::new(w, h));
         p.set_protocol_type(ProtocolType::Kitty);
         p
     }
@@ -320,7 +325,7 @@ mod tests {
         let pic = build(
             &kitty_picker(),
             Scale::Fixed(2),
-            &gradient(2000, 1000),
+            &gradient(400, 200),
             key(40, 20, Zoom::default()),
             7,
             None,
@@ -376,9 +381,13 @@ mod tests {
     fn only_kitty_keeps_to_the_cells_it_can_state() {
         let most = kitty::max_cells();
         let z = Zoom::default().zoomed_in().unwrap();
-        let src = gradient(8000, 500);
+        // Kitty with small cells (2x4 pixels): a small image is wider
+        // than the cells a placement can state, and has the pixels for
+        // them. Half blocks (cells of 10x20): 3000 pixels across take
+        // more than 297 of the 400 cells.
+        let src = gradient(3000, 100);
         let pic = build(
-            &kitty_picker(),
+            &kitty_picker_with(2, 4),
             Scale::Fixed(1),
             &src,
             key(400, 20, z),
@@ -388,10 +397,10 @@ mod tests {
         .unwrap();
         let fitted = pic.fitted(Size::new(400, 20));
         assert!(fitted.width <= most, "{fitted:?}");
-        // Made for those cells (not squeezed into them): cells of 10x20,
+        // Made for those cells (not squeezed into them): cells of 2x4,
         // within the pixel limit.
         let Pic::Kitty(k) = &pic else { panic!("Kitty") };
-        assert_eq!(k.pixels().0, u32::from(fitted.width) * 10);
+        assert_eq!(k.pixels().0, u32::from(fitted.width) * 2);
         let pic = build(
             &Picker::halfblocks(),
             Scale::Fixed(1),
@@ -443,11 +452,11 @@ mod tests {
         let fine = |_: Crop, _: (u32, u32)| -> Option<DynamicImage> {
             panic!("the decoded image has enough pixels");
         };
-        // 4000 pixels across, 800 wanted (400 x 2).
+        // 1000 pixels across, 800 wanted (400 x 2).
         build(
             &kitty_picker(),
             Scale::Fixed(2),
-            &gradient(4000, 2000),
+            &gradient(1000, 500),
             key(40, 20, Zoom::default()),
             7,
             Some(&fine),

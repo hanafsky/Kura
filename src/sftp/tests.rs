@@ -153,10 +153,33 @@ fn fake(
     serve: impl FnOnce(&mut UnixStream) + Send + 'static,
     timeout: Duration,
 ) -> io::Result<(SftpFs, PathBuf)> {
+    let limits = Limits {
+        reply: timeout,
+        ..Limits::default()
+    };
+    fake_with(serve, limits)
+}
+
+/// [`fake`] with the waits of `limits`.
+fn fake_with(
+    serve: impl FnOnce(&mut UnixStream) + Send + 'static,
+    limits: Limits,
+) -> io::Result<(SftpFs, PathBuf)> {
     let (client, mut server) = UnixStream::pair().unwrap();
     std::thread::spawn(move || serve(&mut server));
     let reader = client.try_clone().unwrap();
-    SftpFs::start_with_timeout(reader, client, None, timeout)
+    SftpFs::start_with(reader, client, None, limits)
+}
+
+/// Short waits for a busy host and for giving a wait up, far below the
+/// reply timeout of 20 seconds: whatever ends inside the tests' bounds
+/// (seconds) was ended by these, not by the reply timeout.
+fn short_busy() -> Limits {
+    Limits {
+        reply: Duration::from_secs(20),
+        cancel_after: Duration::from_millis(300),
+        busy_after: Duration::from_millis(200),
+    }
 }
 
 fn packet(ty: u8, body: &[u8]) -> Vec<u8> {
@@ -408,8 +431,11 @@ fn an_ssh_that_stops_reading_is_killed_and_kura_gets_control_back() {
     let pid = child.id() as libc::pid_t;
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    let (fs, home) =
-        SftpFs::start_with_timeout(stdout, stdin, Some(child), Duration::from_millis(200)).unwrap();
+    let limits = Limits {
+        reply: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let (fs, home) = SftpFs::start_with(stdout, stdin, Some(child), limits).unwrap();
     assert_eq!(home, Path::new("/"));
     let started = Instant::now();
     let mut w = fs.open_write(Path::new("/big")).unwrap();
@@ -545,7 +571,8 @@ fn a_wait_gives_up_once_the_task_is_cancelled_and_not_before() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     let (_tx, rx) = mpsc::channel::<()>();
-    let never = Some(Duration::from_millis(300));
+    // Two slices (WAIT_SLICE): the cancel is looked at in between.
+    let never = Some(Duration::from_millis(150));
     // No task on this thread (e.g. the preview's): only the limit ends it.
     assert!(matches!(
         wait_cancelling_after(&rx, never, Duration::ZERO),
@@ -634,13 +661,14 @@ fn real_server_takes_a_copy_on_the_task_thread_and_stays_usable_after_esc() {
 
 #[test]
 fn off_a_task_thread_a_connection_in_use_is_busy_instead_of_waited_for() {
-    let (fs, _) = fake(
+    let limits = short_busy();
+    let (fs, _) = fake_with(
         |s| {
             handshake(s);
             // Never answer: the task's request holds the connection.
             while request(s).is_some() {}
         },
-        Duration::from_secs(20),
+        limits,
     )
     .unwrap();
     let task_fs = fs.clone();
@@ -658,11 +686,12 @@ fn off_a_task_thread_a_connection_in_use_is_busy_instead_of_waited_for() {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
-    // The event loop: refused after BUSY_AFTER, not after the task's
+    // The event loop: refused after `busy_after`, not after the task's
     // time-out.
     let start = Instant::now();
     let err = fs.read_dir_all(Path::new("/y")).unwrap_err();
-    assert!(start.elapsed() < BUSY_AFTER + Duration::from_secs(1));
+    assert!(start.elapsed() >= limits.busy_after);
+    assert!(start.elapsed() < limits.busy_after + Duration::from_secs(5));
     assert_eq!(err.to_string(), BUSY.en);
     // Busy is not "no such entry".
     assert!(is_busy(
@@ -827,12 +856,13 @@ fn a_copy_cut_off_by_the_connection_names_the_part_file_it_left() {
 
 #[test]
 fn a_task_closing_a_file_on_a_stuck_host_does_not_hold_others_up() {
-    let (fs, _) = fake(
+    let limits = short_busy();
+    let (fs, _) = fake_with(
         |s| {
             handshake(s);
             while request(s).is_some() {}
         },
-        Duration::from_secs(20),
+        limits,
     )
     .unwrap();
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -854,11 +884,11 @@ fn a_task_closing_a_file_on_a_stuck_host_does_not_hold_others_up() {
         "is_alive waits not"
     );
     assert!(is_busy(&fs.inner.lock().err().unwrap()));
-    assert!(start.elapsed() < BUSY_AFTER + Duration::from_secs(1));
+    assert!(start.elapsed() < limits.busy_after + Duration::from_secs(5));
     // Off a task (the preview's reader dropped): not held up either.
     let start = Instant::now();
     fs.close_soon(b"g".to_vec());
-    assert!(start.elapsed() < BUSY_AFTER + Duration::from_secs(1));
+    assert!(start.elapsed() < limits.busy_after + Duration::from_secs(5));
     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     task.join().unwrap();
 }
@@ -1173,7 +1203,7 @@ fn a_walk_and_requests_one_after_another_take_turns() {
 /// event loop for the whole reply timeout: its requests are refused soon.
 #[test]
 fn a_walk_stuck_on_a_silent_host_makes_requests_busy_soon() {
-    let (fs, _) = fake(dir_server(None, 0), REPLY_TIMEOUT).unwrap();
+    let (fs, _) = fake_with(dir_server(None, 0), short_busy()).unwrap();
     let _walk = walk_in_background(&fs);
     std::thread::sleep(Duration::from_millis(100));
     let start = Instant::now();

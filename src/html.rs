@@ -2113,12 +2113,14 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let browser = slow_fake_browser(dir.path(), json!(null), 100 * 20, 400);
+        // 20 screens of 300 ms: 6 seconds, cut at 3 (the time a fake
+        // browser takes to start on a loaded machine stays well inside).
+        let browser = slow_fake_browser(dir.path(), json!(null), 100 * 20, 300);
         let page = dir.path().join("slow.html");
         fs::write(&page, "x").unwrap();
         let renderer = renderer_for(&browser);
         let drawer = Drawer {
-            timeout: Duration::from_secs(5),
+            timeout: Duration::from_secs(3),
             ..drawer_for(&renderer, &cache, (100, 100))
         };
         let start = Instant::now();
@@ -2155,6 +2157,13 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
             .unwrap()
             .set_modified(old)
             .unwrap();
+        // Only the count of runs matters from here: the browser no
+        // longer waits on each screen.
+        let spec = dir.path().join("spec.json");
+        let mut s: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&spec).unwrap()).unwrap();
+        s["shot_ms"] = json!(0);
+        fs::write(&spec, s.to_string()).unwrap();
         drawer.render(&page, 1).unwrap();
         assert_eq!(
             log_of(dir.path()).matches("args ").count(),

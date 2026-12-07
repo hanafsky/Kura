@@ -317,6 +317,8 @@ struct Shared {
     next_id: AtomicU64,
     /// The folders in the lock file, for `getWorkspaceFolders`.
     folders: Vec<PathBuf>,
+    /// How long an upgrade may take ([`HANDSHAKE_DEADLINE`]).
+    handshake_deadline: Duration,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -362,6 +364,12 @@ impl Ide {
     /// lock file in `dir` with `folders`. What goes wrong comes as
     /// [`Event::Failed`].
     pub fn start(dir: PathBuf, folders: Vec<PathBuf>) -> Ide {
+        Self::start_with(dir, folders, HANDSHAKE_DEADLINE)
+    }
+
+    /// [`Ide::start`] with upgrades given `handshake_deadline` in all
+    /// (the tests pass a shorter one).
+    fn start_with(dir: PathBuf, folders: Vec<PathBuf>, handshake_deadline: Duration) -> Ide {
         // Bounded: a connection flooding `openDiff` (each up to
         // [`MAX_MESSAGE`]) waits for the UI instead of filling memory.
         let (event_tx, events) = mpsc::sync_channel(EVENTS);
@@ -372,6 +380,7 @@ impl Ide {
             stop: AtomicBool::new(false),
             next_id: AtomicU64::new(0),
             folders,
+            handshake_deadline,
         });
         let ide = Ide {
             shared: Arc::clone(&shared),
@@ -681,7 +690,7 @@ fn connection(
     let upgraded = (|| {
         let stream = Timed {
             stream,
-            deadline: Some(Instant::now() + HANDSHAKE_DEADLINE),
+            deadline: Some(Instant::now() + shared.handshake_deadline),
         };
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
@@ -1129,7 +1138,16 @@ pub mod tests {
 
     /// Start a server in `dir` and wait for its lock file.
     pub fn start(dir: &Path, folders: Vec<PathBuf>) -> (Ide, PathBuf, Value) {
-        let mut ide = Ide::start(dir.to_path_buf(), folders);
+        start_with(dir, folders, HANDSHAKE_DEADLINE)
+    }
+
+    /// [`start`] with upgrades given `handshake` in all.
+    pub fn start_with(
+        dir: &Path,
+        folders: Vec<PathBuf>,
+        handshake: Duration,
+    ) -> (Ide, PathBuf, Value) {
+        let mut ide = Ide::start_with(dir.to_path_buf(), folders, handshake);
         assert!(wait_for(|| {
             let _ = ide.poll();
             ide.lock_path().is_some()
@@ -1479,14 +1497,15 @@ pub mod tests {
     #[test]
     fn an_upgrade_has_a_deadline_as_a_whole() {
         let tmp = tempfile::tempdir().unwrap();
-        let (_ide, path, _) = start(tmp.path(), vec![]);
+        let deadline = Duration::from_millis(600);
+        let (_ide, path, _) = start_with(tmp.path(), vec![], deadline);
         let mut s = half_upgrade(port_of(&path));
         s.set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
         let started = Instant::now();
         // A header line now and then, each well within any one wait.
         let closed = loop {
-            if started.elapsed() > HANDSHAKE_DEADLINE * 2 {
+            if started.elapsed() > deadline + Duration::from_secs(5) {
                 break false;
             }
             if s.write_all(b"X-Slow: 1\r\n").is_err() {
@@ -1506,13 +1525,10 @@ pub mod tests {
         assert!(closed, "still open after {:?}", started.elapsed());
         let took = started.elapsed();
         assert!(
-            took >= HANDSHAKE_DEADLINE.saturating_sub(Duration::from_millis(200)),
+            took >= deadline.saturating_sub(Duration::from_millis(200)),
             "{took:?}"
         );
-        assert!(
-            took < HANDSHAKE_DEADLINE + Duration::from_secs(1),
-            "{took:?}"
-        );
+        assert!(took < deadline + Duration::from_secs(3), "{took:?}");
     }
 
     #[test]

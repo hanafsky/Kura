@@ -751,7 +751,9 @@ mod tests {
                 Ok(_) => false,
             }
         };
-        let closed = idle.iter().filter(|s| ended(s, 50)).count();
+        // (Those already closed end at once; the open ones are waited on
+        // briefly, one after another.)
+        let closed = idle.iter().filter(|s| ended(s, 20)).count();
         assert!(closed >= 4, "closed: {closed}");
         drop(server);
         // The others are closed by stopping (reads end).

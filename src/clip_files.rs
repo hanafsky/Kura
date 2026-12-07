@@ -862,27 +862,35 @@ mod tests {
     fn a_stuck_tool_is_stopped_with_its_group() {
         let bin = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let marker = work.path().join("child-alive");
+        let pid_file = work.path().join("helper-pid");
         // The tool starts a helper of its own and hangs.
         fake(
             bin.path(),
             "osascript",
             &work.path().join("log"),
-            &format!("(sleep 2; touch '{}') & sleep 30", marker.display()),
+            &format!("sleep 30 & echo $! > '{}'; sleep 30", pid_file.display()),
         );
         let inv = invocation(Way::Pasteboard, &[PathBuf::from("/tmp/a")]);
         let started = Instant::now();
-        let err = run(
-            &inv,
-            &tools_in(bin.path()),
-            Duration::from_millis(300),
-            false,
-        )
-        .unwrap_err();
+        // Long enough for the tool to start its helper on a loaded
+        // machine (stopped before that, there is nothing to look at).
+        let err = run(&inv, &tools_in(bin.path()), Duration::from_secs(1), false).unwrap_err();
         assert!(err.en.contains("did not finish"), "{}", err.en);
         assert!(started.elapsed() < Duration::from_secs(10));
-        std::thread::sleep(Duration::from_millis(2500));
-        assert!(!marker.exists(), "the helper outlived the time limit");
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("the tool started its helper")
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 only checks that the process exists.
+        let alive = || unsafe { libc::kill(pid, 0) == 0 };
+        // The helper sleeps 30 seconds: gone well before that only if it
+        // was stopped with the tool's group.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive(), "the helper outlived the time limit");
     }
 
     #[cfg(unix)]

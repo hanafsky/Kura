@@ -826,6 +826,9 @@ mod tests {
             crate::app::Pane::with_fs(Arc::clone(&gated), local(proj.to_path_buf())).unwrap();
         app.right = crate::app::Pane::with_fs(gated, local(proj.join("sub"))).unwrap();
         app.tasks.threaded = true;
+        // An AI's copy is answered while it still waits: soon, well
+        // within the time the sender waits.
+        app.tasks.reply_after = Duration::from_millis(300);
         let select = |app: &mut App, name: &str| {
             let pane = app.current_pane_mut();
             pane.selected = pane
