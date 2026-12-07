@@ -26,7 +26,7 @@ never reaches a real herdr, Herdr.app or another kura. Regenerate them after UI 
 
 ```sh
 cargo build --release --locked
-python3 -m venv .tools/venv && .tools/venv/bin/pip install pyte==0.8.2
+python3 -m venv .tools/venv && .tools/venv/bin/pip install pyte==0.8.2 wcwidth==0.9.6
 .tools/venv/bin/python -I site/tools/capture.py   # static/screens/*.svg
 .tools/venv/bin/python -I site/tools/record.py    # static/demo/kura-demo.json
 ```

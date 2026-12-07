@@ -409,6 +409,11 @@ def kura_env(home, run, tools):
     bin_dir.mkdir()
     for p in tools.values():
         os.symlink(p, bin_dir / Path(p).name)
+    # As in capture.py: the free space of the disk differs from machine to
+    # machine (and tells about it), so it is not shown.
+    conf = home / "config" / "kura" / "config.toml"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text("[general]\nfree_space = false\n")
     return {
         "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(home),

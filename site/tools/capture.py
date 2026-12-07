@@ -9,7 +9,7 @@ Setup (once; nothing is installed globally):
 
     cargo build --release --locked
     python3 -m venv .tools/venv
-    .tools/venv/bin/pip install pyte==0.8.2
+    .tools/venv/bin/pip install pyte==0.8.2 wcwidth==0.9.6
 
 Run from the repository root:
 
