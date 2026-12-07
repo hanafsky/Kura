@@ -891,6 +891,8 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         app.sync_pane_zoom();
         if dirty {
             terminal.draw(|f| crate::ui::ui(f, app))?;
+            // Images no longer shown leave the terminal's memory.
+            crate::kitty::flush_forgotten(terminal.backend_mut())?;
             dirty = false;
         }
         let expiry = app.next_highlight_expiry(SystemTime::now());

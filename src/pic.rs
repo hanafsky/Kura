@@ -30,9 +30,10 @@ pub(crate) const RESIZE: Resize = Resize::Fit(None);
 /// Draws the shown part of an image finer than the decoded image has it
 /// (a PDF page drawn again, a photo decoded again): `crop` (in the
 /// decoded image's pixels) made `size` pixels large, or None when that
-/// failed. Asked for only when the decoded image has fewer pixels than
-/// wanted; the caller decides when it is worth it (see
-/// [`crate::preview`]).
+/// failed or was stopped. Asked for only when the decoded image has fewer
+/// pixels than wanted; the caller decides when it is worth it (see
+/// [`crate::preview`]). Without it, or when it gives None, an image is
+/// made with no more pixels than the decoded image has.
 pub type Detail<'a> = Option<&'a dyn Fn(Crop, (u32, u32)) -> Option<DynamicImage>>;
 
 /// What a [`Pic`] was made for: the image area and the zoom.
@@ -136,15 +137,16 @@ pub(crate) fn encode_for(protocol: &mut StatefulProtocol, area: Size) -> Result<
     Ok(())
 }
 
-/// The shown part `crop` of `src` at `size` pixels: drawn again finer by
-/// `detail` when `src` has fewer pixels than that, else cut out of `src`.
-fn region(src: &DynamicImage, crop: Crop, size: (u32, u32), detail: Detail) -> RgbaImage {
+/// The shown part `crop` at `size` pixels drawn again by `detail`, when
+/// `src` has fewer pixels than that and it could be.
+fn finer(crop: Crop, size: (u32, u32), detail: Detail) -> Option<RgbaImage> {
+    let draw = detail.filter(|_| size.0 > crop.w || size.1 > crop.h)?;
+    Some(resized(draw(crop, size)?.to_rgba8(), size))
+}
+
+/// The shown part `crop` of `src` at `size` pixels, cut out of `src`.
+fn region(src: &DynamicImage, crop: Crop, size: (u32, u32)) -> RgbaImage {
     let whole = crop.x == 0 && crop.y == 0 && crop.w == src.width() && crop.h == src.height();
-    if let Some(draw) = detail.filter(|_| size.0 > crop.w || size.1 > crop.h) {
-        if let Some(fine) = draw(crop, size) {
-            return resized(fine.to_rgba8(), size);
-        }
-    }
     let part = if whole {
         src.to_rgba8()
     } else {
@@ -194,9 +196,18 @@ pub fn build(
     if picker.protocol_type() == ProtocolType::Kitty {
         let l = zoom::layout((src.width(), src.height()), key.area, cell, key.zoom)
             .ok_or_else(|| tf!("No room for the image", "画像を出す場所がない"))?;
-        let have = detail.is_none().then_some((l.crop.w, l.crop.h));
-        let px = zoom::pixels(&l, cell, scale.get(cell), have, kitty::MAX_PIXELS);
-        let content = region(src, l.crop, px.content, detail);
+        let scale = scale.get(cell);
+        let wanted = zoom::pixels(&l, cell, scale, None, kitty::MAX_PIXELS);
+        let (px, content) = match finer(l.crop, wanted.content, detail) {
+            Some(content) => (wanted, content),
+            // Nothing finer: never more pixels than the decoded image
+            // has (enlarging is left to the terminal).
+            None => {
+                let have = Some((l.crop.w, l.crop.h));
+                let px = zoom::pixels(&l, cell, scale, have, kitty::MAX_PIXELS);
+                (px, region(src, l.crop, px.content))
+            }
+        };
         let canvas = on_canvas(&content, px.canvas);
         return KittyImage::new(&canvas, l.cells, id, picker.tmux_detected())
             .map(Pic::Kitty)
@@ -207,7 +218,8 @@ pub fn build(
     } else {
         let l = zoom::layout((src.width(), src.height()), key.area, cell, key.zoom)
             .ok_or_else(|| tf!("No room for the image", "画像を出す場所がない"))?;
-        let part = region(src, l.crop, l.content, detail);
+        let part =
+            finer(l.crop, l.content, detail).unwrap_or_else(|| region(src, l.crop, l.content));
         picker.new_resize_protocol(DynamicImage::from(part))
     };
     encode_for(&mut protocol, key.area)?;
@@ -329,6 +341,40 @@ mod tests {
         // (200x200 of the image) made at twice the pixels.
         assert_eq!((crop.w, crop.h), (200, 200));
         assert_eq!(size, (800, 800));
+    }
+
+    /// Nothing finer (no way to draw it, or drawing it failed or was
+    /// stopped): no more pixels than the image has, the terminal enlarges.
+    #[test]
+    fn nothing_finer_keeps_to_the_pixels_the_image_has() {
+        let z = Zoom::default()
+            .zoomed_in()
+            .and_then(Zoom::zoomed_in)
+            .and_then(Zoom::zoomed_in)
+            .unwrap();
+        let pixels = |detail: Detail| {
+            let pic = build(
+                &kitty_picker(),
+                Scale::Fixed(4),
+                &gradient(100, 50),
+                key(40, 20, z),
+                7,
+                detail,
+            )
+            .unwrap();
+            match pic {
+                Pic::Kitty(k) => k.pixels(),
+                Pic::Other(_) => panic!("Kitty"),
+            }
+        };
+        let failed = |_: Crop, _: (u32, u32)| -> Option<DynamicImage> { None };
+        let drawn = |_: Crop, size: (u32, u32)| Some(gradient(size.0, size.1));
+        let without = pixels(None);
+        assert_eq!(pixels(Some(&failed)), without);
+        // 100x50 shown 300x150 (×3) in cells of 10x20: the cells' pixels.
+        assert_eq!(without, (300, 160));
+        let finer = pixels(Some(&drawn));
+        assert_eq!(finer, (without.0 * 4, without.1 * 4));
     }
 
     #[test]

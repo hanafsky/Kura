@@ -563,6 +563,13 @@ pub struct Session {
     view: Option<View>,
 }
 
+impl Drop for Session {
+    /// The red pen closed: its image leaves the terminal.
+    fn drop(&mut self) {
+        crate::kitty::forget(self.id);
+    }
+}
+
 /// The copy of the image on the screen.
 struct View {
     /// The area it was fitted into.

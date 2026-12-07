@@ -145,9 +145,7 @@ pub enum Command {
     /// The mouse dragged the marked entries (or the one under the cursor)
     /// of the pane `from` onto the other pane and let go there: ask
     /// whether to copy or move them.
-    DragToPane {
-        from: PaneType,
-    },
+    DragToPane { from: PaneType },
     /// While an entry is dragged: the pane it would be dropped on, to show
     /// it (`None` when it would not be dropped anywhere).
     DragHover(Option<PaneType>),
@@ -224,10 +222,13 @@ pub enum Command {
     ZoomOut,
     /// Show the whole image again (`=`).
     ZoomReset,
-    /// Move the zoomed view left, down, up or right (`H` `J` `K` `L`).
+    /// Move the zoomed view left (`H`).
     PanLeft,
+    /// Move the zoomed view down (`J`).
     PanDown,
+    /// Move the zoomed view up (`K`).
     PanUp,
+    /// Move the zoomed view right (`L`).
     PanRight,
     /// Switch a Markdown file between the rendered and the source view, in
     /// the text viewer or in the text preview.
@@ -320,23 +321,14 @@ pub enum Command {
     /// Leave the red pen, throwing away what was drawn (`y` when asked).
     DiscardAnnotation,
     /// The mouse button went down on a cell of the image (red pen).
-    PenDown {
-        col: u16,
-        row: u16,
-    },
+    PenDown { col: u16, row: u16 },
     /// The mouse moved with the button down (red pen).
-    PenDrag {
-        col: u16,
-        row: u16,
-    },
+    PenDrag { col: u16, row: u16 },
     /// The mouse button went up (red pen).
     PenUp,
     /// A click on a file list: make that pane the active one and put the
     /// cursor on `row` (none: below the last entry).
-    ClickPane {
-        pane: PaneType,
-        row: Option<usize>,
-    },
+    ClickPane { pane: PaneType, row: Option<usize> },
     /// A click on a row of the list of the current mode (`A`, `W`, `S`,
     /// `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice, the plan).
     SelectRow(usize),
@@ -1594,8 +1586,6 @@ impl App {
         }
     }
 
-    /// `r` / `R` in the preview: turn the shown image a quarter turn
-    /// clockwise / counterclockwise (the file is not changed).
     /// Tell how far `+` / `-` zoomed the preview, or why it did not.
     fn zoomed(&mut self, done: Result<Zoom, ZoomStop>) {
         match done {
@@ -1629,6 +1619,8 @@ impl App {
         }
     }
 
+    /// `r` / `R` in the preview: turn the shown image a quarter turn
+    /// clockwise / counterclockwise (the file is not changed).
     fn rotate_preview(&mut self, clockwise: bool) {
         if !self.preview.rotate(clockwise) {
             self.notify_info(Tr::new("Only images can be rotated", "回せるのは画像だけ"));

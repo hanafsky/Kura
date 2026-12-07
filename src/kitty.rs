@@ -24,10 +24,16 @@
 //! What is sent is bounded ([`MAX_PIXELS`], [`MAX_BYTES`]): a larger image
 //! is refused here, and [`crate::zoom::pixels`] lowers the scale so that
 //! it never comes to that.
+//!
+//! An image no longer needed is deleted from the terminal (`a=d,d=I`):
+//! [`forget`] when its entry leaves the cache, the preview or the red pen
+//! closes, and [`forget_all`] when kura ends. The deletions are written
+//! after the next frame ([`flush_forgotten`]).
 
 use std::fmt::Write as _;
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use image::RgbaImage;
 
@@ -36,11 +42,12 @@ use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::{Rect, Size};
 use ratatui::style::Color;
 
-/// Most pixels sent for one image (16 MiB of RGBA).
-pub const MAX_PIXELS: u64 = 4 << 20;
+/// Most pixels sent for one image (12 MiB of RGBA): the whole image is
+/// sent again for every zoom step and move.
+pub const MAX_PIXELS: u64 = 3 << 20;
 /// Most bytes of one transmission (the escape sequences with the image in
 /// base64: a little more than 4/3 of the RGBA bytes).
-pub const MAX_BYTES: usize = 24 << 20;
+pub const MAX_BYTES: usize = 18 << 20;
 
 /// The character Kitty reserves for image placeholders.
 const PLACEHOLDER: char = '\u{10EEEE}';
@@ -51,12 +58,12 @@ const CHUNK_CHARS: usize = 4096;
 /// A placeholder cell is one column wide, whatever its width looks like.
 const UNIT_WIDTH: CellDiffOption = CellDiffOption::ForcedWidth(NonZeroU16::MIN);
 
-/// An image id for a new image: random, so that two programs drawing into
-/// one terminal hardly ever share one, and never 0.
+/// An image id for a new image, never 0 in the colour. Random, mixed with
+/// a counter: that two images (of this kura or of another program in the
+/// same terminal) get the same id is not ruled out, only very unlikely.
 pub fn new_id() -> u32 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let base = getrandom::u32().unwrap_or(0x5eed_1234);
-    // Mixed with a counter: two images of this kura never share one.
     let id = base ^ NEXT.fetch_add(0x9e37_79b9, Ordering::Relaxed);
     if id.trailing_zeros() >= 24 {
         id | 1
@@ -70,6 +77,11 @@ pub struct KittyImage {
     id: u32,
     /// Columns and rows the placement takes (`c=` / `r=`).
     cells: Size,
+    /// Its pixels (`s=` / `v=`).
+    #[cfg(test)]
+    pixels: (u32, u32),
+    /// Wrapped for tmux.
+    is_tmux: bool,
     /// The transmission, until it has been drawn once.
     transmit: Option<String>,
 }
@@ -97,8 +109,17 @@ impl KittyImage {
         Ok(KittyImage {
             id,
             cells,
+            #[cfg(test)]
+            pixels: img.dimensions(),
+            is_tmux,
             transmit: Some(transmit),
         })
+    }
+
+    /// Its pixels.
+    #[cfg(test)]
+    pub fn pixels(&self) -> (u32, u32) {
+        self.pixels
     }
 
     /// Columns and rows the image takes.
@@ -117,7 +138,87 @@ impl KittyImage {
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
         // Not kept once handed over: the terminal has the image.
         let seq = self.transmit.take();
+        if seq.is_some() {
+            sent(self.id, self.is_tmux);
+        }
         placeholders(area, self.cells, buf, self.id, seq.as_deref());
+    }
+}
+
+/// Images sent to the terminal and not deleted yet (id, wrapped for
+/// tmux), and those to delete after the next frame.
+#[derive(Default)]
+struct Images {
+    live: Vec<(u32, bool)>,
+    gone: Vec<(u32, bool)>,
+}
+
+static IMAGES: Mutex<Images> = Mutex::new(Images {
+    live: Vec::new(),
+    gone: Vec::new(),
+});
+
+fn images() -> std::sync::MutexGuard<'static, Images> {
+    IMAGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Image `id` was handed to the terminal.
+fn sent(id: u32, is_tmux: bool) {
+    let mut images = images();
+    if !images.live.iter().any(|&(i, _)| i == id) {
+        images.live.push((id, is_tmux));
+    }
+}
+
+/// Image `id` is not needed any more: deleted from the terminal after the
+/// next frame (nothing when it was never sent).
+pub fn forget(id: u32) {
+    let mut images = images();
+    if let Some(i) = images.live.iter().position(|&(i, _)| i == id) {
+        let gone = images.live.swap_remove(i);
+        images.gone.push(gone);
+    }
+}
+
+/// Whether image `id` is in the terminal (sent and not forgotten).
+#[cfg(test)]
+pub fn is_live(id: u32) -> bool {
+    images().live.iter().any(|&(i, _)| i == id)
+}
+
+/// Every image sent: kura ends.
+pub fn forget_all() {
+    let mut images = images();
+    let live = std::mem::take(&mut images.live);
+    images.gone.extend(live);
+}
+
+/// Write the deletions of the forgotten images to `out` (the terminal).
+pub fn flush_forgotten(out: &mut impl std::io::Write) -> std::io::Result<()> {
+    // Not waited for: called from the panic hook too.
+    let gone = match IMAGES.try_lock() {
+        Ok(mut images) => std::mem::take(&mut images.gone),
+        Err(_) => return Ok(()),
+    };
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let mut seq = String::new();
+    for (id, is_tmux) in gone {
+        seq.push_str(&delete(id, is_tmux));
+    }
+    out.write_all(seq.as_bytes())?;
+    out.flush()
+}
+
+/// The sequence deleting image `id` and its data (`a=d,d=I`).
+fn delete(id: u32, is_tmux: bool) -> String {
+    if is_tmux {
+        format!("\x1bPtmux;\x1b\x1b_Ga=d,d=I,i={id},q=2\x1b\x1b\\\x1b\\")
+    } else {
+        format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\")
     }
 }
 
@@ -712,10 +813,45 @@ mod tests {
         let seq = transmit(&img, 1, Size::new(10, 10), false).unwrap();
         assert!(seq.len() <= MAX_BYTES, "{}", seq.len());
         // Wrapped for tmux, every escape is doubled: still bounded.
-        if let Ok(seq) = transmit(&img, 1, Size::new(10, 10), true) {
-            assert!(seq.len() <= MAX_BYTES);
-            assert!(seq.starts_with("\x1bPtmux;\x1b\x1b_G"));
-        }
+        let seq = transmit(&img, 1, Size::new(10, 10), true).expect("sent through tmux too");
+        assert!(seq.len() <= MAX_BYTES);
+        assert!(seq.starts_with("\x1bPtmux;\x1b\x1b_G"));
+    }
+
+    #[test]
+    fn a_sent_image_is_deleted_once_forgotten() {
+        let id = new_id();
+        let other = new_id();
+        let mut k = KittyImage::new(&image(4, 4), Size::new(2, 1), id, false).unwrap();
+        // Never sent: nothing to delete.
+        forget(other);
+        k.render(
+            Rect::new(0, 0, 2, 1),
+            &mut Buffer::empty(Rect::new(0, 0, 2, 1)),
+        );
+        forget(id);
+        forget(id);
+        let mut out = Vec::new();
+        flush_forgotten(&mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let del = format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
+        // Other tests may forget theirs at the same time.
+        assert_eq!(out.matches(&del).count(), 1, "{out:?}");
+        assert!(!out.contains(&format!("i={other},")));
+        // Sent again (through tmux): deleted again when forgotten.
+        let mut k = KittyImage::new(&image(4, 4), Size::new(2, 1), id, true).unwrap();
+        k.render(
+            Rect::new(0, 0, 2, 1),
+            &mut Buffer::empty(Rect::new(0, 0, 2, 1)),
+        );
+        assert!(is_live(id));
+        forget(id);
+        let mut out = Vec::new();
+        flush_forgotten(&mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(&format!(
+            "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i={id},q=2\x1b\x1b\\\x1b\\"
+        )));
     }
 
     #[test]

@@ -52,7 +52,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use image::DynamicImage;
 use ratatui::{
@@ -88,6 +88,11 @@ pub const CACHE_BYTES: usize = 128 << 20;
 /// for. Office conversions have one more worker of their own (see
 /// [`Lane`]).
 const WORKERS: usize = 2;
+
+/// How long the view must stay put after `+` `-` `=` `H` `J` `K` `L`
+/// before the image is made for it: keys pressed in a row send one image,
+/// not one each (#227).
+const SETTLE: Duration = Duration::from_millis(120);
 
 /// Which workers take a job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,27 +429,36 @@ impl Image {
     }
 }
 
-/// Where a zoomed part of an image can be drawn again with more pixels
+/// Where the shown part of an image can be drawn again with more pixels
 /// than the decoded image has (#227).
 #[derive(Clone, Debug)]
 enum Finer {
-    /// A photo larger than [`media::MAX_PREVIEW_EDGE`]: decoded again.
+    /// A photo with more pixels than its preview image: decoded again.
     Image { path: PathBuf, turns: u8 },
-    /// A page of a PDF (or of an Office document's PDF): drawn again.
+    /// A page of a PDF (or of an Office document's PDF) poppler draws:
+    /// drawn again.
     Page { path: PathBuf, page: usize },
 }
 
 impl Finer {
-    /// For `target` loaded from the local file `source`. Videos, HTML
-    /// files and files with nothing finer to draw have none.
-    fn of(target: &Target, source: Option<&Path>) -> Option<Finer> {
+    /// For `target` decoded from the local file `source` into `base`
+    /// pixels. None when nothing finer can be drawn: a photo no larger
+    /// than that (or one only ffmpeg reads, HEIC), a page MuPDF or Quick
+    /// Look draws, a video, an HTML file. Reads the image file's header:
+    /// call it off the UI thread.
+    fn of(
+        target: &Target,
+        source: Option<&Path>,
+        base: (u32, u32),
+        tools: &document::Tools,
+    ) -> Option<Finer> {
         let path = source?.to_path_buf();
         if media::is_image(&target.path) {
-            Some(Finer::Image {
+            media::has_more_pixels(&path, base).then_some(Finer::Image {
                 path,
                 turns: target.turns,
             })
-        } else if document::is_document(&target.path) {
+        } else if document::draws_finer(&path, tools) {
             Some(Finer::Page {
                 path,
                 page: target.page,
@@ -458,7 +472,7 @@ impl Finer {
     /// whole (it was drawn at [`media::MAX_PREVIEW_EDGE`], fewer pixels than
     /// a large pane with `image_scale` wants), a photo only when zoomed (it
     /// would be decoded twice on every load).
-    fn wanted(self, zoom: Zoom) -> Option<Finer> {
+    fn wanted(&self, zoom: Zoom) -> Option<&Finer> {
         match self {
             Finer::Image { .. } if zoom.is_whole() => None,
             f => Some(f),
@@ -466,7 +480,7 @@ impl Finer {
     }
 
     /// `crop` of the decoded image of `base` pixels, drawn again `size`
-    /// pixels large (about).
+    /// pixels large (about); None once `cancelled` turns true.
     fn draw(
         &self,
         base: (u32, u32),
@@ -474,11 +488,14 @@ impl Finer {
         size: (u32, u32),
         cache: &Path,
         tools: &document::Tools,
+        cancelled: &dyn Fn() -> bool,
     ) -> Option<DynamicImage> {
         match self {
-            Finer::Image { path, turns } => media::decode_finer(path, *turns, base, crop),
+            Finer::Image { path, turns } => {
+                media::decode_finer(path, *turns, base, crop, cancelled)
+            }
             Finer::Page { path, page } => {
-                document::draw_finer(path, *page, cache, tools, base, crop, size)
+                document::draw_finer(path, *page, cache, tools, base, crop, size, cancelled)
             }
         }
     }
@@ -498,6 +515,8 @@ struct Entry {
     source: Option<PathBuf>,
     /// The decoded image, made again from for another size or zoom.
     picture: Option<Arc<DynamicImage>>,
+    /// Where its parts can be drawn finer (see [`Finer::of`]).
+    finer: Option<Finer>,
     /// Kitty image id: kept when the image is made again, so the terminal
     /// replaces it rather than keeping every version.
     id: u32,
@@ -506,6 +525,14 @@ struct Entry {
     bytes: usize,
     /// [`Queue::picker`] generation the image was made with.
     generation: u64,
+}
+
+impl Drop for Entry {
+    /// Out of the cache (or the preview closed): its image leaves the
+    /// terminal too.
+    fn drop(&mut self) {
+        crate::kitty::forget(self.id);
+    }
 }
 
 impl Entry {
@@ -531,6 +558,9 @@ enum Job {
         key: ViewKey,
         id: u32,
         finer: Option<Finer>,
+        /// Set when it is not wanted any more (a newer one was asked
+        /// for, another file is shown): drawing finer stops.
+        stop: Arc<AtomicBool>,
     },
 }
 
@@ -540,14 +570,22 @@ enum Done {
         target: Target,
         token: u64,
         key: ViewKey,
-        /// The image made, or why it could not be.
-        result: Result<Box<Pic>, String>,
+        /// The image made, or why it could not be; None when it was
+        /// stopped.
+        result: Option<Result<Box<Pic>, String>>,
     },
 }
 
 #[derive(Default)]
 struct Jobs {
+    /// The image to make again (only the latest one asked for is kept).
     encodes: VecDeque<Job>,
+    /// The encode running (one at a time: decoding a large photo again
+    /// takes a lot of memory), and its stop flag.
+    encoding: Option<(Target, Arc<AtomicBool>)>,
+    /// The target shown: its load goes before encodes, and encodes of
+    /// other targets are stopped.
+    shown: Option<Target>,
     loads: VecDeque<Job>,
     /// Loads that convert an Office document first ([`Lane::Convert`]).
     converts: VecDeque<Job>,
@@ -631,8 +669,18 @@ impl Queue {
     /// Replace the pending loads and conversions (in priority order),
     /// skipping targets that are being loaded already. `cache` is where
     /// converted documents are (to tell which still need converting).
-    fn set_loads(&self, loads: Vec<(Target, Option<Fetch>)>, cache: &Path) {
+    /// `shown` is the target shown: encodes of others are stopped.
+    fn set_loads(&self, loads: Vec<(Target, Option<Fetch>)>, shown: Option<&Target>, cache: &Path) {
         let mut jobs = self.lock();
+        jobs.shown = shown.cloned();
+        let other = |t: &Target| Some(t) != shown;
+        jobs.encodes
+            .retain(|j| !matches!(j, Job::Encode { target, .. } if other(target)));
+        if let Some((target, stop)) = &jobs.encoding {
+            if other(target) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
         // Running targets no longer asked for are stopped.
         for (target, flag) in &jobs.cancels {
             if !loads.iter().any(|(t, _)| t == target) {
@@ -649,12 +697,13 @@ impl Queue {
         self.ready.notify_all();
     }
 
+    /// Make an image again: only for the shown entry, so an older request
+    /// (waiting or running) is not wanted any more.
     fn push_encode(&self, job: Job) {
         let mut jobs = self.lock();
-        // An older request for the same image is not wanted any more.
-        if let Job::Encode { target, .. } = &job {
-            jobs.encodes
-                .retain(|j| !matches!(j, Job::Encode { target: t, .. } if t == target));
+        jobs.encodes.clear();
+        if let Some((_, stop)) = &jobs.encoding {
+            stop.store(true, Ordering::Relaxed);
         }
         jobs.encodes.push_back(job);
         drop(jobs);
@@ -668,9 +717,19 @@ impl Queue {
         jobs.loads.clear();
         jobs.converts.clear();
         jobs.encodes.clear();
+        if let Some((_, stop)) = &jobs.encoding {
+            stop.store(true, Ordering::Relaxed);
+        }
         for flag in jobs.cancels.values() {
             flag.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// The running encode is over (its result is on its way).
+    fn encode_done(&self) {
+        self.lock().encoding = None;
+        // A waiting encode may start now.
+        self.ready.notify_all();
     }
 
     /// Drop the pending loads of HTML files and stop the running ones: a
@@ -700,7 +759,8 @@ impl Queue {
             && jobs.encodes.is_empty()
     }
 
-    /// Next job for a worker of `lane` (encodes first); None once closed.
+    /// Next job for a worker of `lane`: the shown target's load, then an
+    /// encode (one at a time), then the other loads; None once closed.
     fn take(&self, lane: Lane) -> Option<Job> {
         let mut jobs = self.lock();
         loop {
@@ -708,7 +768,21 @@ impl Queue {
                 return None;
             }
             let next = match lane {
-                Lane::Load => jobs.encodes.pop_front().or_else(|| jobs.loads.pop_front()),
+                Lane::Load => {
+                    let shown_first = matches!(
+                        jobs.loads.front(),
+                        Some(Job::Load(t, _)) if jobs.shown.as_ref() == Some(t)
+                    );
+                    let encode = if shown_first || jobs.encoding.is_some() {
+                        None
+                    } else {
+                        jobs.encodes.pop_front()
+                    };
+                    if let Some(Job::Encode { target, stop, .. }) = &encode {
+                        jobs.encoding = Some((target.clone(), Arc::clone(stop)));
+                    }
+                    encode.or_else(|| jobs.loads.pop_front())
+                }
                 Lane::Convert => jobs.converts.pop_front(),
             };
             if let Some(job) = next {
@@ -758,11 +832,15 @@ fn worker(queue: Arc<Queue>, lane: Lane, cache: PathBuf, tx: mpsc::Sender<Done>)
         let asked = match &job {
             Job::Load(target, _) | Job::Encode { target, .. } => target.clone(),
         };
+        let encode = matches!(job, Job::Encode { .. });
         // A panic (a bug, or in a decoder or decompressor) ends the job,
         // not the lane: the other previews of the session go on.
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run_job(job, &queue, &cache)
         }));
+        if encode {
+            queue.encode_done();
+        }
         let (target, done) = ran.unwrap_or((asked, None));
         match done {
             // Finished by the receiver, so the job counts as busy until
@@ -835,6 +913,10 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                 let mut info = loaded.info;
                 let id = crate::kitty::new_id();
                 let picture = loaded.image.map(Arc::new);
+                let finer = picture.as_ref().and_then(|p| {
+                    let base = (p.width(), p.height());
+                    Finer::of(&target, local_source.as_deref(), base, &queue.tools)
+                });
                 let area = queue.lock().area;
                 let image = match (&picture, area) {
                     (None, _) => Image::None,
@@ -849,13 +931,12 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                             Image::Unbuilt
                         } else {
                             let scale = crate::config::settings().image_scale();
-                            let finer = Finer::of(&target, local_source.as_deref())
-                                .and_then(|f| f.wanted(key.zoom));
                             let base = (img.width(), img.height());
+                            let finer = finer.as_ref().and_then(|f| f.wanted(key.zoom));
                             let draw = |crop: Crop, size: (u32, u32)| {
-                                finer
-                                    .as_ref()
-                                    .and_then(|f| f.draw(base, crop, size, cache, &queue.tools))
+                                finer.and_then(|f| {
+                                    f.draw(base, crop, size, cache, &queue.tools, &cancelled)
+                                })
                             };
                             let detail: pic::Detail = finer.is_some().then_some(&draw);
                             match pic::build(&picker, scale, img, key, id, detail) {
@@ -877,6 +958,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     fetch_error,
                     source: local_source.clone(),
                     picture,
+                    finer,
                     id,
                     image,
                     bytes,
@@ -892,17 +974,22 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
             key,
             id,
             finer,
+            stop,
         } => {
             let (picker, _) = queue.picker();
             let scale = crate::config::settings().image_scale();
             let base = (picture.width(), picture.height());
+            let stopped = || stop.load(Ordering::Relaxed);
             let draw = |crop: Crop, size: (u32, u32)| {
                 finer
                     .as_ref()
-                    .and_then(|f| f.draw(base, crop, size, cache, &queue.tools))
+                    .and_then(|f| f.draw(base, crop, size, cache, &queue.tools, &stopped))
             };
             let detail: pic::Detail = finer.is_some().then_some(&draw);
-            let result = pic::build(&picker, scale, &picture, key, id, detail).map(Box::new);
+            // Stopped: drawing finer gives up at once, and what was made
+            // is not sent to the terminal.
+            let made = pic::build(&picker, scale, &picture, key, id, detail).map(Box::new);
+            let result = (!stopped()).then_some(made);
             let done = Done::Encoded {
                 target: target.clone(),
                 token,
@@ -948,6 +1035,9 @@ pub struct Previewer {
     /// [`Previewer::take_fetch_error`]).
     reported: Option<Target>,
     next_token: u64,
+    /// When the zoom last changed, until the view has stayed put for
+    /// [`SETTLE`]: the image is not made again meanwhile.
+    settle: Option<Instant>,
     /// How far the shown image is zoomed (`+` / `-`), and where it looks.
     /// Back to the whole image when another file or page is shown.
     zoom: Zoom,
@@ -997,6 +1087,7 @@ impl Previewer {
             remote_max: crate::config::settings().remote_preview_max(),
             reported: None,
             next_token: 0,
+            settle: None,
             zoom: Zoom::default(),
             last_area: None,
             image_rect: None,
@@ -1146,7 +1237,13 @@ impl Previewer {
     pub fn zoom_in(&mut self) -> Result<Zoom, ZoomStop> {
         self.shown_dims().ok_or(ZoomStop::NoImage)?;
         self.zoom = self.zoom.zoomed_in().ok_or(ZoomStop::Limit)?;
+        self.moved();
         Ok(self.zoom)
+    }
+
+    /// The view just changed: made for it once it stays put.
+    fn moved(&mut self) {
+        self.settle = Some(Instant::now());
     }
 
     /// `-`: zoom the shown image out a step (back to the whole image at
@@ -1158,12 +1255,17 @@ impl Previewer {
             Some(area) => out.clamped(dims, area, self.queue.cell()),
             None => out,
         };
+        self.moved();
         Ok(self.zoom)
     }
 
     /// `=`: the whole image again. False if it was not zoomed.
     pub fn zoom_reset(&mut self) -> bool {
-        !std::mem::take(&mut self.zoom).is_whole()
+        let was = !std::mem::take(&mut self.zoom).is_whole();
+        if was {
+            self.moved();
+        }
+        was
     }
 
     /// `H` / `J` / `K` / `L`: move the zoomed view a quarter of what is
@@ -1179,6 +1281,9 @@ impl Previewer {
         let moved = self.zoom.panned(dir, dims, area, self.queue.cell());
         let changed = moved != self.zoom;
         self.zoom = moved;
+        if changed {
+            self.moved();
+        }
         Ok(changed)
     }
 
@@ -1241,6 +1346,7 @@ impl Previewer {
         // Another file, page or turn: the whole image again.
         if self.wanted.first() != wanted.first() {
             self.zoom = Zoom::default();
+            self.settle = None;
         }
         self.wanted = wanted;
         // Forget cached entries whose file changed since.
@@ -1275,7 +1381,8 @@ impl Previewer {
                 (t.clone(), fetch)
             })
             .collect();
-        self.queue.set_loads(missing, &self.cache.dir);
+        let shown = self.wanted.first().filter(|_| !self.hidden);
+        self.queue.set_loads(missing, shown, &self.cache.dir);
     }
 
     /// The shown page (0-based) and the number of pages, once known, of
@@ -1339,6 +1446,7 @@ impl Previewer {
     pub fn close(&mut self) {
         self.hidden = false;
         self.zoom = Zoom::default();
+        self.settle = None;
         self.wanted.clear();
         self.entries.clear();
         self.queue.clear();
@@ -1347,12 +1455,13 @@ impl Previewer {
     /// True while the shown preview waits for a worker (the event loop then
     /// checks for results more often).
     pub fn busy(&self) -> bool {
-        self.current().is_some() && !self.queue.idle()
+        self.current().is_some() && (self.settle.is_some() || !self.queue.idle())
     }
 
     /// Take finished work from the workers; true if anything arrived.
     pub fn poll(&mut self) -> bool {
-        let mut any = false;
+        // The view stayed put: drawn (and made) for it now.
+        let mut any = self.settle.take_if(|t| t.elapsed() >= SETTLE).is_some();
         let mut stale = false;
         while let Ok(done) = self.results.try_recv() {
             any = true;
@@ -1389,11 +1498,14 @@ impl Previewer {
                             && matches!(e.image, Image::Encoding { token: t, .. } if t == token)
                     }) {
                         e.image = match result {
-                            Ok(pic) => Image::Ready(pic, key),
-                            Err(msg) => {
+                            Some(Ok(pic)) => Image::Ready(pic, key),
+                            Some(Err(msg)) => {
                                 e.info.push(msg);
                                 Image::None
                             }
+                            // Stopped while still asked for (the preview
+                            // closed): made again when shown.
+                            None => Image::Unbuilt,
                         };
                         // A Kitty image waiting to be sent counts too.
                         self.evict();
@@ -1567,9 +1679,13 @@ impl Previewer {
                 Image::Encoding { key: asked, .. } => *asked != key,
                 Image::None => false,
             };
+            // While keys move the view, the image shown stays (one image
+            // is sent once they stop, not one per key).
+            let settling = self.settle.is_some_and(|t| t.elapsed() < SETTLE)
+                && !matches!(entry.image, Image::Unbuilt);
             // Made again on a worker instead of in the widget (which would
             // block the UI thread).
-            if let (true, Some(picture)) = (rebuild, entry.picture.clone()) {
+            if let (true, false, Some(picture)) = (rebuild, settling, entry.picture.clone()) {
                 self.next_token += 1;
                 let token = self.next_token;
                 let old = entry.image.take_pic();
@@ -1580,13 +1696,18 @@ impl Previewer {
                     picture,
                     key,
                     id: entry.id,
-                    finer: Finer::of(&target, entry.source.as_deref())
-                        .and_then(|f| f.wanted(key.zoom)),
+                    finer: entry
+                        .finer
+                        .as_ref()
+                        .and_then(|f| f.wanted(key.zoom))
+                        .cloned(),
+                    stop: Arc::default(),
                 });
             }
         }
         let area = img_area.as_size();
         let shown = match &mut entry.image {
+            // Possibly made for the view before the keys moved it.
             Image::Ready(pic, _) if room => Some(pic),
             Image::Encoding { old: Some(pic), .. } if room && !pic.needs_resize(area) => Some(pic),
             Image::Encoding { .. } | Image::Unbuilt => {
@@ -1648,7 +1769,6 @@ mod tests {
     use super::*;
     use crate::pic::{encode_for, RESIZE};
     use ratatui_image::ResizeEncodeRender;
-    use std::time::{Duration, Instant};
 
     const T: bool = true;
     const F: bool = false;
@@ -2035,7 +2155,7 @@ exit 1",
         assert_eq!(names, [std::ffi::OsString::from("doc.pdf")]);
     }
 
-    /// Needs poppler (`pdftoppm`, `pdfinfo`); skipped without it.
+    /// A Kitty picker with 8x16 cells.
     fn kitty_picker() -> Picker {
         use ratatui_image::picker::ProtocolType;
         #[expect(deprecated, reason = "a test: the font size is given")]
@@ -2140,6 +2260,7 @@ exit 1",
         p.wait_idle();
         draw_until_ready(&mut p, 40, 21);
         p.zoom_in().unwrap();
+        std::thread::sleep(SETTLE);
         // Asked for but not received: the image made before is drawn.
         let buf = draw(&mut p, 40, 21);
         assert!(matches!(p.entries[0].image, Image::Encoding { .. }));
@@ -2211,7 +2332,7 @@ exit 1",
             w: 512,
             h: 32,
         };
-        let finer = media::decode_finer(&a, 0, base, crop).unwrap();
+        let finer = media::decode_finer(&a, 0, base, crop, &|| false).unwrap();
         assert_eq!((finer.width(), finer.height()), (1024, 64));
         // The same part: it starts at x = 2048 of the file.
         assert_eq!(
@@ -2220,7 +2341,244 @@ exit 1",
             "x = 2048: 2048 / 16"
         );
         // A file no larger than the preview has nothing finer.
-        assert!(media::decode_finer(&a, 0, (4096, 64), crop).is_none());
+        assert!(media::decode_finer(&a, 0, (4096, 64), crop, &|| false).is_none());
+        // Not wanted any more: not decoded.
+        assert!(media::decode_finer(&a, 0, base, crop, &|| true).is_none());
+    }
+
+    /// Turned, the part asked for is the same as cut out of the turned
+    /// image (cut out before turning, so only the part is turned).
+    #[test]
+    fn a_turned_photo_is_cut_out_where_it_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("big.png");
+        let mut img = image::RgbImage::new(4096, 2560);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgb([
+                (x % 251) as u8,
+                (y % 241) as u8,
+                ((x / 7 + y / 5) % 256) as u8,
+            ]);
+        }
+        img.save(&a).unwrap();
+        let full = DynamicImage::ImageRgb8(img);
+        for turns in 0..4u8 {
+            let turned = media::rotate(full.clone(), turns);
+            // The preview image: half the size.
+            let base = (turned.width() / 2, turned.height() / 2);
+            let crop = Crop {
+                x: 100,
+                y: 300,
+                w: 200,
+                h: 50,
+            };
+            let got = media::decode_finer(&a, turns, base, crop, &|| false).unwrap();
+            let want = turned.crop_imm(200, 600, 400, 100);
+            assert_eq!(got.to_rgb8(), want.to_rgb8(), "turns {turns}");
+        }
+    }
+
+    /// Kept only where more can be drawn: not for an image no larger than
+    /// its preview, nor for one whose header kura cannot read (HEIC).
+    #[test]
+    fn finer_is_kept_only_where_more_can_be_drawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = write_png(dir.path(), "small.png");
+        let big = dir.path().join("big.png");
+        image::DynamicImage::new_rgb8(4096, 64).save(&big).unwrap();
+        let heic = dir.path().join("photo.heic");
+        std::fs::write(&heic, b"not an image kura reads").unwrap();
+        let tools = document::Tools::default();
+        let of = |path: &Path, base| {
+            Finer::of(
+                &Target::first(None, path.to_path_buf()),
+                Some(path),
+                base,
+                &tools,
+            )
+        };
+        assert!(of(&small, (16, 8)).is_none());
+        assert!(matches!(of(&big, (2048, 32)), Some(Finer::Image { .. })));
+        assert!(of(&big, (4096, 64)).is_none());
+        assert!(of(&heic, (16, 8)).is_none());
+        // A page MuPDF draws: whole pages only.
+        let pdf = dir.path().join("a.pdf");
+        std::fs::write(&pdf, b"%PDF").unwrap();
+        let mutool = document::Tools {
+            mutool: Some(PathBuf::from("/bin/true")),
+            ..Default::default()
+        };
+        assert!(Finer::of(
+            &Target::first(None, pdf.clone()),
+            Some(&pdf),
+            (16, 8),
+            &mutool
+        )
+        .is_none());
+        let poppler = document::Tools {
+            pdftoppm: Some(PathBuf::from("/bin/true")),
+            pdfinfo: Some(PathBuf::from("/bin/true")),
+            ..Default::default()
+        };
+        assert!(matches!(
+            Finer::of(
+                &Target::first(None, pdf.clone()),
+                Some(&pdf),
+                (16, 8),
+                &poppler
+            ),
+            Some(Finer::Page { .. })
+        ));
+    }
+
+    /// An encode job for `target`, and its stop flag.
+    fn encode_job(target: &Target, token: u64) -> (Job, Arc<AtomicBool>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let job = Job::Encode {
+            target: target.clone(),
+            token,
+            picture: Arc::new(DynamicImage::new_rgb8(16, 8)),
+            key: ViewKey {
+                area: Size::new(10, 5),
+                zoom: Zoom::default(),
+            },
+            id: 7,
+            finer: None,
+            stop: Arc::clone(&stop),
+        };
+        (job, stop)
+    }
+
+    #[test]
+    fn only_the_latest_encode_is_made_one_at_a_time() {
+        let q = Queue::new(Picker::halfblocks(), document::Tools::default());
+        let t = Target::first(None, PathBuf::from("/a.png"));
+        let (first, first_stop) = encode_job(&t, 1);
+        q.push_encode(first);
+        assert!(matches!(
+            q.take(Lane::Load),
+            Some(Job::Encode { token: 1, .. })
+        ));
+        // Asked again twice while it runs: it stops, the middle one is
+        // dropped, and the last one waits for it.
+        let (second, second_stop) = encode_job(&t, 2);
+        q.push_encode(second);
+        let (third, _) = encode_job(&t, 3);
+        q.push_encode(third);
+        assert!(first_stop.load(Ordering::Relaxed));
+        assert!(!second_stop.load(Ordering::Relaxed));
+        assert_eq!(q.lock().encodes.len(), 1);
+        // One at a time: a load goes first meanwhile.
+        let other = Target::first(None, PathBuf::from("/b.png"));
+        let dir = tempfile::tempdir().unwrap();
+        q.set_loads(vec![(other.clone(), None)], Some(&t), dir.path());
+        assert!(matches!(q.take(Lane::Load), Some(Job::Load(l, _)) if l == other));
+        q.encode_done();
+        assert!(matches!(
+            q.take(Lane::Load),
+            Some(Job::Encode { token: 3, .. })
+        ));
+    }
+
+    #[test]
+    fn the_shown_load_goes_before_an_encode_and_stops_it() {
+        let q = Queue::new(Picker::halfblocks(), document::Tools::default());
+        let dir = tempfile::tempdir().unwrap();
+        let page1 = Target::first(None, PathBuf::from("/d.pdf"));
+        let page2 = Target {
+            page: 1,
+            ..page1.clone()
+        };
+        let (old, old_stop) = encode_job(&page1, 1);
+        q.push_encode(old);
+        assert!(matches!(q.take(Lane::Load), Some(Job::Encode { .. })));
+        // `]`: page 2 is shown; page 1's encode is not wanted.
+        q.set_loads(vec![(page2.clone(), None)], Some(&page2), dir.path());
+        assert!(old_stop.load(Ordering::Relaxed));
+        // One waiting for page 1 is dropped too.
+        let (waiting, _) = encode_job(&page1, 2);
+        q.lock().encodes.push_back(waiting);
+        q.set_loads(vec![(page2.clone(), None)], Some(&page2), dir.path());
+        assert!(q.lock().encodes.is_empty());
+        assert!(matches!(q.take(Lane::Load), Some(Job::Load(t, _)) if t == page2));
+        // An encode of the shown page waits for the shown page's load.
+        q.encode_done();
+        let page3 = Target {
+            page: 2,
+            ..page1.clone()
+        };
+        let (e2, _) = encode_job(&page2, 3);
+        q.push_encode(e2);
+        q.set_loads(vec![(page3.clone(), None)], Some(&page3), dir.path());
+        assert!(q.lock().encodes.is_empty(), "page 2 is not shown");
+        let (e3, _) = encode_job(&page3, 4);
+        q.push_encode(e3);
+        assert!(matches!(q.take(Lane::Load), Some(Job::Load(t, _)) if t == page3));
+    }
+
+    #[test]
+    fn a_stopped_encode_gives_no_image() {
+        let q = Queue::new(kitty_picker(), document::Tools::default());
+        let dir = tempfile::tempdir().unwrap();
+        let t = Target::first(None, PathBuf::from("/a.png"));
+        let (job, stop) = encode_job(&t, 1);
+        stop.store(true, Ordering::Relaxed);
+        let (_, done) = run_job(job, &q, dir.path());
+        assert!(matches!(done, Some(Done::Encoded { result: None, .. })));
+        let (job, _) = encode_job(&t, 2);
+        let (_, done) = run_job(job, &q, dir.path());
+        assert!(matches!(
+            done,
+            Some(Done::Encoded {
+                result: Some(Ok(_)),
+                ..
+            })
+        ));
+    }
+
+    /// Keys pressed in a row: the image is made once they stop.
+    #[test]
+    fn zoom_keys_in_a_row_make_one_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.png");
+        image::DynamicImage::new_rgb8(400, 200).save(&a).unwrap();
+        let mut p = Previewer::new(kitty_picker());
+        p.show(a.clone(), vec![]);
+        p.wait_idle();
+        draw_until_ready(&mut p, 40, 21);
+        let first = p.next_token;
+        p.zoom_in().unwrap();
+        draw(&mut p, 40, 21);
+        p.pan(Pan::Right).unwrap();
+        draw(&mut p, 40, 21);
+        p.zoom_in().unwrap();
+        draw(&mut p, 40, 21);
+        assert_eq!(p.next_token, first, "nothing made while the keys move it");
+        assert!(
+            matches!(p.entries[0].image, Image::Ready(..)),
+            "the old image stays"
+        );
+        assert!(p.busy(), "polled soon");
+        std::thread::sleep(SETTLE);
+        assert!(p.poll(), "drawn again once it stays put");
+        draw_until_ready(&mut p, 40, 21);
+        assert_eq!(p.next_token, first + 1, "one image for the three keys");
+    }
+
+    /// A Kitty image leaves the terminal when the preview closes.
+    #[test]
+    fn closing_forgets_the_kitty_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_png(dir.path(), "a.png");
+        let mut p = Previewer::new(kitty_picker());
+        p.show(a.clone(), vec![]);
+        p.wait_idle();
+        draw_until_ready(&mut p, 40, 21);
+        draw(&mut p, 40, 21);
+        let id = p.entries[0].id;
+        assert!(crate::kitty::is_live(id));
+        p.close();
+        assert!(!crate::kitty::is_live(id));
     }
 
     #[test]
@@ -2245,9 +2603,9 @@ exit 1",
             h: base.1 / 8,
         };
         let size = (crop.w * 3, crop.h * 3);
-        let finer = Finer::of(&e.target, e.source.as_deref()).expect("a page");
+        let finer = e.finer.clone().expect("a page");
         let img = finer
-            .draw(base, crop, size, &p.cache.dir, &p.queue.tools)
+            .draw(base, crop, size, &p.cache.dir, &p.queue.tools, &|| false)
             .expect("drawn again");
         // About the size asked for, from the crop only.
         assert!(img.width().abs_diff(size.0) <= 2, "{}", img.width());
@@ -2289,6 +2647,7 @@ exit 1",
         assert!(u64::from(w) * u64::from(h) <= crate::kitty::MAX_PIXELS);
     }
 
+    /// Needs poppler (`pdftoppm`, `pdfinfo`); skipped without it.
     #[test]
     fn turns_document_pages_and_prefetches_the_next_one() {
         if !poppler() {
@@ -2776,13 +3135,13 @@ exit 1",
             .map(|p| Target::first(Some("web"), PathBuf::from(p)))
             .collect();
         let loads = |t: &[Target]| t.iter().map(|t| (t.clone(), None)).collect();
-        q.set_loads(loads(&paths), cache);
+        q.set_loads(loads(&paths), None, cache);
         {
             let jobs = q.lock();
             assert_eq!((jobs.loads.len(), jobs.converts.len()), (2, 2));
         };
         // The cursor left b.pptx before its conversion started.
-        q.set_loads(loads(&paths[2..]), cache);
+        q.set_loads(loads(&paths[2..]), None, cache);
         let jobs = q.lock();
         assert_eq!(jobs.loads.len(), 1);
         assert!(matches!(&jobs.loads[0], Job::Load(t, _) if t == &paths[2]));
@@ -2832,17 +3191,25 @@ exit 1",
             ),
             Lane::Convert
         );
-        q.set_loads(vec![(ta.clone(), None), (tb.clone(), None)], dir.path());
+        q.set_loads(
+            vec![(ta.clone(), None), (tb.clone(), None)],
+            None,
+            dir.path(),
+        );
         let Some(Job::Load(running, _)) = q.take(Lane::Convert) else {
             panic!("no conversion");
         };
         assert_eq!(running, ta);
         let flag = q.cancel_flag(&ta);
         // Still wanted: it goes on.
-        q.set_loads(vec![(ta.clone(), None), (tb.clone(), None)], dir.path());
+        q.set_loads(
+            vec![(ta.clone(), None), (tb.clone(), None)],
+            None,
+            dir.path(),
+        );
         assert!(!flag.load(Ordering::Relaxed));
         // The cursor moved on: stopped.
-        q.set_loads(vec![(tb.clone(), None)], dir.path());
+        q.set_loads(vec![(tb.clone(), None)], None, dir.path());
         assert!(flag.load(Ordering::Relaxed));
         q.finish(Some(&ta));
         assert!(!q.lock().cancels.contains_key(&ta));
@@ -2857,6 +3224,7 @@ exit 1",
                 (tb.clone(), None),
                 (Target::first(None, "c.html".into()), None),
             ],
+            None,
             dir.path(),
         );
         q.cancel_html();
@@ -2877,6 +3245,7 @@ exit 1",
                 pages: None,
                 fetch_error: None,
                 source: None,
+                finer: None,
                 picture: None,
                 id: 0,
                 image: Image::None,

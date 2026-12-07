@@ -65,6 +65,9 @@ pub fn restore() {
         let _ = write_now(MOUSE_OFF);
     }
     let _ = execute!(io::stdout(), DisableBracketedPaste);
+    // The images kura sent are deleted from the terminal's memory.
+    crate::kitty::forget_all();
+    let _ = crate::kitty::flush_forgotten(&mut io::stdout());
     let _ = disable_raw_mode();
     let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
 }

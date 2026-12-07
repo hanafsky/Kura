@@ -186,14 +186,18 @@ fn ffmpeg_frame(path: &Path, seek_secs: Option<f64>) -> io::Result<DynamicImage>
 /// Decode `path` with the `image` crate, turned upright as its EXIF
 /// Orientation says (a phone photo taken sideways is stored sideways).
 fn decode_native(path: &Path) -> io::Result<DynamicImage> {
+    decode_within(path, image::Limits::default())
+}
+
+/// [`decode_native`] within `limits`.
+fn decode_within(path: &Path, mut limits: image::Limits) -> io::Result<DynamicImage> {
     let mut decoder = ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder()
         .map_err(io::Error::other)?;
-    // As `ImageReader::decode` does: an image too large for the default
-    // limits fails here (and goes to ffmpeg, which shrinks it) instead of
-    // being decoded whole.
-    let mut limits = image::Limits::default();
+    // As `ImageReader::decode` does: an image too large for the limits
+    // fails here (and goes to ffmpeg, which shrinks it) instead of being
+    // decoded whole.
     limits
         .reserve(decoder.total_bytes())
         .map_err(io::Error::other)?;
@@ -218,21 +222,52 @@ fn decode_image(path: &Path) -> io::Result<DynamicImage> {
     }
 }
 
+/// Most bytes decoding an image again for a zoomed preview may take
+/// (#227): a 60-megapixel photo in RGBA. A larger one is cut out of the
+/// preview image instead.
+const FINER_ALLOC: u64 = 256 << 20;
+
+/// Whether the image file `path` has more pixels than its preview image
+/// of `base` pixels (on the longest edge, whatever the orientation), read
+/// from its header only. False when the header cannot be read (HEIC and
+/// the other formats ffmpeg decodes).
+pub fn has_more_pixels(path: &Path, base: (u32, u32)) -> bool {
+    let Ok(reader) = ImageReader::open(path).and_then(ImageReader::with_guessed_format) else {
+        return false;
+    };
+    reader
+        .into_dimensions()
+        .is_ok_and(|(w, h)| w.max(h) > base.0.max(base.1))
+}
+
 /// The part `crop` of the image `path`, cut out of the file at its full
 /// size, for a zoomed preview (#227). `crop` is in pixels of the preview
 /// image of `base` pixels (at most [`MAX_PREVIEW_EDGE`]) turned by
-/// `turns`. None when the file has no more pixels than that, or cannot be
-/// decoded. Slow (the whole file is decoded again): call it off the UI
-/// thread.
+/// `turns`. None when the file has no more pixels than that, cannot be
+/// decoded within [`FINER_ALLOC`], or `cancelled` turned true. Slow (the
+/// whole file is decoded again): call it off the UI thread.
 pub fn decode_finer(
     path: &Path,
     turns: u8,
     base: (u32, u32),
     crop: crate::zoom::Crop,
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<DynamicImage> {
-    let full = rotate(decode_native(path).ok()?, turns);
-    let (fw, fh) = (full.width(), full.height());
-    if (fw <= base.0 && fh <= base.1) || base.0 == 0 || base.1 == 0 {
+    if cancelled() || base.0 == 0 || base.1 == 0 {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(FINER_ALLOC);
+    let full = decode_within(path, limits).ok()?;
+    if cancelled() {
+        return None;
+    }
+    // Cut out before turning: only the crop is turned.
+    let (fw, fh) = match turns % 2 {
+        0 => (full.width(), full.height()),
+        _ => (full.height(), full.width()),
+    };
+    if fw <= base.0 && fh <= base.1 {
         return None;
     }
     let to_full = |v: u32, total: u32, base: u32| {
@@ -240,11 +275,27 @@ pub fn decode_finer(
             .unwrap_or(total)
             .min(total)
     };
-    let x = to_full(crop.x, fw, base.0);
-    let y = to_full(crop.y, fh, base.1);
-    let w = to_full(crop.w, fw, base.0).clamp(1, fw - x.min(fw - 1));
-    let h = to_full(crop.h, fh, base.1).clamp(1, fh - y.min(fh - 1));
-    Some(full.crop_imm(x, y, w, h))
+    let x = to_full(crop.x, fw, base.0).min(fw - 1);
+    let y = to_full(crop.y, fh, base.1).min(fh - 1);
+    let w = to_full(crop.w, fw, base.0).clamp(1, fw - x);
+    let h = to_full(crop.h, fh, base.1).clamp(1, fh - y);
+    let (ux, uy, uw, uh) = unturned((x, y, w, h), (fw, fh), turns);
+    Some(rotate(full.crop_imm(ux, uy, uw, uh), turns))
+}
+
+/// The rectangle `(x, y, w, h)` of an image of `size` pixels turned by
+/// `turns` quarter turns clockwise, in the pixels of the image before it
+/// was turned.
+fn unturned(r: (u32, u32, u32, u32), size: (u32, u32), turns: u8) -> (u32, u32, u32, u32) {
+    let (x, y, w, h) = r;
+    let (tw, th) = size;
+    match turns % 4 {
+        // The turned image's x runs down the original's left edge.
+        1 => (y, tw - (x + w), h, w),
+        2 => (tw - (x + w), th - (y + h), w, h),
+        3 => (th - (y + h), x, h, w),
+        _ => r,
+    }
 }
 
 /// Quarter turns clockwise (0–3) the preview is turned by (`r` / `R`).

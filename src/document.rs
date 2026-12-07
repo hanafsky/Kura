@@ -422,7 +422,12 @@ pub const FINER_EDGE_MAX: u32 = 32_768;
 /// (`base`, its longest edge [`MAX_PREVIEW_EDGE`]). Only the crop is
 /// drawn (`pdftoppm -x -y -W -H`). None without poppler (MuPDF draws whole
 /// pages only, Quick Look a thumbnail), before an Office file has been
-/// converted, or when drawing fails. Slow: call it off the UI thread.
+/// converted, when drawing fails, or once `cancelled` turns true (pdftoppm
+/// is stopped then). Slow: call it off the UI thread.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what to draw, where, and when to stop"
+)]
 pub fn draw_finer(
     path: &Path,
     page: usize,
@@ -431,14 +436,9 @@ pub fn draw_finer(
     base: (u32, u32),
     crop: crate::zoom::Crop,
     size: (u32, u32),
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<DynamicImage> {
-    let Backend::Pages {
-        office,
-        raster: Rasterizer::Poppler { pdftoppm, .. },
-    } = choose_backend(kind(path)?, tools)?
-    else {
-        return None;
-    };
+    let (office, pdftoppm) = poppler_pages(path, tools)?;
     let pdf = match office {
         Some(_) => {
             let meta = fs::metadata(path).ok()?;
@@ -454,9 +454,28 @@ pub fn draw_finer(
     let mut cmd = Command::new(pdftoppm);
     cmd.args(args).arg(&prefix);
     let made = prefix.with_extension("png");
-    let drawn = run(cmd, CONVERT_TIMEOUT, "pdftoppm").and_then(|_| decode(&made));
+    let drawn =
+        run_with(cmd, CONVERT_TIMEOUT, "pdftoppm", cancelled, None).and_then(|_| decode(&made));
     let _ = fs::remove_file(&made);
     drawn.ok()
+}
+
+/// Whether [`draw_finer`] can draw pages of `path`: a document whose pages
+/// poppler draws.
+pub fn draws_finer(path: &Path, tools: &Tools) -> bool {
+    poppler_pages(path, tools).is_some()
+}
+
+/// The LibreOffice conversion (for an Office file) and the pdftoppm that
+/// draw the pages of `path`, when poppler draws them.
+fn poppler_pages(path: &Path, tools: &Tools) -> Option<(Option<PathBuf>, PathBuf)> {
+    match choose_backend(kind(path)?, tools)? {
+        Backend::Pages {
+            office,
+            raster: Rasterizer::Poppler { pdftoppm, .. },
+        } => Some((office, pdftoppm)),
+        _ => None,
+    }
 }
 
 /// pdftoppm's arguments (all but the output prefix) to draw `crop` of a
@@ -501,6 +520,7 @@ pub fn finer_args(
         "-H".into(),
         at(crop.h).into(),
         "-singlefile".into(),
+        "--".into(),
         pdf.into(),
     ];
     Some(args)
@@ -1045,6 +1065,54 @@ pub(crate) mod tests {
         );
     }
 
+    /// Not wanted any more (another page, another zoom): pdftoppm is
+    /// stopped, not waited for.
+    #[cfg(unix)]
+    #[test]
+    fn finer_drawing_stops_when_not_wanted() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let slow = dir.path().join("pdftoppm");
+        write_script(&slow, "sleep 30");
+        let tools = Tools {
+            pdftoppm: Some(slow.clone()),
+            pdfinfo: Some(slow),
+            ..Default::default()
+        };
+        let pdf = dir.path().join("a.pdf");
+        fs::write(&pdf, b"%PDF").unwrap();
+        let crop = crate::zoom::Crop {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let cancelled = || stop.load(Ordering::Relaxed);
+        let drawn = draw_finer(
+            &pdf,
+            0,
+            dir.path(),
+            &tools,
+            (2048, 2048),
+            crop,
+            (400, 400),
+            &cancelled,
+        );
+        assert!(drawn.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "waited for pdftoppm"
+        );
+    }
+
     #[test]
     fn finer_drawing_draws_only_the_crop_at_the_size_asked() {
         use crate::zoom::Crop;
@@ -1075,6 +1143,7 @@ pub(crate) mod tests {
                 "-H",
                 "384",
                 "-singlefile",
+                "--",
                 "/d/a.pdf"
             ]
             .map(OsString::from)
