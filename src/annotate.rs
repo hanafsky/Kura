@@ -28,12 +28,14 @@ use std::path::{Path, PathBuf};
 
 use image::{imageops::FilterType, DynamicImage, ImageFormat, Rgba, RgbaImage};
 use ratatui::{layout::Rect, Frame as TermFrame};
-use ratatui_image::{picker::Picker, protocol::StatefulProtocol, Resize, StatefulImage};
+use ratatui_image::picker::Picker;
 
 use crate::app::{fs_error_message, App};
 use crate::command::Command;
 use crate::i18n::{tt, Tr};
 use crate::mode::{AnnotateStep, Mode};
+use crate::pic::{self, Pic};
+use crate::zoom::Layout;
 
 /// The red of the marks.
 pub const RED: Rgba<u8> = Rgba([230, 20, 20, 255]);
@@ -556,7 +558,16 @@ pub struct Session {
     /// The line being drawn with the mouse.
     stroke: Option<Vec<(u32, u32)>>,
     picker: Picker,
+    /// Kitty image id, kept while the marks change (#227).
+    id: u32,
     view: Option<View>,
+}
+
+impl Drop for Session {
+    /// The red pen closed: its image leaves the terminal.
+    fn drop(&mut self) {
+        crate::kitty::forget(self.id);
+    }
 }
 
 /// The copy of the image on the screen.
@@ -566,8 +577,11 @@ struct View {
     /// [`Session::base`] scaled to fit `area`.
     display: RgbaImage,
     scale: f64,
+    /// With Kitty: the cells it takes and the pixels it is sent with
+    /// ([`crate::pic`]), `display` being as large as the scale makes it.
+    kitty: Option<(Layout, (u32, u32))>,
     /// Encoded for the terminal; None when the marks changed since.
-    protocol: Option<StatefulProtocol>,
+    pic: Option<Pic>,
     /// The cells the image took at the last draw.
     image: Option<Rect>,
 }
@@ -594,6 +608,7 @@ impl Session {
             placing: true,
             stroke: None,
             picker,
+            id: crate::kitty::new_id(),
             view: None,
         }
     }
@@ -606,7 +621,7 @@ impl Session {
     /// The marks or the frame changed: draw the screen copy again.
     fn changed(&mut self) {
         if let Some(v) = self.view.as_mut() {
-            v.protocol = None;
+            v.pic = None;
         }
     }
 
@@ -735,23 +750,28 @@ impl Session {
         let Some(view) = self.view.as_mut() else {
             return;
         };
-        if view.protocol.is_none() {
-            let img = compose(&view.display, &self.marks, active, view.scale);
-            view.protocol = Some(self.picker.new_resize_protocol(DynamicImage::from(img)));
+        // Back from an editor or a player: sent again.
+        if view.pic.as_ref().is_some_and(Pic::is_stale) {
+            view.pic = None;
         }
-        let Some(protocol) = view.protocol.as_mut() else {
+        if view.pic.is_none() {
+            let img = compose(&view.display, &self.marks, active, view.scale);
+            view.pic = match &view.kitty {
+                Some((l, canvas)) => pic::kitty_whole(&self.picker, l, &img, *canvas, self.id).ok(),
+                None => Some(Pic::Other(Box::new(
+                    self.picker.new_resize_protocol(DynamicImage::from(img)),
+                ))),
+            };
+        }
+        let Some(shown) = view.pic.as_mut() else {
             return;
         };
-        let fitted = protocol.size_for(Resize::Fit(None), area.as_size());
+        let fitted = shown.fitted(area.as_size());
         let x = area.x + area.width.saturating_sub(fitted.width) / 2;
         let y = area.y + area.height.saturating_sub(fitted.height) / 2;
         let rect = Rect::new(x, y, fitted.width, fitted.height);
         view.image = Some(rect);
-        f.render_stateful_widget(
-            StatefulImage::default().resize(Resize::Fit(None)),
-            rect,
-            protocol,
-        );
+        shown.render(rect, f.buffer_mut());
     }
 
     /// The copy of the image for `area`: as large as fits, in pixels of
@@ -762,12 +782,29 @@ impl Session {
         reason = "the scaled size fits the room, which is u32: `as` saturates"
     )]
     fn fit(&self, area: Rect) -> View {
+        let (w, h) = self.size();
+        // Kitty: the cells stated (#227). Made at the cells' own pixels,
+        // not `image_scale`: every stroke sends the image again, from the
+        // UI thread.
+        if pic::is_kitty(&self.picker) {
+            let scale = crate::zoom::Scale::Fixed(1);
+            if let Some((l, px)) = pic::kitty_pixels(&self.picker, scale, (w, h), area.as_size()) {
+                let (dw, dh) = px.content;
+                return View {
+                    area,
+                    scale: f64::from(dw) / f64::from(w.max(1)),
+                    display: image::imageops::resize(&self.base, dw, dh, FilterType::Triangle),
+                    kitty: Some((l, px.canvas)),
+                    pic: None,
+                    image: None,
+                };
+            }
+        }
         let font = self.picker.font_size();
         let room = (
             u32::from(area.width) * u32::from(font.width.max(1)),
             u32::from(area.height) * u32::from(font.height.max(1)),
         );
-        let (w, h) = self.size();
         let scale =
             (f64::from(room.0) / f64::from(w.max(1))).min(f64::from(room.1) / f64::from(h.max(1)));
         let dw = ((f64::from(w) * scale).floor() as u32).max(1);
@@ -777,7 +814,8 @@ impl Session {
             area,
             scale: f64::from(dw) / f64::from(w.max(1)),
             display,
-            protocol: None,
+            kitty: None,
+            pic: None,
             image: None,
         }
     }
@@ -1532,6 +1570,57 @@ mod tests {
         let _ = app.apply(Command::Annotate);
         assert!(matches!(app.mode, Mode::Preview));
         assert_eq!(message(&app), NOT_AN_IMAGE.en);
+    }
+
+    /// With Kitty the red pen states the cells it draws, and a cell still
+    /// maps to the same pixel of the image.
+    #[test]
+    fn kitty_states_its_cells_and_keeps_the_mapping() {
+        use ratatui_image::picker::ProtocolType;
+        #[expect(deprecated, reason = "a test: the font size is given")]
+        let mut picker = Picker::from_fontsize(ratatui_image::FontSize::new(8, 16));
+        picker.set_protocol_type(ProtocolType::Kitty);
+        let base = DynamicImage::new_rgb8(640, 160);
+        let mut s = Session::new(PathBuf::from("a.png"), false, None, base, picker);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
+        term.draw(|f| s.draw(f, Rect::new(0, 0, 60, 20))).unwrap();
+        let rect = s.image_rect().unwrap();
+        // 640x160 in 480x320 px: 480x120, 60x8 cells.
+        assert_eq!((rect.width, rect.height), (60, 8));
+        let buf = term.backend().buffer();
+        let all: String = buf
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(all.contains(",c=60,r=8,"), "the cells are stated");
+        let placeholders = buf
+            .content()
+            .iter()
+            .filter(|c| c.symbol().contains('\u{10EEEE}'))
+            .count();
+        assert_eq!(placeholders, 60 * 8);
+        // Back from an editor: sent again, not left blank.
+        crate::kitty::screen_changed();
+        term.draw(|f| s.draw(f, Rect::new(0, 0, 60, 20))).unwrap();
+        let again: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(again.contains(",c=60,r=8,"), "sent again");
+        // Made at the cells' pixels: every stroke sends it again.
+        let display = &s.view.as_ref().unwrap().display;
+        assert!(display.width() <= 60 * 8 && display.height() <= 8 * 16);
+        // The first and last cells are the image's edges.
+        let first = s.pixel_at(rect.x, rect.y).unwrap();
+        let last = s
+            .pixel_at(rect.x + rect.width - 1, rect.y + rect.height - 1)
+            .unwrap();
+        assert!(first.0 < 11 && first.1 < 11, "{first:?}");
+        assert!(last.0 > 629 && last.1 > 149, "{last:?}");
     }
 
     #[test]

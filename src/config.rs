@@ -40,6 +40,8 @@ pub enum Kind {
     OneOf(&'static [&'static str]),
     /// `WIDTHxHEIGHT` in pixels, e.g. `"12x32"`.
     CellSize,
+    /// `"auto"` or a whole number from 1 to [`crate::zoom::SCALE_MAX`].
+    Scale,
     /// A size in bytes above 0: an integer, or a string with a unit such
     /// as `"64MiB"` or `"200MB"` (see [`parse_size`]).
     Size,
@@ -185,7 +187,14 @@ pub const SETTINGS: &[Setting] = &[
         "cell_size",
         Kind::CellSize,
         Some("KURA_CELL_SIZE"),
-        "Cell size in pixels for terminals that do not report it, e.g. \"12x32\"",
+        "Cell size in pixels for terminals that do not report it, e.g. \"12x32\". Inside herdr and other multiplexers, try without it first: with Kitty kura states the cells an image takes, so a wrong guess of the multiplexer no longer cuts the image off",
+    ),
+    setting(
+        "preview",
+        "image_scale",
+        Kind::Scale,
+        None,
+        "With the Kitty protocol, make images with this many times the pixels of the cells they take, for the terminal to shrink: sharper on a screen with small or guessed cells (8x16). \"auto\" (default): 2 for 8x16 cells, 1 for 12x32 and larger; or 1 to 4. Never more pixels than the image has",
     ),
     setting(
         "preview",
@@ -461,6 +470,13 @@ impl Settings {
         self.text("preview", "remote_max_size")
             .and_then(|t| parse_size(t).ok())
             .unwrap_or(crate::preview::REMOTE_PREVIEW_MAX)
+    }
+
+    /// `[preview] image_scale` (default [`crate::zoom::Scale::Auto`]).
+    pub fn image_scale(&self) -> crate::zoom::Scale {
+        self.text("preview", "image_scale")
+            .and_then(crate::zoom::parse_scale)
+            .unwrap_or_default()
     }
 
     /// `[preview] fullscreen` (default false).
@@ -841,6 +857,13 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
                 .map(|n| Value::Text(n.to_string()))
                 .ok_or_else(|| COUNT_ABOVE_ZERO.into()),
             (Kind::Count, v) => Err(must_be(COUNT, v)),
+            (Kind::Scale, DeValue::Integer(i)) => i64::from_str_radix(i.as_str(), i.radix())
+                .ok()
+                .and_then(|n| crate::zoom::parse_scale(&n.to_string()))
+                .map(|_| Value::Text(i.as_str().to_string()))
+                .ok_or_else(|| SCALE_RANGE.into()),
+            (Kind::Scale, DeValue::String(t)) if t == "auto" => Ok(Value::Text(t.to_string())),
+            (Kind::Scale, v) => Err(must_be(SCALE_RANGE, v)),
             // Kept as text, as it is read again by `parse_size`.
             (Kind::Size, DeValue::Integer(i)) => u64::from_str_radix(i.as_str(), i.radix())
                 .ok()
@@ -888,6 +911,11 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
 const PERCENT_RANGE: Tr = Tr::new("a whole number from 10 to 90", "10 から 90 までの整数");
 
 const PERCENT_OUT_OF_RANGE: Tr = Tr::new("must be from 10 to 90", "10 から 90 までにする");
+
+const SCALE_RANGE: Tr = Tr::new(
+    "\"auto\" or a whole number from 1 to 4",
+    "\"auto\" か 1 から 4 までの整数",
+);
 
 const WHEEL_ROWS_RANGE: Tr = Tr::new("a whole number from 1 to 20", "1 から 20 までの整数");
 
@@ -2556,6 +2584,25 @@ run = "tar --files={files}"
             let errs = errors(&text);
             assert_eq!(errs[0].item, "startup.pane_ratio", "{bad}");
             assert_eq!(ratio(&text), 500);
+        }
+    }
+
+    #[test]
+    fn image_scale_is_auto_or_1_to_4() {
+        use crate::zoom::Scale;
+        let scale = |text: &str| parse(text).0.settings.image_scale();
+        assert_eq!(scale(""), Scale::Auto);
+        assert_eq!(scale("[preview]\nimage_scale = \"auto\"\n"), Scale::Auto);
+        for n in 1..=4u8 {
+            let text = format!("[preview]\nimage_scale = {n}\n");
+            assert_eq!(errors(&text), [], "{n}");
+            assert_eq!(scale(&text), Scale::Fixed(n));
+        }
+        for bad in ["0", "5", "-1", "\"2\"", "1.5", "true", "\"big\""] {
+            let text = format!("[preview]\nimage_scale = {bad}\n");
+            let errs = errors(&text);
+            assert_eq!(errs[0].item, "preview.image_scale", "{bad}");
+            assert_eq!(scale(&text), Scale::Auto, "{bad}");
         }
     }
 

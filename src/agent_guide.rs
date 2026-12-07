@@ -58,6 +58,7 @@ fn values(kind: Kind) -> String {
         Kind::List => "a list of strings".into(),
         Kind::Percent => "a whole number from 10 to 90".into(),
         Kind::WheelRows => "a whole number from 1 to 20".into(),
+        Kind::Scale => "`\"auto\"` or a whole number from 1 to 4".into(),
         Kind::Count => "a whole number above 0".into(),
         Kind::Command => {
             "a command: a string split into words like `run` of `[[commands]]`, or a list of strings"

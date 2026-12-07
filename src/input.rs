@@ -312,6 +312,15 @@ const PREVIEW_KEYS: Bindings = &[
     (KeyCode::Char('T'), Command::ToggleMarkdown),
     (KeyCode::Char('r'), Command::RotateRight),
     (KeyCode::Char('R'), Command::RotateLeft),
+    // Zoom (#227). `+` is Shift-`;` on a JIS keyboard: the key code is
+    // the character, whatever the modifiers.
+    (KeyCode::Char('+'), Command::ZoomIn),
+    (KeyCode::Char('-'), Command::ZoomOut),
+    (KeyCode::Char('='), Command::ZoomReset),
+    (KeyCode::Char('H'), Command::PanLeft),
+    (KeyCode::Char('J'), Command::PanDown),
+    (KeyCode::Char('K'), Command::PanUp),
+    (KeyCode::Char('L'), Command::PanRight),
     (KeyCode::Char('{'), Command::NarrowPane),
     (KeyCode::Char('}'), Command::WidenPane),
     (KeyCode::Char('_'), Command::EqualPanes),
@@ -883,6 +892,8 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         app.sync_pane_zoom();
         if dirty {
             terminal.draw(|f| crate::ui::ui(f, app))?;
+            // Images no longer shown leave the terminal's memory.
+            crate::kitty::flush_forgotten(terminal.backend_mut())?;
             dirty = false;
         }
         let expiry = app.next_highlight_expiry(SystemTime::now());
@@ -1588,6 +1599,29 @@ mod tests {
         // Elsewhere it is not a key (or is typed).
         assert!(run(&viewer(), &[ch('w')]).is_empty());
         assert_eq!(run(&search(), &[ch('w')]), [Command::InsertChar('w')]);
+    }
+
+    #[test]
+    fn plus_minus_equal_and_hjkl_zoom_in_the_preview_only() {
+        let p = &Mode::Preview;
+        assert_eq!(run(p, &[ch('+')]), [Command::ZoomIn]);
+        assert_eq!(run(p, &[ch('-')]), [Command::ZoomOut]);
+        assert_eq!(run(p, &[ch('=')]), [Command::ZoomReset]);
+        assert_eq!(run(p, &[ch('H')]), [Command::PanLeft]);
+        assert_eq!(run(p, &[ch('J')]), [Command::PanDown]);
+        assert_eq!(run(p, &[ch('K')]), [Command::PanUp]);
+        assert_eq!(run(p, &[ch('L')]), [Command::PanRight]);
+        // `+` typed with Shift (`Shift-;` on a JIS keyboard) is `+` too.
+        let shifted = KeyEvent::new(KeyCode::Char('+'), KeyModifiers::SHIFT);
+        assert_eq!(run_keys(p, &[shifted]), [Command::ZoomIn]);
+        // j / k and the arrows still step through the files.
+        assert_eq!(run(p, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(p, &[KeyCode::Up]), [Command::MoveUp(1)]);
+        // The file list keeps its own meanings.
+        assert_eq!(run(&Mode::Filer, &[ch('+')]), [Command::MarkPattern]);
+        assert_eq!(run(&Mode::Filer, &[ch('-')]), [Command::UnmarkPattern]);
+        assert_eq!(run(&Mode::Filer, &[ch('=')]), [Command::CompareDirs]);
+        assert_eq!(run(&Mode::Filer, &[ch('L')]), [Command::ToggleColumns]);
     }
 
     #[test]

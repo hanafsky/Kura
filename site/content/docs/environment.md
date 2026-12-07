@@ -15,7 +15,7 @@ Most `KURA_*` settings can also be written in the [config file](@/docs/config.md
 | `KURA_WATCH` | unset · `poll` · `off` (also `0`, `false`, `no`, `none`) | How the panes notice changes: OS events, a re-scan every second, or not at all (`R` reloads). See [File watching](@/docs/shell.md#file-watching). |
 | `KURA_LANG` | `ja` · `en` · `auto` | Language of the screen. Unset or `auto`: from `[general] lang`, else from `LC_ALL` / `LC_MESSAGES` / `LANG` (Japanese when it starts with `ja`). See [`lang`](@/docs/config.md#general). |
 | `KURA_IMAGE_PROTOCOL` | `kitty` · `sixel` · `iterm2` (`iterm`) · `halfblocks` (`halfblock`, `none`) | Force the graphics protocol for previews instead of detecting it. |
-| `KURA_CELL_SIZE` | `WIDTHxHEIGHT` in pixels, e.g. `12x32` | Cell size for image previews, for terminals that do not report it (e.g. herdr plugin panes before their first resize). |
+| `KURA_CELL_SIZE` | `WIDTHxHEIGHT` in pixels, e.g. `12x32` | Cell size for image previews, for terminals that do not report it (e.g. herdr plugin panes before their first resize). Otherwise, inside herdr, try without it first (see [Sharper images](@/docs/preview.md#sharper)). |
 | `KURA_OPENER` | a command, e.g. `code -r` | Program for `o`. Split on whitespace and run as `<program> <args...> <path>`. |
 | `KURA_CLIPBOARD` | `auto` (default) · `osc52` · `native` | How `Y` copies: OSC 52 plus the native tool (`auto`; OSC 52 only over ssh), OSC 52 only, or the native tool only. `native` also lets `C` use the local tool over ssh. |
 | `KURA_AT_PATH` | `absolute` (`abs`) | `Y` writes absolute paths instead of paths relative to the directory kura was started in. |

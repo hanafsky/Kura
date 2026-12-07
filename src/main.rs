@@ -64,6 +64,7 @@ mod input;
 mod input_source;
 mod ipc;
 mod keymap;
+mod kitty;
 mod line_numbers;
 mod markdown;
 mod mcp;
@@ -73,6 +74,7 @@ mod mode;
 mod mouse;
 mod paste;
 mod pattern;
+mod pic;
 mod plan;
 mod preview;
 mod progress;
@@ -94,6 +96,7 @@ mod vfs;
 mod video;
 mod watch;
 mod worktrees;
+mod zoom;
 mod zoxide;
 
 use app::App;
@@ -270,7 +273,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let res = run(
         left, right, cwd, ipc_rx, ipc_info, ipc_error, config, private,
     );
-    terminal::restore();
+    terminal::end();
     // Returning the error prints it to stderr after the terminal is restored.
     drop(ipc_server);
     let (last_dir, left_over) = res?;

@@ -412,6 +412,120 @@ impl Converter<'_> {
     }
 }
 
+/// Longest edge a page is drawn at for a zoomed preview (#227): only the
+/// zoomed part is drawn, so this bounds the zoom, not the memory.
+pub const FINER_EDGE_MAX: u32 = 32_768;
+
+/// The part `crop` of page `page` (0-based) of the document `path` drawn
+/// again with poppler, about `size` pixels large, for a zoomed preview
+/// (#227). `crop` is in pixels of the page as the preview drew it
+/// (`base`, its longest edge [`MAX_PREVIEW_EDGE`]). Only the crop is
+/// drawn (`pdftoppm -x -y -W -H`). None without poppler (MuPDF draws whole
+/// pages only, Quick Look a thumbnail), before an Office file has been
+/// converted, when drawing fails, or once `cancelled` turns true (pdftoppm
+/// is stopped then). Slow: call it off the UI thread.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what to draw, where, and when to stop"
+)]
+pub fn draw_finer(
+    path: &Path,
+    page: usize,
+    cache: &Path,
+    tools: &Tools,
+    base: (u32, u32),
+    crop: crate::zoom::Crop,
+    size: (u32, u32),
+    cancelled: &dyn Fn() -> bool,
+) -> Option<DynamicImage> {
+    let (office, pdftoppm) = poppler_pages(path, tools)?;
+    let pdf = match office {
+        Some(_) => {
+            let meta = fs::metadata(path).ok()?;
+            let dir = cache.join(cache_key(path, meta.modified().ok(), meta.len()));
+            Some(dir.join("document.pdf")).filter(|p| p.exists())?
+        }
+        None => path.to_path_buf(),
+    };
+    let args = finer_args(&pdf, page, base, crop, size)?;
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let prefix = cache.join(format!("finer-{n}"));
+    let mut cmd = Command::new(pdftoppm);
+    cmd.args(args).arg(&prefix);
+    let made = prefix.with_extension("png");
+    let drawn =
+        run_with(cmd, CONVERT_TIMEOUT, "pdftoppm", cancelled, None).and_then(|_| decode(&made));
+    let _ = fs::remove_file(&made);
+    drawn.ok()
+}
+
+/// Whether [`draw_finer`] can draw pages of `path`: a document whose pages
+/// poppler draws.
+pub fn draws_finer(path: &Path, tools: &Tools) -> bool {
+    poppler_pages(path, tools).is_some()
+}
+
+/// The LibreOffice conversion (for an Office file) and the pdftoppm that
+/// draw the pages of `path`, when poppler draws them.
+fn poppler_pages(path: &Path, tools: &Tools) -> Option<(Option<PathBuf>, PathBuf)> {
+    match choose_backend(kind(path)?, tools)? {
+        Backend::Pages {
+            office,
+            raster: Rasterizer::Poppler { pdftoppm, .. },
+        } => Some((office, pdftoppm)),
+        _ => None,
+    }
+}
+
+/// pdftoppm's arguments (all but the output prefix) to draw `crop` of a
+/// page drawn at `base` pixels so that it comes out about `size` pixels
+/// large. None when it would not be any finer.
+pub fn finer_args(
+    pdf: &Path,
+    page: usize,
+    base: (u32, u32),
+    crop: crate::zoom::Crop,
+    size: (u32, u32),
+) -> Option<Vec<OsString>> {
+    let long = base.0.max(base.1);
+    if long == 0 || crop.w == 0 || crop.h == 0 {
+        return None;
+    }
+    // Times the base drawing, in thousandths, so that the crop gets the
+    // pixels asked for, bounded by the longest edge.
+    let want = (u64::from(size.0) * 1000 / u64::from(crop.w))
+        .max(u64::from(size.1) * 1000 / u64::from(crop.h));
+    let most = u64::from(FINER_EDGE_MAX) * 1000 / u64::from(long);
+    let k = want.min(most);
+    if k <= 1000 {
+        return None;
+    }
+    let at = |v: u32| (u64::from(v) * k / 1000).to_string();
+    let n = (page + 1).to_string();
+    let args: Vec<OsString> = vec![
+        "-f".into(),
+        n.as_str().into(),
+        "-l".into(),
+        n.as_str().into(),
+        "-png".into(),
+        "-scale-to".into(),
+        at(long).into(),
+        "-x".into(),
+        at(crop.x).into(),
+        "-y".into(),
+        at(crop.y).into(),
+        "-W".into(),
+        at(crop.w).into(),
+        "-H".into(),
+        at(crop.h).into(),
+        "-singlefile".into(),
+        "--".into(),
+        pdf.into(),
+    ];
+    Some(args)
+}
+
 /// Arguments of the LibreOffice conversion of `input` into `out_dir`.
 pub fn soffice_args(profile: &Path, out_dir: &Path, input: &Path) -> Vec<OsString> {
     let mut env = OsString::from("-env:UserInstallation=");
@@ -949,6 +1063,104 @@ pub(crate) mod tests {
             ["draw", "-o", "/c/p.png", "-F", "png", "-w", "2048", "-h", "2048", "/d/a.pdf", "1"]
                 .map(OsString::from)
         );
+    }
+
+    /// Not wanted any more (another page, another zoom): pdftoppm is
+    /// stopped, not waited for.
+    #[cfg(unix)]
+    #[test]
+    fn finer_drawing_stops_when_not_wanted() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let slow = dir.path().join("pdftoppm");
+        write_script(&slow, "sleep 30");
+        let tools = Tools {
+            pdftoppm: Some(slow.clone()),
+            pdfinfo: Some(slow),
+            ..Default::default()
+        };
+        let pdf = dir.path().join("a.pdf");
+        fs::write(&pdf, b"%PDF").unwrap();
+        let crop = crate::zoom::Crop {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let cancelled = || stop.load(Ordering::Relaxed);
+        let drawn = draw_finer(
+            &pdf,
+            0,
+            dir.path(),
+            &tools,
+            (2048, 2048),
+            crop,
+            (400, 400),
+            &cancelled,
+        );
+        assert!(drawn.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "waited for pdftoppm"
+        );
+    }
+
+    #[test]
+    fn finer_drawing_draws_only_the_crop_at_the_size_asked() {
+        use crate::zoom::Crop;
+        let crop = Crop {
+            x: 512,
+            y: 256,
+            w: 256,
+            h: 128,
+        };
+        // 3 times finer: the page at 6144 and the crop at 3 times.
+        let args = finer_args(Path::new("/d/a.pdf"), 0, (2048, 1024), crop, (768, 384)).unwrap();
+        assert_eq!(
+            args,
+            [
+                "-f",
+                "1",
+                "-l",
+                "1",
+                "-png",
+                "-scale-to",
+                "6144",
+                "-x",
+                "1536",
+                "-y",
+                "768",
+                "-W",
+                "768",
+                "-H",
+                "384",
+                "-singlefile",
+                "--",
+                "/d/a.pdf"
+            ]
+            .map(OsString::from)
+        );
+        // No finer than drawn already: nothing to draw.
+        assert!(finer_args(Path::new("/d/a.pdf"), 0, (2048, 1024), crop, (256, 128)).is_none());
+        assert!(finer_args(Path::new("/d/a.pdf"), 0, (0, 0), crop, (768, 384)).is_none());
+        // Never larger than the longest edge allows.
+        let tiny = Crop {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+        };
+        let args = finer_args(Path::new("/d/a.pdf"), 0, (2048, 1024), tiny, (u32::MAX, 1)).unwrap();
+        let edge: u32 = args[6].to_str().unwrap().parse().unwrap();
+        assert_eq!(edge, FINER_EDGE_MAX);
     }
 
     #[test]

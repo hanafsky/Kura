@@ -132,6 +132,16 @@ zip archive: 3 item(s), 1.2M packed, 4.0M unpacked
 - The red pen (`a`) marks up the image as it is turned, and the image it saves is turned too.
 - `r` / `R` are `rotate_right` / `rotate_left` in `[keys.preview]`.
 
+### Zoom {#zoom}
+
+`+` in the preview zooms the shown image in (×1.5, ×2, ×3, ×4, ×6, ×8), `-` zooms it out, `=` shows the whole image again. While zoomed, `H` / `J` / `K` / `L` move the view left / down / up / right by a quarter of what is shown; it stops at the edges of the image. `j` / `k` and the arrow keys still go to the next / previous file. The title and the status line show the zoom (`×2`).
+
+- The zoomed part is made again for the pane, not just enlarged: a PDF or Office page is drawn again with poppler (only the part shown), and a photo larger than 2048 pixels is decoded again from the file. Other images, video thumbnails, HTML pages and PDF pages drawn with MuPDF or Quick Look are cut out of the preview image (at most 2048 pixels on the longest edge) and made with no more pixels than it has, so they blur when zoomed far.
+- This happens in the background: the image shown before stays until the new one is ready. Keys pressed in a row make one image, once they stop (about 0.1 s), and moving on stops the drawing of the old one.
+- Going to another file or page, turning the image, or closing the preview shows the whole image again.
+- Zoom is for the `Enter` preview and the full screen (`f`), with every graphics protocol. In the `P` preview `+` / `-` / `=` / `H` / `J` / `K` / `L` keep their file list meanings.
+- The keys are `zoom_in`, `zoom_out`, `zoom_reset`, `pan_left`, `pan_down`, `pan_up` and `pan_right` in `[keys.preview]`.
+
 ### Full screen {#full-screen}
 
 `f` in the preview shows it over the whole screen: the file lists are hidden, the header, the key hints and the status line stay. `f` again puts it back in the pane.
@@ -222,6 +232,17 @@ Images, videos and documents on an ssh host are previewed too: they are fetched 
 kura asks the terminal at start-up which graphics protocol it supports and uses Kitty, Sixel or iTerm2 when it can, otherwise half blocks (coloured character cells). The protocol in use is shown in the preview footer, with `no reply` when the terminal did not answer. WezTerm and Konsole get iTerm2, because their Kitty / Sixel support is incomplete. To force a protocol, set `KURA_IMAGE_PROTOCOL` to `kitty`, `sixel`, `iterm2` or `halfblocks`. Windows Terminal draws Sixel images on a fixed 10x20 virtual cell, so they are coarser there than in terminals with the Kitty protocol.
 
 Images are scaled with the cell size in pixels, which kura asks the terminal for (or reads from the window size). Without it kura stays with half blocks, even when a protocol is forced, and the footer says `no cell size`: a made-up size would blur the image and cut it off. Resizing the pane brings the size, and kura then switches to the real protocol; or set `KURA_CELL_SIZE`, e.g. `12x32`. herdr 0.9.5 gives panes opened by a plugin no pixel size until their first resize, so this is what you see when kura is opened with the herdr plugin. Plugin panes inherit the environment of the herdr server, so export `KURA_CELL_SIZE` in your shell profile and restart the server (`herdr server stop`, then `herdr`). A popup cannot be resized on its own: resize the terminal window, or use `KURA_CELL_SIZE`.
+
+### Sharper images {#sharper}
+
+With the Kitty protocol kura tells the terminal how many cells an image takes (`c=` / `r=` of its placement), so the terminal fits the image to those cells, whatever cell size it assumes itself. A multiplexer that cannot know the real cell size (herdr on WSL assumes 8x16) no longer shows the top left corner of the image enlarged.
+
+That also lets kura send more pixels than the cells hold, for the terminal to shrink: images are made with the cells times the cell size times `[preview] image_scale` (`auto` by default: 2 for 8x16 cells, 3 for 6x12, 1 for 12x32 and larger; or 1 to 4), never with more pixels than the image has, and at most about 3 million pixels per image (fewer when the pane is very large). Resizing and encoding happen in the background.
+
+- Inside herdr, try without `cell_size` / `KURA_CELL_SIZE` first: the multiplexer's cell size and `image_scale = "auto"` usually give the sharpest result, and a `cell_size` other than the one it reports only makes the image coarser or heavier to send.
+- A PDF or Office page that needs more pixels than the 2048 it was first drawn at is drawn again with poppler at the size wanted, also when shown whole.
+- The red pen (`a`) makes its image with the cells' own pixels (scale 1): it sends the image again on every stroke.
+- Sixel, iTerm2 and half blocks are drawn as before, with the cell size only.
 
 {{ <clip name="pdf-preview" lang="en" /> }}
 

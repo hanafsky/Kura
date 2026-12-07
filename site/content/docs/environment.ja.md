@@ -15,7 +15,7 @@ weight = 6
 | `KURA_WATCH` | 未設定 · `poll` · `off`（`0`、`false`、`no`、`none` も可） | ペインが変更に気づく方法。OS のイベント、1 秒ごとの読み直し、監視なし（`R` で読み直す）。[ファイル監視](@/docs/shell.ja.md#huairujian-shi) を参照。 |
 | `KURA_LANG` | `ja` · `en` · `auto` | 画面の言語。未設定か `auto` なら `[general] lang`、それも無ければ `LC_ALL` / `LC_MESSAGES` / `LANG`（`ja` で始まれば日本語）で決めます。[`lang`](@/docs/config.ja.md#general) を参照。 |
 | `KURA_IMAGE_PROTOCOL` | `kitty` · `sixel` · `iterm2`（`iterm`） · `halfblocks`（`halfblock`、`none`） | プレビューの画像プロトコルを、判定せずに固定します。 |
-| `KURA_CELL_SIZE` | ピクセル単位の `幅x高さ`（例 `12x32`） | 画像のプレビューに使う文字のセルの大きさ。端末が教えてくれないとき（最初のリサイズ前の herdr のプラグインのペインなど）に指定します。 |
+| `KURA_CELL_SIZE` | ピクセル単位の `幅x高さ`（例 `12x32`） | 画像のプレビューに使う文字のセルの大きさ。端末が教えてくれないとき（最初のリサイズ前の herdr のプラグインのペインなど）に指定します。それ以外の herdr の中では、まず外して試してください（[くっきり表示](@/docs/preview.ja.md#sharper) を参照）。 |
 | `KURA_OPENER` | コマンド（例: `code -r`） | `o` で使うプログラム。空白で区切り、`<program> <args...> <path>` の形で実行します。 |
 | `KURA_CLIPBOARD` | `auto`（既定） · `osc52` · `native` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（`auto`。ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。`native` なら ssh 越しでも `C` が手元のツールを使う。 |
 | `KURA_AT_PATH` | `absolute`（`abs`） | `Y` で、kura を起動したフォルダからの相対パスではなく絶対パスを書きます。 |

@@ -96,7 +96,8 @@ A setting that has an environment variable is overridden by it: when the variabl
 | Setting | Values | Variable | Effect |
 | --- | --- | --- | --- |
 | `image_protocol` | `"auto"` (default) · `"kitty"` · `"sixel"` · `"iterm2"` · `"halfblocks"` | `KURA_IMAGE_PROTOCOL` | Graphics protocol for previews; `auto` detects it. |
-| `cell_size` | `"WIDTHxHEIGHT"` in pixels, e.g. `"12x32"` | `KURA_CELL_SIZE` | Cell size for image previews, for terminals that do not report it. |
+| `cell_size` | `"WIDTHxHEIGHT"` in pixels, e.g. `"12x32"` | `KURA_CELL_SIZE` | Cell size for image previews, for terminals that do not report it. Inside herdr or another multiplexer, try without it first: with Kitty kura tells the terminal how many cells an image takes, so the multiplexer's own guess of the cell size no longer cuts the image off, and a `cell_size` that is not the one the multiplexer reports only makes the image coarser or heavier (see [Sharper images](@/docs/preview.md#sharper)). |
+| `image_scale` | `"auto"` (default) · `1` to `4` | — | With the Kitty protocol, make images with this many times the pixels of the cells they take; the terminal shrinks them to the cells, so they are sharper where the cells are small or guessed (8x16). `auto`: 2 for 8x16 cells, 3 for 6x12, 1 for 12x32 and larger. Never more pixels than the image has. No effect with Sixel, iTerm2 or half blocks. `Ctrl-r` applies a change to images made afterwards (see [Sharper images](@/docs/preview.md#sharper)). |
 | `remote_max_size` | a size: `"64MiB"` (default), `"200MB"`, … (units `B`, `KB`, `MB`, `GB`, `KiB`, `MiB`, `GiB`; `MB` is 1000², `MiB` 1024²), or a number of bytes | — | Largest file on an ssh host that is fetched for an image / video / document preview (see [ssh hosts](@/docs/ssh.md#what-works-on-a-host)). It must be above 0; there is no "unlimited", give a large size instead. |
 | `fullscreen` | `false` (default) · `true` | — | Open the image / video / document preview over the whole screen. `f` switches it while kura runs, and the next preview opens the way the last one was left (see [Full screen](@/docs/preview.md#full-screen)). Read at startup. |
 | `herdr_zoom` | `true` (default) · `false` | — | Inside herdr, zoom kura's pane while the preview covers the screen or a video plays (`w`), and unzoom it afterwards unless it was zoomed before. Nothing happens in Herdr.app or outside herdr. `Ctrl-r` applies a change. |
@@ -366,6 +367,13 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `toggle_fullscreen` | Preview over the whole screen / in the other pane (`f`) | preview |
 | `rotate_right` | Turn the image 90° clockwise, the file is not changed (`r`) | preview |
 | `rotate_left` | Turn the image 90° counterclockwise, the file is not changed (`R`) | preview |
+| `zoom_in` | Zoom the image in, made again with more pixels (`+`) | preview |
+| `zoom_out` | Zoom the image out (`-`) | preview |
+| `zoom_reset` | Show the whole image again (`=`) | preview |
+| `pan_left` | Move the zoomed view left (`H`) | preview |
+| `pan_down` | Move the zoomed view down (`J`) | preview |
+| `pan_up` | Move the zoomed view up (`K`) | preview |
+| `pan_right` | Move the zoomed view right (`L`) | preview |
 | `narrow_pane` | Make this pane narrower (`{`) | filer, preview |
 | `widen_pane` | Make this pane wider (`}`) | filer, preview |
 | `equal_panes` | Make both panes equally wide (`_`) | filer, preview |

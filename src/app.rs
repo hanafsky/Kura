@@ -1651,8 +1651,9 @@ impl App {
         if self.text_preview.is_none() {
             self.preview.close();
         } else {
-            // Turned for this preview only (`r` / `R`).
+            // Turned and zoomed for this preview only (`r` / `R`, `+`).
             self.preview.unrotate();
+            self.preview.unzoom();
         }
         self.mode = Mode::Filer;
         // `show` of `kura mcp` asked for the full screen for this preview only.

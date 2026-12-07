@@ -4,7 +4,7 @@
 //! them out. Keeping the two apart lets key bindings, IPC and tests drive
 //! the same operations without a terminal.
 
-use crate::i18n::{tt, Tr};
+use crate::i18n::{tf, tt, Tr};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -28,8 +28,9 @@ use crate::media::opens_in_default_app;
 use crate::mode::{Mode, PaneType, PatternKind};
 use crate::paste::ConflictChoice;
 use crate::pattern::Pattern;
-use crate::preview::{prefetch_around, step_media};
+use crate::preview::{prefetch_around, step_media, ZoomStop};
 use crate::text_view::{self, TextDoc};
+use crate::zoom::{Pan, Zoom};
 
 #[expect(
     clippy::enum_variant_names,
@@ -215,6 +216,20 @@ pub enum Command {
     RotateRight,
     /// Turn the previewed image a quarter turn counterclockwise (`R`).
     RotateLeft,
+    /// Zoom the previewed image in a step (`+`, #227).
+    ZoomIn,
+    /// Zoom it out a step (`-`).
+    ZoomOut,
+    /// Show the whole image again (`=`).
+    ZoomReset,
+    /// Move the zoomed view left (`H`).
+    PanLeft,
+    /// Move the zoomed view down (`J`).
+    PanDown,
+    /// Move the zoomed view up (`K`).
+    PanUp,
+    /// Move the zoomed view right (`L`).
+    PanRight,
     /// Switch a Markdown file between the rendered and the source view, in
     /// the text viewer or in the text preview.
     ToggleMarkdown,
@@ -559,6 +574,23 @@ impl App {
             }
             Command::RotateRight if matches!(self.mode, Mode::Preview) => self.rotate_preview(true),
             Command::RotateLeft if matches!(self.mode, Mode::Preview) => self.rotate_preview(false),
+            Command::ZoomIn if matches!(self.mode, Mode::Preview) => {
+                let done = self.preview.zoom_in();
+                self.zoomed(done);
+            }
+            Command::ZoomOut if matches!(self.mode, Mode::Preview) => {
+                let done = self.preview.zoom_out();
+                self.zoomed(done);
+            }
+            Command::ZoomReset if matches!(self.mode, Mode::Preview) => {
+                if self.preview.zoom_reset() {
+                    self.notify_info(Tr::new("Whole image", "全体を表示"));
+                }
+            }
+            Command::PanLeft if matches!(self.mode, Mode::Preview) => self.pan_preview(Pan::Left),
+            Command::PanDown if matches!(self.mode, Mode::Preview) => self.pan_preview(Pan::Down),
+            Command::PanUp if matches!(self.mode, Mode::Preview) => self.pan_preview(Pan::Up),
+            Command::PanRight if matches!(self.mode, Mode::Preview) => self.pan_preview(Pan::Right),
             Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
                 if let Some(p) = self.selected_path() {
                     if let Err(e) = (self.open_external)(&p) {
@@ -1551,6 +1583,39 @@ impl App {
                 Tr::new("No previous page", "前のページがない")
             }),
             _ => {}
+        }
+    }
+
+    /// Tell how far `+` / `-` zoomed the preview, or why it did not.
+    fn zoomed(&mut self, done: Result<Zoom, ZoomStop>) {
+        match done {
+            Ok(z) if z.is_whole() => self.notify_info(Tr::new("Whole image", "全体を表示")),
+            Ok(z) => {
+                let label = z.label();
+                self.notify_info(tf!(
+                    "Zoom {label}  H J K L move  = whole image",
+                    "拡大 {label}  H J K L で動かす  = で全体"
+                ));
+            }
+            Err(ZoomStop::Limit) => {
+                let label = self.preview.zoom().label();
+                self.notify_info(tf!(
+                    "Zoom {label}: as far as it goes",
+                    "拡大 {label}: これ以上は変えられない"
+                ));
+            }
+            Err(_) => self.notify_info(Tr::new("No image to zoom", "拡大できる画像がない")),
+        }
+    }
+
+    /// `H` / `J` / `K` / `L` in the preview.
+    fn pan_preview(&mut self, dir: Pan) {
+        match self.preview.pan(dir) {
+            Ok(_) => {}
+            Err(ZoomStop::NotZoomed) => {
+                self.notify_info(Tr::new("Zoom in first (+)", "先に + で拡大する"));
+            }
+            Err(_) => self.notify_info(Tr::new("No image to zoom", "拡大できる画像がない")),
         }
     }
 
@@ -5870,6 +5935,86 @@ mod tests {
         let _ = app.apply(Command::Back);
         preview_on(&mut app, "a.png");
         assert_eq!(app.preview.turns(), 0);
+    }
+
+    /// A dir with the decodable images `a.png`, `b.png` and the text `c.txt`.
+    fn png_dir() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a.png", "b.png"] {
+            image::DynamicImage::new_rgb8(64, 32)
+                .save(tmp.path().join(name))
+                .unwrap();
+        }
+        fs::write(tmp.path().join("c.txt"), "c").unwrap();
+        tmp
+    }
+
+    #[test]
+    fn plus_and_minus_zoom_the_preview_within_its_steps() {
+        use crate::zoom::LEVELS;
+        let tmp = png_dir();
+        let mut app = app_in(tmp.path());
+        // In the file list `+` is not a zoom.
+        cursor_to(&mut app, "a.png");
+        let _ = app.apply(Command::ZoomIn);
+        assert!(app.preview.zoom().is_whole());
+
+        preview_on(&mut app, "a.png");
+        // Nothing loaded yet: nothing to zoom.
+        let _ = app.apply(Command::ZoomIn);
+        assert!(app.preview.zoom().is_whole());
+        assert_eq!(message(&app), "No image to zoom");
+        app.preview.wait_idle();
+
+        let _ = app.apply(Command::ZoomIn);
+        assert_eq!(app.preview.zoom().label(), "×1.5");
+        assert!(message(&app).starts_with("Zoom ×1.5"), "{}", message(&app));
+        for _ in 0..LEVELS.len() + 3 {
+            let _ = app.apply(Command::ZoomIn);
+        }
+        assert_eq!(app.preview.zoom().percent(), *LEVELS.last().unwrap());
+        assert!(message(&app).ends_with("as far as it goes"));
+        assert_eq!(app.preview.title().unwrap(), "a.png  ×8");
+
+        let _ = app.apply(Command::ZoomOut);
+        assert_eq!(app.preview.zoom().label(), "×6");
+        let _ = app.apply(Command::ZoomReset);
+        assert!(app.preview.zoom().is_whole());
+        assert_eq!(message(&app), "Whole image");
+        let _ = app.apply(Command::ZoomOut);
+        assert!(app.preview.zoom().is_whole(), "not below the whole image");
+
+        // H / J / K / L before zooming in.
+        let _ = app.apply(Command::PanLeft);
+        assert_eq!(message(&app), "Zoom in first (+)");
+    }
+
+    #[test]
+    fn zoom_goes_back_to_the_whole_image_on_another_file() {
+        let tmp = png_dir();
+        let mut app = app_in(tmp.path());
+        preview_on(&mut app, "a.png");
+        app.preview.wait_idle();
+        let _ = app.apply(Command::ZoomIn);
+        let _ = app.apply(Command::ZoomIn);
+        assert!(!app.preview.zoom().is_whole());
+        // The `P` pane asking again for the same file keeps it.
+        let _ = app.apply(Command::MoveDown(1)); // b.png
+        assert_eq!(shown(&app), "b.png");
+        assert!(app.preview.zoom().is_whole());
+        app.preview.wait_idle();
+        let _ = app.apply(Command::ZoomIn);
+        // Turned: the whole image again.
+        let _ = app.apply(Command::RotateRight);
+        assert!(app.preview.zoom().is_whole());
+        let _ = app.apply(Command::ZoomIn);
+        app.preview.wait_idle();
+        let _ = app.apply(Command::ZoomIn);
+        assert!(!app.preview.zoom().is_whole());
+        // Closed and opened again: whole.
+        let _ = app.apply(Command::Back);
+        preview_on(&mut app, "b.png");
+        assert!(app.preview.zoom().is_whole());
     }
 
     #[test]
