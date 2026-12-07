@@ -238,6 +238,45 @@ mod tests {
         }
     }
 
+    /// The whole screen of `app` as text.
+    fn screen(app: &mut App) -> String {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        term.draw(|f| crate::ui::ui(f, app)).unwrap();
+        let buf = term.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn free_space_follows_a_reload() {
+        let (tmp, mut app) = setup("");
+        // Shown by default (the local disk answers on the spot in tests).
+        let _ = app.poll_free_space();
+        assert!(app.free_space.of(&app.left.location).is_some());
+        assert!(screen(&mut app).contains(" free "));
+        // Turned off: not drawn, and not asked again.
+        write(&tmp, "[general]\nfree_space = false\n");
+        let _ = app.apply(Command::ReloadConfig);
+        assert_eq!(status(&app), RELOADED.en);
+        app.free_space.forget();
+        let _ = app.poll_free_space();
+        let now = std::time::Instant::now();
+        assert!(app.free_space.due(0, &app.left.location, now), "asked");
+        assert!(!screen(&mut app).contains(" free "));
+        // On again: asked and drawn.
+        write(&tmp, "[general]\nfree_space = true\n");
+        let _ = app.apply(Command::ReloadConfig);
+        let _ = app.poll_free_space();
+        assert!(screen(&mut app).contains(" free "));
+    }
+
     #[test]
     fn keys_and_settings_are_used_at_once() {
         let (tmp, mut app) = setup(ZIP);

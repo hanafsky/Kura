@@ -1447,7 +1447,12 @@ impl Default for PaneExtras<'_> {
 fn pane_extras<'a>(app: &'a App, pane: &Pane) -> PaneExtras<'a> {
     PaneExtras {
         sizes: Some(&app.sizes),
-        free: app.free_space.of(&pane.location),
+        free: app
+            .config_file
+            .settings
+            .free_space()
+            .then(|| app.free_space.of(&pane.location))
+            .flatten(),
         numbers: app.config_file.settings.line_numbers(),
     }
 }
