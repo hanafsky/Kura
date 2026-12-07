@@ -21,7 +21,7 @@ pub enum LineNumbers {
 pub const CHOICES: &[&str] = &["relative", "absolute", "off"];
 
 /// The column is at least this many digits wide, so that it does not
-/// change width between 9 and 10 rows.
+/// change width between 9 and 10 entries.
 pub const MIN_DIGITS: usize = 2;
 
 /// Cells the name needs beside the numbers: in a narrower pane the
@@ -60,14 +60,14 @@ pub fn number(mode: LineNumbers, row: usize, cursor: usize) -> Option<usize> {
 }
 
 /// Cells the column takes, the space after the number included: the
-/// digits of the largest number shown on the rows `first..first + height`
-/// of `len`, at least [`MIN_DIGITS`]. 0 without numbers or rows.
-pub fn width(mode: LineNumbers, len: usize, cursor: usize, first: usize, height: usize) -> usize {
-    let last = first.saturating_add(height).min(len);
-    let largest = (first..last)
-        .filter_map(|row| number(mode, row, cursor))
-        .max();
-    largest.map_or(0, |n| digits(n).max(MIN_DIGITS) + 1)
+/// digits of `len` (the number of the last entry, the largest any row can
+/// show), at least [`MIN_DIGITS`]; like vim, it does not change as the
+/// cursor moves or the list scrolls. 0 without numbers or entries.
+pub fn width(mode: LineNumbers, len: usize) -> usize {
+    if mode == LineNumbers::Off || len == 0 {
+        return 0;
+    }
+    digits(len).max(MIN_DIGITS) + 1
 }
 
 /// The text of a row's number in a column `width` cells wide: right
@@ -122,22 +122,27 @@ mod tests {
     }
 
     #[test]
-    fn the_column_is_as_wide_as_the_largest_number_shown() {
-        // Off or nothing shown: no column.
-        assert_eq!(width(LineNumbers::Off, 50, 0, 0, 10), 0);
-        assert_eq!(width(LineNumbers::Relative, 0, 0, 0, 10), 0);
-        assert_eq!(width(LineNumbers::Absolute, 5, 0, 0, 0), 0);
+    fn the_column_fits_the_number_of_the_last_entry() {
+        // Off or no entries: no column.
+        assert_eq!(width(LineNumbers::Off, 50), 0);
+        assert_eq!(width(LineNumbers::Relative, 0), 0);
         // At least two digits and the space.
-        assert_eq!(width(LineNumbers::Absolute, 3, 0, 0, 10), 3);
-        // Absolute: the last row shown decides; 99 / 100 is the edge.
-        assert_eq!(width(LineNumbers::Absolute, 500, 98, 89, 10), 3);
-        assert_eq!(width(LineNumbers::Absolute, 500, 99, 90, 10), 4);
-        assert_eq!(width(LineNumbers::Absolute, 99, 98, 89, 20), 3);
-        // Relative: the cursor's own number, or the farthest row shown.
-        assert_eq!(width(LineNumbers::Relative, 500, 98, 89, 10), 3);
-        assert_eq!(width(LineNumbers::Relative, 500, 99, 90, 10), 4);
-        assert_eq!(width(LineNumbers::Relative, 500, 0, 0, 100), 3);
-        assert_eq!(width(LineNumbers::Relative, 500, 0, 0, 101), 4);
+        assert_eq!(width(LineNumbers::Absolute, 3), 3);
+        assert_eq!(width(LineNumbers::Relative, 99), 3);
+        assert_eq!(width(LineNumbers::Relative, 100), 4);
+        assert_eq!(width(LineNumbers::Absolute, 100), 4);
+        // Every number a row of the list can show fits in it.
+        for len in [1, 9, 10, 99, 100, 1234] {
+            for mode in [LineNumbers::Relative, LineNumbers::Absolute] {
+                let w = width(mode, len);
+                for cursor in [0, len / 2, len - 1] {
+                    for row in [0, len / 2, len - 1] {
+                        let n = number(mode, row, cursor).unwrap();
+                        assert!(label(n, w).len() == w, "{len} {cursor} {row}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

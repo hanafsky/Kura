@@ -1519,7 +1519,7 @@ fn draw_pane(
     let avail = (area.width as usize).saturating_sub(fixed);
     // The line numbers (#228) go before the columns, but not when they
     // would leave the name hardly any room.
-    let numbers_width = match line_numbers::width(extras.numbers, len, cursor, first, height) {
+    let numbers_width = match line_numbers::width(extras.numbers, len) {
         w if avail.saturating_sub(w) >= line_numbers::NAME_ROOM => w,
         _ => 0,
     };
@@ -2934,11 +2934,22 @@ mod tests {
     #[test]
     fn a_shown_number_with_j_or_k_goes_to_its_row() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        for config in ["", "[general]\nline_numbers = \"relative\"\n"] {
+        let modes = [
+            ("", false),
+            ("[general]\nline_numbers = \"relative\"\n", false),
+            ("", true),
+        ];
+        for (config, visual) in modes {
             // Longer than the screen, with the cursor scrolled down.
             let (_tmp, mut app) = numbered_app(40, config);
             let cursor = 23;
             app.left.selected = cursor;
+            // In Visual mode (`V`) a count works too.
+            if visual {
+                app.mode = Mode::Visual {
+                    anchor: app.left.items[cursor].path().to_path_buf(),
+                };
+            }
             // Header, border, 12 rows, border, status line.
             let rows = full_screen(&mut app, 60, 16);
             let first = app.screen.left.unwrap().offset;
@@ -2970,6 +2981,30 @@ mod tests {
                 app.left.selected = cursor;
             }
         }
+    }
+
+    #[test]
+    fn the_number_column_keeps_its_width_as_the_cursor_moves() {
+        // 150 entries: the cursor crosses 99 / 100 and the list scrolls.
+        let (_tmp, mut app) = numbered_app(150, "");
+        let mut starts = Vec::new();
+        for cursor in [0, 8, 9, 50, 98, 99, 100, 149] {
+            app.left.selected = cursor;
+            let rows = full_screen(&mut app, 60, 16);
+            let first = app.screen.left.unwrap().offset;
+            // Where the cursor row's `>>` starts, in characters.
+            let row = &rows[2 + cursor - first];
+            let start = row.find(">>").unwrap_or_else(|| panic!("{rows:#?}"));
+            starts.push(row[..start].chars().count());
+            // Each name starts in the same place on every row.
+            let names: Vec<usize> = rows[2..14]
+                .iter()
+                .map(|r| r.find('f').map(|i| r[..i].chars().count()).unwrap())
+                .collect();
+            assert!(names.iter().all(|&n| n == names[0]), "{cursor}: {rows:#?}");
+        }
+        // Three digits and a space after the border, at every cursor.
+        assert!(starts.iter().all(|&s| s == 1 + 4), "{starts:?}");
     }
 
     #[test]

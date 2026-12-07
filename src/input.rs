@@ -634,7 +634,7 @@ pub fn has_gg(mode: KeyMode) -> bool {
 pub fn has_count(mode: KeyMode) -> bool {
     !matches!(
         mode,
-        KeyMode::Visual | KeyMode::Hosts | KeyMode::Commands | KeyMode::Sort | KeyMode::Compare
+        KeyMode::Hosts | KeyMode::Commands | KeyMode::Sort | KeyMode::Compare
     )
 }
 
@@ -751,6 +751,7 @@ impl KeyState {
             if matches!(
                 mode,
                 Mode::Filer
+                    | Mode::Visual { .. }
                     | Mode::Viewer { .. }
                     | Mode::Preview
                     | Mode::Changes { .. }
@@ -1484,10 +1485,17 @@ mod tests {
 
     #[test]
     fn digits_are_not_a_count_outside_filer_and_viewer() {
+        // Visual mode counts like the file list, for the line numbers (#228).
         let visual = Mode::Visual {
             anchor: PathBuf::new(),
         };
-        assert_eq!(run(&visual, &[ch('5'), ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&visual, &[ch('5'), ch('j')]), [Command::MoveDown(5)]);
+        assert_eq!(
+            run(&visual, &[ch('1'), ch('2'), ch('k')]),
+            [Command::MoveUp(12)]
+        );
+        assert!(has_count(KeyMode::Visual));
+        assert!(!has_count(KeyMode::Sort));
         assert_eq!(run(&search(), &[ch('5')]), [Command::InsertChar('5')]);
     }
 
