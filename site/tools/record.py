@@ -140,6 +140,9 @@ def prepare(home):
     for f in [*p.rglob("*"), *wt.rglob("*"), home / "backup"]:
         if ".git" not in f.parts:
             os.utime(f, (OLD, OLD), follow_symlinks=False)
+    # The lists show .git too (the folder, and the worktree's file).
+    for f in [p / ".git", wt / ".git"]:
+        os.utime(f, (OLD, OLD), follow_symlinks=False)
     return p
 
 

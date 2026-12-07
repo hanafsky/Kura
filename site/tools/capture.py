@@ -181,6 +181,9 @@ def make_project(home):
     for f in sorted(p.rglob("*"), reverse=True):
         if ".git" not in f.relative_to(p).parts:
             os.utime(f, (OLD, OLD), follow_symlinks=False)
+    # .git too: the file list shows its date (kura's own git calls take no
+    # optional locks, so they leave it as it is).
+    os.utime(p / ".git", (OLD, OLD))
     os.utime(p, (OLD, OLD))
     return p
 
@@ -256,7 +259,16 @@ class Term:
                 os.kill(self.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-            os.waitpid(self.pid, 0)
+            # Keep reading while kura ends: on macOS a process whose last
+            # output is left unread waits on exit for the pty to drain it,
+            # and a bare waitpid would wait for ever.
+            end = time.time() + 5
+            while not os.waitpid(self.pid, os.WNOHANG)[0]:
+                if time.time() > end:
+                    os.kill(self.pid, signal.SIGKILL)
+                    os.waitpid(self.pid, 0)
+                    break
+                self.pump(0.1)
 
 
 def assert_clean(text, home):
