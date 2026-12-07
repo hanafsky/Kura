@@ -174,8 +174,9 @@ def plan_desk(home):
 # ---------------------------------------------------------------- hidden steps
 
 def write_config(text):
+    """Settings of [general], added to capture.SITE_CONFIG."""
     def fn(ctx):
-        write(ctx.home / "config" / "kura" / "config.toml", text)
+        write(ctx.home / "config" / "kura" / "config.toml", capture.SITE_CONFIG + text)
     return fn
 
 
@@ -396,14 +397,14 @@ CLIPS = [
         "steps": [
             k("s", "s", "The sort menu, in English", "並べ替えメニュー（英語）", 1500),
             k(ESC, "Esc", "Close it", "閉じる", 700),
-            do(write_config('[general]\nlang = "ja"\n'),
+            do(write_config('lang = "ja"\n'),
                'config.toml: lang = "ja"', 'config.toml に lang = "ja"', 1300),
             k(ctrl("r"), "Ctrl-r", "Read the config again", "設定を読み直す", 1800),
             k("s", "s", "The same menu in Japanese", "同じメニューが日本語に", 1800),
             k(ESC, "Esc", "Close it", "閉じる", 700),
             k("?", "?", "The key help too", "キーの一覧も", 2200),
             k("q", "q", "Close it", "閉じる", 700),
-            do(write_config('[general]\nlang = "en"\n'),
+            do(write_config('lang = "en"\n'),
                'config.toml: lang = "en"', 'config.toml に lang = "en"', 1100),
             k(ctrl("r"), "Ctrl-r", "English again", "英語に戻る", 1800),
         ],

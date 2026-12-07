@@ -20,7 +20,9 @@ a new temporary directory (removed again at the end), which is also kura's
 HOME and XDG_RUNTIME_DIR, so kura shows it as ~/storehouse. kura gets a
 minimal environment (no HERDR_* / HC_* / KURA_* / TMUX / SSH_* from the
 calling shell, and a PATH without hc or herdr), so the capture never talks
-to a real herdr, Herdr.app or another kura.
+to a real herdr, Herdr.app or another kura. Its config file there (in
+XDG_CONFIG_HOME, also in the temporary directory) turns off the free space
+of the disk, which differs from machine to machine.
 
 site/tools/record.py uses the same pieces to record the demo player.
 """
@@ -196,6 +198,7 @@ def base_env(home):
         "HOME": str(home),
         "XDG_RUNTIME_DIR": str(home / "run"),
         "XDG_STATE_HOME": str(home / "state"),
+        "XDG_CONFIG_HOME": str(home / "config"),
         "TERM": "xterm-256color",
         "LANG": "en_US.UTF-8",
         "LC_ALL": "en_US.UTF-8",
@@ -361,12 +364,18 @@ SHOTS = [
      ["src"], ["j", "D"]),
 ]
 
+# kura's config file in the demo HOME. The free space of the disk differs
+# from machine to machine (and tells about it), so it is not shown.
+SITE_CONFIG = "[general]\nfree_space = false\n"
+
+
 @contextlib.contextmanager
 def demo_home():
     """A new temporary directory to be kura's HOME; removed at the end."""
     root = Path(tempfile.mkdtemp(prefix="kura-site-")).resolve()
     try:
         (root / "run").mkdir(mode=0o700)
+        write(root / "config" / "kura" / "config.toml", SITE_CONFIG)
         yield root
     finally:
         shutil.rmtree(root, ignore_errors=True)
