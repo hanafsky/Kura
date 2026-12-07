@@ -85,20 +85,29 @@ impl Pic {
         src: (u32, u32),
         cell: (u16, u16),
     ) -> bool {
+        if self.is_stale() {
+            return true;
+        }
         if built == want {
             return false;
         }
         match self {
             Pic::Kitty(_) => {
                 built.zoom != want.zoom
-                    || zoom::layout(src, built.area, cell, built.zoom)
-                        != zoom::layout(src, want.area, cell, want.zoom)
+                    || zoom::layout(src, kitty_area(built.area), cell, built.zoom)
+                        != zoom::layout(src, kitty_area(want.area), cell, want.zoom)
             }
             Pic::Other(_) if built.zoom.is_whole() && want.zoom.is_whole() => {
                 self.needs_resize(want.area)
             }
             Pic::Other(_) => true,
         }
+    }
+
+    /// A Kitty image the terminal may have lost (kura handed it to an
+    /// editor or a player): to be made and sent again.
+    pub fn is_stale(&self) -> bool {
+        matches!(self, Pic::Kitty(k) if k.is_stale())
     }
 
     /// Bytes it holds besides the decoded image: a Kitty transmission not
@@ -194,7 +203,8 @@ pub fn build(
 ) -> Result<Pic, String> {
     let cell = cell(picker);
     if picker.protocol_type() == ProtocolType::Kitty {
-        let l = zoom::layout((src.width(), src.height()), key.area, cell, key.zoom)
+        let area = kitty_area(key.area);
+        let l = zoom::layout((src.width(), src.height()), area, cell, key.zoom)
             .ok_or_else(|| tf!("No room for the image", "画像を出す場所がない"))?;
         let scale = scale.get(cell);
         let wanted = zoom::pixels(&l, cell, scale, None, kitty::MAX_PIXELS);
@@ -251,9 +261,26 @@ pub fn kitty_pixels(
     area: Size,
 ) -> Option<(Layout, zoom::Pixels)> {
     let cell = cell(picker);
-    let l = zoom::layout(src, area, cell, Zoom::default())?;
+    let l = zoom::layout(src, kitty_area(area), cell, Zoom::default())?;
     let px = zoom::pixels(&l, cell, scale.get(cell), Some(src), kitty::MAX_PIXELS);
     Some((l, px))
+}
+
+/// `area` cut to the cells a Kitty placement can state (its diacritics
+/// tell at most [`kitty::max_cells`] each way).
+pub fn kitty_area(area: Size) -> Size {
+    let most = kitty::max_cells();
+    Size::new(area.width.min(most), area.height.min(most))
+}
+
+/// The area images are laid out in with `picker`: for Kitty, at most
+/// [`kitty_area`].
+pub fn layout_area(picker: &Picker, area: Size) -> Size {
+    if is_kitty(picker) {
+        kitty_area(area)
+    } else {
+        area
+    }
 }
 
 /// Whether `picker` draws with Kitty (and so through [`crate::kitty`]).
@@ -341,6 +368,40 @@ mod tests {
         // (200x200 of the image) made at twice the pixels.
         assert_eq!((crop.w, crop.h), (200, 200));
         assert_eq!(size, (800, 800));
+    }
+
+    /// A Kitty placement states at most 297 cells each way; other
+    /// protocols use the whole area.
+    #[test]
+    fn only_kitty_keeps_to_the_cells_it_can_state() {
+        let most = kitty::max_cells();
+        let z = Zoom::default().zoomed_in().unwrap();
+        let src = gradient(8000, 500);
+        let pic = build(
+            &kitty_picker(),
+            Scale::Fixed(1),
+            &src,
+            key(400, 20, z),
+            7,
+            None,
+        )
+        .unwrap();
+        let fitted = pic.fitted(Size::new(400, 20));
+        assert!(fitted.width <= most, "{fitted:?}");
+        // Made for those cells (not squeezed into them): cells of 10x20,
+        // within the pixel limit.
+        let Pic::Kitty(k) = &pic else { panic!("Kitty") };
+        assert_eq!(k.pixels().0, u32::from(fitted.width) * 10);
+        let pic = build(
+            &Picker::halfblocks(),
+            Scale::Fixed(1),
+            &src,
+            key(400, 20, z),
+            7,
+            None,
+        )
+        .unwrap();
+        assert!(pic.fitted(Size::new(400, 20)).width > most);
     }
 
     /// Nothing finer (no way to draw it, or drawing it failed or was

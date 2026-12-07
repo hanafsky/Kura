@@ -1660,7 +1660,9 @@ impl Previewer {
             zoom: self.zoom,
         };
         if room {
-            self.last_area = Some(key.area);
+            // Kitty: what a placement can take (pan and zoom-out keep the
+            // view inside what is shown).
+            self.last_area = Some(pic::layout_area(&self.queue.picker().0, key.area));
             let cell = self.queue.cell();
             let dims = entry
                 .picture
@@ -2563,6 +2565,42 @@ exit 1",
         assert!(p.poll(), "drawn again once it stays put");
         draw_until_ready(&mut p, 40, 21);
         assert_eq!(p.next_token, first + 1, "one image for the three keys");
+    }
+
+    /// Back from a program kura handed the terminal to (an editor): the
+    /// cached images are sent again, not drawn as empty cells.
+    #[test]
+    fn images_are_sent_again_after_the_terminal_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_png(dir.path(), "a.png");
+        let b = dir.path().join("b.txt");
+        std::fs::write(&b, "text").unwrap();
+        let mut p = Previewer::new(kitty_picker());
+        p.show(a.clone(), vec![]);
+        p.wait_idle();
+        let buf = draw_until_ready(&mut p, 40, 21);
+        assert!(stated_cells(&buf).is_some(), "sent");
+        // Drawn again as it is: not sent twice.
+        assert!(stated_cells(&draw(&mut p, 40, 21)).is_none());
+        // To the text file, the editor runs, back to the image.
+        p.show(b.clone(), vec![]);
+        p.wait_idle();
+        draw(&mut p, 40, 21);
+        crate::kitty::screen_changed();
+        p.show(a.clone(), vec![]);
+        let start = Instant::now();
+        loop {
+            let buf = draw(&mut p, 40, 21);
+            if stated_cells(&buf).is_some() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "never sent again"
+            );
+            p.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// A Kitty image leaves the terminal when the preview closes.

@@ -273,7 +273,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let res = run(
         left, right, cwd, ipc_rx, ipc_info, ipc_error, config, private,
     );
-    terminal::restore();
+    terminal::end();
     // Returning the error prints it to stderr after the terminal is restored.
     drop(ipc_server);
     let (last_dir, left_over) = res?;

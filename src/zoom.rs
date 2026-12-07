@@ -232,9 +232,6 @@ pub struct Layout {
 pub fn layout(src: (u32, u32), area: Size, cell: (u16, u16), zoom: Zoom) -> Option<Layout> {
     let (w, h) = src;
     let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
-    // A placement cannot state more cells than Kitty's diacritics tell.
-    let most = crate::kitty::max_cells();
-    let area = Size::new(area.width.min(most), area.height.min(most));
     if w == 0 || h == 0 || cw == 0 || ch == 0 || area.width == 0 || area.height == 0 {
         return None;
     }
@@ -346,26 +343,6 @@ mod tests {
     use super::*;
 
     const CELL: (u16, u16) = (10, 20);
-
-    #[test]
-    fn a_layout_never_takes_more_cells_than_kitty_can_state() {
-        let most = crate::kitty::max_cells();
-        let l = layout(
-            (100_000, 100_000),
-            Size::new(1000, 1000),
-            CELL,
-            Zoom::default(),
-        )
-        .unwrap();
-        assert!(
-            l.cells.width <= most && l.cells.height <= most,
-            "{:?}",
-            l.cells
-        );
-        // The crop shown fits those cells.
-        assert!(l.content.0 <= u32::from(most) * u32::from(CELL.0));
-        assert!(l.content.1 <= u32::from(most) * u32::from(CELL.1));
-    }
 
     #[test]
     fn auto_raises_the_scale_for_small_cells_only() {

@@ -750,6 +750,10 @@ impl Session {
         let Some(view) = self.view.as_mut() else {
             return;
         };
+        // Back from an editor or a player: sent again.
+        if view.pic.as_ref().is_some_and(Pic::is_stale) {
+            view.pic = None;
+        }
         if view.pic.is_none() {
             let img = compose(&view.display, &self.marks, active, view.scale);
             view.pic = match &view.kitty {
@@ -1596,6 +1600,17 @@ mod tests {
             .filter(|c| c.symbol().contains('\u{10EEEE}'))
             .count();
         assert_eq!(placeholders, 60 * 8);
+        // Back from an editor: sent again, not left blank.
+        crate::kitty::screen_changed();
+        term.draw(|f| s.draw(f, Rect::new(0, 0, 60, 20))).unwrap();
+        let again: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(again.contains(",c=60,r=8,"), "sent again");
         // Made at the cells' pixels: every stroke sends it again.
         let display = &s.view.as_ref().unwrap().display;
         assert!(display.width() <= 60 * 8 && display.height() <= 8 * 16);

@@ -32,7 +32,7 @@
 
 use std::fmt::Write as _;
 use std::num::NonZeroU16;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use image::RgbaImage;
@@ -82,6 +82,8 @@ pub struct KittyImage {
     pixels: (u32, u32),
     /// Wrapped for tmux.
     is_tmux: bool,
+    /// The [`SCREEN`] it was sent on.
+    sent_on: Option<u64>,
     /// The transmission, until it has been drawn once.
     transmit: Option<String>,
 }
@@ -112,8 +114,15 @@ impl KittyImage {
             #[cfg(test)]
             pixels: img.dimensions(),
             is_tmux,
+            sent_on: None,
             transmit: Some(transmit),
         })
+    }
+
+    /// Sent before kura last took the terminal back (from an editor, a
+    /// video player): it must be made and sent again.
+    pub fn is_stale(&self) -> bool {
+        self.sent_on.is_some_and(|on| on != screen())
     }
 
     /// Its pixels.
@@ -139,10 +148,38 @@ impl KittyImage {
         // Not kept once handed over: the terminal has the image.
         let seq = self.transmit.take();
         if seq.is_some() {
+            self.sent_on = Some(screen());
             sent(self.id, self.is_tmux);
         }
         placeholders(area, self.cells, buf, self.id, seq.as_deref());
     }
+}
+
+/// Bumped each time kura takes the terminal (back): images sent before
+/// are sent again ([`KittyImage::is_stale`]).
+#[cfg(not(test))]
+static SCREEN: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    /// Per test: one test taking the terminal back does not make the
+    /// images of another stale.
+    static SCREEN: AtomicU64 = const { AtomicU64::new(0) };
+}
+
+fn screen() -> u64 {
+    #[cfg(not(test))]
+    return SCREEN.load(Ordering::Relaxed);
+    #[cfg(test)]
+    return SCREEN.with(|s| s.load(Ordering::Relaxed));
+}
+
+/// kura took the terminal (back) ([`crate::terminal::enter`]).
+pub fn screen_changed() {
+    #[cfg(not(test))]
+    SCREEN.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    SCREEN.with(|s| s.fetch_add(1, Ordering::Relaxed));
 }
 
 /// Images sent to the terminal and not deleted yet (id, wrapped for
@@ -188,11 +225,13 @@ pub fn is_live(id: u32) -> bool {
     images().live.iter().any(|&(i, _)| i == id)
 }
 
-/// Every image sent: kura ends.
+/// Every image sent: kura ends. Not waited for: called from the panic
+/// hook and on signals too.
 pub fn forget_all() {
-    let mut images = images();
-    let live = std::mem::take(&mut images.live);
-    images.gone.extend(live);
+    if let Ok(mut images) = IMAGES.try_lock() {
+        let live = std::mem::take(&mut images.live);
+        images.gone.extend(live);
+    }
 }
 
 /// Write the deletions of the forgotten images to `out` (the terminal).

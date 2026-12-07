@@ -32,6 +32,9 @@ const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 /// ([`crate::drop`]).
 pub fn enter() -> io::Result<()> {
     HELD.store(true, Ordering::SeqCst);
+    // Back from a program kura handed the terminal to: the images it sent
+    // before may be gone, so they are sent again (#227).
+    crate::kitty::screen_changed();
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
     if MOUSE.load(Ordering::Relaxed) {
@@ -65,18 +68,25 @@ pub fn restore() {
         let _ = write_now(MOUSE_OFF);
     }
     let _ = execute!(io::stdout(), DisableBracketedPaste);
-    // The images kura sent are deleted from the terminal's memory.
-    crate::kitty::forget_all();
-    let _ = crate::kitty::flush_forgotten(&mut io::stdout());
     let _ = disable_raw_mode();
     let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
 }
 
-/// [`restore`] unless kura has handed the terminal to a program it runs
+/// kura ends (or panics, or is ended by a signal): the images it sent
+/// are deleted from the terminal's memory, then [`restore`]. Not when it
+/// only hands the terminal to a program (an editor, a video player): it
+/// shows those images again afterwards.
+pub fn end() {
+    crate::kitty::forget_all();
+    let _ = crate::kitty::flush_forgotten(&mut io::stdout());
+    restore();
+}
+
+/// [`end`] unless kura has handed the terminal to a program it runs
 /// (that program's screen is not kura's to change): on SIGHUP / SIGTERM.
 pub fn restore_if_held() {
     if HELD.load(Ordering::SeqCst) {
-        restore();
+        end();
     }
 }
 
@@ -136,7 +146,7 @@ pub fn install_panic_hook() {
         on_panic(main, || {
             // Browsers drawing HTML and their folders (#211).
             crate::cleanup::kill_all();
-            restore();
+            end();
         });
         default_hook(info);
     }));
