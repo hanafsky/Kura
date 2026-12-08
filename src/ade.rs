@@ -645,10 +645,20 @@ fn send_or_copy(app: &mut App, paths: Vec<PathBuf>, request: Option<Vec<String>>
     if paths.is_empty() {
         return;
     }
+    // One at a time: a second `Y` while the first is still typing would
+    // type the paths twice (the first one's reply is not waited for).
+    if sink.background() && app.ade_sends.busy() {
+        app.notify_info(Tr::new(
+            "Still sending to the agent: try again when it is done",
+            "エージェントへ送っている: 終わってからもう一度",
+        ));
+        return;
+    }
     let ask = Ask {
         paths,
         request,
         denied,
+        pane: app.active,
     };
     if sink.background() {
         sends::spawn(app, move || sends::Reply::Targets {
@@ -670,6 +680,8 @@ struct Ask {
     paths: Vec<PathBuf>,
     request: Option<Vec<String>>,
     denied: bool,
+    /// The pane `Y` was pressed in.
+    pane: crate::mode::PaneType,
 }
 
 /// The targets were found: send, ask which one, or copy.
@@ -687,6 +699,7 @@ fn on_targets(
         paths,
         request,
         denied,
+        pane,
     } = ask;
     let Targets {
         agents: mut targets,
@@ -749,7 +762,7 @@ fn on_targets(
             }
         }
     } else if let Some(sink) = app.ade.sink() {
-        send_to(app, sink, targets.remove(0), paths, request);
+        send_to(app, sink, targets.remove(0), paths, request, pane);
     }
 }
 
@@ -777,7 +790,9 @@ pub fn confirm_send_target(app: &mut App) {
     let Some(sink) = app.ade.sink() else {
         return;
     };
-    send_to(app, sink, agent, paths, request);
+    // The dialog came up in the pane `Y` was pressed in.
+    let pane = app.active;
+    send_to(app, sink, agent, paths, request, pane);
 }
 
 fn send_to(
@@ -786,6 +801,7 @@ fn send_to(
     agent: Agent,
     paths: Vec<PathBuf>,
     request: Option<Vec<String>>,
+    pane: crate::mode::PaneType,
 ) {
     let base = agent
         .cwd
@@ -797,6 +813,7 @@ fn send_to(
         to: agent.short_name().to_string(),
         paths,
         request: request.is_some(),
+        pane,
     };
     if sink.background() {
         sends::spawn(app, move || sends::Reply::Sent {
@@ -817,6 +834,8 @@ struct Sent {
     paths: Vec<PathBuf>,
     /// The red pen's request rather than `@path` references.
     request: bool,
+    /// The pane the paths were marked in, as `Tab` may move away meanwhile.
+    pane: crate::mode::PaneType,
 }
 
 /// The text was typed (or not): say so, and unmark what was sent.
@@ -838,9 +857,11 @@ fn on_sent(app: &mut App, result: Result<(), String>, sent: &Sent, late: bool) {
     if !late {
         crate::actions::clear_sent_marks(app);
     } else if !matches!(app.mode, Mode::Changes { .. }) {
-        app.current_pane_mut()
-            .marked
-            .retain(|p| !sent.paths.contains(p));
+        let pane = match sent.pane {
+            crate::mode::PaneType::Left => &mut app.left,
+            crate::mode::PaneType::Right => &mut app.right,
+        };
+        pane.marked.retain(|p| !sent.paths.contains(p));
     }
     let n = sent.paths.len();
     app.notify_info(tt!(
