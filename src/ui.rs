@@ -887,7 +887,7 @@ fn draw_ask_edit(f: &mut Frame, ask: &crate::ask_edit::Ask, app: &App) {
     paras.push(Para::new(
         Tr::new(
             "y: open it in the editor   other keys: decline",
-            "y: エディタで開く   他のキー: 断る",
+            "y: エディタで開く   ほかのキー: 断る",
         )
         .get(),
         plain,
@@ -2771,7 +2771,7 @@ mod tests {
             let _lang = use_lang(lang);
             let (keys, told) = crate::i18n::pick(
                 || ("otherkeys:decline", "neverwhatyouwrite."),
-                || ("他のキー:断る", "書いた中身は伝えない。"),
+                || ("ほかのキー:断る", "書いた中身は伝えない。"),
             );
             for (w, h) in [(40, 12), (60, 15), (80, 24)] {
                 let a = ask(&app, &long);
