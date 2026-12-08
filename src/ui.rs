@@ -1669,12 +1669,12 @@ fn fit_hints(line: &str, width: usize) -> String {
     fits(&hints).unwrap_or_default()
 }
 
-/// Key hints under the agent changes list. `Y` sends to an agent inside
-/// TUI herdr and copies to the clipboard everywhere else
-/// ([`crate::ade::send_at_paths`]).
+/// Key hints under the agent changes list. `Y` sends to an agent where the
+/// ADE can type into it (TUI herdr, tmux) and copies to the clipboard
+/// everywhere else ([`crate::ade::send_at_paths`]).
 /// `ide`: Claude Code is connected with `/ide` ([`crate::claude_ide`]).
 fn changes_footer(ade: &crate::ade::Ade, ide: bool, keymap: &crate::keymap::Keymap) -> String {
-    let send = ide || matches!(ade, crate::ade::Ade::Herdr(_));
+    let send = ide || ade.supports(crate::ade::Feature::SendText);
     crate::hints::changes(keymap, send)
 }
 
@@ -3437,6 +3437,17 @@ mod tests {
         assert!(deleted(&mut app));
         let _ = app.apply(crate::command::Command::Refresh);
         assert!(!deleted(&mut app));
+    }
+
+    #[test]
+    fn changes_footer_says_send_inside_tmux() {
+        let tmux = crate::ade::Ade::Tmux(crate::ade::TmuxEnv {
+            socket: "/s/tmux".into(),
+            pane_id: "%1".into(),
+            send_confirm_always: false,
+        });
+        let km = crate::keymap::Keymap::default();
+        assert!(changes_footer(&tmux, false, &km).contains("Y: send @path"));
     }
 
     #[test]

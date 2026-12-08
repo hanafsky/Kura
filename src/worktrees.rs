@@ -5,8 +5,9 @@
 //! an agent terminal each worktree also shows the agents working in it,
 //! matched by their working directory:
 //!
-//! - herdr: `agent.list` over the socket ([`HerdrClient`]), from every
-//!   workspace (herdr opens each worktree in its own workspace).
+//! - herdr: `agent.list` over the socket ([`crate::ade::HerdrClient`]),
+//!   from every workspace (herdr opens each worktree in its own workspace).
+//! - tmux: the agent panes of kura's session, at their current directory.
 //! - herdr-core (`hc`): `hc ls --json`; terminals that report an agent
 //!   `status` count as agents, plain shells do not.
 //!
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::ade::{Ade, HerdrClient};
+use crate::ade::{Ade, Feature};
 use crate::app::{fs_error_message, App};
 use crate::mode::Mode;
 use crate::watch;
@@ -160,23 +161,29 @@ pub fn hc_agents(ls: &Value, own_terminal: &str) -> Vec<AgentCwd> {
 /// The agents of the terminal kura runs in, with their working directory.
 fn ade_agents(ade: &Ade) -> Result<Vec<AgentCwd>, String> {
     match ade {
-        Ade::None => Ok(Vec::new()),
-        Ade::Herdr(env) => Ok(HerdrClient::new(&env.socket)
-            .agent_list()?
-            .into_iter()
-            .filter(|a| env.pane_id.as_deref() != Some(a.pane_id.as_str()))
-            .filter_map(|a| {
-                Some(AgentCwd {
-                    label: a.label(),
-                    cwd: a.cwd?,
-                })
-            })
-            .collect()),
         Ade::HerdrCore { terminal_id } => {
             let out = run_with_timeout(Command::new("hc").args(["ls", "--json"]), HC_TIMEOUT)?;
             let ls: Value =
                 serde_json::from_str(&out).map_err(|e| format!("hc ls: unexpected output: {e}"))?;
             Ok(hc_agents(&ls, terminal_id))
+        }
+        // herdr, tmux: every agent but kura's own pane.
+        _ => {
+            let Some(sink) = ade.sink().filter(|s| s.supports(Feature::WorktreeAgents)) else {
+                return Ok(Vec::new());
+            };
+            let own = sink.location().pane;
+            Ok(sink
+                .agents()?
+                .into_iter()
+                .filter(|a| own.as_deref() != Some(a.pane_id.as_str()))
+                .filter_map(|a| {
+                    Some(AgentCwd {
+                        label: a.label(),
+                        cwd: a.cwd?,
+                    })
+                })
+                .collect())
         }
     }
 }

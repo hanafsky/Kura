@@ -93,7 +93,7 @@ $ kura config check
 
 誤りがある間は終了コード 1、`<ファイル>: ok` と出れば 0 です。`--json` では `{"file", "exists", "ok", "errors": [{"line", "item", "reason"}]}` を出します。
 
-そのあと kura のファイル一覧で **`Ctrl-r`** を押してファイルを読み直します（[読み直し](@/docs/config.ja.md#reading-it-again)）。誤りのあるファイルは使いません。`[startup]`・`[preview]`（`herdr_zoom`・`video_player`・`html` の設定を除く）・`watch`・`input_source`・`mouse`・`send_confirm` は再起動が要ります。
+そのあと kura のファイル一覧で **`Ctrl-r`** を押してファイルを読み直します（[読み直し](@/docs/config.ja.md#reading-it-again)）。誤りのあるファイルは使いません。`[startup]`・`[preview]`（`pane_zoom`・`video_player`・`html` の設定を除く）・`watch`・`input_source`・`mouse`・`send_confirm` は再起動が要ります。
 
 ## 安全のために
 

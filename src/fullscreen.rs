@@ -12,7 +12,7 @@
 //! - Inside the TUI herdr, kura's own pane is zoomed as well while the
 //!   preview covers the screen, and unzoomed when it no longer does — but
 //!   only when kura zoomed it: a pane the user had zoomed already stays
-//!   zoomed. `[preview] herdr_zoom = false` turns this off. The request
+//!   zoomed. `[preview] pane_zoom = false` turns this off. The request
 //!   goes to herdr's socket (`pane.zoom` for `HERDR_PANE_ID`, the pane
 //!   kura runs in), like the other herdr requests of [`crate::ade`]: no
 //!   shell and no `herdr` program is run. Herdr.app (`hc`) has no way to
@@ -58,7 +58,7 @@ pub struct PaneZoom {
 }
 
 /// What to ask herdr for, if anything. `herdr`: kura runs in a pane of the
-/// TUI herdr whose id it knows; `enabled`: `[preview] herdr_zoom`;
+/// TUI herdr whose id it knows; `enabled`: `[preview] pane_zoom`;
 /// `want`: the preview covers the screen now.
 pub fn zoom_request(herdr: bool, enabled: bool, want: bool, state: PaneZoom) -> Option<ZoomMode> {
     if !herdr {
@@ -111,16 +111,16 @@ impl App {
     /// loop; cheap when nothing changes.
     pub fn sync_pane_zoom(&mut self) {
         let want = self.preview_fullscreen && shows_preview(&self.mode);
-        let enabled = crate::config::settings().preview_herdr_zoom();
+        let enabled = crate::config::settings().preview_pane_zoom();
         self.zoom_pane(want, enabled);
     }
 
     /// `w`: zoom kura's pane in herdr while a video plays, from the file
-    /// list and the half-screen preview too (`[preview] herdr_zoom`). The
+    /// list and the half-screen preview too (`[preview] pane_zoom`). The
     /// next [`App::sync_pane_zoom`] unzooms it unless the full-screen
     /// preview still covers the screen.
     pub fn zoom_for_video(&mut self) {
-        let enabled = crate::config::settings().preview_herdr_zoom();
+        let enabled = crate::config::settings().preview_pane_zoom();
         self.zoom_pane(true, enabled);
     }
 
@@ -130,7 +130,9 @@ impl App {
     }
 
     fn zoom_pane(&mut self, want: bool, enabled: bool) {
-        let pane = herdr_pane(&self.ade).map(|(s, p)| (s.to_path_buf(), p.to_string()));
+        let pane = herdr_pane(&self.ade)
+            .filter(|_| self.ade.supports(crate::ade::Feature::PaneZoom))
+            .map(|(s, p)| (s.to_path_buf(), p.to_string()));
         let Some(mode) = zoom_request(pane.is_some(), enabled, want, self.pane_zoom) else {
             if !(want && enabled) {
                 self.pane_zoom = PaneZoom::default();

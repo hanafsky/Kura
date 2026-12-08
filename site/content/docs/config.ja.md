@@ -21,7 +21,7 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 `Ctrl-r` で、再起動せずにファイルを読み直します。
 
 - 誤りのあるファイルは**まったく使いません**。最初の誤りをステータスラインに出し、今の設定のままにします。直して（`kura config check` で全部の誤りを出せます）もう一度 `Ctrl-r` を押してください。
-- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`herdr_zoom`・`video_player`・`html` の設定を除く）・`watch`・`input_source`・`mouse`・`send_confirm`・`claude_ide` は起動時に読むので、kura の再起動が要ります。
+- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`pane_zoom`・`video_player`・`html` の設定を除く）・`watch`・`input_source`・`mouse`・`send_confirm`・`claude_ide` は起動時に読むので、kura の再起動が要ります。
 - `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、`[log] private` の項目が消える・`[log] human_changes` が有効になるか、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）・`video_player`（`w` で起動するプログラム）・`html_renderer`（HTML を描くプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
 - 読み直せるのはあなたのキーだけです。AI から届いた操作（`kura msg`）では読み直せません。
 
@@ -101,7 +101,8 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 | `image_scale` | `"auto"`（既定） · `1`〜`4` | — | Kitty のプロトコルで、画像を、占めるセルのピクセル数のこの倍で作ります。端末がセルに合わせて縮めるので、セルが小さい（または 8x16 と仮定された）画面でくっきりします。`auto` は 8x16 のセルで 2、6x12 で 3、12x32 以上で 1。元の画像より多いピクセルにはしません。Sixel・iTerm2・ハーフブロックでは効きません。`Ctrl-r` で読み直すと、その後に作る画像から効きます（[くっきり表示](@/docs/preview.ja.md#sharper) を参照）。 |
 | `remote_max_size` | 大きさ：`"64MiB"`（既定）、`"200MB"` など（単位は `B`・`KB`・`MB`・`GB`・`KiB`・`MiB`・`GiB`。`MB` は 1000²、`MiB` は 1024²）、またはバイト数の整数 | — | 画像・動画・文書のプレビューのために ssh の接続先から取ってくるファイルの上限（[ssh の接続先](@/docs/ssh.ja.md) を参照）。0 より大きい値にします。「無制限」の書き方はないので、大きな値を書いてください。 |
 | `fullscreen` | `false`（既定） · `true` | — | 画像・動画・文書のプレビューを全画面で開く。kura の実行中は `f` で切り替えられ、次のプレビューは前回の状態で開きます（[全画面](@/docs/preview.ja.md#full-screen) を参照）。起動時に読みます。 |
-| `herdr_zoom` | `true`（既定） · `false` | — | herdr の中で、全画面のプレビューの間と動画の再生中（`w`）は kura のペインを拡大し、終わったら元に戻す（もともと拡大していたらそのまま）。Herdr.app や herdr の外では何もしません。`Ctrl-r` で反映します。 |
+| `pane_zoom` | `true`（既定） · `false` | — | herdr の中で、全画面のプレビューの間と動画の再生中（`w`）は kura のペインを拡大し、終わったら元に戻す（もともと拡大していたらそのまま）。Herdr.app・tmux・herdr の外では何もしません。`Ctrl-r` で反映します。 |
+| `herdr_zoom` | `true` · `false` | — | `pane_zoom` の古い名前。kura 2.0 までは読みますが、ステータスラインと `kura config check` で警告します。両方あれば `pane_zoom` を使います。 |
 | `video_player` | コマンド。例 `"mpv --vo=tct -- {path}"`。`run` と同じく単語のリストでもよい | — | `w` で動画を再生するコマンド（[動画の再生](@/docs/preview.ja.md#play) を参照）。指定しないと、端末に合った `--vo` と `--keep-open=yes` を付けた `mpv` で再生します。[外部コマンド](#external-commands) の `run` と同じように単語に分け、シェルは通しません。`{path}` が動画のパスになり、`{path}` だけの単語が無いときはパスを最後に足します。kura はほかに何も足さないので、`{path}` の前の `--` は自分で書いてください。`~` は展開せず、`/` を含むプログラムは kura を起動したフォルダからの相対パスです。`Ctrl-r` で反映します（先に変更点を出して確かめます）。 |
 | `html` | `true`（既定） · `false` | — | HTML ファイルを、このマシンの Chrome・Chromium・Edge でネットに出ずに、スクリプトも動かして描いた画像で表示する（[HTML ファイル](@/docs/preview.ja.md#html) を参照）。`false` なら今まで通りテキストで表示し、スクリプトは動かしません。`Ctrl-r` で反映します。 |
 | `html_size` | ピクセルの `"幅x高さ"`。それぞれ 100 から 8192 まで（既定 `"1920x1080"`） | — | HTML を描くウィンドウの大きさ。既定は 16:9 の画面です。`Ctrl-r` で、そのあと開くプレビューに反映します。 |
@@ -113,7 +114,7 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 | --- | --- | --- | --- |
 | `clipboard` | `"auto"`（既定） · `"osc52"` · `"native"` | `KURA_CLIPBOARD` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。`native` なら ssh 越しでも `C` が手元のツールを使う。 |
 | `at_path` | `"relative"`（既定） · `"absolute"` | `KURA_AT_PATH` | `Y` で書くパス。kura を起動したフォルダからの相対パスか、絶対パスか。 |
-| `send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` | herdr の中で `always` にすると、エージェントが 1 つでも `Y` で送り先を尋ねます。[`/ide`](@/docs/agents.ja.md#claude-ide) で Claude Code が接続しているときも、`Y` は送る前に尋ねます。 |
+| `send_confirm` | `"auto"`（既定） · `"always"` | `KURA_SEND_CONFIRM` | herdr と tmux の中で `always` にすると、エージェントが 1 つでも `Y` で送り先を尋ねます。[`/ide`](@/docs/agents.ja.md#claude-ide) で Claude Code が接続しているときも、`Y` は送る前に尋ねます。 |
 | `log` | パス（`~/` はホームフォルダ） | `KURA_AGENT_LOG` | `A` が読む、エージェントが編集したファイルのログ。ログを書くフックはこのファイルを読まないので、フックにも同じパスを渡してください（[エージェント](@/docs/agents.ja.md) を参照）。 |
 | `claude_ide` | `false`（既定） · `true` | — | **実験的・非公式のプロトコル。** Claude Code が `/ide` で kura に接続できるようにし、接続している間は `Y` でマークしたエントリを `@` の参照として送ります。Claude Code の編集は kura に差分として出て、Yes / No は Claude Code で答えます。差分が出るのは Claude Code が編集の前に尋ねるときだけで、auto mode や accept edits では出ません（[Claude Code の `/ide`](@/docs/agents.ja.md#claude-ide) を参照）。起動時に読みます。 |
 | `on_done` | `"notify"`（既定） · `"open_changes"` · `"off"` | — | herdr や Herdr.app のエージェントが作業を終えたとき、ペイン（と開いていれば `A` の一覧）を読み直し、ステータスラインで知らせます。`open_changes` はファイル一覧だけが出ているときに `A` の一覧も開きます。`off` は何もしません。すぐ効き、`Ctrl-r` の後も同じです。[エージェント](@/docs/agents.ja.md#when-an-agent-finishes) を参照。 |

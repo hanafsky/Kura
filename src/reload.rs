@@ -12,7 +12,7 @@
 //! are used at once.
 //!
 //! Settings that kura reads at startup only (`[startup]`, `[preview]`
-//! but `herdr_zoom`, `video_player` and `html*`, `watch`, `input_source`, `mouse`, `send_confirm`, `claude_ide`) take effect at the next
+//! but `pane_zoom`, `video_player` and `html*`, `watch`, `input_source`, `mouse`, `send_confirm`, `claude_ide`) take effect at the next
 //! start.
 
 use crate::app::App;
@@ -94,7 +94,11 @@ impl App {
     fn use_config(&mut self, config: Config, rebuild_guard: bool) {
         self.keymap = config.keys;
         self.externals = config.commands;
-        let mut errors = Vec::new();
+        // Old setting names and the like: used, but said.
+        let path = self.config_file.path.as_ref().map(|(p, _)| p.as_path());
+        let mut errors: Vec<_> = config::errors_summary(path, &config.warnings)
+            .into_iter()
+            .collect();
         if rebuild_guard {
             let sources = crate::guard::Sources::new(
                 &self.launch_dir,
@@ -106,7 +110,7 @@ impl App {
             self.guard = policy;
             self.publish_dir();
             self.config_file.ai_unsure = false;
-            errors = guard_errors;
+            errors.extend(guard_errors);
         }
         // Tests never change the settings every test sees.
         #[cfg(not(test))]
@@ -193,6 +197,21 @@ mod tests {
     }
 
     const ZIP: &str = "[[commands]]\nname = \"Zip\"\nrun = \"zip -r a.zip {files}\"\n";
+
+    #[test]
+    fn the_old_name_warning_stays_when_the_guard_is_rebuilt() {
+        let (_tmp, mut app) = setup("");
+        for rebuild_guard in [false, true] {
+            let (config, errors) = config::parse("[preview]\nherdr_zoom = false\n");
+            assert!(errors.is_empty());
+            app.use_config(config, rebuild_guard);
+            assert!(
+                status(&app).contains("renamed to `pane_zoom`"),
+                "{rebuild_guard}: {}",
+                status(&app)
+            );
+        }
+    }
 
     #[test]
     fn startup_hide_is_read_again() {

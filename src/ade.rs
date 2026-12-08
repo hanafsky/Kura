@@ -7,11 +7,24 @@
 //!   still uses the clipboard: `hc send` always presses Enter and `hc keys`
 //!   only takes named keys (no `@`, no non-ASCII), so text cannot be put in
 //!   an agent's input without submitting it.
-//! - Neither: the clipboard ([`crate::clipboard`]).
+//! - **tmux**: `TMUX` and `TMUX_PANE`; see [`tmux`].
+//! - None of them: the clipboard ([`crate::clipboard`]).
+//!
+//! Each ADE that kura can type into is a [`Sink`]: it lists the agents,
+//! says where kura sits ([`Location`]) and types text into an agent's
+//! input. What only some ADEs can do (follow the agents' status, zoom
+//! kura's pane, ...) is asked with [`Sink::supports`] / [`Ade::supports`].
+//! A new ADE adds a variant to [`Ade`], a branch to [`detect`] and a
+//! [`Sink`]; `Y`, the red pen and `W` then work with it.
 //!
 //! The environment is read once at start ([`Ade::from_env`]) and kept in
 //! [`App::ade`]; tests build apps with [`Ade::None`], so they never reach a
 //! real terminal.
+
+mod sends;
+pub mod tmux;
+pub use sends::Sends;
+pub use tmux::TmuxEnv;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,6 +52,142 @@ pub enum Ade {
     Herdr(HerdrEnv),
     /// Herdr.app / herdr-core (`hc`).
     HerdrCore { terminal_id: String },
+    /// A tmux pane, reached with the `tmux` command.
+    Tmux(TmuxEnv),
+}
+
+/// Where kura sits in an ADE; `None` where it is not known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Location {
+    /// kura's own pane id: never a send target.
+    pub pane: Option<String>,
+    /// Targets are limited to this workspace (herdr) or session (tmux).
+    pub workspace: Option<String>,
+    /// Agents in this tab (herdr) or window (tmux) are listed first.
+    pub tab: Option<String>,
+}
+
+/// What some ADEs can do and others cannot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// Type text into an agent's input without pressing Enter (`Y`, the
+    /// red pen). Without it they copy to the clipboard.
+    SendText,
+    /// Tell when an agent finishes its work (`[agent] on_done`,
+    /// [`crate::agent_events`]).
+    DoneEvents,
+    /// Zoom kura's pane for the full-screen preview (`[preview]
+    /// pane_zoom`, [`crate::fullscreen`]).
+    PaneZoom,
+    /// Show the agents working in each worktree (`W`,
+    /// [`crate::worktrees`]).
+    WorktreeAgents,
+}
+
+/// Why `Y` does not type into agent panes it found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// tmux `synchronize-panes` is on: the keys would also reach the other
+    /// panes of the window (kura's own among them, where they would be
+    /// read as kura's keys).
+    Synchronized,
+    /// The pane is in a mode (tmux copy mode, ...) that would take the
+    /// text as keys of its own.
+    InMode,
+}
+
+impl Refusal {
+    /// The reason for the status line.
+    pub fn text(self) -> Tr {
+        match self {
+            Refusal::Synchronized => Tr::new(
+                "the panes are synchronized (synchronize-panes)",
+                "ペインが同期している (synchronize-panes)",
+            ),
+            Refusal::InMode => Tr::new(
+                "the agent pane is in a mode (copy mode, …)",
+                "エージェントのペインがモードの中 (コピーモードなど)",
+            ),
+        }
+    }
+}
+
+/// What [`Sink::targets`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Targets {
+    /// The agents `Y` may send to, in the order to offer them.
+    pub agents: Vec<Agent>,
+    /// Why agent panes were left out, if any were.
+    pub refused: Option<Refusal>,
+}
+
+/// An ADE that kura can list agents in and type into.
+///
+/// Each call talks to the ADE and waits for it, bounded by a short time
+/// limit. Unless [`Sink::background`] says otherwise, `Y` makes these calls
+/// on a background thread ([`Sends`]), so a slow ADE never holds up the
+/// screen.
+pub trait Sink: Send {
+    /// Where kura sits, as far as the environment tells.
+    fn location(&self) -> Location;
+    /// Whether this ADE can do `feature`.
+    fn supports(&self, feature: Feature) -> bool;
+    /// Every agent the ADE knows, unfiltered.
+    fn agents(&self) -> Result<Vec<Agent>, String>;
+    /// The agents `Y` may send to: by default [`targets_at`] over
+    /// [`Sink::agents`] and [`Sink::location`].
+    fn targets(&self) -> Result<Targets, String> {
+        Ok(Targets {
+            agents: targets_at(self.agents()?, &self.location()),
+            refused: None,
+        })
+    }
+    /// Type `text` into `agent`'s input without pressing Enter.
+    fn send_text(&self, agent: &Agent, text: &str) -> Result<(), String>;
+    /// `KURA_SEND_CONFIRM=always`: ask for the target even when there is
+    /// only one.
+    fn send_confirm_always(&self) -> bool;
+    /// Whether `Y` calls this ADE on a background thread (the default:
+    /// commands such as `tmux` may be slow to start).
+    fn background(&self) -> bool {
+        true
+    }
+}
+
+impl Sink for HerdrEnv {
+    fn location(&self) -> Location {
+        Location {
+            pane: self.pane_id.clone(),
+            workspace: self.workspace_id.clone(),
+            tab: self.tab_id.clone(),
+        }
+    }
+
+    fn supports(&self, feature: Feature) -> bool {
+        match feature {
+            Feature::SendText | Feature::DoneEvents | Feature::WorktreeAgents => true,
+            // kura never zooms a pane it is not sure is its own.
+            Feature::PaneZoom => self.pane_id.is_some(),
+        }
+    }
+
+    fn agents(&self) -> Result<Vec<Agent>, String> {
+        HerdrClient::new(&self.socket).agent_list()
+    }
+
+    fn send_text(&self, agent: &Agent, text: &str) -> Result<(), String> {
+        HerdrClient::new(&self.socket).send_text(&agent.pane_id, text)
+    }
+
+    fn send_confirm_always(&self) -> bool {
+        self.send_confirm_always
+    }
+
+    /// herdr answers on its socket at once (each request is bounded by
+    /// [`HERDR_TIMEOUT`]); kept on the event loop as before.
+    fn background(&self) -> bool {
+        false
+    }
 }
 
 /// Where kura sits in herdr.
@@ -66,7 +215,12 @@ pub struct AdeVars {
     pub herdr_workspace_id: Option<String>,
     pub herdr_tab_id: Option<String>,
     pub hc_terminal_id: Option<String>,
+    pub tmux: Option<String>,
+    pub tmux_pane: Option<String>,
     pub send_confirm: Option<String>,
+    /// Whether `TMUX_PANE` is the terminal kura runs in (its tty), when
+    /// that was asked ([`Ade::from_env`]); `None`: not asked or unknown.
+    pub tmux_pane_is_kuras: Option<bool>,
 }
 
 impl AdeVars {
@@ -79,16 +233,24 @@ impl AdeVars {
             herdr_workspace_id: var("HERDR_WORKSPACE_ID"),
             herdr_tab_id: var("HERDR_TAB_ID"),
             hc_terminal_id: var("HC_TERMINAL_ID"),
+            tmux: var("TMUX"),
+            tmux_pane: var("TMUX_PANE"),
             send_confirm: crate::config::env_or("KURA_SEND_CONFIRM"),
+            tmux_pane_is_kuras: None,
         }
     }
 }
 
 /// Decide the agent terminal from the environment variables.
 ///
+/// The first that applies wins: TUI herdr, then herdr-core, then tmux.
 /// TUI herdr wins over herdr-core: when both are set, herdr runs inside an
-/// `hc` terminal and kura sits in one of herdr's panes. Empty values count
-/// as unset.
+/// `hc` terminal and kura sits in one of herdr's panes. tmux comes after
+/// them, so a `TMUX` inherited from where herdr or Herdr.app was started
+/// changes nothing for them; tmux needs both `TMUX` and `TMUX_PANE`. One
+/// exception: in Herdr.app, tmux wins when `TMUX_PANE` is known to be the
+/// terminal kura runs in (`tmux_pane_is_kuras`: tmux runs inside the `hc`
+/// terminal, and kura in one of its panes). Empty values count as unset.
 pub fn detect(vars: &AdeVars) -> Ade {
     fn set(v: &Option<String>) -> Option<String> {
         v.as_deref()
@@ -107,10 +269,22 @@ pub fn detect(vars: &AdeVars) -> Ade {
             });
         }
     }
+    let tmux = cfg!(unix)
+        .then(|| {
+            tmux::detect(
+                set(&vars.tmux).as_deref(),
+                set(&vars.tmux_pane).as_deref(),
+                send_confirm_always(vars.send_confirm.as_deref()),
+            )
+        })
+        .flatten();
     if let Some(terminal_id) = set(&vars.hc_terminal_id) {
-        return Ade::HerdrCore { terminal_id };
+        return match tmux {
+            Some(env) if vars.tmux_pane_is_kuras == Some(true) => Ade::Tmux(env),
+            _ => Ade::HerdrCore { terminal_id },
+        };
     }
-    Ade::None
+    tmux.map_or(Ade::None, Ade::Tmux)
 }
 
 /// `KURA_SEND_CONFIRM`: only `always` (surrounding blanks aside) turns the
@@ -129,7 +303,33 @@ pub fn opens_target_dialog(targets: usize, confirm_always: bool) -> bool {
 impl Ade {
     /// Detect from the process environment.
     pub fn from_env() -> Self {
-        detect(&AdeVars::current())
+        let mut vars = AdeVars::current();
+        // Only where it decides something: tmux inside Herdr.app.
+        if vars.hc_terminal_id.is_some() && vars.tmux.is_some() {
+            vars.tmux_pane_is_kuras = tmux::pane_is_kuras(&vars);
+        }
+        detect(&vars)
+    }
+
+    /// The ADE as a [`Sink`]; `None` where kura cannot type into agents
+    /// (outside an ADE, and in Herdr.app: see the module doc).
+    pub fn sink(&self) -> Option<Box<dyn Sink>> {
+        match self {
+            Ade::None | Ade::HerdrCore { .. } => None,
+            Ade::Herdr(env) => Some(Box::new(env.clone())),
+            Ade::Tmux(env) => Some(Box::new(env.clone())),
+        }
+    }
+
+    /// Whether the ADE kura runs in can do `feature`. Herdr.app has no
+    /// [`Sink`] but follows its agents and lists them for `W` with `hc`.
+    pub fn supports(&self, feature: Feature) -> bool {
+        match self {
+            Ade::HerdrCore { .. } => {
+                matches!(feature, Feature::DoneEvents | Feature::WorktreeAgents)
+            }
+            _ => self.sink().is_some_and(|s| s.supports(feature)),
+        }
     }
 }
 
@@ -204,20 +404,26 @@ impl Agent {
     }
 }
 
+/// Send targets among the listed agents in herdr ([`targets_at`]).
+#[cfg(test)]
+pub fn send_targets(agents: Vec<Agent>, env: &HerdrEnv) -> Vec<Agent> {
+    targets_at(agents, &env.location())
+}
+
 /// Send targets among the listed agents: not kura's own pane, only in
 /// kura's workspace (when known), agents in kura's tab first.
-pub fn send_targets(agents: Vec<Agent>, env: &HerdrEnv) -> Vec<Agent> {
+pub fn targets_at(agents: Vec<Agent>, here: &Location) -> Vec<Agent> {
     let mut targets: Vec<Agent> = agents
         .into_iter()
-        .filter(|a| env.pane_id.as_deref() != Some(a.pane_id.as_str()))
+        .filter(|a| here.pane.as_deref() != Some(a.pane_id.as_str()))
         .filter(|a| {
-            env.workspace_id
+            here.workspace
                 .as_deref()
                 .is_none_or(|w| w == a.workspace_id)
         })
         .collect();
-    // Stable: keeps herdr's order within each group.
-    targets.sort_by_key(|a| env.tab_id.as_deref() != Some(a.tab_id.as_str()));
+    // Stable: keeps the ADE's order within each group.
+    targets.sort_by_key(|a| here.tab.as_deref() != Some(a.tab_id.as_str()));
     targets
 }
 
@@ -347,8 +553,8 @@ pub const DENIED_WARNING: Tr = Tr::new(
 const CLAUDE_IDE_TARGET: &str = "(claude-ide)";
 
 /// `Y`: send the marked entries (or the cursor entry) as `@path`
-/// references to an agent pane in herdr; elsewhere copy them to the
-/// clipboard. With several agents a dialog asks which one.
+/// references to an agent pane in herdr or tmux ([`Sink`]); elsewhere copy
+/// them to the clipboard. With several agents a dialog asks which one.
 /// With `[agent] claude_ide` and Claude Code connected, they go to it as
 /// `@` mentions instead ([`crate::claude_ide`]).
 pub fn send_at_paths(app: &mut App) {
@@ -426,7 +632,7 @@ fn copy_payload(app: &mut App, paths: &[PathBuf], request: Option<&[String]>) ->
 fn send_or_copy(app: &mut App, paths: Vec<PathBuf>, request: Option<Vec<String>>, denied: bool) {
     let denied = denied || paths.iter().any(|p| app.guard.denied(p).is_some());
     let (w_en, w_ja) = (DENIED_WARNING.en, DENIED_WARNING.ja);
-    let Ade::Herdr(env) = app.ade.clone() else {
+    let Some(sink) = app.ade.sink().filter(|s| s.supports(Feature::SendText)) else {
         if !paths.is_empty() && copy_payload(app, &paths, request.as_deref()) && denied {
             let n = paths.len();
             app.notify_error(tt!(
@@ -439,16 +645,82 @@ fn send_or_copy(app: &mut App, paths: Vec<PathBuf>, request: Option<Vec<String>>
     if paths.is_empty() {
         return;
     }
-    let agents = match HerdrClient::new(&env.socket).agent_list() {
-        Ok(agents) => agents,
+    // One at a time: a second `Y` while the first is still typing would
+    // type the paths twice (the first one's reply is not waited for).
+    if sink.background() && app.ade_sends.busy() {
+        app.notify_info(Tr::new(
+            "Still sending to the agent: try again when it is done",
+            "エージェントへ送っている: 終わってからもう一度",
+        ));
+        return;
+    }
+    let ask = Ask {
+        paths,
+        request,
+        denied,
+        pane: app.active,
+    };
+    if sink.background() {
+        sends::spawn(app, move || sends::Reply::Targets {
+            found: sink.targets(),
+            confirm_always: sink.send_confirm_always(),
+            ask,
+        });
+    } else {
+        let found = sink.targets();
+        let confirm_always = sink.send_confirm_always();
+        on_targets(app, found, confirm_always, ask, false);
+    }
+}
+
+/// What `Y` (or the red pen) asked to send, while the targets are looked
+/// for.
+#[derive(Debug)]
+struct Ask {
+    paths: Vec<PathBuf>,
+    request: Option<Vec<String>>,
+    denied: bool,
+    /// The pane `Y` was pressed in.
+    pane: crate::mode::PaneType,
+}
+
+/// The targets were found: send, ask which one, or copy.
+/// `late`: they came from a background thread, after other keys may have
+/// opened a prompt.
+fn on_targets(
+    app: &mut App,
+    found: Result<Targets, String>,
+    confirm_always: bool,
+    ask: Ask,
+    late: bool,
+) {
+    let (w_en, w_ja) = (DENIED_WARNING.en, DENIED_WARNING.ja);
+    let Ask {
+        paths,
+        request,
+        denied,
+        pane,
+    } = ask;
+    let Targets {
+        agents: mut targets,
+        refused,
+    } = match found {
+        Ok(targets) => targets,
         Err(e) => {
             app.notify_error(tt!("Send failed: {e}", "送れなかった: {e}"));
             return;
         }
     };
-    let mut targets = send_targets(agents, &env);
     // A path denied to AI is never sent without asking.
-    if opens_target_dialog(targets.len(), env.send_confirm_always || denied) {
+    if opens_target_dialog(targets.len(), confirm_always || denied) {
+        // A prompt opened meanwhile keeps the keys: no dialog over it.
+        if late && app.prompt_open() {
+            app.notify_error(Tr::new(
+                "Not sent: finish the open prompt, then press Y again",
+                "送らなかった: 開いている入力を終えてから、もう一度 Y を押す",
+            ));
+            return;
+        }
         if denied {
             app.notify_error(tt!(
                 "Send to which agent? {w_en}",
@@ -466,7 +738,18 @@ fn send_or_copy(app: &mut App, paths: Vec<PathBuf>, request: Option<Vec<String>>
     } else if targets.is_empty() {
         if copy_payload(app, &paths, request.as_deref()) {
             let n = paths.len();
-            if denied {
+            if let Some(why) = refused {
+                let Tr { en, ja } = why.text();
+                let (d_en, d_ja) = if denied {
+                    (format!("; {w_en}"), format!("; {w_ja}"))
+                } else {
+                    (String::new(), String::new())
+                };
+                app.notify_error(tt!(
+                    "Not typed: {en}; copied {n} path(s){d_en}",
+                    "入力しなかった: {ja}; {n} 件の @path をコピー{d_ja}"
+                ));
+            } else if denied {
                 app.notify_error(tt!(
                     "No agent pane found; copied {n} path(s); {w_en}",
                     "エージェントのペインがない; {n} 件の @path をコピー; {w_ja}"
@@ -478,15 +761,15 @@ fn send_or_copy(app: &mut App, paths: Vec<PathBuf>, request: Option<Vec<String>>
                 ));
             }
         }
-    } else {
-        send_to(app, &env, &targets.remove(0), &paths, request.as_deref());
+    } else if let Some(sink) = app.ade.sink() {
+        send_to(app, sink, targets.remove(0), paths, request, pane);
     }
 }
 
 /// Enter in the target dialog: send to the highlighted agent.
 pub fn confirm_send_target(app: &mut App) {
     let Mode::SendTarget {
-        targets,
+        mut targets,
         selected,
         paths,
         request,
@@ -500,44 +783,91 @@ pub fn confirm_send_target(app: &mut App) {
         crate::claude_ide::send_paths(app, &paths);
         return;
     }
-    let (Ade::Herdr(env), Some(agent)) = (app.ade.clone(), targets.get(selected)) else {
+    if selected >= targets.len() {
+        return;
+    }
+    let agent = targets.swap_remove(selected);
+    let Some(sink) = app.ade.sink() else {
         return;
     };
-    send_to(app, &env, agent, &paths, request.as_deref());
+    // The dialog came up in the pane `Y` was pressed in.
+    let pane = app.active;
+    send_to(app, sink, agent, paths, request, pane);
 }
 
 fn send_to(
     app: &mut App,
-    env: &HerdrEnv,
-    agent: &Agent,
-    paths: &[PathBuf],
-    request: Option<&[String]>,
+    sink: Box<dyn Sink>,
+    agent: Agent,
+    paths: Vec<PathBuf>,
+    request: Option<Vec<String>>,
+    pane: crate::mode::PaneType,
 ) {
     let base = agent
         .cwd
         .as_deref()
         .unwrap_or(&app.launch_dir)
         .to_path_buf();
-    let text = payload_text(paths, request, &base);
-    match HerdrClient::new(&env.socket).send_text(&agent.pane_id, &text) {
-        Ok(()) => {
-            let to = agent.short_name();
-            if request.is_some() {
-                app.notify_info(tt!(
-                    "Sent the marked-up image to {to}",
-                    "書き込んだ画像を {to} へ送った"
-                ));
-                return;
-            }
-            crate::actions::clear_sent_marks(app);
-            let n = paths.len();
-            app.notify_info(tt!(
-                "Sent {n} path(s) to {to}",
-                "{n} 件の @path を {to} へ送った"
-            ));
-        }
-        Err(e) => app.notify_error(tt!("Send failed: {e}", "送れなかった: {e}")),
+    let text = payload_text(&paths, request.as_deref(), &base);
+    let sent = Sent {
+        to: agent.short_name().to_string(),
+        paths,
+        request: request.is_some(),
+        pane,
+    };
+    if sink.background() {
+        sends::spawn(app, move || sends::Reply::Sent {
+            result: sink.send_text(&agent, &text),
+            sent,
+        });
+    } else {
+        let result = sink.send_text(&agent, &text);
+        on_sent(app, result, &sent, false);
     }
+}
+
+/// What was typed into an agent, for the message.
+#[derive(Debug)]
+struct Sent {
+    /// The agent's short name.
+    to: String,
+    paths: Vec<PathBuf>,
+    /// The red pen's request rather than `@path` references.
+    request: bool,
+    /// The pane the paths were marked in, as `Tab` may move away meanwhile.
+    pane: crate::mode::PaneType,
+}
+
+/// The text was typed (or not): say so, and unmark what was sent.
+/// `late`: from a background thread, after the panes may have moved, so
+/// only the sent paths are unmarked.
+fn on_sent(app: &mut App, result: Result<(), String>, sent: &Sent, late: bool) {
+    if let Err(e) = result {
+        app.notify_error(tt!("Send failed: {e}", "送れなかった: {e}"));
+        return;
+    }
+    let to = &sent.to;
+    if sent.request {
+        app.notify_info(tt!(
+            "Sent the marked-up image to {to}",
+            "書き込んだ画像を {to} へ送った"
+        ));
+        return;
+    }
+    if !late {
+        crate::actions::clear_sent_marks(app);
+    } else if !matches!(app.mode, Mode::Changes { .. }) {
+        let pane = match sent.pane {
+            crate::mode::PaneType::Left => &mut app.left,
+            crate::mode::PaneType::Right => &mut app.right,
+        };
+        pane.marked.retain(|p| !sent.paths.contains(p));
+    }
+    let n = sent.paths.len();
+    app.notify_info(tt!(
+        "Sent {n} path(s) to {to}",
+        "{n} 件の @path を {to} へ送った"
+    ));
 }
 
 #[cfg(test)]
@@ -558,7 +888,10 @@ pub mod tests {
             herdr_workspace_id: get("HERDR_WORKSPACE_ID"),
             herdr_tab_id: get("HERDR_TAB_ID"),
             hc_terminal_id: get("HC_TERMINAL_ID"),
+            tmux: get("TMUX"),
+            tmux_pane: get("TMUX_PANE"),
             send_confirm: get("KURA_SEND_CONFIRM"),
+            tmux_pane_is_kuras: None,
         }
     }
 
@@ -651,6 +984,91 @@ pub mod tests {
             }
         );
         assert_eq!(detect(&vars(&[("HC_TERMINAL_ID", " ")])), Ade::None);
+    }
+
+    #[test]
+    fn detects_tmux_last() {
+        let tmux = [("TMUX", "/tmp/tmux-501/default,99,0"), ("TMUX_PANE", "%3")];
+        assert_eq!(
+            detect(&vars(&tmux)),
+            Ade::Tmux(TmuxEnv {
+                socket: PathBuf::from("/tmp/tmux-501/default"),
+                pane_id: "%3".into(),
+                send_confirm_always: false,
+            })
+        );
+        let confirm = [tmux[0], tmux[1], ("KURA_SEND_CONFIRM", "always")];
+        assert!(matches!(
+            detect(&vars(&confirm)),
+            Ade::Tmux(TmuxEnv {
+                send_confirm_always: true,
+                ..
+            })
+        ));
+        // herdr and Herdr.app started from a tmux pane keep `TMUX`: they
+        // still win, as before tmux was known.
+        let herdr = [
+            ("HERDR_ENV", "1"),
+            ("HERDR_SOCKET_PATH", "/s"),
+            tmux[0],
+            tmux[1],
+        ];
+        assert!(matches!(detect(&vars(&herdr)), Ade::Herdr(_)));
+        let hc = [("HC_TERMINAL_ID", "t7"), tmux[0], tmux[1]];
+        assert!(matches!(detect(&vars(&hc)), Ade::HerdrCore { .. }));
+        // tmux inside Herdr.app: tmux when its pane is kura's terminal.
+        let inside = |known| {
+            detect(&AdeVars {
+                tmux_pane_is_kuras: known,
+                ..vars(&hc)
+            })
+        };
+        assert!(matches!(inside(Some(true)), Ade::Tmux(_)));
+        assert!(matches!(inside(Some(false)), Ade::HerdrCore { .. }));
+        assert!(matches!(inside(None), Ade::HerdrCore { .. }));
+        // It never takes the place of TUI herdr.
+        assert!(matches!(
+            detect(&AdeVars {
+                tmux_pane_is_kuras: Some(true),
+                ..vars(&herdr)
+            }),
+            Ade::Herdr(_)
+        ));
+        // Without kura's own pane, tmux is not used.
+        assert_eq!(detect(&vars(&tmux[..1])), Ade::None);
+        assert_eq!(detect(&vars(&[tmux[0], ("TMUX_PANE", " ")])), Ade::None);
+    }
+
+    #[test]
+    fn features_by_ade() {
+        use Feature::*;
+        let all = [SendText, DoneEvents, PaneZoom, WorktreeAgents];
+        let can = |ade: &Ade| {
+            all.into_iter()
+                .filter(|f| ade.supports(*f))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(can(&Ade::None), []);
+        assert_eq!(can(&Ade::Herdr(env())), all);
+        let no_pane = HerdrEnv {
+            pane_id: None,
+            ..env()
+        };
+        assert_eq!(
+            can(&Ade::Herdr(no_pane)),
+            [SendText, DoneEvents, WorktreeAgents]
+        );
+        let core = Ade::HerdrCore {
+            terminal_id: "t1".into(),
+        };
+        assert_eq!(can(&core), [DoneEvents, WorktreeAgents]);
+        assert!(core.sink().is_none());
+        let tmux = Ade::Tmux(TmuxEnv {
+            socket: PathBuf::from("/s"),
+            pane_id: "%1".into(),
+            send_confirm_always: false,
+        });
+        assert_eq!(can(&tmux), [SendText, WorktreeAgents]);
     }
 
     pub fn agent(pane: &str, tab: &str, name: Option<&str>) -> Agent {
