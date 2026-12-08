@@ -460,10 +460,20 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             "フォルダを先に: {}",
             on_off(pane.dirs_first)
         );
-        let items: Vec<ListItem> = crate::fs_utils::SORT_OPTIONS
+        let labels: Vec<String> = crate::fs_utils::SORT_OPTIONS
             .iter()
             .map(|(_, label)| label.get().to_string())
             .chain([reverse, dirs_first])
+            .collect();
+        // Wide enough for every label (borders included).
+        let longest = labels.iter().map(|l| l.width()).max().unwrap_or(0);
+        popup = with_width(
+            popup,
+            dialog_width(area, 40, longest.saturating_add(2)),
+            area,
+        );
+        let items: Vec<ListItem> = labels
+            .into_iter()
             .enumerate()
             .map(|(i, option)| {
                 let style = if i == *selected {
@@ -611,20 +621,37 @@ fn draw_drop_menu(
         _ => tf!("{n} items", "{n} 件"),
     };
     let title = tf!(" Drop {what} into {to} ", " {what} を {to} へ ");
-    let mut block = Block::default().title(title).borders(Borders::ALL);
-    if offer.from == crate::drop::DropFrom::Outside {
-        block = block.title_bottom(Tr::new(" h/l: choose the pane ", " h/l: ペインを選ぶ ").get());
-    }
-    let rows: Vec<ListItem> = DropChoice::ALL
+    let bottom = (offer.from == crate::drop::DropFrom::Outside)
+        .then(|| Tr::new(" h/l: choose the pane ", " h/l: ペインを選ぶ ").get());
+    let texts: Vec<String> = DropChoice::ALL
         .iter()
+        .map(|choice| format!("{:<4}{}", choice.key(), choice.label().get()))
+        .collect();
+    // Wide enough for the rows and the titles (borders included).
+    let longest = texts
+        .iter()
+        .map(|t| t.width())
+        .chain([title.width(), bottom.map_or(0, UnicodeWidthStr::width)])
+        .max()
+        .unwrap_or(0);
+    popup = with_width(
+        popup,
+        dialog_width(area, 50, longest.saturating_add(2)),
+        area,
+    );
+    let mut block = Block::default().title(title).borders(Borders::ALL);
+    if let Some(bottom) = bottom {
+        block = block.title_bottom(bottom);
+    }
+    let rows: Vec<ListItem> = texts
+        .into_iter()
         .enumerate()
-        .map(|(i, choice)| {
+        .map(|(i, text)| {
             let style = if i == selected {
                 Style::default().add_modifier(Modifier::REVERSED)
             } else {
                 Style::default()
             };
-            let text = format!("{:<4}{}", choice.key(), choice.label().get());
             ListItem::new(Line::from(Span::styled(text, style)))
         })
         .collect();
@@ -647,25 +674,35 @@ fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usiz
         .saturating_add(2)
         .min(area.height);
     popup.y = area.y + (area.height - popup.height) / 2;
-    let block = Block::default()
-        .title(
-            Tr::new(
-                " Send to (Enter: send, Esc/q: cancel) ",
-                " 送り先 (Enter: 送る, Esc/q: やめる) ",
-            )
-            .get(),
-        )
-        .borders(Borders::ALL);
-    let items: Vec<ListItem> = targets
+    let title = Tr::new(
+        " Send to (Enter: send, Esc/q: cancel) ",
+        " 送り先 (Enter: 送る, Esc/q: やめる) ",
+    )
+    .get();
+    let labels: Vec<String> = targets.iter().map(crate::ade::Agent::label).collect();
+    // Wide enough for the keys in the title and the rows (borders included).
+    let longest = labels
         .iter()
+        .map(|l| l.width())
+        .chain([title.width()])
+        .max()
+        .unwrap_or(0);
+    popup = with_width(
+        popup,
+        dialog_width(area, 50, longest.saturating_add(2)),
+        area,
+    );
+    let block = Block::default().title(title).borders(Borders::ALL);
+    let items: Vec<ListItem> = labels
+        .into_iter()
         .enumerate()
-        .map(|(i, agent)| {
+        .map(|(i, label)| {
             let style = if i == selected {
                 Style::default().add_modifier(Modifier::REVERSED)
             } else {
                 Style::default()
             };
-            ListItem::new(Line::from(Span::styled(agent.label(), style)))
+            ListItem::new(Line::from(Span::styled(label, style)))
         })
         .collect();
     let mut state = ListState::default().with_selected(Some(selected));
@@ -682,45 +719,48 @@ fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usiz
 /// folder AI may use.
 fn draw_confirm_transfer(f: &mut Frame, pending: &crate::paste::PendingPaste, reason: &str) {
     let verb = pending.transfer.verb_tr().get();
-    let lines = vec![
-        Line::from(Span::styled(
-            reason.to_string(),
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-        Line::from(
+    let plain = Style::default();
+    let paras = [
+        Para::new(reason, Style::default().add_modifier(Modifier::BOLD), 1),
+        Para::blank(),
+        Para::new(
             Tr::new(
                 "The destination is a folder AI may use,",
                 "送り先は AI が使えるフォルダなので、",
             )
             .get(),
+            plain,
+            2,
         ),
-        Line::from(
+        Para::new(
             Tr::new(
                 "so an agent could read it there.",
                 "エージェントが読めるようになる。",
             )
             .get(),
+            plain,
+            2,
         ),
-        Line::from(""),
-        Line::from(tf!(
-            "y: {} anyway   other keys: cancel",
-            "y: それでも{}   ほかのキー: やめる",
-            verb.to_lowercase()
-        )),
+        Para::blank(),
+        Para::new(
+            tf!(
+                "y: {} anyway   other keys: cancel",
+                "y: それでも{}   ほかのキー: やめる",
+                verb.to_lowercase()
+            ),
+            plain,
+            Para::KEEP,
+        ),
     ];
-    let popup = centered_rect(60, 40, f.area());
-    let block = Block::default()
-        .title(tf!(
-            " {verb} into the agent's folder? ",
-            " エージェントのフォルダへ{verb}? "
-        ))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Yellow));
+    let (popup, lines) = fit_dialog(f.area(), 60, 40, &paras);
+    let block = dialog_block(tf!(
+        " {verb} into the agent's folder? ",
+        " エージェントのフォルダへ{verb}? "
+    ))
+    .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
         .block(block)
-        .alignment(Alignment::Center)
-        .wrap(ratatui::widgets::Wrap { trim: false });
+        .alignment(Alignment::Center);
     f.render_widget(Clear, popup);
     f.render_widget(paragraph, popup);
 }
@@ -728,82 +768,93 @@ fn draw_confirm_transfer(f: &mut Frame, pending: &crate::paste::PendingPaste, re
 /// Quitting while external commands run in the background.
 fn draw_confirm_quit(f: &mut Frame, running: usize, tasks: usize) {
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let mut lines = Vec::new();
+    let plain = Style::default();
+    let mut paras = Vec::new();
     if tasks > 0 {
-        lines.push(Line::from(Span::styled(
+        paras.push(Para::new(
             tf!(
                 "{tasks} task(s) (copy, move, delete, compare) running or waiting.",
                 "{tasks} 件の作業（コピー・移動・削除・比較）が実行中または待ち。"
             ),
             bold,
-        )));
-        lines.push(Line::from(
+            1,
+        ));
+        paras.push(Para::new(
             Tr::new(
                 "Quitting cancels them; what was done stays.",
                 "終了すると止める。済んだものは残る。",
             )
             .get(),
+            plain,
+            2,
         ));
     }
     if running > 0 {
-        lines.push(Line::from(Span::styled(
+        paras.push(Para::new(
             tf!(
                 "{running} command(s) still running.",
                 "{running} 個のコマンドが実行中。"
             ),
             bold,
-        )));
-        lines.push(Line::from(
+            1,
+        ));
+        paras.push(Para::new(
             Tr::new(
                 "They keep running after kura quits.",
                 "kura の終了後も動き続ける。",
             )
             .get(),
+            plain,
+            2,
         ));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
+    paras.push(Para::blank());
+    paras.push(Para::new(
         Tr::new("Quit anyway? (y/n)", "それでも終了? (y/n)").get(),
         bold,
-    )));
-    let popup = centered_rect(60, 30, f.area());
-    let block = Block::default()
-        .title(Tr::new(" Quit? ", " 終了? ").get())
-        .borders(Borders::ALL)
+        Para::KEEP,
+    ));
+    let (popup, lines) = fit_dialog(f.area(), 60, 30, &paras);
+    let block = dialog_block(Tr::new(" Quit? ", " 終了? ").get())
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
         .block(block)
-        .alignment(Alignment::Center)
-        .wrap(ratatui::widgets::Wrap { trim: false });
+        .alignment(Alignment::Center);
     f.render_widget(Clear, popup);
     f.render_widget(paragraph, popup);
 }
 
 /// `u`: what would be undone; `y` undoes it.
 fn draw_confirm_undo(f: &mut Frame, question: &str) {
-    let lines = vec![
-        Line::from(Span::styled(
-            question,
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-        Line::from(
+    let paras = [
+        Para::new(question, Style::default().add_modifier(Modifier::BOLD), 1),
+        Para::blank(),
+        Para::new(
             Tr::new(
                 "Moves go back; copies and new folders go to the Trash.",
                 "移動は元に戻し、コピーと作ったフォルダはゴミ箱へ移す。",
             )
             .get(),
+            Style::default(),
+            2,
+        ),
+        Para::blank(),
+        Para::new(
+            Tr::new(
+                "y: undo   other keys: cancel",
+                "y: 取り消す   ほかのキー: やめる",
+            )
+            .get(),
+            Style::default(),
+            Para::KEEP,
         ),
     ];
-    let popup = centered_rect(70, 30, f.area());
-    let block = Block::default()
-        .title(Tr::new(" Undo? ", " 取り消す? ").get())
-        .borders(Borders::ALL)
+    let (popup, lines) = fit_dialog(f.area(), 70, 30, &paras);
+    let block = dialog_block(Tr::new(" Undo? ", " 取り消す? ").get())
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
         .block(block)
-        .alignment(Alignment::Center)
-        .wrap(ratatui::widgets::Wrap { trim: false });
+        .alignment(Alignment::Center);
     f.render_widget(Clear, popup);
     f.render_widget(paragraph, popup);
 }
@@ -811,43 +862,52 @@ fn draw_confirm_undo(f: &mut Frame, question: &str) {
 /// An AI asks the user to fill in a file (`kura mcp` `ask_edit`).
 fn draw_ask_edit(f: &mut Frame, ask: &crate::ask_edit::Ask, app: &App) {
     let path = plan_path(Some(&ask.path), app);
-    let mut lines = vec![
-        Line::from(Span::styled(
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let plain = Style::default();
+    let mut paras = vec![
+        Para::new(
             tf!(
                 "An AI asks you to fill in {path}",
                 "AI が {path} の記入を頼んでいます"
             ),
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
+            bold,
+            1,
+        ),
+        Para::blank(),
     ];
     if !ask.message.is_empty() {
-        lines.push(Line::from(format!("\u{201c}{}\u{201d}", ask.message)));
-        lines.push(Line::from(""));
+        // Cut first when the screen is small: the keys below must show.
+        paras.push(Para::new(
+            format!("\u{201c}{}\u{201d}", ask.message),
+            plain,
+            2,
+        ));
+        paras.push(Para::blank());
     }
-    lines.push(Line::from(
+    paras.push(Para::new(
         Tr::new(
             "y: open it in the editor   other keys: decline",
-            "y: エディタで開く   他のキー: 断る",
+            "y: エディタで開く   ほかのキー: 断る",
         )
         .get(),
+        plain,
+        Para::KEEP,
     ));
-    lines.push(Line::from(
+    paras.push(Para::new(
         Tr::new(
             "The AI is told only saved / cancelled / timeout, never what you write.",
             "AI に伝えるのは saved / cancelled / timeout だけ。書いた中身は伝えない。",
         )
         .get(),
+        plain,
+        Para::KEEP,
     ));
-    let popup = centered_rect(70, 40, f.area());
-    let block = Block::default()
-        .title(Tr::new(" Fill in a file? ", " 記入する? ").get())
-        .borders(Borders::ALL)
+    let (popup, lines) = fit_dialog(f.area(), 70, 40, &paras);
+    let block = dialog_block(Tr::new(" Fill in a file? ", " 記入する? ").get())
         .border_style(Style::default().fg(Color::Yellow));
     let paragraph = Paragraph::new(lines)
         .block(block)
-        .alignment(Alignment::Center)
-        .wrap(ratatui::widgets::Wrap { trim: false });
+        .alignment(Alignment::Center);
     f.render_widget(Clear, popup);
     f.render_widget(paragraph, popup);
 }
@@ -1133,41 +1193,35 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) -> Option<ListArea> {
 /// The config file read again changes `[ai]` or the external commands:
 /// list the changes; `y` uses it.
 fn draw_confirm_reload(f: &mut Frame, changes: &[String]) {
-    let mut lines = vec![
-        Line::from(Span::styled(
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let mut paras = vec![
+        Para::new(
             Tr::new("The config file now changes:", "設定ファイルの変更:").get(),
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
+            bold,
+            1,
+        ),
+        Para::blank(),
     ];
-    lines.extend(changes.iter().map(|c| Line::from(c.as_str())));
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
+    paras.extend(
+        changes
+            .iter()
+            .map(|c| Para::new(c.as_str(), Style::default(), 2)),
+    );
+    paras.push(Para::blank());
+    paras.push(Para::new(
         Tr::new(
             "Use it? (y: reload / other key: keep the current config)",
             "使う? (y: 読み直す / ほかのキー: 今の設定のまま)",
         )
         .get(),
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    let area = f.area();
-    let mut popup = centered_rect(80, 60, area);
-    // Tall enough for every line (borders included), within the screen.
-    popup.height = u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_add(2)
-        .max(popup.height)
-        .min(area.height);
-    popup.y = area.y + (area.height - popup.height) / 2;
-    let block = Block::default()
-        .title(Tr::new(" Reload config? ", " 設定を読み直す? ").get())
-        .borders(Borders::ALL)
+        bold,
+        Para::KEEP,
+    ));
+    let (popup, lines) = fit_dialog(f.area(), 80, 60, &paras);
+    let block = dialog_block(Tr::new(" Reload config? ", " 設定を読み直す? ").get())
         .border_style(Style::default().fg(Color::Yellow));
-    let paragraph = Paragraph::new(lines)
-        .block(block)
-        .wrap(ratatui::widgets::Wrap { trim: false });
     f.render_widget(Clear, popup);
-    f.render_widget(paragraph, popup);
+    f.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
 /// Collision dialog shown while pasting (or copying / moving to the other
@@ -1184,61 +1238,66 @@ fn draw_paste_conflict(f: &mut Frame, pending: &crate::paste::PendingPaste) {
         return;
     };
     let (pos, total) = planner.progress();
-    let name = item.file_name.to_string_lossy();
+    // Control and writing-direction characters made harmless.
+    let name = crate::archive::shown(&item.file_name.to_string_lossy());
     let kind = if item.is_dir {
         Tr::new("folder", "フォルダ")
     } else {
         Tr::new("file", "ファイル")
     }
     .get();
-    let name = Line::from(Span::styled(
-        name.into_owned(),
-        Style::default().add_modifier(Modifier::BOLD),
-    ));
-    let mut lines = crate::i18n::pick(
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let plain = Style::default();
+    let name = || Para::new(name.clone(), bold, 1);
+    let mut paras = crate::i18n::pick(
         || {
             vec![
-                Line::from(format!("A {kind} named")),
-                name.clone(),
-                Line::from(format!("already exists {place}.")),
+                Para::new(format!("A {kind} named"), plain, 2),
+                name(),
+                Para::new(format!("already exists {place}."), plain, 2),
             ]
         },
         || {
             vec![
-                Line::from(format!("{place}に同じ名前の{kind}がある:")),
-                name.clone(),
+                Para::new(format!("{place}に同じ名前の{kind}がある:"), plain, 2),
+                name(),
             ]
         },
     );
-    lines.extend([
-        Line::from(""),
-        Line::from(
+    paras.extend([
+        Para::blank(),
+        Para::new(
             Tr::new(
                 "o: Overwrite   s: Skip   b: Keep both",
                 "o: 上書き   s: 飛ばす   b: 両方残す",
             )
             .get(),
+            plain,
+            Para::KEEP,
         ),
-        Line::from(
+        Para::new(
             Tr::new(
                 "O / S / B: apply to all remaining",
                 "O / S / B: 残りすべてに同じ答え",
             )
             .get(),
+            plain,
+            Para::KEEP,
         ),
-        Line::from(tf!("Esc: cancel {verb}", "Esc: {verb}をやめる")),
+        Para::new(
+            tf!("Esc: cancel {verb}", "Esc: {verb}をやめる"),
+            plain,
+            Para::KEEP,
+        ),
     ]);
-    let popup = centered_rect(50, 40, f.area());
-    let block = Block::default()
-        .title(tf!(
-            " Already exists ({pos}/{total}) ",
-            " 同じ名前がある ({pos}/{total}) "
-        ))
-        .borders(Borders::ALL);
+    let (popup, lines) = fit_dialog(f.area(), 50, 40, &paras);
+    let block = dialog_block(tf!(
+        " Already exists ({pos}/{total}) ",
+        " 同じ名前がある ({pos}/{total}) "
+    ));
     let paragraph = Paragraph::new(lines)
         .block(block)
-        .alignment(Alignment::Center)
-        .wrap(ratatui::widgets::Wrap { trim: false });
+        .alignment(Alignment::Center);
     f.render_widget(Clear, popup);
     f.render_widget(paragraph, popup);
 }
@@ -2498,6 +2557,145 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
     horizontal_chunks[1]
 }
 
+/// One paragraph of a dialog ([`fit_dialog`]). When the screen is too
+/// small, the paragraphs with the highest `cut` lose their last rows first;
+/// [`Para::KEEP`] (the keys to press) are never cut.
+struct Para {
+    text: String,
+    style: Style,
+    cut: u8,
+}
+
+impl Para {
+    /// Never cut: the keys to press and what they do.
+    const KEEP: u8 = 0;
+
+    fn new(text: impl Into<String>, style: Style, cut: u8) -> Para {
+        Para {
+            text: text.into(),
+            style,
+            cut,
+        }
+    }
+
+    /// A blank row between paragraphs, dropped before any text is cut.
+    fn blank() -> Para {
+        Para::new("", Style::default(), u8::MAX)
+    }
+}
+
+/// Widest a dialog grows to on a narrow screen to fit its longest paragraph
+/// on one row (a wide screen keeps its percentage).
+const DIALOG_MIN_COLS: u16 = 64;
+
+/// A dialog sized to its text: as large as `percent_x`×`percent_y` of
+/// `area` (the size it always had), wider on a narrow screen (up to
+/// [`DIALOG_MIN_COLS`]), and taller to show every wrapped row, within the
+/// screen. When the rows still do not fit, the rows of the paragraphs with
+/// the highest [`Para::cut`] are dropped from the end, and the last row
+/// left of that kind ends in `…`.
+fn fit_dialog(
+    area: Rect,
+    percent_x: u16,
+    percent_y: u16,
+    paras: &[Para],
+) -> (Rect, Vec<Line<'static>>) {
+    let base = centered_rect(percent_x, percent_y, area);
+    let longest = paras.iter().map(|p| p.text.width()).max().unwrap_or(0);
+    // Borders and one cell of padding on each side.
+    let width = dialog_width(area, percent_x, longest.saturating_add(4));
+    // Inside the borders and the padding ([`dialog_block`]).
+    let inner_w = usize::from(width.saturating_sub(4));
+    let mut rows: Vec<Vec<String>> = paras
+        .iter()
+        .map(|p| wrap_to_width(&p.text, inner_w))
+        .collect();
+    let inner_h = usize::from(area.height.saturating_sub(2));
+    let mut total: usize = rows.iter().map(Vec::len).sum();
+    let mut cut_levels: Vec<u8> = Vec::new();
+    while total > inner_h {
+        // The last paragraph with rows left of the highest level.
+        // (`max_by_key` returns the last of equals.)
+        let Some(i) = (0..paras.len())
+            .filter(|&i| paras[i].cut > Para::KEEP && !rows[i].is_empty())
+            .max_by_key(|&i| paras[i].cut)
+        else {
+            break;
+        };
+        rows[i].pop();
+        total -= 1;
+        if !cut_levels.contains(&paras[i].cut) {
+            cut_levels.push(paras[i].cut);
+        }
+    }
+    // Mark where text was cut: the last row left of each level that lost rows.
+    for level in cut_levels {
+        let last = (0..paras.len())
+            .rev()
+            .find(|&i| paras[i].cut == level && !paras[i].text.is_empty() && !rows[i].is_empty());
+        if let Some(row) = last.and_then(|i| rows[i].last_mut()) {
+            ellipsize(row, inner_w);
+        }
+    }
+    let lines: Vec<Line<'static>> = paras
+        .iter()
+        .zip(rows)
+        .flat_map(|(p, rows)| {
+            rows.into_iter()
+                .map(move |r| Line::from(Span::styled(r, p.style)))
+        })
+        .collect();
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .max(base.height)
+        .min(area.height);
+    let popup = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    (popup, lines)
+}
+
+/// The width of a dialog that `needs` cells (borders included): its usual
+/// `percent_x` of `area`, wider on a narrow screen up to
+/// [`DIALOG_MIN_COLS`], within the screen.
+fn dialog_width(area: Rect, percent_x: u16, needs: usize) -> u16 {
+    let usual = centered_rect(percent_x, 100, area).width;
+    let needs = u16::try_from(needs).unwrap_or(u16::MAX);
+    usual.max(needs.min(DIALOG_MIN_COLS)).min(area.width)
+}
+
+/// `popup` made `width` wide, centered in `area` again.
+fn with_width(popup: Rect, width: u16, area: Rect) -> Rect {
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        width,
+        ..popup
+    }
+}
+
+/// The frame of a [`fit_dialog`]: borders and one cell of padding on
+/// each side.
+fn dialog_block<'a>(title: impl Into<Line<'a>>) -> Block<'a> {
+    Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .padding(ratatui::widgets::Padding::horizontal(1))
+}
+
+/// `row` ending in `…`, within `width` cells.
+fn ellipsize(row: &mut String, width: usize) {
+    while !row.is_empty() && row.width() + 1 > width {
+        row.pop();
+    }
+    let kept = row.trim_end().len();
+    row.truncate(kept);
+    row.push('…');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2513,6 +2711,424 @@ mod tests {
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The screen after `draw`, one string per row (a wide character once).
+    fn dialog_rows(w: u16, h: u16, draw: impl FnOnce(&mut Frame)) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(draw).unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| {
+                let mut out = String::new();
+                let mut x = 0;
+                while x < w {
+                    let s = buf[(x, y)].symbol();
+                    out.push_str(s);
+                    x += UnicodeWidthStr::width(s).max(1) as u16;
+                }
+                out
+            })
+            .collect()
+    }
+
+    /// The text of a dialog, all rows joined, without spaces or borders.
+    fn squeezed(rows: &[String]) -> String {
+        rows.concat()
+            .chars()
+            .filter(|c| !c.is_whitespace() && !"│─┌┐└┘".contains(*c))
+            .collect()
+    }
+
+    fn ask(app: &App, message: &str) -> crate::ask_edit::Ask {
+        crate::ask_edit::Ask {
+            path: app.launch_dir.join("notes/answer.md"),
+            message: crate::ask_edit::clean_message(message),
+            deadline: std::time::Instant::now(),
+            shown: true,
+            editing: false,
+            reply: None,
+        }
+    }
+
+    fn ask_app() -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().to_path_buf(),
+        )
+        .unwrap();
+        (tmp, app)
+    }
+
+    #[test]
+    fn ask_edit_shows_the_keys_and_what_the_ai_is_told_on_a_small_screen() {
+        use crate::i18n::{use_lang, Lang};
+        let (_tmp, app) = ask_app();
+        let long = "このファイルに、来週の会議で話したい議題と、それぞれにかかりそうな時間を書いてください。"
+            .repeat(6);
+        for lang in [Lang::En, Lang::Ja] {
+            let _lang = use_lang(lang);
+            let (keys, told) = crate::i18n::pick(
+                || ("otherkeys:decline", "neverwhatyouwrite."),
+                || ("ほかのキー:断る", "書いた中身は伝えない。"),
+            );
+            for (w, h) in [(40, 12), (60, 15), (80, 24)] {
+                let a = ask(&app, &long);
+                let rows = dialog_rows(w, h, |f| draw_ask_edit(f, &a, &app));
+                let text = squeezed(&rows);
+                let at = |what: &str| text.find(what);
+                assert!(
+                    at(keys).is_some(),
+                    "{lang:?} {w}x{h}: keys\n{}",
+                    rows.join("\n")
+                );
+                assert!(
+                    at(told).is_some(),
+                    "{lang:?} {w}x{h}: told\n{}",
+                    rows.join("\n")
+                );
+                assert!(
+                    text.contains("saved/cancelled/timeout"),
+                    "{lang:?} {w}x{h}\n{}",
+                    rows.join("\n")
+                );
+                if h < 24 {
+                    // The message is cut short, above the keys.
+                    let cut = at("…").expect("message cut");
+                    assert!(cut < at(keys).unwrap(), "{}", rows.join("\n"));
+                } else {
+                    // Room enough: the whole message, as before.
+                    assert!(
+                        text.contains("書いてください。\u{201d}"),
+                        "{}",
+                        rows.join("\n")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ask_edit_keeps_its_size_on_a_large_screen() {
+        let (_tmp, app) = ask_app();
+        let a = ask(&app, "Write the agenda for next week");
+        let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| draw_ask_edit(f, &a, &app)).unwrap();
+        let old = centered_rect(70, 40, Rect::new(0, 0, 120, 40));
+        let buf = term.backend().buffer();
+        // The frame is where it always was.
+        assert_eq!(buf[(old.x, old.y)].symbol(), "┌");
+        assert_eq!(buf[(old.right() - 1, old.bottom() - 1)].symbol(), "┘");
+    }
+
+    /// Asserts that every piece of `wanted` (spaces left out) is on the
+    /// screen drawn by `draw` at 40x12 and 60x15, in English and Japanese.
+    fn shows_on_small_screens(
+        what: &str,
+        wanted: impl Fn() -> Vec<String>,
+        draw: impl Fn(&mut Frame),
+    ) {
+        use crate::i18n::{use_lang, Lang};
+        for lang in [Lang::En, Lang::Ja] {
+            let _lang = use_lang(lang);
+            for (w, h) in [(40, 12), (60, 15)] {
+                let rows = dialog_rows(w, h, &draw);
+                let text = squeezed(&rows);
+                for piece in wanted() {
+                    let piece: String = piece.split_whitespace().collect();
+                    assert!(
+                        text.contains(&piece),
+                        "{what} {lang:?} {w}x{h}: {piece}\n{}",
+                        rows.join("\n")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_quit_question_shows_on_a_small_screen() {
+        shows_on_small_screens(
+            "quit",
+            || {
+                vec![Tr::new("Quit anyway? (y/n)", "それでも終了? (y/n)")
+                    .get()
+                    .into()]
+            },
+            |f| draw_confirm_quit(f, 2, 3),
+        );
+    }
+
+    #[test]
+    fn the_undo_dialog_shows_what_happens_on_a_small_screen() {
+        shows_on_small_screens(
+            "undo",
+            || {
+                vec![
+                    "notes.txt".into(),
+                    Tr::new("go to the Trash.", "ゴミ箱へ移す。").get().into(),
+                    Tr::new(
+                        "y: undo   other keys: cancel",
+                        "y: 取り消す   ほかのキー: やめる",
+                    )
+                    .get()
+                    .into(),
+                ]
+            },
+            |f| draw_confirm_undo(f, "Undo: move notes.txt? (y/n)"),
+        );
+    }
+
+    #[test]
+    fn the_reload_keys_show_with_many_long_changes() {
+        let changes: Vec<String> = (0..12)
+            .map(|i| format!("[ai] deny に追加: ~/とても長いフォルダの名前/その{i}/秘密の書類"))
+            .collect();
+        shows_on_small_screens(
+            "reload",
+            || {
+                vec![Tr::new(
+                    "(y: reload / other key: keep the current config)",
+                    "(y: 読み直す / ほかのキー: 今の設定のまま)",
+                )
+                .get()
+                .into()]
+            },
+            |f| draw_confirm_reload(f, &changes),
+        );
+    }
+
+    /// An app asking about copying a long Japanese name onto one that
+    /// exists in the other pane.
+    fn paste_conflict_app() -> (tempfile::TempDir, App) {
+        paste_conflict_app_named(&format!("{}.txt", "とても長い名前の会議の議事録".repeat(5)))
+    }
+
+    /// An app asking about copying `name` onto one that exists in the
+    /// other pane.
+    fn paste_conflict_app_named(name: &str) -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let name = name.to_string();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join(&name), "a").unwrap();
+        std::fs::write(root.join("sub").join(&name), "b").unwrap();
+        let mut app = App::with_panes(
+            ratatui_image::picker::Picker::halfblocks(),
+            root.clone(),
+            root.join("sub"),
+            root.clone(),
+        )
+        .unwrap();
+        let at = app
+            .left
+            .items
+            .iter()
+            .position(|e| e.file_name() == name.as_str())
+            .unwrap();
+        app.left.selected = at;
+        let _ = app.apply(crate::command::Command::CopyToOther);
+        assert!(matches!(app.mode, Mode::PasteConflict { .. }));
+        (tmp, app)
+    }
+
+    #[test]
+    fn the_paste_conflict_keys_show_with_a_long_name() {
+        let (_tmp, app) = paste_conflict_app();
+        let Mode::PasteConflict { pending } = &app.mode else {
+            unreachable!()
+        };
+        shows_on_small_screens(
+            "paste conflict",
+            || {
+                vec![
+                    Tr::new(
+                        "o: Overwrite   s: Skip   b: Keep both",
+                        "o: 上書き   s: 飛ばす   b: 両方残す",
+                    )
+                    .get()
+                    .into(),
+                    Tr::new(
+                        "O / S / B: apply to all remaining",
+                        "O / S / B: 残りすべてに同じ答え",
+                    )
+                    .get()
+                    .into(),
+                    "Esc:".into(),
+                ]
+            },
+            |f| draw_paste_conflict(f, pending),
+        );
+    }
+
+    #[test]
+    fn the_paste_conflict_makes_the_name_harmless() {
+        // An escape sequence and a right-to-left override in the name.
+        let (_tmp, app) = paste_conflict_app_named("a\u{1b}[2Jb\u{202e}txt.exe");
+        let Mode::PasteConflict { pending } = &app.mode else {
+            unreachable!()
+        };
+        let rows = dialog_rows(60, 15, |f| draw_paste_conflict(f, pending));
+        let text = rows.concat();
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(!text.contains('\u{202e}'), "{text:?}");
+        assert!(text.contains("a?[2Jb?txt.exe"), "{}", rows.join("\n"));
+    }
+
+    #[test]
+    fn the_transfer_keys_show_with_a_long_reason() {
+        let (_tmp, app) = paste_conflict_app();
+        let Mode::PasteConflict { pending } = &app.mode else {
+            unreachable!()
+        };
+        let reason = format!(
+            "{} は AI に読ませない場所（[ai] deny）にある",
+            "とても長いフォルダの名前/".repeat(8)
+        );
+        shows_on_small_screens(
+            "transfer",
+            || {
+                vec![crate::i18n::pick(
+                    || "anyway   other keys: cancel".into(),
+                    || "ほかのキー: やめる".into(),
+                )]
+            },
+            |f| draw_confirm_transfer(f, pending, &reason),
+        );
+    }
+
+    #[test]
+    fn the_send_target_keys_show_on_a_narrow_screen() {
+        let agents = vec![
+            crate::ade::Agent::claude_ide(),
+            crate::ade::Agent {
+                pane_id: "w1-3".into(),
+                workspace_id: "w1".into(),
+                tab_id: "t1".into(),
+                agent: Some("codex".into()),
+                name: Some("レビュー係".into()),
+                cwd: None,
+            },
+        ];
+        shows_on_small_screens(
+            "send target",
+            || {
+                vec![
+                    Tr::new(
+                        "(Enter: send, Esc/q: cancel)",
+                        "(Enter: 送る, Esc/q: やめる)",
+                    )
+                    .get()
+                    .into(),
+                    "codex\"レビュー係\"(w1-3)".into(),
+                ]
+            },
+            |f| {
+                draw_send_target(f, &agents, 0);
+            },
+        );
+    }
+
+    /// The menus drawn by `ui` (sort, drop) show every label and key on a
+    /// narrow screen, in English and Japanese.
+    #[test]
+    fn the_sort_and_drop_menus_show_their_labels_on_a_narrow_screen() {
+        use crate::i18n::{use_lang, Lang};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        std::fs::write(root.join("b.txt"), "b").unwrap();
+        let mut app =
+            App::with_dir(ratatui_image::picker::Picker::halfblocks(), root.clone()).unwrap();
+        for lang in [Lang::En, Lang::Ja] {
+            let _lang = use_lang(lang);
+            for (w, h) in [(40, 12), (60, 15)] {
+                let _ = app.apply(crate::command::Command::SortMenu);
+                let rows = dialog_rows(w, h, |f| ui(f, &mut app));
+                let text = squeezed(&rows);
+                let want: String = tf!("Directories first: {}", "フォルダを先に: {}", "")
+                    .split_whitespace()
+                    .collect();
+                assert!(
+                    text.contains(&want),
+                    "sort {lang:?} {w}x{h}\n{}",
+                    rows.join("\n")
+                );
+                let _ = app.apply(crate::command::Command::Back);
+
+                let paths = vec![root.join("a.txt"), root.join("b.txt")];
+                let _ = app.apply(crate::command::Command::OfferDrop(paths));
+                let rows = dialog_rows(w, h, |f| ui(f, &mut app));
+                let text = squeezed(&rows);
+                let want: String = Tr::new("h/l: choose the pane", "h/l: ペインを選ぶ")
+                    .get()
+                    .split_whitespace()
+                    .collect();
+                assert!(
+                    text.contains(&want),
+                    "drop {lang:?} {w}x{h}\n{}",
+                    rows.join("\n")
+                );
+                let _ = app.apply(crate::command::Command::Back);
+            }
+        }
+    }
+
+    #[test]
+    fn ask_edit_shows_a_short_message_whole() {
+        let (_tmp, app) = ask_app();
+        let a = ask(&app, "Write the agenda");
+        let rows = dialog_rows(40, 12, |f| draw_ask_edit(f, &a, &app));
+        let text = squeezed(&rows);
+        assert!(
+            text.contains("\u{201c}Writetheagenda\u{201d}"),
+            "{}",
+            rows.join("\n")
+        );
+        assert!(!text.contains('…'), "{}", rows.join("\n"));
+    }
+
+    #[test]
+    fn fit_dialog_keeps_the_old_size_on_a_wide_screen() {
+        let area = Rect::new(0, 0, 160, 48);
+        let paras = [
+            Para::new("A question", Style::default(), 1),
+            Para::blank(),
+            Para::new("y: yes   other keys: no", Style::default(), Para::KEEP),
+        ];
+        let (popup, lines) = fit_dialog(area, 70, 40, &paras);
+        assert_eq!(popup, centered_rect(70, 40, area));
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn fit_dialog_cuts_by_level_and_never_the_kept_rows() {
+        let area = Rect::new(0, 0, 30, 7); // 5 rows inside
+        let paras = [
+            Para::new("head", Style::default(), 1),
+            Para::blank(),
+            Para::new("word ".repeat(40), Style::default(), 2),
+            Para::blank(),
+            Para::new("keys one", Style::default(), Para::KEEP),
+            Para::new("keys two", Style::default(), Para::KEEP),
+        ];
+        let (popup, lines) = fit_dialog(area, 70, 40, &paras);
+        assert!(popup.height <= area.height && popup.width <= area.width);
+        let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        // Blank rows go first, then the level-2 text; level 1 stays.
+        assert_eq!(text.len(), 5, "{text:?}");
+        assert_eq!(text[0], "head");
+        assert!(
+            text[1].starts_with("word") && text[2].ends_with('…'),
+            "{text:?}"
+        );
+        assert_eq!(&text[3..], ["keys one", "keys two"]);
+        // Even when the kept rows alone overflow, they are not cut by us.
+        let tiny = Rect::new(0, 0, 30, 3);
+        let (_, lines) = fit_dialog(tiny, 70, 40, &paras);
+        let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        assert_eq!(text, ["keys one", "keys two"]);
     }
 
     fn help_row(keys: &str, action: &'static str, description: &str) -> crate::keymap::HelpRow {
