@@ -954,14 +954,23 @@ impl App {
         })
     }
 
-    /// Show an informational message in the status line.
     /// The terminal was resized: if the cell size was unknown at startup and
     /// the window size now has pixels, switch to the real image protocol.
     pub fn on_resize(&mut self) {
+        if self.graphics_retry.is_some() {
+            self.on_cell_size(crate::graphics::cell_size_from_winsize());
+        }
+    }
+
+    /// The cell size the window size now tells (`None`: still unknown):
+    /// replace the stand-in picker (half blocks, or Kitty with
+    /// [`crate::graphics::GUESSED_CELL`]) with the real one.
+    fn on_cell_size(&mut self, cell: Option<(u16, u16)>) {
         let upgraded = self
             .graphics_retry
             .as_ref()
-            .and_then(crate::graphics::Retry::on_resize);
+            .zip(cell)
+            .map(|(retry, cell)| retry.with_cell_size(cell));
         if let Some((picker, info)) = upgraded {
             self.set_picker(picker, info);
         }
@@ -974,6 +983,7 @@ impl App {
         self.graphics_retry = None;
     }
 
+    /// Show an informational message in the status line.
     pub fn notify_info(&mut self, text: impl Into<crate::i18n::Text>) {
         self.message = Some(Message::new(MessageLevel::Info, text.into()));
     }
@@ -1804,6 +1814,47 @@ mod tests {
         app.set_picker(picker, info);
         assert_eq!(app.graphics_info, "Kitty 12x32px");
         assert!(app.graphics_retry.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_guessed_cell_size_is_replaced_once_the_window_size_tells_the_real_one() {
+        // #242: a herdr plugin pane, Kitty with a guessed cell size.
+        let dir = temp_dir("guessed-cell");
+        let (picker, info, retry) = crate::graphics::detected_in_a_herdr_plugin_pane();
+        let mut app = App::with_dir(picker, dir.clone()).unwrap();
+        app.graphics_info = info;
+        app.graphics_retry = retry;
+        let font = |app: &App| {
+            let fs = app.preview.picker().font_size();
+            (fs.width, fs.height)
+        };
+        assert_eq!(
+            app.preview.picker().protocol_type(),
+            ratatui_image::picker::ProtocolType::Kitty,
+            "Kitty from the start, not half blocks"
+        );
+        assert_eq!(font(&app), crate::graphics::GUESSED_CELL);
+
+        // A resize that brings no pixels keeps the guess.
+        app.on_cell_size(None);
+        assert_eq!(font(&app), crate::graphics::GUESSED_CELL);
+        assert!(app.graphics_info.contains("cell size guessed"));
+        assert!(app.graphics_retry.is_some());
+
+        // Pixels in the window size: the real cell size.
+        app.on_cell_size(Some((12, 32)));
+        assert_eq!(
+            app.preview.picker().protocol_type(),
+            ratatui_image::picker::ProtocolType::Kitty
+        );
+        assert_eq!(font(&app), (12, 32));
+        assert_eq!(app.graphics_info, "Kitty 12x32px");
+        assert!(app.graphics_retry.is_none());
+
+        // Known since: later sizes do not replace it.
+        app.on_cell_size(Some((10, 20)));
+        assert_eq!(font(&app), (12, 32));
         let _ = fs::remove_dir_all(&dir);
     }
 

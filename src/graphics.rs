@@ -44,11 +44,15 @@ pub struct Detected {
 /// What detection learned when the cell size was missing, to build the real
 /// picker once the window size in pixels becomes known.
 ///
-/// herdr (0.9.5) starts plugin panes with no pixel size in their window size
-/// and does not answer `CSI 16 t` for them until the pane is first resized,
-/// although it does answer the Kitty query. A resize is the only moment the
-/// size can appear, and the window size is read with an ioctl, so nothing
-/// is sent to the terminal and no reply can be mixed with the user's keys.
+/// herdr (0.9.5) starts plugin panes (splits and popups) with no pixel size
+/// in their window size and does not answer `CSI 16 t` for them, although it
+/// does answer the Kitty query. Neither changes with time: the size comes
+/// only with a resize (SIGWINCH), and a popup is never resized on its own.
+/// So a terminal that answers Kitty gets Kitty at once, with
+/// [`GUESSED_CELL`] (see [`from_query`]), and the real size replaces the
+/// guess at the first resize. The window size is read with an ioctl, so
+/// nothing is sent to the terminal and no reply can be mixed with the
+/// user's keys.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Retry {
     /// Protocol the replies pointed to.
@@ -66,12 +70,16 @@ impl Retry {
         let info = describe(&picker, note);
         (picker, info)
     }
-
-    /// The picker for the current window size, if it now has pixels.
-    pub fn on_resize(&self) -> Option<(Picker, String)> {
-        cell_size_from_winsize().map(|cell| self.with_cell_size(cell))
-    }
 }
+
+/// Cell size (width, height) in pixels assumed while the terminal does not
+/// tell it, for Kitty only: kura states the cells an image takes
+/// ([`crate::kitty`]), so a wrong guess cannot cut the image off; it only
+/// makes it a little less sharp (or, where the terminal stretches the image
+/// to the cells as herdr does, slightly out of proportion). 8x16 is what
+/// herdr itself assumes on WSL, and `image_scale = "auto"` makes it with
+/// twice the pixels ([`crate::zoom::auto_scale`]).
+pub const GUESSED_CELL: (u16, u16) = (8, 16);
 
 /// Detect the graphics protocol. Must be called after raw mode is enabled and
 /// before the event loop starts reading input. Takes at most about a second
@@ -165,14 +173,22 @@ fn from_query(
             (picker, info, None)
         }
         None => {
-            // Without the cell size an image would be scaled with a made-up
-            // font size (blurred, and cut off where it is too big), so stay
-            // with halfblocks even if a protocol is forced, until the size
-            // is known.
             let retry = Retry {
                 replied: q.replied,
                 forced,
             };
+            if forced_protocol.or(q.replied) == Some(ProtocolType::Kitty) {
+                // Kitty is told the cells an image takes, so a guessed cell
+                // size cannot cut it off. Until a resize brings the real one.
+                let picker = picker_for(GUESSED_CELL, q.replied, forced_protocol);
+                let mut notes = vec![guessed_cell_note()];
+                notes.extend(forced_by);
+                let info = describe(&picker, Some(notes.join("; ")));
+                return (picker, info, Some(retry));
+            }
+            // Other protocols would scale the image with a made-up cell
+            // size (blurred, and cut off where it is too big), so stay with
+            // halfblocks even if one is forced, until the size is known.
             (Picker::halfblocks(), no_cell_size_info(), Some(retry))
         }
     }
@@ -183,6 +199,14 @@ fn no_cell_size_info() -> String {
     tf!(
         "Halfblocks: no cell size; resize the pane or set e.g. {CELL_SIZE_ENV}=12x32",
         "Halfblocks: セルの大きさが不明; ペインの大きさを変えるか {CELL_SIZE_ENV}=12x32 などを設定"
+    )
+}
+
+/// Note when the cell size is [`GUESSED_CELL`]: what gives the real one.
+fn guessed_cell_note() -> String {
+    tf!(
+        "cell size guessed; resize the pane or set e.g. {CELL_SIZE_ENV}=12x32",
+        "セルの大きさは推定; ペインの大きさを変えるか {CELL_SIZE_ENV}=12x32 などを設定"
     )
 }
 
@@ -278,7 +302,7 @@ fn query_terminal() -> Query {
 }
 
 #[cfg(not(unix))]
-fn cell_size_from_winsize() -> Option<(u16, u16)> {
+pub fn cell_size_from_winsize() -> Option<(u16, u16)> {
     None
 }
 
@@ -359,7 +383,7 @@ fn query_done(scan: &Scan, kitty_queried: bool, since_status: Option<std::time::
 /// Cell size from the window size in pixels, for terminals that do not
 /// answer `CSI 16 t`.
 #[cfg(unix)]
-fn cell_size_from_winsize() -> Option<(u16, u16)> {
+pub fn cell_size_from_winsize() -> Option<(u16, u16)> {
     // SAFETY: `winsize` is plain integers; all-zero is a valid value.
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
     // SAFETY: `TIOCGWINSZ` writes one `winsize` through the pointer, and `ws`
@@ -545,6 +569,20 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
+/// What [`detect`] gives in a herdr plugin pane: Kitty answered, no cell
+/// size.
+#[cfg(test)]
+pub(crate) fn detected_in_a_herdr_plugin_pane() -> (Picker, String, Option<Retry>) {
+    let q = Query {
+        cell_size: None,
+        replied: Some(ProtocolType::Kitty),
+        no_reply: false,
+        typeahead: Vec::new(),
+        picker: None,
+    };
+    from_query(&q, None, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,18 +762,23 @@ mod tests {
     }
 
     #[test]
-    fn unknown_cell_size_falls_back_to_halfblocks_and_says_why() {
-        // herdr's plugin panes: Kitty answered, but no `CSI 16 t` reply and
-        // no pixels in the window size.
+    fn kitty_without_a_cell_size_is_used_with_a_guess_until_a_resize() {
+        // herdr's plugin panes (#242): Kitty answered, but no `CSI 16 t`
+        // reply and no pixels in the window size, also later.
         let (picker, info, retry) = from_query(&query(None, Some(ProtocolType::Kitty)), None, None);
-        assert_eq!(picker.protocol_type(), ProtocolType::Halfblocks);
-        assert!(info.starts_with("Halfblocks: no cell size"), "{info}");
+        assert_eq!(picker.protocol_type(), ProtocolType::Kitty);
+        let fs = picker.font_size();
+        assert_eq!((fs.width, fs.height), GUESSED_CELL);
+        assert!(
+            info.starts_with("Kitty 8x16px (cell size guessed"),
+            "{info}"
+        );
         assert!(
             info.contains("resize the pane") && info.contains(CELL_SIZE_ENV),
             "{info}"
         );
 
-        // Once the size is known, the replied protocol is used.
+        // The guess is kept only until the real size is known.
         let (picker, info) = retry.unwrap().with_cell_size((12, 32));
         assert_eq!(picker.protocol_type(), ProtocolType::Kitty);
         assert_eq!(
@@ -743,6 +786,36 @@ mod tests {
             (12, 32)
         );
         assert_eq!(info, "Kitty 12x32px");
+
+        // Kitty forced: the same, and the footer says it was forced.
+        let (picker, info, retry) = from_query(
+            &query(None, None),
+            Some((ProtocolType::Kitty, Origin::Env)),
+            None,
+        );
+        assert_eq!(picker.protocol_type(), ProtocolType::Kitty);
+        assert!(info.contains("cell size guessed"), "{info}");
+        assert!(info.contains("forced by"), "{info}");
+        assert!(retry.is_some());
+    }
+
+    #[test]
+    fn other_protocols_without_a_cell_size_fall_back_to_halfblocks() {
+        // Sixel only, or no image protocol at all: a guessed size would
+        // blur the image and cut it off.
+        for replied in [Some(ProtocolType::Sixel), None] {
+            let (picker, info, retry) = from_query(&query(None, replied), None, None);
+            assert_eq!(picker.protocol_type(), ProtocolType::Halfblocks);
+            assert!(info.starts_with("Halfblocks: no cell size"), "{info}");
+            assert!(
+                info.contains("resize the pane") && info.contains(CELL_SIZE_ENV),
+                "{info}"
+            );
+            assert!(retry.is_some());
+        }
+        let (_, _, retry) = from_query(&query(None, Some(ProtocolType::Sixel)), None, None);
+        let (picker, _) = retry.unwrap().with_cell_size((12, 32));
+        assert_eq!(picker.protocol_type(), ProtocolType::Sixel);
     }
 
     #[test]

@@ -4,7 +4,9 @@
 //! mpv draws with the image protocol kura uses for its previews
 //! ([`vo_args`]): kitty graphics (without shared memory, which herdr and
 //! ssh do not pass on), sixel, or text (`tct`) otherwise, also while the
-//! cell size is not known (a herdr plugin pane before its first resize).
+//! cell size is not known (a herdr plugin pane before its first resize),
+//! even when the previews use Kitty with a guessed cell size: mpv needs
+//! the window size in pixels ([`App::video_protocol`]).
 //! `[preview] video_player` replaces the whole command.
 //!
 //! Inside the TUI herdr, kura's pane is zoomed while the video plays and
@@ -225,8 +227,7 @@ impl App {
             self.notify_info(REMOTE_REFUSED);
             return;
         }
-        // A stand-in (half blocks) while the cell size is not known.
-        let protocol = self.preview.picker().protocol_type();
+        let protocol = self.video_protocol();
         let custom = crate::config::settings().video_player();
         match Play::prepare(
             custom.as_deref(),
@@ -236,6 +237,18 @@ impl App {
         ) {
             Ok(play) => self.pending_play = Some(play),
             Err(text) => self.notify_error(text),
+        }
+    }
+
+    /// The protocol the player draws with: the previews', but half blocks
+    /// (text) while the cell size is not known, also when the previews use
+    /// Kitty with a guessed cell size ([`crate::graphics::GUESSED_CELL`]):
+    /// mpv's kitty output needs the window size in pixels.
+    pub fn video_protocol(&self) -> ProtocolType {
+        if self.graphics_retry.is_some() {
+            ProtocolType::Halfblocks
+        } else {
+            self.preview.picker().protocol_type()
         }
     }
 }
@@ -257,7 +270,7 @@ pub fn play<B: Backend<Error = io::Error>>(
     let mut p = p.clone();
     app.zoom_for_video();
     app.on_resize();
-    p.draw_with(app.preview.picker().protocol_type());
+    p.draw_with(app.video_protocol());
     crate::terminal::restore();
     let saved = crate::terminal::save();
     let result = p.run();
@@ -562,6 +575,23 @@ mod tests {
 
         let gone = io::Error::from(io::ErrorKind::NotFound);
         assert!(finished_message(&play, Err(gone)).is_some());
+    }
+
+    #[test]
+    fn videos_are_drawn_as_text_while_the_cell_size_is_guessed() {
+        // #242: the previews use Kitty with a guessed cell size, but mpv's
+        // kitty output needs the window size in pixels.
+        let dir = tempfile::tempdir().unwrap();
+        let (picker, info, retry) = crate::graphics::detected_in_a_herdr_plugin_pane();
+        let mut app = App::with_dir(picker, dir.path().to_path_buf()).unwrap();
+        app.graphics_retry = retry.clone();
+        assert_eq!(app.preview.picker().protocol_type(), ProtocolType::Kitty);
+        assert_eq!(app.video_protocol(), ProtocolType::Halfblocks);
+
+        // Once the cell size is known: the previews' protocol.
+        let (picker, _) = retry.unwrap().with_cell_size((12, 32));
+        app.set_picker(picker, info);
+        assert_eq!(app.video_protocol(), ProtocolType::Kitty);
     }
 
     fn app_in(dir: &Path) -> App {
