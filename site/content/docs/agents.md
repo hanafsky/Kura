@@ -13,11 +13,11 @@ kura is meant to sit beside coding agents such as Claude Code. Where it can, it 
 | [`Y`](#y-send-path-to-an-agent): type `@path` into an agent | yes | no (clipboard) | yes | clipboard |
 | [When an agent finishes](#when-an-agent-finishes) | yes | yes | no | no |
 | [`W`](#w-worktrees): agents per worktree | yes | yes | yes | no |
-| Zoom kura's pane (`[preview] herdr_zoom`) | yes | no | no | no |
+| Zoom kura's pane (`[preview] pane_zoom`) | yes | no | no | no |
 | [`kura msg`](#kura-msg) goes to | the kura in the sender's workspace | the kura you name | the kura started last | the kura started last |
 | [`kura mcp`](#kura-mcp) picks | the kura in the agent's workspace and tab, else by start folder | by start folder | by start folder | by start folder |
 
-When several apply, the first wins, in this order: **herdr, Herdr.app, tmux**. So herdr running inside an `hc` terminal is herdr, and herdr or Herdr.app started from a tmux pane (which hands `TMUX` down) stay herdr and Herdr.app. tmux inside herdr is herdr too: `Y` then sends to herdr's agent panes, not to tmux's.
+When several apply, the first wins, in this order: **herdr, Herdr.app, tmux**. So herdr running inside an `hc` terminal is herdr, and herdr or Herdr.app started from a tmux pane (which hands `TMUX` down) stay herdr and Herdr.app. tmux inside herdr is herdr too: `Y` then sends to herdr's agent panes, not to tmux's. One exception: **tmux inside Herdr.app** is tmux when kura's terminal is the tmux pane `TMUX_PANE` names (kura asks tmux for that pane's tty once at start and compares it with its own); if it is not, or tmux does not answer, Herdr.app wins as above. Herdr.app cannot type into an agent anyway, so `Y` then reaches tmux's agent panes; following the agents' status (`on_done`) and `hc ls` in `W` are left out.
 
 ## The herdr plugin
 
@@ -117,7 +117,15 @@ kura is a terminal program, so it needs no Herdr mod; `terminal.open` is enough.
 - `KURA_SEND_CONFIRM=always` shows the dialog for a single agent too, so one key press never types a path into an agent's input — useful when some paths must not reach an outside LLM.
 - Without an agent pane, `Y` falls back to the clipboard.
 
-**Inside tmux**, `Y` works the same way with `tmux send-keys -l` (typed as is, without pressing Enter). Targets are the panes of kura's tmux session other than kura's own whose program is a coding agent — `claude`, `codex`, `gemini`, `opencode`, `aider`, `amp`, `goose`, `crush`, `cursor-agent`, `qwen` or `copilot`, as tmux shows it in `pane_current_command` (some versions of Claude Code show their version number instead, e.g. `2.0.14`; kura counts that as Claude Code too). An agent run by `node`, `bun`, `deno` or `python` is found from the command line of the pane's foreground process (`ps`). Agents in kura's window come first; the paths are relative to the agent pane's current directory. A path with a control character (a newline, an escape) is not typed: it would act as a key.
+**Inside tmux**, `Y` works the same way with `tmux send-keys -l` (typed as is, without pressing Enter). Targets are the panes of kura's tmux session other than kura's own whose program is a coding agent — `claude`, `codex`, `gemini`, `opencode`, `aider`, `amp`, `goose`, `crush`, `cursor-agent`, `qwen` or `copilot`, as tmux shows it in `pane_current_command` (some versions of Claude Code show their version number instead, e.g. `2.0.14`; kura counts that as Claude Code too). An agent run by `node`, `bun`, `deno` or `python` is found from the command line of the pane's foreground process (`ps`). Agents in kura's window come first; the paths are relative to the agent pane's current directory. kura asks tmux in the background, so a slow tmux does not hold up the screen.
+
+Nothing is typed, and the paths are copied to the clipboard instead with the reason in the status line, when:
+
+- `synchronize-panes` is on in the agent's window or in kura's: the keys would reach the other panes too, kura's own among them, where they would be read as kura's keys;
+- the agent pane is in a mode (copy mode, …), which would take the text as its keys (kura does not take the pane out of it);
+- a path has a control character (a newline, an escape), which would act as a key.
+
+The panes are checked when the agents are listed and again just before typing. An agent behind an interpreter is found from its command line as `ps` prints it, with the arguments joined by spaces: a path with spaces is read as far as it can be (`node /Users/me/My Tools/codex` is found), but not when the interpreter's own path has a space.
 
 The red pen of the preview (`a`, see [Red pen](@/docs/preview.md#red-pen)) sends a marked-up image the same way, with a request to fix what is marked and its numbered notes.
 

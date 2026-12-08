@@ -132,7 +132,11 @@ fn run(
     app.graphics_retry = detected.retry;
     app.ade = ade::Ade::from_env();
     app.agent_watch = agent_events::start(&app.ade, &app.launch_dir);
-    let mut errors: Vec<i18n::Text> = ipc_error.into_iter().chain(config.errors).collect();
+    let mut errors: Vec<i18n::Text> = ipc_error
+        .into_iter()
+        .chain(config.errors)
+        .chain(config.warnings)
+        .collect();
     for pane in [&mut app.left, &mut app.right] {
         if let Err(e) = config::settings().apply_startup(pane) {
             errors.push(app::fs_error_message(&e, pane.current_dir()).into());

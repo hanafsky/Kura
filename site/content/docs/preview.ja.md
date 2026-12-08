@@ -114,7 +114,7 @@ zip アーカイブ: 3 件、圧縮後 1.2M、展開後 4.0M
 
 - mpv は kura がプレビューに使う画像のプロトコル（[画像プロトコル](#graphics-protocols) を参照）で描きます。Kitty → `mpv --vo=kitty --vo-kitty-use-shm=no`（herdr や ssh 越しでは共有メモリが使えないため）、Sixel → `--vo=sixel`、それ以外（iTerm2・ハーフブロック）→ `mpv --vo=tct --really-quiet`（色付きの文字で描く）。どれにも `--keep-open=yes` を足します。セルの大きさが分からない間（プレビューのフッターに `no cell size`）も文字で描きます。パスは `--` の後ろに置くので、名前が `-` で始まるファイルでもオプションと誤解されません。シェルも通しません。
 - tmux の中では、Kitty のときに `--vo-kitty-auto-multiplexer-passthrough=yes` を足します。これには mpv 0.41 以降が要ります。
-- TUI 版の herdr の中では、再生の間だけ kura のペインを拡大し（一覧や半分のプレビューから再生したときも）、終わったら元に戻します（全画面プレビューから再生したときや、もともと拡大していたときは拡大したまま）。`[preview] herdr_zoom = false` で切れます。Herdr.app には外からペインの拡大を頼めないので、手で拡大してください（`Cmd-Shift-Enter`）。
+- TUI 版の herdr の中では、再生の間だけ kura のペインを拡大し（一覧や半分のプレビューから再生したときも）、終わったら元に戻します（全画面プレビューから再生したときや、もともと拡大していたときは拡大したまま）。`[preview] pane_zoom = false` で切れます。Herdr.app には外からペインの拡大を頼めないので、手で拡大してください（`Cmd-Shift-Enter`）。
 - mpv は kura と一緒には入りません。`--vo=kitty` には **mpv 0.36 以降** が要ります（Debian 12 や Ubuntu 22.04 の apt のものは古い）。mpv が起動できなかったとき（終了コード 1。`--vo=kitty` を持たない古い mpv など）は、`[preview] video_player` で `--vo=tct` に差し替えられることをステータスラインに出します。mpv 自身のエラーは kura が明け渡した画面に出ていて、戻ると見えません。mpv が無いときはステータスラインに `mpv が見つからない: 動画の再生には mpv が要る（brew install mpv / sudo apt install mpv で入る）`（英語の画面では `mpv not found: install it to play videos (brew install mpv / sudo apt install mpv)`）と出します。
 - mpv がエラーで終わったとき（再生できないファイルなど）は、ステータスラインに `mpv が終了コード 2 で終わった` のように出します。Ctrl-C で止めたときはエラーにしません。
 - [設定ファイル](@/docs/config.ja.md#preview) の `[preview] video_player` でコマンドごと差し替えられます。例 `video_player = "mpv --vo=tct --volume=50 -- {path}"`。外部コマンドの `run` と同じように単語に分け（シェルは通さない）、`{path}` が動画のパスになります。`{path}` だけの単語が無いときはパスを最後に足します。kura は `--vo` も `--keep-open` も足しません（最後で止めたいときは自分で `--keep-open=yes` を書く）。`~` は展開しません。`/` を含むプログラムは kura を起動したフォルダからの相対パスで、それ以外は `PATH` から探します。
@@ -148,7 +148,7 @@ zip アーカイブ: 3 件、圧縮後 1.2M、展開後 4.0M
 
 - `j` / `k`・`]` / `[`・`r` / `R`・赤ペン（`a`）・マウスのホイールはペインのときと同じように使えます。赤ペンは大きくした画像に書き込み、印は元の画像の同じ位置に付きます。
 - 次のプレビューは前回の状態（全画面かペインか）で開きます。`[preview] fullscreen = true` にすると、起動直後から全画面で開きます（[設定](@/docs/config.ja.md#preview) を参照）。
-- herdr の中では、全画面の間は kura のペインも拡大し（herdr のペインの拡大と同じ）、ペインに戻したりプレビューを閉じたりすると元に戻します。もともと拡大していたペインは拡大したままにします。`[preview] herdr_zoom = false` で切れます。
+- herdr の中では、全画面の間は kura のペインも拡大し（herdr のペインの拡大と同じ）、ペインに戻したりプレビューを閉じたりすると元に戻します。もともと拡大していたペインは拡大したままにします。`[preview] pane_zoom = false` で切れます。
 - Herdr.app には外からペインの拡大を頼めないので、kura のペインを手で拡大してください（`Cmd-Shift-Enter`）。herdr の外では何もしません。
 - `f` は `[keys.preview]` の `toggle_fullscreen` で変えられます。
 

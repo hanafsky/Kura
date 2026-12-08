@@ -13,6 +13,11 @@
 //! - Text goes in with `send-keys -l` (literally, no key names), never
 //!   through a shell. Text with control characters is refused: a newline
 //!   would press Enter and an escape would type a key ([`check_text`]).
+//! - Nothing is typed into a pane in a mode (copy mode, ...: it would take
+//!   the text as its keys), nor while `synchronize-panes` is on in the
+//!   agent's window or in kura's (the keys would reach other panes, kura's
+//!   own among them) ([`Refusal`]). This is checked when the agents are
+//!   listed and again just before typing.
 //!
 //! tmux cannot tell kura when an agent finishes, and kura does not zoom
 //! tmux panes ([`super::Feature`]).
@@ -23,7 +28,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{targets_at, Agent, Feature, Location, Sink};
+use super::{targets_at, AdeVars, Agent, Feature, Location, Refusal, Sink, Targets};
 
 /// How long one `tmux` (or `ps`) call may take, so a stuck server cannot
 /// freeze kura.
@@ -50,7 +55,10 @@ const AGENTS: &[&str] = &[
 
 /// What `list-panes` prints per pane. The path goes last: it is the field
 /// most likely to hold a tab.
-const PANE_FORMAT: &str = "#{pane_id}\t#{session_id}\t#{window_id}\t#{pane_current_command}\t#{pane_tty}\t#{pane_current_path}";
+const PANE_FORMAT: &str = "#{pane_id}\t#{session_id}\t#{window_id}\t#{pane_current_command}\t#{pane_synchronized}\t#{pane_in_mode}\t#{pane_tty}\t#{pane_current_path}";
+
+/// What `display` prints of a pane before typing into it.
+const STATE_FORMAT: &str = "#{pane_in_mode} #{pane_synchronized}";
 
 /// Where kura sits in tmux.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +105,10 @@ pub struct PaneRow {
     pub window_id: String,
     /// `pane_current_command`: the foreground program's name.
     pub command: String,
+    /// `synchronize-panes` is on in the pane's window.
+    pub synchronized: bool,
+    /// The pane is in a mode (copy mode, ...).
+    pub in_mode: bool,
     /// `pane_tty`, e.g. `/dev/ttys003`.
     pub tty: String,
     pub cwd: Option<PathBuf>,
@@ -106,13 +118,15 @@ pub struct PaneRow {
 pub fn parse_panes(out: &str) -> Vec<PaneRow> {
     out.lines()
         .filter_map(|line| {
-            let mut f = line.splitn(6, '\t');
+            let mut f = line.splitn(8, '\t');
             let mut next = || f.next().map(String::from);
             let row = PaneRow {
                 pane_id: next()?,
                 session_id: next()?,
                 window_id: next()?,
                 command: next()?,
+                synchronized: next()? == "1",
+                in_mode: next()? == "1",
                 tty: next()?,
                 cwd: next().filter(|p| !p.is_empty()).map(PathBuf::from),
             };
@@ -155,11 +169,29 @@ pub fn is_interpreter(command: &str) -> bool {
 
 /// The agent in an interpreter's command line, e.g.
 /// `node /usr/local/bin/codex`: the first argument that is not an option.
+///
+/// `ps` joins the arguments with spaces, so a path with spaces
+/// (`node /Users/me/My Tools/codex`) comes in several words: the words
+/// after the first are added while they do not look like an argument of
+/// their own (an option, or another absolute path). The interpreter's own
+/// path must not hold a space.
 pub fn kind_from_args(args: &str) -> Option<&'static str> {
-    args.split_whitespace()
-        .skip(1)
-        .find(|a| !a.starts_with('-'))
-        .and_then(|a| agent_kind(a, false))
+    let words: Vec<&str> = args.split(' ').filter(|w| !w.is_empty()).collect();
+    let start = words.iter().skip(1).position(|w| !w.starts_with('-'))? + 1;
+    let mut path = String::new();
+    for (i, word) in words.iter().enumerate().skip(start).take(16) {
+        if i > start {
+            if word.starts_with('-') || word.starts_with('/') {
+                break;
+            }
+            path.push(' ');
+        }
+        path.push_str(word);
+        if let Some(kind) = agent_kind(&path, false) {
+            return Some(kind);
+        }
+    }
+    None
 }
 
 /// The foreground process of each terminal, from
@@ -169,9 +201,18 @@ pub fn kind_from_args(args: &str) -> Option<&'static str> {
 pub fn foreground(out: &str) -> HashMap<String, String> {
     out.lines()
         .filter_map(|line| {
-            let mut f = line.split_whitespace();
-            let (pid, tpgid, tty) = (f.next()?, f.next()?, f.next()?);
-            (pid == tpgid).then(|| (tty.to_string(), f.collect::<Vec<_>>().join(" ")))
+            // Three columns, then the command line as `ps` prints it, its
+            // spaces kept (`kind_from_args` reads them).
+            let mut rest = line;
+            let mut column = || {
+                let t = rest.trim_start();
+                let end = t.find(char::is_whitespace).unwrap_or(t.len());
+                rest = &t[end..];
+                Some(&t[..end]).filter(|c| !c.is_empty())
+            };
+            let (pid, tpgid, tty) = (column()?, column()?, column()?);
+            let args = rest.trim();
+            (pid == tpgid).then(|| (tty.to_string(), args.to_string()))
         })
         .take(MAX_PANES)
         .collect()
@@ -236,6 +277,100 @@ pub fn send_args(pane: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The targets `Y` may type into: none while `synchronize-panes` is on in
+/// kura's window (`own`), and not the panes in a mode or a synchronized
+/// window. `refused` says why, when that leaves agent panes out.
+pub fn usable_targets(rows: &[PaneRow], targets: Vec<Agent>, own: &str) -> Targets {
+    let row = |pane: &str| rows.iter().find(|r| r.pane_id == pane);
+    if row(own).is_some_and(|r| r.synchronized) {
+        return Targets {
+            agents: Vec::new(),
+            refused: (!targets.is_empty()).then_some(Refusal::Synchronized),
+        };
+    }
+    let mut refused = None;
+    let agents = targets
+        .into_iter()
+        .filter(|a| {
+            let why = match row(&a.pane_id) {
+                Some(r) if r.synchronized => Some(Refusal::Synchronized),
+                Some(r) if r.in_mode => Some(Refusal::InMode),
+                _ => None,
+            };
+            if let Some(why) = why {
+                // Synchronized says more (it touches kura too).
+                if refused != Some(Refusal::Synchronized) {
+                    refused = Some(why);
+                }
+            }
+            why.is_none()
+        })
+        .collect();
+    Targets { agents, refused }
+}
+
+/// Whether the agent pane may be typed into, from two lines of
+/// [`STATE_FORMAT`]: the agent pane's, then kura's. Anything else (a
+/// missing line) counts as not allowed.
+pub fn check_state(out: &str) -> Result<(), Refusal> {
+    let mut lines = out.lines().map(str::trim);
+    let (Some(agent), Some(own)) = (lines.next(), lines.next()) else {
+        return Err(Refusal::InMode);
+    };
+    let flags = |l: &str| {
+        let mut f = l.split(' ');
+        (f.next() == Some("0"), f.next() == Some("0"))
+    };
+    let ((agent_plain, agent_alone), (_, own_alone)) = (flags(agent), flags(own));
+    if !agent_alone || !own_alone {
+        return Err(Refusal::Synchronized);
+    }
+    if !agent_plain {
+        return Err(Refusal::InMode);
+    }
+    Ok(())
+}
+
+/// Whether the tmux pane `TMUX_PANE` is the terminal kura runs in: its
+/// tty is kura's standard input, output or error. `None` when it cannot
+/// be told (no tmux, no answer). Asked once at start, and only inside
+/// Herdr.app ([`super::detect`]).
+pub fn pane_is_kuras(vars: &AdeVars) -> Option<bool> {
+    let env = detect(vars.tmux.as_deref(), vars.tmux_pane.as_deref(), false)?;
+    let args = ["display", "-p", "-t", &env.pane_id, "#{pane_tty}"].map(String::from);
+    let tty = env.tmux(&args).ok()?;
+    let ours: Vec<u64> = ["/dev/stdin", "/dev/stdout", "/dev/stderr"]
+        .iter()
+        .filter_map(|p| device(std::path::Path::new(p)))
+        .collect();
+    Some(same_terminal(
+        device(std::path::Path::new(tty.trim()))?,
+        &ours,
+    ))
+}
+
+/// The device a terminal file stands for.
+fn device(path: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path)
+            .ok()
+            .map(|m| m.rdev())
+            .filter(|&d| d != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether the pane's terminal device is one of kura's.
+pub fn same_terminal(pane: u64, ours: &[u64]) -> bool {
+    ours.contains(&pane)
+}
+
 impl TmuxEnv {
     fn tmux(&self, args: &[String]) -> Result<String, String> {
         let mut all = vec!["-S".to_string(), self.socket.to_string_lossy().into_owned()];
@@ -249,8 +384,8 @@ impl TmuxEnv {
         Ok(parse_panes(&self.tmux(&args)?))
     }
 
-    /// The agents of kura's session and where kura sits in it.
-    fn scan(&self) -> Result<(Vec<Agent>, Location), String> {
+    /// The panes and agents of kura's session, and where kura sits in it.
+    fn scan(&self) -> Result<(Vec<PaneRow>, Vec<Agent>, Location), String> {
         let rows = self.panes()?;
         let own = rows.iter().find(|r| r.pane_id == self.pane_id);
         let here = Location {
@@ -276,7 +411,8 @@ impl TmuxEnv {
                 .map(|out| foreground(&out))
                 .unwrap_or_default()
         };
-        Ok((pane_agents(&rows, &fg), here))
+        let agents = pane_agents(&rows, &fg);
+        Ok((rows, agents, here))
     }
 }
 
@@ -296,18 +432,40 @@ impl Sink for TmuxEnv {
     }
 
     fn agents(&self) -> Result<Vec<Agent>, String> {
-        self.scan().map(|(agents, _)| agents)
+        self.scan().map(|(_, agents, _)| agents)
     }
 
-    fn targets(&self) -> Result<Vec<Agent>, String> {
-        let (agents, here) = self.scan()?;
-        Ok(targets_at(agents, &here))
+    fn targets(&self) -> Result<Targets, String> {
+        let (rows, agents, here) = self.scan()?;
+        Ok(usable_targets(
+            &rows,
+            targets_at(agents, &here),
+            &self.pane_id,
+        ))
     }
 
     fn send_text(&self, agent: &Agent, text: &str) -> Result<(), String> {
         check_text(text)?;
         if !is_pane_id(&agent.pane_id) {
             return Err(format!("tmux: not a pane: {}", agent.pane_id));
+        }
+        // The state may have changed since the agents were listed.
+        let args = [
+            "display",
+            "-p",
+            "-t",
+            &agent.pane_id,
+            STATE_FORMAT,
+            ";",
+            "display",
+            "-p",
+            "-t",
+            &self.pane_id,
+            STATE_FORMAT,
+        ]
+        .map(String::from);
+        if let Err(why) = check_state(&self.tmux(&args)?) {
+            return Err(format!("tmux: {}; nothing was typed", why.text().en));
         }
         self.tmux(&send_args(&agent.pane_id, text)).map(|_| ())
     }
@@ -413,14 +571,16 @@ pub mod tests {
 
     #[test]
     fn parses_list_panes() {
-        let out = "%0\t$0\t@0\tclaude\t/dev/ttys001\t/proj\n\
-                   %1\t$0\t@1\tzsh\t/dev/ttys002\t/a\tb\n\
+        let out = "%0\t$0\t@0\tclaude\t0\t0\t/dev/ttys001\t/proj\n\
+                   %1\t$0\t@1\tzsh\t1\t1\t/dev/ttys002\t/a\tb\n\
                    garbage\n\
-                   x\t$0\t@0\tzsh\t/dev/ttys003\t/\n\
-                   %2\t$0\t@0\tzsh\t/dev/ttys004\t\n";
+                   x\t$0\t@0\tzsh\t0\t0\t/dev/ttys003\t/\n\
+                   %2\t$0\t@0\tzsh\t0\t0\t/dev/ttys004\t\n";
         let rows = parse_panes(out);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].command, "claude");
+        assert!(!rows[0].synchronized && !rows[0].in_mode);
+        assert!(rows[1].synchronized && rows[1].in_mode);
         assert_eq!(rows[0].cwd, Some(PathBuf::from("/proj")));
         // A tab in the path stays in it: the path is the last field.
         assert_eq!(rows[1].cwd, Some(PathBuf::from("/a\tb")));
@@ -430,7 +590,7 @@ pub mod tests {
     #[test]
     fn parsing_stops_at_the_pane_limit() {
         let out: String = (0..MAX_PANES + 50)
-            .map(|i| format!("%{i}\t$0\t@0\tzsh\t/dev/t\t/\n"))
+            .map(|i| format!("%{i}\t$0\t@0\tzsh\t0\t0\t/dev/t\t/\n"))
             .collect();
         assert_eq!(parse_panes(&out).len(), MAX_PANES);
     }
@@ -479,17 +639,30 @@ pub mod tests {
         // The interpreter itself is never the agent, nor a later argument.
         assert_eq!(kind_from_args("codex"), None);
         assert_eq!(kind_from_args("node server.js codex"), None);
+        assert_eq!(kind_from_args("node server.js /usr/bin/codex"), None);
+        assert_eq!(kind_from_args("node server.js -x codex"), None);
+        // A path with spaces.
+        assert_eq!(
+            kind_from_args("node /Users/me/My Tools/bin/codex --yolo"),
+            Some("codex")
+        );
+        assert_eq!(
+            kind_from_args("python3 /Users/me/a  b/aider.py"),
+            Some("aider")
+        );
     }
 
     #[test]
     fn foreground_takes_the_group_leader() {
         let ps = "  87756 87793 ttys035  zsh -f\n\
-                  87793 87793 ttys035  node /u/.local/bin/codex\n\
+                  87793 87793 ttys035  node /u/My Tools/codex\n\
                   87795 87793 ttys035  /u/vendor/codex\n\
-                  91000 91000 ttys036  vim a.txt\n";
+                    296   296 pts/3    vim a.txt\n\
+                  garbage\n";
         let fg = foreground(ps);
-        assert_eq!(fg["ttys035"], "node /u/.local/bin/codex");
-        assert_eq!(fg["ttys036"], "vim a.txt");
+        // The command line keeps its spaces.
+        assert_eq!(fg["ttys035"], "node /u/My Tools/codex");
+        assert_eq!(fg["pts/3"], "vim a.txt");
         assert_eq!(fg.len(), 2);
     }
 
@@ -499,9 +672,67 @@ pub mod tests {
             session_id: "$0".into(),
             window_id: window.into(),
             command: command.into(),
+            synchronized: false,
+            in_mode: false,
             tty: tty.into(),
             cwd: Some(PathBuf::from("/proj")),
         }
+    }
+
+    #[test]
+    fn no_typing_into_synchronized_panes_or_a_pane_in_a_mode() {
+        let mut rows = vec![
+            row("%0", "@0", "kura", "/dev/a"),
+            row("%1", "@0", "claude", "/dev/b"),
+            row("%2", "@1", "claude", "/dev/c"),
+        ];
+        let targets = |rows: &[PaneRow]| {
+            let agents = targets_at(pane_agents(rows, &HashMap::new()), &Location::default());
+            usable_targets(rows, agents, "%0")
+        };
+        let ids = |t: &Targets| {
+            t.agents
+                .iter()
+                .map(|a| a.pane_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&targets(&rows)), ["%1", "%2"]);
+        assert_eq!(targets(&rows).refused, None);
+
+        rows[2].in_mode = true;
+        let t = targets(&rows);
+        assert_eq!(
+            (ids(&t), t.refused),
+            (vec!["%1".into()], Some(Refusal::InMode))
+        );
+        rows[1].synchronized = true;
+        let t = targets(&rows);
+        assert_eq!((ids(&t), t.refused), (vec![], Some(Refusal::Synchronized)));
+        // kura's own window synchronized: nothing at all.
+        rows[1].synchronized = false;
+        rows[2].in_mode = false;
+        rows[0].synchronized = true;
+        let t = targets(&rows);
+        assert_eq!((ids(&t), t.refused), (vec![], Some(Refusal::Synchronized)));
+    }
+
+    #[test]
+    fn the_state_is_checked_again_before_typing() {
+        assert_eq!(check_state("0 0\n0 0\n"), Ok(()));
+        assert_eq!(check_state("1 0\n0 0\n"), Err(Refusal::InMode));
+        assert_eq!(check_state("0 1\n0 1\n"), Err(Refusal::Synchronized));
+        assert_eq!(check_state("0 0\n0 1\n"), Err(Refusal::Synchronized));
+        // Not the expected answer: not typed.
+        for odd in ["", "0 0\n", "x\ny\n"] {
+            assert!(check_state(odd).is_err(), "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn the_pane_is_kuras_when_its_terminal_is() {
+        assert!(same_terminal(7, &[3, 7]));
+        assert!(!same_terminal(7, &[3]));
+        assert!(!same_terminal(7, &[]));
     }
 
     #[test]
@@ -584,8 +815,7 @@ pub mod tests {
     }
 
     /// A tmux server of the test's own (`-L kura-test-…` under a temporary
-    /// `TMUX_TMPDIR`), killed when dropped. Its first pane, `cat`, stands
-    /// for kura's.
+    /// `TMUX_TMPDIR`), killed when dropped.
     pub struct TestServer {
         name: String,
         dir: tempfile::TempDir,
@@ -649,21 +879,30 @@ pub mod tests {
             String::from_utf8_lossy(&o.stdout).trim_end().to_string()
         }
 
-        /// Add an agent pane working in `cwd`, and wait until kura's pane
-        /// sees it. The agent is a Python script named `codex.py` that
-        /// waits for input: a copy of `cat` named `claude` is killed by
-        /// macOS, and `pane_current_command` follows the real program, not
-        /// a link's name. So this also goes through `ps` ([`foreground`]).
-        /// `None` without python3.
+        /// A Python script named `name` that waits for input, as a command
+        /// line. It stands for an agent: a copy of `cat` named `claude` is
+        /// killed by macOS, and `pane_current_command` follows the real
+        /// program, not a link's name. So this also goes through `ps`
+        /// ([`foreground`]).
+        fn fake_agent(&self, name: &str) -> String {
+            let script = self.dir.path().join(name);
+            std::fs::write(&script, "import sys\nsys.stdin.read()\n").unwrap();
+            format!("python3 {}", script.display())
+        }
+
+        /// Make the first pane kura's and add an agent pane working in
+        /// `cwd`; wait until kura's pane sees both. kura's pane runs a fake
+        /// `claude` too, so it would be a target if kura's own pane were
+        /// not left out. `None` without python3.
         pub fn with_agent(&self, cwd: &std::path::Path) -> Option<WithAgent> {
             if Command::new("python3").arg("-V").output().is_err() {
                 eprintln!("skipped: python3 is not installed");
                 return None;
             }
             let kura_pane = self.out(&["display", "-p", "-t", "t", "#{pane_id}"]);
-            let script = self.dir.path().join("codex.py");
-            std::fs::write(&script, "import sys\nsys.stdin.read()\n").unwrap();
-            let run = format!("python3 {}", script.display());
+            let kura = self.fake_agent("claude.py");
+            self.out(&["respawn-pane", "-k", "-t", &kura_pane, &kura]);
+            let run = self.fake_agent("codex.py");
             let cwd = cwd.to_string_lossy();
             let agent_pane = self.out(&[
                 "split-window",
@@ -681,7 +920,7 @@ pub mod tests {
             let env = detect(Some(&format!("{socket},1,0")), Some(&kura_pane), false).unwrap();
             // `pane_current_command` may lag behind the start of the program.
             let deadline = Instant::now() + Duration::from_secs(5);
-            while env.targets().unwrap().is_empty() && Instant::now() < deadline {
+            while env.agents().unwrap().len() < 2 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Some(WithAgent {
@@ -704,6 +943,12 @@ pub mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+
+        /// Turn `synchronize-panes` on or off in the window.
+        pub fn synchronize(&self, on: bool) {
+            let value = if on { "on" } else { "off" };
+            self.out(&["set-window-option", "-t", "t", "synchronize-panes", value]);
+        }
     }
 
     impl Drop for TestServer {
@@ -721,7 +966,11 @@ pub mod tests {
         let Some(w) = server.with_agent(std::path::Path::new("/")) else {
             return;
         };
+        // Both panes run an agent; kura's own is left out.
+        assert_eq!(w.env.agents().unwrap().len(), 2);
         let targets = w.env.targets().unwrap();
+        assert_eq!(targets.refused, None);
+        let targets = targets.agents;
         assert_eq!(targets.len(), 1, "{targets:?}");
         assert_eq!(targets[0].pane_id, w.agent_pane);
         assert_eq!(targets[0].agent.as_deref(), Some("codex"));
@@ -739,6 +988,58 @@ pub mod tests {
         assert!(w.env.send_text(&targets[0], "@a\n").is_err());
         let (_, cursor_y) = server.shown(&w.agent_pane, "");
         assert_eq!(cursor_y, "0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_typed_while_the_panes_are_synchronized() {
+        let Some(server) = TestServer::start() else {
+            return;
+        };
+        let Some(w) = server.with_agent(std::path::Path::new("/")) else {
+            return;
+        };
+        let agent = w.env.targets().unwrap().agents.remove(0);
+        server.synchronize(true);
+        let t = w.env.targets().unwrap();
+        assert_eq!(t.agents, []);
+        assert_eq!(t.refused, Some(Refusal::Synchronized));
+        // Also when the agent was chosen before the panes were synchronized.
+        let err = w.env.send_text(&agent, "@my.txt ").unwrap_err();
+        assert!(err.contains("synchronize-panes"), "{err}");
+        server.synchronize(false);
+        for pane in [&w.kura_pane, &w.agent_pane] {
+            assert_eq!(
+                server.out(&["capture-pane", "-p", "-t", pane]),
+                "",
+                "{pane}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_typed_into_a_pane_in_copy_mode() {
+        let Some(server) = TestServer::start() else {
+            return;
+        };
+        let Some(w) = server.with_agent(std::path::Path::new("/")) else {
+            return;
+        };
+        let agent = w.env.targets().unwrap().agents.remove(0);
+        server.out(&["copy-mode", "-t", &w.agent_pane]);
+        let t = w.env.targets().unwrap();
+        assert_eq!(t.agents, []);
+        assert_eq!(t.refused, Some(Refusal::InMode));
+        let err = w.env.send_text(&agent, "@a ").unwrap_err();
+        assert!(err.contains("mode"), "{err}");
+        // Still in copy mode: kura does not take the pane out of it.
+        assert_eq!(
+            server.out(&["display", "-p", "-t", &w.agent_pane, "#{pane_in_mode}"]),
+            "1"
+        );
+        server.out(&["send-keys", "-t", &w.agent_pane, "-X", "cancel"]);
+        assert_eq!(server.out(&["capture-pane", "-p", "-t", &w.agent_pane]), "");
     }
 
     #[cfg(unix)]

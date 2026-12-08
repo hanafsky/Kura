@@ -53,7 +53,7 @@ weight = 6
 | `HERDR_ENV`、`HERDR_SOCKET_PATH` | herdr の中かどうか。`HERDR_ENV=1` でソケットがあれば、`Y` はエージェントのペインへ送り、`W` はエージェントを表示します。 |
 | `HERDR_PANE_ID`、`HERDR_WORKSPACE_ID`、`HERDR_TAB_ID` | kura がいる herdr のペイン・ワークスペース・タブ（kura 自身のペインは送り先になりません）。 |
 | `HC_TERMINAL_ID` | Herdr.app（herdr-core）の中かどうか。`W` は `hc ls` からエージェントを表示し、`Y` はクリップボードを使います。両方設定されていれば herdr を優先します。 |
-| `TMUX`、`TMUX_PANE` | tmux の中かどうか（両方が要ります。`TMUX_PANE` は kura 自身のペインで、送り先になりません）。`Y` は kura のいる tmux のセッションのエージェントのペインへ送り、`W` はエージェントを表示します。herdr と Herdr.app は tmux より優先します（[エージェント用ターミナルとの連携](@/docs/agents.ja.md)）。 |
+| `TMUX`、`TMUX_PANE` | tmux の中かどうか（両方が要ります。`TMUX_PANE` は kura 自身のペインで、送り先になりません）。`Y` は kura のいる tmux のセッションのエージェントのペインへ送り、`W` はエージェントを表示します。herdr は tmux より優先します。Herdr.app も、kura の端末がその tmux のペインでない限り優先します（[エージェント用ターミナルとの連携](@/docs/agents.ja.md)）。 |
 | `SSH_CONNECTION`、`SSH_TTY`、`SSH_CLIENT` | ssh 越しでは、`Y`（`KURA_CLIPBOARD=auto` のとき）は OSC 52 だけを使い、`C` は断ります（`KURA_CLIPBOARD=native` なら使う）。 |
 | `WSL_DISTRO_NAME` | WSL の判定（`/proc/sys/kernel/osrelease` も見ます）。`o` は `explorer.exe` を、`Y` は `clip.exe` を使います。 |
 | `WEZTERM_EXECUTABLE`、`KONSOLE_VERSION` | WezTerm と Konsole では、画像に Kitty / Sixel ではなく iTerm2 のプロトコルを使います。 |

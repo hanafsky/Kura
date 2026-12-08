@@ -818,6 +818,8 @@ pub struct App {
     /// Agents that finished their work, in herdr / Herdr.app
     /// ([`crate::agent_events`]); `None` elsewhere and in tests.
     pub agent_watch: Option<crate::agent_events::Watch>,
+    /// `Y`'s background jobs in an ADE such as tmux ([`crate::ade::Sends`]).
+    pub ade_sends: crate::ade::Sends,
     /// Share of the width the left pane takes, in thousandths (`{`, `}`,
     /// `_`, dragging the border); kept while kura runs.
     pub pane_ratio: u16,
@@ -936,6 +938,7 @@ impl App {
             zoxide: crate::zoxide::Zoxide::default(),
             migemo: crate::migemo::Migemo::default(),
             agent_watch: None,
+            ade_sends: crate::ade::Sends::default(),
             pane_ratio: crate::mouse::EQUAL_RATIO,
             drag_hover: None,
             preview_fullscreen: false,

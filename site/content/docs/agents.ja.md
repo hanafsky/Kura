@@ -13,11 +13,11 @@ kura は Claude Code などのコーディングエージェントの隣で使�
 | [`Y`](#y-send-path-to-an-agent)：エージェントに `@path` を入力 | ○ | ×（クリップボード） | ○ | クリップボード |
 | [エージェントが作業を終えたとき](#when-an-agent-finishes) | ○ | ○ | × | × |
 | [`W`](#w-worktrees)：worktree ごとのエージェント | ○ | ○ | ○ | × |
-| kura のペインの拡大（`[preview] herdr_zoom`） | ○ | × | × | × |
+| kura のペインの拡大（`[preview] pane_zoom`） | ○ | × | × | × |
 | [`kura msg`](#kura-msg) の送り先 | 送った側と同じワークスペースの kura | 指定した kura | 最後に起動した kura | 最後に起動した kura |
 | [`kura mcp`](#kura-mcp) が選ぶ kura | エージェントと同じワークスペース・タブの kura、なければ起動フォルダで | 起動フォルダで | 起動フォルダで | 起動フォルダで |
 
-複数に当てはまるときは、**herdr、Herdr.app、tmux** の順で先のものを使います。`hc` のターミナルの中の herdr は herdr として、tmux のペインから起動した herdr や Herdr.app（`TMUX` を受け継ぎます）も herdr・Herdr.app として扱います。herdr の中の tmux も herdr として扱い、`Y` は tmux ではなく herdr のエージェントのペインへ送ります。
+複数に当てはまるときは、**herdr、Herdr.app、tmux** の順で先のものを使います。`hc` のターミナルの中の herdr は herdr として、tmux のペインから起動した herdr や Herdr.app（`TMUX` を受け継ぎます）も herdr・Herdr.app として扱います。herdr の中の tmux も herdr として扱い、`Y` は tmux ではなく herdr のエージェントのペインへ送ります。例外として、**Herdr.app の中の tmux** は、kura の端末が `TMUX_PANE` の tmux のペインであるときに tmux として扱います（起動時に一度、そのペインの tty を tmux に尋ねて kura 自身のものと比べます）。そうでないときや tmux が答えないときは、上のとおり Herdr.app を優先します。Herdr.app はもともとエージェントに文字を入力できないので、`Y` は tmux のエージェントのペインに届くようになります。その代わり、エージェントの状態を追うこと（`on_done`）と、`W` での `hc ls` は使いません。
 
 ## herdr プラグイン
 
@@ -117,7 +117,15 @@ kura はターミナルで動くプログラムなので、Herdr の mod にす�
 - `KURA_SEND_CONFIRM=always` にすると、1 つのときもダイアログを出します。キー 1 つでエージェントの入力欄にパスが入ることがなくなるので、外部の LLM に渡したくないパスがあるときに役立ちます。
 - エージェントのペインがなければ、クリップボードにコピーします。
 
-**tmux の中**でも、`Y` は `tmux send-keys -l` で同じように動きます（そのまま入力し、Enter は押しません）。送り先は、kura のいる tmux のセッションのうち kura 自身以外のペインで、tmux の `pane_current_command` に出るプログラムがコーディングエージェント（`claude`・`codex`・`gemini`・`opencode`・`aider`・`amp`・`goose`・`crush`・`cursor-agent`・`qwen`・`copilot`）のものです。Claude Code の版によっては版番号（`2.0.14` など）が出ますが、それも Claude Code とみなします。`node`・`bun`・`deno`・`python` で動くエージェントは、ペインの前面のプロセスのコマンドライン（`ps`）から見つけます。kura と同じウィンドウのエージェントが先に並び、パスはエージェントのペインの今のフォルダからの相対パスになります。制御文字（改行・エスケープ）を含むパスは、キーとして働いてしまうので入力しません。
+**tmux の中**でも、`Y` は `tmux send-keys -l` で同じように動きます（そのまま入力し、Enter は押しません）。送り先は、kura のいる tmux のセッションのうち kura 自身以外のペインで、tmux の `pane_current_command` に出るプログラムがコーディングエージェント（`claude`・`codex`・`gemini`・`opencode`・`aider`・`amp`・`goose`・`crush`・`cursor-agent`・`qwen`・`copilot`）のものです。Claude Code の版によっては版番号（`2.0.14` など）が出ますが、それも Claude Code とみなします。`node`・`bun`・`deno`・`python` で動くエージェントは、ペインの前面のプロセスのコマンドライン（`ps`）から見つけます。kura と同じウィンドウのエージェントが先に並び、パスはエージェントのペインの今のフォルダからの相対パスになります。tmux への問い合わせは裏で行うので、tmux が遅くても画面は止まりません。
+
+次のときは入力せず、代わりにクリップボードにコピーして、理由をステータスラインに出します。
+
+- エージェントのウィンドウか kura のウィンドウで `synchronize-panes` が有効なとき：キーがほかのペインにも届き、kura 自身のペインでは kura のキーとして読まれてしまいます。
+- エージェントのペインがモードの中（コピーモードなど）にあるとき：文字がそのモードのキーとして使われてしまいます（kura はモードを抜けさせません）。
+- パスに制御文字（改行・エスケープ）があるとき：キーとして働いてしまいます。
+
+ペインの状態は、エージェントを一覧にするときと、入力する直前の 2 回確かめます。インタープリタで動くエージェントは、`ps` が出すコマンドライン（引数を空白でつないだもの）から見つけます。空白を含むパスもできるだけ読み取りますが（`node /Users/me/My Tools/codex` は見つかります）、インタープリタ自身のパスに空白があると見つけられません。
 
 プレビューの赤ペン（`a`、[赤ペン](@/docs/preview.ja.md#red-pen) を参照）も、書き込んだ画像を同じ仕組みで送ります。文面は、印を付けた所を直す依頼と番号付きの指示です。
 

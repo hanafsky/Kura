@@ -53,7 +53,7 @@ kura does not need these to be set by you; it reads them to adapt.
 | `HERDR_ENV`, `HERDR_SOCKET_PATH` | Running inside herdr: `HERDR_ENV=1` and a socket make `Y` send to agent panes, and `W` show agents. |
 | `HERDR_PANE_ID`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID` | Which herdr pane, workspace and tab kura is in (its own pane is never a send target). |
 | `HC_TERMINAL_ID` | Running inside Herdr.app (herdr-core): `W` shows agents from `hc ls`; `Y` uses the clipboard. When both are set, herdr wins. |
-| `TMUX`, `TMUX_PANE` | Running inside tmux (both needed; `TMUX_PANE` is kura's own pane, never a send target): `Y` sends to agent panes of kura's tmux session, and `W` shows agents. herdr and Herdr.app win over tmux (see [Agent terminals](@/docs/agents.md)). |
+| `TMUX`, `TMUX_PANE` | Running inside tmux (both needed; `TMUX_PANE` is kura's own pane, never a send target): `Y` sends to agent panes of kura's tmux session, and `W` shows agents. herdr wins over tmux, and so does Herdr.app unless kura's terminal is that tmux pane (see [Agent terminals](@/docs/agents.md)). |
 | `SSH_CONNECTION`, `SSH_TTY`, `SSH_CLIENT` | Over ssh, `Y` (with `KURA_CLIPBOARD=auto`) uses only OSC 52, and `C` refuses (unless `KURA_CLIPBOARD=native`). |
 | `WSL_DISTRO_NAME` | WSL detection (also from `/proc/sys/kernel/osrelease`): `o` uses `explorer.exe`, `Y` uses `clip.exe`. |
 | `WEZTERM_EXECUTABLE`, `KONSOLE_VERSION` | In WezTerm and Konsole, images use the iTerm2 protocol instead of Kitty / Sixel. |

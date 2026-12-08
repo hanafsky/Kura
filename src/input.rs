@@ -840,9 +840,14 @@ fn poll_timeout(highlight_expiry: Option<Duration>, loading: bool) -> Duration {
 }
 
 /// Whether a preview, the text viewer or an archive being entered loads
-/// in the background, or files are being put on the clipboard (`C`).
+/// in the background, files are being put on the clipboard (`C`), or `Y`
+/// waits for an ADE.
 fn loading(app: &App) -> bool {
-    app.preview.busy() || app.text_loading() || app.archives.active() || app.clip_files.running
+    app.preview.busy()
+        || app.text_loading()
+        || app.archives.active()
+        || app.clip_files.running
+        || app.ade_sends.busy()
 }
 
 /// Main event loop: wait for a key, a directory change or the expiry of a
@@ -966,6 +971,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.poll_agent_done() {
+            dirty = true;
+        }
+        if app.poll_ade_sends() {
             dirty = true;
         }
         while let Ok(fs_event) = fs_events.try_recv() {

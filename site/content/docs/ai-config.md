@@ -93,7 +93,7 @@ $ kura config check
 
 The exit status is 1 while there is a mistake, 0 when it prints `<file>: ok`. `--json` gives `{"file", "exists", "ok", "errors": [{"line", "item", "reason"}]}`.
 
-Then press **`Ctrl-r`** in kura's file list to read the file again (see [Reading it again](@/docs/config.md#reading-it-again)). A file with a mistake is not used; `[startup]`, `[preview]` (but `herdr_zoom`, `video_player` and the `html` settings), `watch`, `input_source`, `mouse` and `send_confirm` need a restart.
+Then press **`Ctrl-r`** in kura's file list to read the file again (see [Reading it again](@/docs/config.md#reading-it-again)). A file with a mistake is not used; `[startup]`, `[preview]` (but `pane_zoom`, `video_player` and the `html` settings), `watch`, `input_source`, `mouse` and `send_confirm` need a restart.
 
 ## Safety
 

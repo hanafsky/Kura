@@ -23,7 +23,7 @@ pub fn check(file: Option<&Path>, json: bool) -> (String, i32) {
     };
     if !explicit && !path.exists() {
         let text = if json {
-            report_json(&path, false, &[])
+            report_json(&path, false, &[], &[])
         } else {
             format!(
                 "{}: no config file (kura uses the defaults)\n",
@@ -32,17 +32,22 @@ pub fn check(file: Option<&Path>, json: bool) -> (String, i32) {
         };
         return (text, 0);
     }
-    let (_, errors) = config::read_file(&path, explicit);
+    let (config, errors) = config::read_file(&path, explicit);
+    let warnings = config.warnings;
     let text = if json {
-        report_json(&path, true, &errors)
-    } else if errors.is_empty() {
-        format!("{}: ok\n", path.display())
+        report_json(&path, true, &errors, &warnings)
     } else {
-        let mut lines: Vec<String> = errors
+        // Warnings do not make the file fail the check.
+        let mut lines: Vec<String> = warnings
             .iter()
-            .map(|e| config::error_line(&path, e))
+            .map(|w| format!("warning: {}", config::error_line(&path, w)))
             .collect();
-        lines.push(format!("{} mistake(s)", errors.len()));
+        if errors.is_empty() {
+            lines.push(format!("{}: ok", path.display()));
+        } else {
+            lines.extend(errors.iter().map(|e| config::error_line(&path, e)));
+            lines.push(format!("{} mistake(s)", errors.len()));
+        }
         lines.join("\n") + "\n"
     };
     (text, i32::from(!errors.is_empty()))
@@ -55,18 +60,26 @@ fn no_location() -> (String, i32) {
     )
 }
 
-/// `--json`: `{"file", "exists", "ok", "errors": [{"line", "item",
+/// `--json`: `{"file", "exists", "ok", "errors" / "warnings": [{"line", "item",
 /// "reason"}]}`; `line` is null for a mistake that has none.
-fn report_json(path: &Path, exists: bool, errors: &[ConfigError]) -> String {
-    let errors: Vec<Value> = errors
-        .iter()
-        .map(|e| json!({"line": e.line, "item": e.item, "reason": e.reason.en}))
-        .collect();
+fn report_json(
+    path: &Path,
+    exists: bool,
+    errors: &[ConfigError],
+    warnings: &[ConfigError],
+) -> String {
+    let list = |errors: &[ConfigError]| -> Vec<Value> {
+        errors
+            .iter()
+            .map(|e| json!({"line": e.line, "item": e.item, "reason": e.reason.en}))
+            .collect()
+    };
     let report = json!({
         "file": path.display().to_string(),
         "exists": exists,
         "ok": errors.is_empty(),
-        "errors": errors,
+        "errors": list(errors),
+        "warnings": list(warnings),
     });
     format!("{report:#}\n")
 }
@@ -258,6 +271,28 @@ mod tests {
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["errors"], json!([]));
+    }
+
+    #[test]
+    fn check_warns_about_an_old_name_but_passes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("config.toml");
+        std::fs::write(&file, "[preview]\nherdr_zoom = false\n").unwrap();
+        let f = file.display();
+        assert_eq!(
+            check(Some(&file), false),
+            (
+                format!(
+                    "warning: {f}:2: preview.herdr_zoom: renamed to `pane_zoom`: `herdr_zoom` still works until kura 2.0\n{f}: ok\n"
+                ),
+                0
+            )
+        );
+        let (text, status) = check(Some(&file), true);
+        assert_eq!(status, 0);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["warnings"][0]["item"], "preview.herdr_zoom");
     }
 
     #[test]

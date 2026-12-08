@@ -219,10 +219,17 @@ pub const SETTINGS: &[Setting] = &[
     ),
     setting(
         "preview",
-        "herdr_zoom",
+        "pane_zoom",
         Kind::Bool,
         None,
         "Inside herdr (not Herdr.app or tmux), also zoom kura's pane while the preview covers the screen or a video plays (`w`), and unzoom it afterwards unless it was zoomed before (default true)",
+    ),
+    setting(
+        "preview",
+        "herdr_zoom",
+        Kind::Bool,
+        None,
+        "Old name of `pane_zoom`, still read (with a warning) until kura 2.0; `pane_zoom` wins when both are set",
     ),
     setting(
         "preview",
@@ -519,9 +526,11 @@ impl Settings {
             .filter(|words| !words.is_empty())
     }
 
-    /// `[preview] herdr_zoom` (default true).
-    pub fn preview_herdr_zoom(&self) -> bool {
-        self.flag("preview", "herdr_zoom").unwrap_or(true)
+    /// `[preview] pane_zoom`, or its old name `herdr_zoom` (default true).
+    pub fn preview_pane_zoom(&self) -> bool {
+        self.flag("preview", "pane_zoom")
+            .or_else(|| self.flag("preview", "herdr_zoom"))
+            .unwrap_or(true)
     }
 
     /// `[agent] on_done` (default [`OnDone::Notify`]).
@@ -672,7 +681,15 @@ pub struct Config {
     pub keys: Keymap,
     /// External commands (`[[commands]]`); their keys are in `keys`.
     pub commands: Vec<External>,
+    /// What is used but should change, such as an old setting name
+    /// ([`RENAMED`]). Unlike the mistakes, these do not stop the file from
+    /// being used.
+    pub warnings: Vec<ConfigError>,
 }
+
+/// Settings with a new name: `(section, old key, new key)`. The old key is
+/// still read, with a warning, until kura 2.0 drops it.
+pub const RENAMED: &[(&str, &str, &str)] = &[("preview", "herdr_zoom", "pane_zoom")];
 
 /// A mistake in the config file. The item it is about keeps its default.
 #[derive(Clone, Debug, PartialEq)]
@@ -711,6 +728,7 @@ fn line_of(text: &str, pos: usize) -> usize {
 struct Checker<'t> {
     text: &'t str,
     errors: Vec<ConfigError>,
+    warnings: Vec<ConfigError>,
 }
 
 impl Checker<'_> {
@@ -766,6 +784,7 @@ pub fn parse(text: &str) -> (Config, Vec<ConfigError>) {
     let mut ck = Checker {
         text,
         errors: Vec::new(),
+        warnings: Vec::new(),
     };
     for e in syntax {
         ck.errors.push(ConfigError {
@@ -806,6 +825,7 @@ pub fn parse(text: &str) -> (Config, Vec<ConfigError>) {
     }
     // Syntax errors come first; recovering from one may give a value the
     // checks reject too, on the same line, which says nothing new.
+    config.warnings = ck.warnings;
     let mut errors = ck.errors;
     errors.sort_by_key(|e| e.line);
     errors.dedup_by(|later, first| {
@@ -915,6 +935,19 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
         match checked {
             Ok(v) => {
                 settings.values.insert((s.section, s.key), v);
+                if let Some((_, old, new)) = RENAMED
+                    .iter()
+                    .find(|(sec, old, _)| (*sec, *old) == (s.section, s.key))
+                {
+                    ck.warnings.push(ConfigError {
+                        line: Some(line_of(ck.text, key.span().start)),
+                        item: item.clone(),
+                        reason: tt!(
+                            "renamed to `{new}`: `{old}` still works until kura 2.0",
+                            "`{new}` に名前が変わった: `{old}` も kura 2.0 までは使える"
+                        ),
+                    });
+                }
             }
             Err(reason) => ck.error(value, item, reason),
         }
@@ -1461,6 +1494,8 @@ pub struct Loaded {
     pub commands: Vec<External>,
     /// The mistakes for the status line (see [`errors_summary`]).
     pub errors: Option<Text>,
+    /// The warnings for the status line, the same way.
+    pub warnings: Option<Text>,
     /// Why `[ai] deny` may be missing ([`ai_deny_unsure`]); the AI guard
     /// then refuses every request from an AI.
     pub ai_unsure: Option<String>,
@@ -1489,6 +1524,7 @@ impl Loaded {
         init(config.settings.clone());
         Loaded {
             errors: errors_summary(path_only, &errors),
+            warnings: errors_summary(path_only, &config.warnings),
             path,
             settings: config.settings,
             keys: config.keys,
@@ -2443,6 +2479,28 @@ run = "tar --files={files}"
     fn every_sort_name_is_a_sort_order() {
         for name in SORT_NAMES {
             assert!(sort_by_name(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_old_name_of_pane_zoom_is_read_with_a_warning() {
+        let (config, errs) = parse("[preview]\nherdr_zoom = false\n");
+        assert_eq!(errs, []);
+        assert!(!config.settings.preview_pane_zoom());
+        assert_eq!(config.warnings.len(), 1);
+        assert_eq!(config.warnings[0].item, "preview.herdr_zoom");
+        assert_eq!(config.warnings[0].line, Some(2));
+        // The new name: no warning, and it wins over the old one.
+        let (config, _) = parse("[preview]\npane_zoom = false\n");
+        assert!(!config.settings.preview_pane_zoom());
+        assert_eq!(config.warnings, []);
+        let (config, _) = parse("[preview]\npane_zoom = true\nherdr_zoom = false\n");
+        assert!(config.settings.preview_pane_zoom());
+        assert!(parse("").0.settings.preview_pane_zoom());
+        // Every old name is still a setting, and its new name too.
+        for (section, old, new) in RENAMED {
+            assert!(find_setting(section, old).is_some(), "{old}");
+            assert!(find_setting(section, new).is_some(), "{new}");
         }
     }
 
