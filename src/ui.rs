@@ -838,6 +838,16 @@ fn draw_confirm_undo(f: &mut Frame, question: &str) {
             Style::default(),
             2,
         ),
+        Para::blank(),
+        Para::new(
+            Tr::new(
+                "y: undo   other keys: cancel",
+                "y: 取り消す   ほかのキー: やめる",
+            )
+            .get(),
+            Style::default(),
+            Para::KEEP,
+        ),
     ];
     let (popup, lines) = fit_dialog(f.area(), 70, 30, &paras);
     let block = dialog_block(Tr::new(" Undo? ", " 取り消す? ").get())
@@ -1228,7 +1238,8 @@ fn draw_paste_conflict(f: &mut Frame, pending: &crate::paste::PendingPaste) {
         return;
     };
     let (pos, total) = planner.progress();
-    let name = item.file_name.to_string_lossy();
+    // Control and writing-direction characters made harmless.
+    let name = crate::archive::shown(&item.file_name.to_string_lossy());
     let kind = if item.is_dir {
         Tr::new("folder", "フォルダ")
     } else {
@@ -2857,6 +2868,12 @@ mod tests {
                 vec![
                     "notes.txt".into(),
                     Tr::new("go to the Trash.", "ゴミ箱へ移す。").get().into(),
+                    Tr::new(
+                        "y: undo   other keys: cancel",
+                        "y: 取り消す   ほかのキー: やめる",
+                    )
+                    .get()
+                    .into(),
                 ]
             },
             |f| draw_confirm_undo(f, "Undo: move notes.txt? (y/n)"),
@@ -2885,9 +2902,15 @@ mod tests {
     /// An app asking about copying a long Japanese name onto one that
     /// exists in the other pane.
     fn paste_conflict_app() -> (tempfile::TempDir, App) {
+        paste_conflict_app_named(&format!("{}.txt", "とても長い名前の会議の議事録".repeat(5)))
+    }
+
+    /// An app asking about copying `name` onto one that exists in the
+    /// other pane.
+    fn paste_conflict_app_named(name: &str) -> (tempfile::TempDir, App) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        let name = format!("{}.txt", "とても長い名前の会議の議事録".repeat(5));
+        let name = name.to_string();
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join(&name), "a").unwrap();
         std::fs::write(root.join("sub").join(&name), "b").unwrap();
@@ -2937,6 +2960,20 @@ mod tests {
             },
             |f| draw_paste_conflict(f, pending),
         );
+    }
+
+    #[test]
+    fn the_paste_conflict_makes_the_name_harmless() {
+        // An escape sequence and a right-to-left override in the name.
+        let (_tmp, app) = paste_conflict_app_named("a\u{1b}[2Jb\u{202e}txt.exe");
+        let Mode::PasteConflict { pending } = &app.mode else {
+            unreachable!()
+        };
+        let rows = dialog_rows(60, 15, |f| draw_paste_conflict(f, pending));
+        let text = rows.concat();
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(!text.contains('\u{202e}'), "{text:?}");
+        assert!(text.contains("a?[2Jb?txt.exe"), "{}", rows.join("\n"));
     }
 
     #[test]
