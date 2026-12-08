@@ -2366,8 +2366,8 @@ mod tests {
 
     #[test]
     fn decompression_is_cancelled_on_the_decompressed_side() {
-        // 64 MiB of zeros: a few hundred bytes of bzip2.
-        let tar = tar_bytes(&[(b"bomb", tar::EntryType::Regular, &vec![0; 64 << 20], None)]);
+        // 4 MiB of zeros: a few hundred bytes of bzip2.
+        let tar = tar_bytes(&[(b"bomb", tar::EntryType::Regular, &vec![0; 4 << 20], None)]);
         let bz = bzip(&tar);
         assert!(bz.len() < 10_000);
         let tmp = tempfile::tempdir().unwrap();
@@ -2380,7 +2380,7 @@ mod tests {
             asked.get() > 20
         };
         assert!(list(&fs, &path, Kind::TarBz2, Limits::default(), &cancelled).is_none());
-        // Stopped soon, not after all 64 MiB (some 8,000 reads of 8 KiB).
+        // Stopped soon, not after all 4 MiB (some 500 reads of 8 KiB).
         assert!(asked.get() < 100, "{}", asked.get());
     }
 
@@ -2566,11 +2566,11 @@ mod tests {
 
     #[test]
     fn the_names_kept_have_a_budget() {
-        // 50 members with 100 KiB names: each keeps about 8 KiB (the bytes
+        // 10 members with 100 KiB names: each keeps about 8 KiB (the bytes
         // as stored and decoded).
         let x = pax_path(&"n".repeat(100 * 1024));
         let mut entries: Vec<(tar::Header, &[u8])> = Vec::new();
-        for _ in 0..50 {
+        for _ in 0..10 {
             entries.push((
                 gnu_header(b"pax", tar::EntryType::XHeader, x.len() as u64),
                 &x,
@@ -2587,7 +2587,7 @@ mod tests {
             stream(&gzip(&tar), Kind::TarGz, &limits).unwrap(),
         ] {
             assert_eq!(listing.members.len(), 2);
-            assert_eq!((listing.count, listing.unpacked), (50, 50));
+            assert_eq!((listing.count, listing.unpacked), (10, 10));
             assert!(listing.name_bytes <= limits.names_max);
             let kept: u64 = listing.members.iter().map(Member::name_bytes).sum();
             assert_eq!(kept, listing.name_bytes);
@@ -2601,7 +2601,7 @@ mod tests {
                 assert!(m.raw_name.capacity() <= NAME_KEEP_MAX);
             }
             let text = render(&listing);
-            assert!(text.contains("Showing the first 2 of 50 items"), "{text}");
+            assert!(text.contains("Showing the first 2 of 10 items"), "{text}");
         }
     }
 

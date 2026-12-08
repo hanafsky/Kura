@@ -248,24 +248,38 @@ fn macos_arm64_with_a_fixed_version() {
     );
 }
 
+/// `uname -s` / `uname -m` of `sys` / `mach` install `target`. One test
+/// each (below), so that the runs of the script go side by side.
+fn picks_its_target(sys: &str, mach: &str, target: &str) {
+    let env = Env::new(sys, mach, &["curl"]);
+    env.release(target, "9.9.9", true);
+    let out = env.run(&[], &[]);
+    assert!(out.status.success(), "{sys} {mach}: {}", text(&out));
+    assert!(
+        env.urls()[0].ends_with(&format!("/kura-{target}.tar.gz")),
+        "{:?}",
+        env.urls()
+    );
+}
+
 #[test]
-fn macos_intel_and_linux_aarch64_pick_their_targets() {
-    for (sys, mach, target) in [
-        ("Darwin", "x86_64", "x86_64-apple-darwin"),
-        ("Linux", "aarch64", "aarch64-unknown-linux-musl"),
-        ("Linux", "arm64", "aarch64-unknown-linux-musl"),
-        ("Linux", "amd64", "x86_64-unknown-linux-musl"),
-    ] {
-        let env = Env::new(sys, mach, &["curl"]);
-        env.release(target, "9.9.9", true);
-        let out = env.run(&[], &[]);
-        assert!(out.status.success(), "{sys} {mach}: {}", text(&out));
-        assert!(
-            env.urls()[0].ends_with(&format!("/kura-{target}.tar.gz")),
-            "{:?}",
-            env.urls()
-        );
-    }
+fn macos_intel_picks_its_target() {
+    picks_its_target("Darwin", "x86_64", "x86_64-apple-darwin");
+}
+
+#[test]
+fn linux_aarch64_picks_its_target() {
+    picks_its_target("Linux", "aarch64", "aarch64-unknown-linux-musl");
+}
+
+#[test]
+fn linux_arm64_picks_its_target() {
+    picks_its_target("Linux", "arm64", "aarch64-unknown-linux-musl");
+}
+
+#[test]
+fn linux_amd64_picks_its_target() {
+    picks_its_target("Linux", "amd64", "x86_64-unknown-linux-musl");
 }
 
 #[test]

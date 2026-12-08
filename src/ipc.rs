@@ -248,9 +248,15 @@ impl Drop for Responder {
     }
 }
 
-/// Hand `request` to the event loop and wait for its result. `None` when
+/// Hand `request` to the event loop and wait for its result, for
+/// `reply_timeout` ([`REPLY_TIMEOUT`]) while it is not taken. `None` when
 /// the event loop has ended.
-fn dispatch<E>(request: Request, tx: &Sender<E>, wrap: fn(Incoming) -> E) -> Option<Outcome> {
+fn dispatch<E>(
+    request: Request,
+    tx: &Sender<E>,
+    wrap: fn(Incoming) -> E,
+    reply_timeout: Duration,
+) -> Option<Outcome> {
     let (reply_tx, reply_rx) = mpsc::channel();
     let state = Arc::new(AtomicU8::new(PENDING));
     let incoming = Incoming {
@@ -259,7 +265,7 @@ fn dispatch<E>(request: Request, tx: &Sender<E>, wrap: fn(Incoming) -> E) -> Opt
         reply: reply_tx,
     };
     tx.send(wrap(incoming)).ok()?;
-    match reply_rx.recv_timeout(REPLY_TIMEOUT) {
+    match reply_rx.recv_timeout(reply_timeout) {
         Ok(result) => Some(result),
         Err(mpsc::RecvTimeoutError::Disconnected) => None,
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -522,7 +528,8 @@ impl Server {
             std::env::set_var(SOCKET_ENV, &server.path);
             (server, listener)
         });
-        let result = result.and_then(|(server, listener)| server.spawn(listener, tx, wrap, info));
+        let result = result
+            .and_then(|(server, listener)| server.spawn(listener, tx, wrap, info, REPLY_TIMEOUT));
         if result.is_err() {
             std::env::remove_var(SOCKET_ENV);
         }
@@ -543,8 +550,21 @@ impl Server {
         wrap: fn(Incoming) -> E,
         info: Arc<Info>,
     ) -> io::Result<Self> {
+        Self::start_at_with(path, tx, wrap, info, REPLY_TIMEOUT)
+    }
+
+    /// [`Server::start_at`] with requests waiting `reply_timeout` for the
+    /// event loop instead of [`REPLY_TIMEOUT`].
+    #[cfg(test)]
+    pub fn start_at_with<E: Send + 'static>(
+        path: PathBuf,
+        tx: Sender<E>,
+        wrap: fn(Incoming) -> E,
+        info: Arc<Info>,
+        reply_timeout: Duration,
+    ) -> io::Result<Self> {
         let (server, listener) = Self::bind(path)?;
-        server.spawn(listener, tx, wrap, info)
+        server.spawn(listener, tx, wrap, info, reply_timeout)
     }
 
     /// Bind `path`, replacing a socket left there by an earlier process
@@ -567,7 +587,8 @@ impl Server {
         ))
     }
 
-    /// Answer requests on a background thread. (On failure `self` is
+    /// Answer requests on a background thread, each waiting
+    /// `reply_timeout` for the event loop at most. (On failure `self` is
     /// dropped, which removes the socket.)
     fn spawn<E: Send + 'static>(
         self,
@@ -575,10 +596,11 @@ impl Server {
         tx: Sender<E>,
         wrap: fn(Incoming) -> E,
         info: Arc<Info>,
+        reply_timeout: Duration,
     ) -> io::Result<Self> {
         std::thread::Builder::new()
             .name("kura-ipc".into())
-            .spawn(move || serve(listener, tx, wrap, info))?;
+            .spawn(move || serve(listener, tx, wrap, info, reply_timeout))?;
         Ok(self)
     }
 }
@@ -597,6 +619,7 @@ fn serve<E: Send + 'static>(
     tx: Sender<E>,
     wrap: fn(Incoming) -> E,
     info: Arc<Info>,
+    reply_timeout: Duration,
 ) {
     let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
@@ -612,7 +635,7 @@ fn serve<E: Send + 'static>(
         let spawned = std::thread::Builder::new()
             .name("kura-ipc-conn".into())
             .spawn(move || {
-                handle_connection(stream, &tx, wrap, &info);
+                handle_connection(stream, &tx, wrap, &info, reply_timeout);
                 done.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
@@ -622,7 +645,13 @@ fn serve<E: Send + 'static>(
 }
 
 /// Answer every request line of one connection.
-fn handle_connection<E>(stream: UnixStream, tx: &Sender<E>, wrap: fn(Incoming) -> E, info: &Info) {
+fn handle_connection<E>(
+    stream: UnixStream,
+    tx: &Sender<E>,
+    wrap: fn(Incoming) -> E,
+    info: &Info,
+    reply_timeout: Duration,
+) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let Ok(read_half) = stream.try_clone() else {
@@ -650,7 +679,7 @@ fn handle_connection<E>(stream: UnixStream, tx: &Sender<E>, wrap: fn(Incoming) -
                 data.insert("info".into(), Value::Object(info.to_json()));
                 Ok(data)
             }
-            Ok(request) => match dispatch(request, tx, wrap) {
+            Ok(request) => match dispatch(request, tx, wrap, reply_timeout) {
                 Some(outcome) => outcome,
                 // The event loop has ended; kura is exiting.
                 None => return,
@@ -1566,9 +1595,16 @@ mod tests {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        let Some(_server) =
-            crate::test_socket::bound(Server::start_at(path.clone(), tx, |r| r, Arc::default()))
-        else {
+        // Far shorter than the sender's own wait (REPLY_TIMEOUT +
+        // IO_TIMEOUT): the answer is kura's, not a cut connection.
+        let reply_timeout = Duration::from_millis(300);
+        let Some(_server) = crate::test_socket::bound(Server::start_at_with(
+            path.clone(),
+            tx,
+            |r| r,
+            Arc::default(),
+            reply_timeout,
+        )) else {
             return;
         };
         let req = Request::Cd { path: "/".into() };

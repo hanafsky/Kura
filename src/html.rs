@@ -2113,18 +2113,21 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("cache");
         fs::create_dir(&cache).unwrap();
-        let browser = slow_fake_browser(dir.path(), json!(null), 100 * 20, 400);
+        // 45 screens of 120 ms: 5.4 seconds, cut at 4. A screen is drawn
+        // once the browser has started: it may take nearly 4 seconds to
+        // start (a loaded machine) and still draw one.
+        let browser = slow_fake_browser(dir.path(), json!(null), 100 * 45, 120);
         let page = dir.path().join("slow.html");
         fs::write(&page, "x").unwrap();
         let renderer = renderer_for(&browser);
         let drawer = Drawer {
-            timeout: Duration::from_secs(5),
+            timeout: Duration::from_secs(4),
             ..drawer_for(&renderer, &cache, (100, 100))
         };
         let start = Instant::now();
         let r = drawer.render(&page, 0).unwrap();
-        assert!(start.elapsed() < Duration::from_secs(8));
-        assert!((1..20).contains(&r.pages), "{}", r.pages);
+        assert!(start.elapsed() < Duration::from_secs(9));
+        assert!((1..45).contains(&r.pages), "{}", r.pages);
         assert!(drawer.cut(&page));
         let key = the_key(&cache);
         let pngs = fs::read_dir(&key)
@@ -2155,6 +2158,13 @@ KURA_FAKE_CDP='{spec}' exec '{exe}' --exact html::tests::fake_cdp_browser --igno
             .unwrap()
             .set_modified(old)
             .unwrap();
+        // Only the count of runs matters from here: the browser no
+        // longer waits on each screen.
+        let spec = dir.path().join("spec.json");
+        let mut s: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&spec).unwrap()).unwrap();
+        s["shot_ms"] = json!(0);
+        fs::write(&spec, s.to_string()).unwrap();
         drawer.render(&page, 1).unwrap();
         assert_eq!(
             log_of(dir.path()).matches("args ").count(),

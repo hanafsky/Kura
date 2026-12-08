@@ -862,27 +862,42 @@ mod tests {
     fn a_stuck_tool_is_stopped_with_its_group() {
         let bin = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let marker = work.path().join("child-alive");
+        let pid_file = work.path().join("helper-pid");
         // The tool starts a helper of its own and hangs.
         fake(
             bin.path(),
             "osascript",
             &work.path().join("log"),
-            &format!("(sleep 2; touch '{}') & sleep 30", marker.display()),
+            &format!("sleep 30 & echo $! > '{}'; sleep 30", pid_file.display()),
         );
         let inv = invocation(Way::Pasteboard, &[PathBuf::from("/tmp/a")]);
-        let started = Instant::now();
-        let err = run(
-            &inv,
-            &tools_in(bin.path()),
-            Duration::from_millis(300),
-            false,
-        )
-        .unwrap_err();
-        assert!(err.en.contains("did not finish"), "{}", err.en);
-        assert!(started.elapsed() < Duration::from_secs(10));
-        std::thread::sleep(Duration::from_millis(2500));
-        assert!(!marker.exists(), "the helper outlived the time limit");
+        // A tool stopped before it started its helper (slow to start on a
+        // loaded machine) leaves nothing to look at: run it again, until
+        // one has started it.
+        let mut pid = None;
+        for _ in 0..10 {
+            let _ = std::fs::remove_file(&pid_file);
+            let started = Instant::now();
+            let err = run(&inv, &tools_in(bin.path()), Duration::from_secs(1), false).unwrap_err();
+            assert!(err.en.contains("did not finish"), "{}", err.en);
+            assert!(started.elapsed() < Duration::from_secs(10));
+            pid = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok());
+            if pid.is_some() {
+                break;
+            }
+        }
+        let pid = pid.expect("the tool never got to start its helper");
+        // SAFETY: signal 0 only checks that the process exists.
+        let alive = || unsafe { libc::kill(pid, 0) == 0 };
+        // The helper sleeps 30 seconds: gone well before that only if it
+        // was stopped with the tool's group.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive(), "the helper outlived the time limit");
     }
 
     #[cfg(unix)]

@@ -167,6 +167,17 @@ impl DirWatcher {
         tx: Sender<E>,
         wrap: fn(FsEvent) -> E,
     ) -> notify::Result<Option<Self>> {
+        Self::start_with(mode, tx, wrap, POLL_INTERVAL)
+    }
+
+    /// [`DirWatcher::start`], re-scanning every `poll_interval` with
+    /// [`WatchMode::Poll`] (the tests pass a shorter one).
+    fn start_with<E: Send + 'static>(
+        mode: WatchMode,
+        tx: Sender<E>,
+        wrap: fn(FsEvent) -> E,
+        poll_interval: Duration,
+    ) -> notify::Result<Option<Self>> {
         let handler = move |res: DebounceEventResult| {
             let _ = tx.send(wrap(FsEvent::from_result(res)));
         };
@@ -176,7 +187,7 @@ impl DirWatcher {
             WatchMode::Native => Backend::Native(new_debouncer_opt(config, handler)?),
             WatchMode::Poll => {
                 let config = config.with_notify_config(
-                    notify::Config::default().with_poll_interval(POLL_INTERVAL),
+                    notify::Config::default().with_poll_interval(poll_interval),
                 );
                 Backend::Poll(new_debouncer_opt(config, handler)?)
             }
@@ -303,7 +314,10 @@ mod tests {
     fn sees_change(mode: WatchMode) -> bool {
         let tmp = tempfile::tempdir().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut w = DirWatcher::start(mode, tx, |e| e).unwrap().unwrap();
+        // Re-scanned often: the change is seen soon after it is made.
+        let mut w = DirWatcher::start_with(mode, tx, |e| e, Duration::from_millis(100))
+            .unwrap()
+            .unwrap();
         assert!(w.sync(&[tmp.path().to_path_buf()]).is_empty());
         std::thread::sleep(Duration::from_millis(300));
         std::fs::write(tmp.path().join("new.txt"), "x").unwrap();
