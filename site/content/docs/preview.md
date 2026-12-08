@@ -173,7 +173,7 @@ With the mouse on (`[general] mouse = true` or `KURA_MOUSE=on`), a left drag tha
 
 **Saving.** The marked-up image is written as a PNG next to the file: `shot.annotated.png`, or `deck.p3.annotated.png` for page 3 of a document; an existing name gets `-2`, `-3`, …. When that folder cannot be written, or the file is on an ssh host, it goes to `.kura/annotations/` in the folder kura was started in. The image is the one the preview decoded (at most 2048 pixels on its longest side).
 
-**Sending.** Like `Y` ([Agent terminals](@/docs/agents.md#y-send-path-to-an-agent)): inside herdr the request is typed into the agent pane without pressing Enter, with the same target dialog, `KURA_SEND_CONFIRM` and AI guard checks; elsewhere it is copied to the clipboard. The request is in the language of the screen, e.g. `Look at @shot.annotated.png and fix the parts marked in red. ① make it lighter ② delete this line`. Frames without a note keep their number on the image but are not listed.
+**Sending.** Like `Y` ([Agent terminals](@/docs/agents.md#y-send-path-to-an-agent)): inside herdr or tmux the request is typed into the agent pane without pressing Enter, with the same target dialog, `KURA_SEND_CONFIRM` and AI guard checks; elsewhere it is copied to the clipboard. The request is in the language of the screen, e.g. `Look at @shot.annotated.png and fix the parts marked in red. ① make it lighter ② delete this line`. Frames without a note keep their number on the image but are not listed.
 
 {{ <clip name="red-pen" lang="en" /> }}
 

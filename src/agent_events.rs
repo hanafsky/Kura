@@ -114,10 +114,14 @@ impl Drop for Watch {
 /// Start following the agents of `ade`; `None` outside herdr and
 /// Herdr.app.
 pub fn start(ade: &Ade, launch_dir: &Path) -> Option<Watch> {
+    if !ade.supports(crate::ade::Feature::DoneEvents) {
+        return None;
+    }
     let (tx, rx) = mpsc::channel();
     let child = std::sync::Arc::new(std::sync::Mutex::new(None));
     match ade.clone() {
-        Ade::None => return None,
+        // tmux cannot tell when an agent finishes.
+        Ade::None | Ade::Tmux(_) => return None,
         Ade::Herdr(env) => {
             std::thread::Builder::new()
                 .name("kura-herdr-events".into())

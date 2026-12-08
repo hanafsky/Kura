@@ -4428,6 +4428,40 @@ mod tests {
         }
     }
 
+    /// `Y` in a real tmux of the test's own ([`crate::ade::tmux::tests`]).
+    #[cfg(unix)]
+    mod tmux {
+        use super::*;
+        use crate::ade::tmux::tests::TestServer;
+        use crate::ade::Ade;
+
+        #[test]
+        fn sends_marked_entries_to_the_agent_pane() {
+            let tmp = abcd();
+            // tmux reports the agent's directory without symlinks.
+            let dir = tmp.path().canonicalize().unwrap();
+            let Some(server) = TestServer::start() else {
+                return;
+            };
+            let Some(w) = server.with_agent(&dir) else {
+                return;
+            };
+            let mut app = app_in(&dir);
+            app.ade = Ade::Tmux(w.env.clone());
+            let _ = app.apply(Command::MoveDown(1));
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::MoveDown(1));
+            let _ = app.apply(Command::ToggleMark);
+            let _ = app.apply(Command::CopyAtPaths);
+            assert_eq!(message(&app), "Sent 2 path(s) to codex");
+            let (shown, cursor_y) = server.shown(&w.agent_pane, "@c");
+            assert_eq!(shown, "@b @c");
+            assert_eq!(cursor_y, "0");
+            assert!(marked(&app).is_empty());
+            assert_eq!(last_copy(), None);
+        }
+    }
+
     /// Run git in `dir` for test setup; returns false if git is unavailable.
     fn git(dir: &Path, args: &[&str]) -> bool {
         std::process::Command::new("git")

@@ -19,7 +19,7 @@ weight = 6
 | `KURA_OPENER` | コマンド（例: `code -r`） | `o` で使うプログラム。空白で区切り、`<program> <args...> <path>` の形で実行します。 |
 | `KURA_CLIPBOARD` | `auto`（既定） · `osc52` · `native` | `Y` のコピー方法。OSC 52 とネイティブのツールの両方（`auto`。ssh 越しでは OSC 52 だけ）、OSC 52 だけ、ネイティブのツールだけ。`native` なら ssh 越しでも `C` が手元のツールを使う。 |
 | `KURA_AT_PATH` | `absolute`（`abs`） | `Y` で、kura を起動したフォルダからの相対パスではなく絶対パスを書きます。 |
-| `KURA_SEND_CONFIRM` | `always` | herdr の中で、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
+| `KURA_SEND_CONFIRM` | `always` | herdr と tmux の中で、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
 | `KURA_MOUSE` | `on`（`true`・`1`・`yes`） · それ以外は無効 | `on` で kura がマウスを使います（クリック・ホイール・ペイン境界のドラッグ）。無効なら端末のドラッグで文字を選べます。未設定なら `[general] mouse`（既定は無効）。[マウス](@/docs/keys.ja.md#mouse)を参照。 |
 | `KURA_ZOXIDE_ADD` | `true`（`1`・`yes`・`on`） · `false` | 移動したローカルのフォルダを `zoxide add` に渡します。[`zoxide_add`](@/docs/config.ja.md#general) を参照。 |
 | `KURA_MIGEMO` | `auto`（既定） · `kana` · `off` | `/` でローマ字で日本語の名前を探す。かなと、cmigemo があれば漢字も・かなだけ・使わない。[`[search]`](@/docs/config.ja.md#search) を参照。 |
@@ -53,11 +53,12 @@ weight = 6
 | `HERDR_ENV`、`HERDR_SOCKET_PATH` | herdr の中かどうか。`HERDR_ENV=1` でソケットがあれば、`Y` はエージェントのペインへ送り、`W` はエージェントを表示します。 |
 | `HERDR_PANE_ID`、`HERDR_WORKSPACE_ID`、`HERDR_TAB_ID` | kura がいる herdr のペイン・ワークスペース・タブ（kura 自身のペインは送り先になりません）。 |
 | `HC_TERMINAL_ID` | Herdr.app（herdr-core）の中かどうか。`W` は `hc ls` からエージェントを表示し、`Y` はクリップボードを使います。両方設定されていれば herdr を優先します。 |
+| `TMUX`、`TMUX_PANE` | tmux の中かどうか（両方が要ります。`TMUX_PANE` は kura 自身のペインで、送り先になりません）。`Y` は kura のいる tmux のセッションのエージェントのペインへ送り、`W` はエージェントを表示します。herdr と Herdr.app は tmux より優先します（[エージェント用ターミナルとの連携](@/docs/agents.ja.md)）。 |
 | `SSH_CONNECTION`、`SSH_TTY`、`SSH_CLIENT` | ssh 越しでは、`Y`（`KURA_CLIPBOARD=auto` のとき）は OSC 52 だけを使い、`C` は断ります（`KURA_CLIPBOARD=native` なら使う）。 |
 | `WSL_DISTRO_NAME` | WSL の判定（`/proc/sys/kernel/osrelease` も見ます）。`o` は `explorer.exe` を、`Y` は `clip.exe` を使います。 |
 | `WEZTERM_EXECUTABLE`、`KONSOLE_VERSION` | WezTerm と Konsole では、画像に Kitty / Sixel ではなく iTerm2 のプロトコルを使います。 |
 | `TERM`、`TERM_PROGRAM`、`LC_TERMINAL` | 画像のライブラリ（ratatui-image）が、tmux の検出と iTerm2 対応の推測に使います。 |
-| `PATH` | `git`、`ffmpeg` / `ffprobe`、`pdftoppm` / `pdfinfo` / `mutool` / `soffice`、`hc`、クリップボードのツール、エディタを探す場所。 |
+| `PATH` | `git`、`ffmpeg` / `ffprobe`、`pdftoppm` / `pdfinfo` / `mutool` / `soffice`、`hc`、`tmux`、`ps`、クリップボードのツール、エディタを探す場所。 |
 
 ## herdr プラグイン
 

@@ -1669,12 +1669,12 @@ fn fit_hints(line: &str, width: usize) -> String {
     fits(&hints).unwrap_or_default()
 }
 
-/// Key hints under the agent changes list. `Y` sends to an agent inside
-/// TUI herdr and copies to the clipboard everywhere else
-/// ([`crate::ade::send_at_paths`]).
+/// Key hints under the agent changes list. `Y` sends to an agent where the
+/// ADE can type into it (TUI herdr, tmux) and copies to the clipboard
+/// everywhere else ([`crate::ade::send_at_paths`]).
 /// `ide`: Claude Code is connected with `/ide` ([`crate::claude_ide`]).
 fn changes_footer(ade: &crate::ade::Ade, ide: bool, keymap: &crate::keymap::Keymap) -> String {
-    let send = ide || matches!(ade, crate::ade::Ade::Herdr(_));
+    let send = ide || ade.supports(crate::ade::Feature::SendText);
     crate::hints::changes(keymap, send)
 }
 

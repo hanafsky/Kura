@@ -130,7 +130,9 @@ impl App {
     }
 
     fn zoom_pane(&mut self, want: bool, enabled: bool) {
-        let pane = herdr_pane(&self.ade).map(|(s, p)| (s.to_path_buf(), p.to_string()));
+        let pane = herdr_pane(&self.ade)
+            .filter(|_| self.ade.supports(crate::ade::Feature::PaneZoom))
+            .map(|(s, p)| (s.to_path_buf(), p.to_string()));
         let Some(mode) = zoom_request(pane.is_some(), enabled, want, self.pane_zoom) else {
             if !(want && enabled) {
                 self.pane_zoom = PaneZoom::default();
