@@ -871,17 +871,24 @@ mod tests {
             &format!("sleep 30 & echo $! > '{}'; sleep 30", pid_file.display()),
         );
         let inv = invocation(Way::Pasteboard, &[PathBuf::from("/tmp/a")]);
-        let started = Instant::now();
-        // Long enough for the tool to start its helper on a loaded
-        // machine (stopped before that, there is nothing to look at).
-        let err = run(&inv, &tools_in(bin.path()), Duration::from_secs(1), false).unwrap_err();
-        assert!(err.en.contains("did not finish"), "{}", err.en);
-        assert!(started.elapsed() < Duration::from_secs(10));
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .expect("the tool started its helper")
-            .trim()
-            .parse()
-            .unwrap();
+        // A tool stopped before it started its helper (slow to start on a
+        // loaded machine) leaves nothing to look at: run it again, until
+        // one has started it.
+        let mut pid = None;
+        for _ in 0..10 {
+            let _ = std::fs::remove_file(&pid_file);
+            let started = Instant::now();
+            let err = run(&inv, &tools_in(bin.path()), Duration::from_secs(1), false).unwrap_err();
+            assert!(err.en.contains("did not finish"), "{}", err.en);
+            assert!(started.elapsed() < Duration::from_secs(10));
+            pid = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok());
+            if pid.is_some() {
+                break;
+            }
+        }
+        let pid = pid.expect("the tool never got to start its helper");
         // SAFETY: signal 0 only checks that the process exists.
         let alive = || unsafe { libc::kill(pid, 0) == 0 };
         // The helper sleeps 30 seconds: gone well before that only if it

@@ -159,7 +159,7 @@ multiple_crate_versions = "allow"
 # functions kura instantiates come optimized from them instead of being
 # compiled again at kura's level. Only these crates: every dependency at
 # level 1 makes the first build (no cache) about 50 s longer; these, about
-# 7 s (#233).
+# 6 s (#233).
 [profile.dev.package.image]
 opt-level = 1
 [profile.dev.package.png]
