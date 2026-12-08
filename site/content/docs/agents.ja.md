@@ -14,7 +14,8 @@ kura は Claude Code などのコーディングエージェントの隣で使�
 | [エージェントが作業を終えたとき](#when-an-agent-finishes) | ○ | ○ | × | × |
 | [`W`](#w-worktrees)：worktree ごとのエージェント | ○ | ○ | ○ | × |
 | kura のペインの拡大（`[preview] herdr_zoom`） | ○ | × | × | × |
-| [`kura msg`](#kura-msg) / [`kura mcp`](#kura-mcp) が kura を探す手がかり | ワークスペース・タブ・ペイン | 起動フォルダ | なし（kura を指定する） | なし（kura を指定する） |
+| [`kura msg`](#kura-msg) の送り先 | 送った側と同じワークスペースの kura | 指定した kura | 最後に起動した kura | 最後に起動した kura |
+| [`kura mcp`](#kura-mcp) が選ぶ kura | エージェントと同じワークスペース・タブの kura、なければ起動フォルダで | 起動フォルダで | 起動フォルダで | 起動フォルダで |
 
 複数に当てはまるときは、**herdr、Herdr.app、tmux** の順で先のものを使います。`hc` のターミナルの中の herdr は herdr として、tmux のペインから起動した herdr や Herdr.app（`TMUX` を受け継ぎます）も herdr・Herdr.app として扱います。herdr の中の tmux も herdr として扱い、`Y` は tmux ではなく herdr のエージェントのペインへ送ります。
 
@@ -116,7 +117,7 @@ kura はターミナルで動くプログラムなので、Herdr の mod にす�
 - `KURA_SEND_CONFIRM=always` にすると、1 つのときもダイアログを出します。キー 1 つでエージェントの入力欄にパスが入ることがなくなるので、外部の LLM に渡したくないパスがあるときに役立ちます。
 - エージェントのペインがなければ、クリップボードにコピーします。
 
-**tmux の中**でも、`Y` は `tmux send-keys -l` で同じように動きます（そのまま入力し、Enter は押しません）。送り先は、kura のいる tmux のセッションのうち kura 自身以外のペインで、tmux の `pane_current_command` に出るプログラムがコーディングエージェント（`claude`・`codex`・`gemini`・`opencode`・`aider`・`amp`・`goose`・`crush`・`cursor-agent`・`qwen`・`copilot`）のものです。npm で入れた Claude Code は版番号（`2.0.14` など）が出るので、Claude Code とみなします。`node`・`bun`・`deno`・`python` で動くエージェントは、ペインの前面のプロセスのコマンドライン（`ps`）から見つけます。kura と同じウィンドウのエージェントが先に並び、パスはエージェントのペインの今のフォルダからの相対パスになります。制御文字（改行・エスケープ）を含むパスは、キーとして働いてしまうので入力しません。
+**tmux の中**でも、`Y` は `tmux send-keys -l` で同じように動きます（そのまま入力し、Enter は押しません）。送り先は、kura のいる tmux のセッションのうち kura 自身以外のペインで、tmux の `pane_current_command` に出るプログラムがコーディングエージェント（`claude`・`codex`・`gemini`・`opencode`・`aider`・`amp`・`goose`・`crush`・`cursor-agent`・`qwen`・`copilot`）のものです。Claude Code の版によっては版番号（`2.0.14` など）が出ますが、それも Claude Code とみなします。`node`・`bun`・`deno`・`python` で動くエージェントは、ペインの前面のプロセスのコマンドライン（`ps`）から見つけます。kura と同じウィンドウのエージェントが先に並び、パスはエージェントのペインの今のフォルダからの相対パスになります。制御文字（改行・エスケープ）を含むパスは、キーとして働いてしまうので入力しません。
 
 プレビューの赤ペン（`a`、[赤ペン](@/docs/preview.ja.md#red-pen) を参照）も、書き込んだ画像を同じ仕組みで送ります。文面は、印を付けた所を直す依頼と番号付きの指示です。
 

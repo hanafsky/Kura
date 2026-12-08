@@ -3440,6 +3440,17 @@ mod tests {
     }
 
     #[test]
+    fn changes_footer_says_send_inside_tmux() {
+        let tmux = crate::ade::Ade::Tmux(crate::ade::TmuxEnv {
+            socket: "/s/tmux".into(),
+            pane_id: "%1".into(),
+            send_confirm_always: false,
+        });
+        let km = crate::keymap::Keymap::default();
+        assert!(changes_footer(&tmux, false, &km).contains("Y: send @path"));
+    }
+
+    #[test]
     fn changes_footer_says_send_only_inside_tui_herdr() {
         use crate::ade::{Ade, HerdrEnv};
         let herdr = Ade::Herdr(HerdrEnv {

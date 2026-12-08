@@ -123,8 +123,8 @@ pub fn parse_panes(out: &str) -> Vec<PaneRow> {
 }
 
 /// The agent a program name stands for: its file name without `.exe`,
-/// `.js`, ... is one of [`AGENTS`]. `version_is_claude`: Claude Code
-/// installed with npm names its process after its version (`2.0.14`).
+/// `.js`, ... is one of [`AGENTS`]. `version_is_claude`: some versions of
+/// Claude Code name their process after the version (`2.0.14`).
 pub fn agent_kind(program: &str, version_is_claude: bool) -> Option<&'static str> {
     let name = program.rsplit('/').next().unwrap_or(program);
     let stem = [".exe", ".js", ".mjs", ".cjs", ".py"]
