@@ -534,11 +534,16 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     on_disk,
                 );
                 // What to do about the missing cell size goes first, where a
-                // narrow pane does not cut it off.
+                // narrow pane does not cut it off; not while Kitty is drawn
+                // with a guessed size (nothing is wrong, and a popup is
+                // never resized: the keys would stay cut off).
                 let info = format!("[{}]", app.graphics_info);
+                let stuck = app.graphics_retry.is_some()
+                    && app.preview.picker().protocol_type()
+                        == ratatui_image::picker::ProtocolType::Halfblocks;
                 if keys.is_empty() {
                     info
-                } else if app.graphics_retry.is_some() {
+                } else if stuck {
                     format!("{info}   {keys}")
                 } else {
                     format!("{keys}   {info}")
@@ -3650,6 +3655,37 @@ mod tests {
         assert!(s.contains("hello text"));
         assert!(!s.contains("Loading…"));
         assert!(!s.contains(" a.png "));
+    }
+
+    #[test]
+    fn the_cell_size_note_goes_first_only_while_images_are_half_blocks() {
+        // #242: Kitty with a guessed cell size is not a problem to fix, and
+        // a herdr popup is never resized: the keys come first, as usual.
+        let tmp = tempfile::tempdir().unwrap();
+        let footer = |picker, info: String, retry| {
+            let mut app = App::with_dir(picker, tmp.path().to_path_buf()).unwrap();
+            app.mode = Mode::Preview;
+            app.graphics_info = info;
+            app.graphics_retry = retry;
+            let mut term = Terminal::new(TestBackend::new(200, 12)).unwrap();
+            term.draw(|f| ui(f, &mut app)).unwrap();
+            let buf = term.backend().buffer();
+            (0..200).map(|x| buf[(x, 10)].symbol()).collect::<String>()
+        };
+        let (picker, info, retry) = crate::graphics::detected_in_a_herdr_plugin_pane();
+        let guessed = footer(picker, info, retry.clone());
+        assert!(guessed.starts_with("j/k: next/prev"), "{guessed}");
+        assert!(
+            guessed.contains("[Kitty 8x16px (cell size guessed"),
+            "{guessed}"
+        );
+
+        let stuck = footer(
+            ratatui_image::picker::Picker::halfblocks(),
+            "Halfblocks: no cell size".into(),
+            retry,
+        );
+        assert!(stuck.starts_with("[Halfblocks: no cell size]"), "{stuck}");
     }
 
     #[test]
