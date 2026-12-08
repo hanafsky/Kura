@@ -460,10 +460,20 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             "フォルダを先に: {}",
             on_off(pane.dirs_first)
         );
-        let items: Vec<ListItem> = crate::fs_utils::SORT_OPTIONS
+        let labels: Vec<String> = crate::fs_utils::SORT_OPTIONS
             .iter()
             .map(|(_, label)| label.get().to_string())
             .chain([reverse, dirs_first])
+            .collect();
+        // Wide enough for every label (borders included).
+        let longest = labels.iter().map(|l| l.width()).max().unwrap_or(0);
+        popup = with_width(
+            popup,
+            dialog_width(area, 40, longest.saturating_add(2)),
+            area,
+        );
+        let items: Vec<ListItem> = labels
+            .into_iter()
             .enumerate()
             .map(|(i, option)| {
                 let style = if i == *selected {
@@ -611,20 +621,37 @@ fn draw_drop_menu(
         _ => tf!("{n} items", "{n} 件"),
     };
     let title = tf!(" Drop {what} into {to} ", " {what} を {to} へ ");
-    let mut block = Block::default().title(title).borders(Borders::ALL);
-    if offer.from == crate::drop::DropFrom::Outside {
-        block = block.title_bottom(Tr::new(" h/l: choose the pane ", " h/l: ペインを選ぶ ").get());
-    }
-    let rows: Vec<ListItem> = DropChoice::ALL
+    let bottom = (offer.from == crate::drop::DropFrom::Outside)
+        .then(|| Tr::new(" h/l: choose the pane ", " h/l: ペインを選ぶ ").get());
+    let texts: Vec<String> = DropChoice::ALL
         .iter()
+        .map(|choice| format!("{:<4}{}", choice.key(), choice.label().get()))
+        .collect();
+    // Wide enough for the rows and the titles (borders included).
+    let longest = texts
+        .iter()
+        .map(|t| t.width())
+        .chain([title.width(), bottom.map_or(0, UnicodeWidthStr::width)])
+        .max()
+        .unwrap_or(0);
+    popup = with_width(
+        popup,
+        dialog_width(area, 50, longest.saturating_add(2)),
+        area,
+    );
+    let mut block = Block::default().title(title).borders(Borders::ALL);
+    if let Some(bottom) = bottom {
+        block = block.title_bottom(bottom);
+    }
+    let rows: Vec<ListItem> = texts
+        .into_iter()
         .enumerate()
-        .map(|(i, choice)| {
+        .map(|(i, text)| {
             let style = if i == selected {
                 Style::default().add_modifier(Modifier::REVERSED)
             } else {
                 Style::default()
             };
-            let text = format!("{:<4}{}", choice.key(), choice.label().get());
             ListItem::new(Line::from(Span::styled(text, style)))
         })
         .collect();
@@ -647,25 +674,35 @@ fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usiz
         .saturating_add(2)
         .min(area.height);
     popup.y = area.y + (area.height - popup.height) / 2;
-    let block = Block::default()
-        .title(
-            Tr::new(
-                " Send to (Enter: send, Esc/q: cancel) ",
-                " 送り先 (Enter: 送る, Esc/q: やめる) ",
-            )
-            .get(),
-        )
-        .borders(Borders::ALL);
-    let items: Vec<ListItem> = targets
+    let title = Tr::new(
+        " Send to (Enter: send, Esc/q: cancel) ",
+        " 送り先 (Enter: 送る, Esc/q: やめる) ",
+    )
+    .get();
+    let labels: Vec<String> = targets.iter().map(crate::ade::Agent::label).collect();
+    // Wide enough for the keys in the title and the rows (borders included).
+    let longest = labels
         .iter()
+        .map(|l| l.width())
+        .chain([title.width()])
+        .max()
+        .unwrap_or(0);
+    popup = with_width(
+        popup,
+        dialog_width(area, 50, longest.saturating_add(2)),
+        area,
+    );
+    let block = Block::default().title(title).borders(Borders::ALL);
+    let items: Vec<ListItem> = labels
+        .into_iter()
         .enumerate()
-        .map(|(i, agent)| {
+        .map(|(i, label)| {
             let style = if i == selected {
                 Style::default().add_modifier(Modifier::REVERSED)
             } else {
                 Style::default()
             };
-            ListItem::new(Line::from(Span::styled(agent.label(), style)))
+            ListItem::new(Line::from(Span::styled(label, style)))
         })
         .collect();
     let mut state = ListState::default().with_selected(Some(selected));
@@ -2554,9 +2591,8 @@ fn fit_dialog(
 ) -> (Rect, Vec<Line<'static>>) {
     let base = centered_rect(percent_x, percent_y, area);
     let longest = paras.iter().map(|p| p.text.width()).max().unwrap_or(0);
-    // Borders and one cell on each side.
-    let natural = u16::try_from(longest).unwrap_or(u16::MAX).saturating_add(4);
-    let width = base.width.max(natural.min(DIALOG_MIN_COLS)).min(area.width);
+    // Borders and one cell of padding on each side.
+    let width = dialog_width(area, percent_x, longest.saturating_add(4));
     // Inside the borders and the padding ([`dialog_block`]).
     let inner_w = usize::from(width.saturating_sub(4));
     let mut rows: Vec<Vec<String>> = paras
@@ -2610,6 +2646,24 @@ fn fit_dialog(
         height,
     };
     (popup, lines)
+}
+
+/// The width of a dialog that `needs` cells (borders included): its usual
+/// `percent_x` of `area`, wider on a narrow screen up to
+/// [`DIALOG_MIN_COLS`], within the screen.
+fn dialog_width(area: Rect, percent_x: u16, needs: usize) -> u16 {
+    let usual = centered_rect(percent_x, 100, area).width;
+    let needs = u16::try_from(needs).unwrap_or(u16::MAX);
+    usual.max(needs.min(DIALOG_MIN_COLS)).min(area.width)
+}
+
+/// `popup` made `width` wide, centered in `area` again.
+fn with_width(popup: Rect, width: u16, area: Rect) -> Rect {
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        width,
+        ..popup
+    }
 }
 
 /// The frame of a [`fit_dialog`]: borders and one cell of padding on
@@ -2905,6 +2959,83 @@ mod tests {
             },
             |f| draw_confirm_transfer(f, pending, &reason),
         );
+    }
+
+    #[test]
+    fn the_send_target_keys_show_on_a_narrow_screen() {
+        let agents = vec![
+            crate::ade::Agent::claude_ide(),
+            crate::ade::Agent {
+                pane_id: "w1-3".into(),
+                workspace_id: "w1".into(),
+                tab_id: "t1".into(),
+                agent: Some("codex".into()),
+                name: Some("レビュー係".into()),
+                cwd: None,
+            },
+        ];
+        shows_on_small_screens(
+            "send target",
+            || {
+                vec![
+                    Tr::new(
+                        "(Enter: send, Esc/q: cancel)",
+                        "(Enter: 送る, Esc/q: やめる)",
+                    )
+                    .get()
+                    .into(),
+                    "codex\"レビュー係\"(w1-3)".into(),
+                ]
+            },
+            |f| {
+                draw_send_target(f, &agents, 0);
+            },
+        );
+    }
+
+    /// The menus drawn by `ui` (sort, drop) show every label and key on a
+    /// narrow screen, in English and Japanese.
+    #[test]
+    fn the_sort_and_drop_menus_show_their_labels_on_a_narrow_screen() {
+        use crate::i18n::{use_lang, Lang};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        std::fs::write(root.join("b.txt"), "b").unwrap();
+        let mut app =
+            App::with_dir(ratatui_image::picker::Picker::halfblocks(), root.clone()).unwrap();
+        for lang in [Lang::En, Lang::Ja] {
+            let _lang = use_lang(lang);
+            for (w, h) in [(40, 12), (60, 15)] {
+                let _ = app.apply(crate::command::Command::SortMenu);
+                let rows = dialog_rows(w, h, |f| ui(f, &mut app));
+                let text = squeezed(&rows);
+                let want: String = tf!("Directories first: {}", "フォルダを先に: {}", "")
+                    .split_whitespace()
+                    .collect();
+                assert!(
+                    text.contains(&want),
+                    "sort {lang:?} {w}x{h}\n{}",
+                    rows.join("\n")
+                );
+                let _ = app.apply(crate::command::Command::Back);
+
+                let paths = vec![root.join("a.txt"), root.join("b.txt")];
+                let _ = app.apply(crate::command::Command::OfferDrop(paths));
+                let rows = dialog_rows(w, h, |f| ui(f, &mut app));
+                let text = squeezed(&rows);
+                let want: String = Tr::new("h/l: choose the pane", "h/l: ペインを選ぶ")
+                    .get()
+                    .split_whitespace()
+                    .collect();
+                assert!(
+                    text.contains(&want),
+                    "drop {lang:?} {w}x{h}\n{}",
+                    rows.join("\n")
+                );
+                let _ = app.apply(crate::command::Command::Back);
+            }
+        }
     }
 
     #[test]
