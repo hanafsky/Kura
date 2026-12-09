@@ -3547,7 +3547,9 @@ mod tests {
         use crate::i18n::{use_lang, Lang};
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        let long = format!("{}.txt", "長い名前".repeat(30));
+        // Within 255 bytes (the limit of Linux; 3 bytes each), 120 cells wide.
+        let long = format!("{}.txt", "長い名前".repeat(15));
+        assert!(long.len() <= 255);
         std::fs::write(root.join(&long), "a").unwrap();
         std::fs::write(root.join(EVIL), "a").unwrap();
         let mut app =
