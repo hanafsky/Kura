@@ -95,7 +95,7 @@ The mouse is off by default, so that a drag selects text in the terminal. `[gene
 
 The mouse does nothing while a name is typed (search, rename, new folder, pattern) or a dialog asks a question.
 
-**Selecting text.** While kura takes the mouse, a drag goes to kura instead of selecting text. Hold `Shift` while dragging to select text anyway: this works in most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal). On macOS, iTerm2 uses `Option` (⌥) and Terminal.app `Fn` (or turn off View > Allow Mouse Reporting there). `KURA_MOUSE=off` turns the mouse off again for one run.
+**Selecting text.** While kura takes the mouse, a drag goes to kura instead of selecting text. Hold `Shift` while dragging to select text anyway: this works in most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal). On macOS, iTerm2 uses `Option` (⌥) and Terminal.app `Fn` (or turn off View > Allow Mouse Reporting there). `KURA_MOUSE=off` turns the mouse off again for one run. The terminal selects the text, so copy it with the terminal's own copy key: `Ctrl+Shift+C` in Rio and most Linux terminals, `Ctrl+C` in Windows Terminal (or its "copy on select" setting). This works inside herdr too (checked with Rio under WSL). The terminal copies what is on screen, so a selection across lines of the preview takes the borders and line numbers with it; for names and paths, use [`t`](#copy-names).
 
 {{ <clip name="mouse" lang="en" /> }}
 

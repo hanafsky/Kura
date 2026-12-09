@@ -95,7 +95,7 @@ weight = 3
 
 名前の入力中（検索・名前の変更・新しいフォルダ・パターン）と、確認のダイアログが出ているあいだは、マウスでは何もしません。
 
-**文字の選択。** kura がマウスを使っているあいだは、ドラッグは文字の選択ではなく kura に届きます。`Shift` を押しながらドラッグすれば文字を選べます（kitty・WezTerm・Alacritty・Ghostty・GNOME Terminal・Windows Terminal など多くの端末）。macOS では iTerm2 は `Option`（⌥）、Terminal.app は `Fn` を押しながらドラッグします（Terminal.app はメニューの「表示」>「マウスの報告を許可」を外しても可）。`KURA_MOUSE=off` でその回だけ無効にもできます。
+**文字の選択。** kura がマウスを使っているあいだは、ドラッグは文字の選択ではなく kura に届きます。`Shift` を押しながらドラッグすれば文字を選べます（kitty・WezTerm・Alacritty・Ghostty・GNOME Terminal・Windows Terminal など多くの端末）。macOS では iTerm2 は `Option`（⌥）、Terminal.app は `Fn` を押しながらドラッグします（Terminal.app はメニューの「表示」>「マウスの報告を許可」を外しても可）。`KURA_MOUSE=off` でその回だけ無効にもできます。選ぶのは端末なので、コピーも端末のキーで行います。Rio や多くの Linux の端末では `Ctrl+Shift+C`、Windows Terminal では `Ctrl+C` です（Windows Terminal は「選択時にコピー」の設定でも可）。herdr の中でも使えます（WSL の Rio で確認）。端末は画面に見えているものをコピーするので、プレビューで行をまたいで選ぶと、枠や行番号も一緒に入ります。名前やパスは [`t`](#copy-names) でコピーできます。
 
 {{ <clip name="mouse" lang="ja" /> }}
 
