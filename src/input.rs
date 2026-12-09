@@ -1051,6 +1051,15 @@ fn handle_paste<B: Backend<Error = io::Error> + Write>(
             "Pasted text is not a list of existing files",
             "貼り付けられた文字は、実在するファイルの一覧ではない",
         )),
+        PasteUse::Unmounted(share) => {
+            let share = crate::archive::shown(&share);
+            app.notify_info(crate::i18n::both(|| {
+                crate::i18n::tf!(
+                    "This share is not mounted in WSL: {share}",
+                    "この共有は WSL にマウントされていません：{share}",
+                )
+            }));
+        }
         PasteUse::Ignore => {}
     }
     Ok(ControlFlow::Continue(()))

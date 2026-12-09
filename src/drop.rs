@@ -75,6 +75,9 @@ pub enum PasteUse {
     Drop(Vec<PathBuf>),
     /// Pasted on the file list, but not (only) existing files.
     NotFiles,
+    /// Not a drop, and a part of it is on a share of a file server
+    /// (`\\host\share`, as given) that is not mounted in WSL.
+    Unmounted(String),
     /// Nothing takes text here (a view, a menu or a question).
     Ignore,
 }
@@ -115,7 +118,10 @@ pub fn route_paste(
     let found = dropped_paths(text, exists).or_else(|| windows_paths(text, wsl?, exists));
     match found {
         Some(paths) => PasteUse::Drop(paths),
-        None => PasteUse::NotFiles,
+        None => match wsl.and_then(|w| unmounted_share(text, w)) {
+            Some(share) => PasteUse::Unmounted(share),
+            None => PasteUse::NotFiles,
+        },
     }
 }
 
@@ -163,11 +169,30 @@ pub struct WslDrop {
     /// This distribution's name (`WSL_DISTRO_NAME`): only
     /// `\\wsl.localhost\<it>\…` and `\\wsl$\<it>\…` are ours.
     pub distro: Option<String>,
+    /// The shares of file servers mounted in WSL (from `/proc/mounts`,
+    /// see [`share_mounts`]): `\\host\share\…` is under one of them.
+    pub shares: Vec<ShareMount>,
+}
+
+/// A share of a file server mounted with drvfs: `\\host\share` (or a
+/// folder in it) at `target`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareMount {
+    /// The parts of the source: host, share and maybe folders in it.
+    pub source: Vec<String>,
+    /// Where it is mounted.
+    pub target: PathBuf,
 }
 
 impl WslDrop {
     /// The context of this machine, `None` when it is not WSL. Reads the
-    /// environment, `/proc/sys/kernel/osrelease` and `/etc/wsl.conf`.
+    /// environment, `/proc/sys/kernel/osrelease`, `/etc/wsl.conf` and
+    /// `/proc/mounts`.
+    ///
+    /// Called for each paste, so a share mounted while kura runs is
+    /// followed. `/proc/mounts` is made by the kernel from what it has in
+    /// memory (it does not touch the shares), and it is read with limits
+    /// on its size and lines.
     pub fn detect() -> Option<WslDrop> {
         let distro = std::env::var("WSL_DISTRO_NAME").ok();
         let osrelease = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok();
@@ -178,8 +203,184 @@ impl WslDrop {
         Some(WslDrop {
             mount_root: automount_root(conf.as_deref()),
             distro: distro.filter(|d| !d.trim().is_empty()),
+            shares: read_mounts().map_or_else(Vec::new, |m| share_mounts(&m)),
         })
     }
+}
+
+/// The most of `/proc/mounts` that is read, and the most lines taken.
+const MOUNTS_MAX_BYTES: u64 = 256 * 1024;
+const MOUNTS_MAX_LINES: usize = 4096;
+
+/// `/proc/mounts`, at most [`MOUNTS_MAX_BYTES`] of it (without a cut last
+/// line). procfs gives no size, so it is read with a limit.
+fn read_mounts() -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open("/proc/mounts")
+        .ok()?
+        .take(MOUNTS_MAX_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 >= MOUNTS_MAX_BYTES {
+        let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        bytes.truncate(end);
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The shares of file servers in the text of `/proc/mounts`: lines of
+/// drvfs (WSL1) and of 9p with `aname=drvfs` (WSL2) whose source is a UNC
+/// path (`//host/share`, `\\host\share`, or else the `path=UNC\…` of
+/// the options). Octal escapes (`\040`) are undone. At most
+/// [`MOUNTS_MAX_LINES`] lines are read.
+pub fn share_mounts(mounts: &str) -> Vec<ShareMount> {
+    mounts
+        .lines()
+        .take(MOUNTS_MAX_LINES)
+        .filter_map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            let (source, target, fstype, options) = (
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+            );
+            let drvfs = fstype == "drvfs"
+                || (fstype == "9p"
+                    && options
+                        .split(',')
+                        .any(|o| o == "aname=drvfs" || o.starts_with("aname=drvfs;")));
+            if !drvfs {
+                return None;
+            }
+            let source = String::from_utf8_lossy(&octal_unescape(source)).into_owned();
+            let source = unc_parts(&source).or_else(|| {
+                let path = options
+                    .split([',', ';'])
+                    .find_map(|o| o.strip_prefix("path="))?;
+                let path = String::from_utf8_lossy(&octal_unescape(path)).into_owned();
+                let rest = path.strip_prefix("UNC").filter(|r| r.starts_with('\\'))?;
+                unc_parts(&format!("\\{rest}"))
+            })?;
+            Some(ShareMount {
+                source,
+                target: path_from_bytes(octal_unescape(target)),
+            })
+        })
+        .collect()
+}
+
+/// A field of `/proc/mounts` with its `\ooo` escapes (of space, tab, line
+/// break and backslash) undone.
+fn octal_unescape(field: &str) -> Vec<u8> {
+    let b = field.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let octal = b.get(i + 1..i + 4).filter(|d| {
+            b[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)) && d[0] <= b'3'
+        });
+        if let Some(d) = octal {
+            out.push((d[0] - b'0') * 64 + (d[1] - b'0') * 8 + (d[2] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The parts of a UNC path (`\\host\share\…`, `//host/…`, or with doubled
+/// backslashes): host, share, and the rest. `None` when it does not start
+/// with two separators or has no host and share.
+fn unc_parts(word: &str) -> Option<Vec<String>> {
+    let is_sep = |c: char| c == '\\' || c == '/';
+    let rest = word.strip_prefix(is_sep)?;
+    if !rest.starts_with(is_sep) {
+        return None;
+    }
+    let parts: Vec<String> = rest
+        .split(is_sep)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    (parts.len() >= 2).then_some(parts)
+}
+
+/// Whether a host is WSL's own (`\\wsl.localhost\<distro>`).
+fn is_wsl_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$")
+}
+
+/// A UNC path (its [`unc_parts`]) as a path under the mounted share it is
+/// in: the longest source that its parts start with, compared part by
+/// part (`share-g` is not `share-gx`) and ignoring case, as Windows does.
+/// `None` when no share holds it, or the rest has `.` or `..`.
+fn under_share(parts: &[String], shares: &[ShareMount]) -> Option<PathBuf> {
+    let same = |a: &str, b: &str| a == b || a.to_lowercase() == b.to_lowercase();
+    let share = shares
+        .iter()
+        .filter(|m| {
+            m.source.len() <= parts.len() && m.source.iter().zip(parts).all(|(a, b)| same(a, b))
+        })
+        .max_by_key(|m| m.source.len())?;
+    let rest = &parts[share.source.len()..];
+    if rest.iter().any(|p| p == "." || p == "..") {
+        return None;
+    }
+    let mut path = share.target.clone();
+    path.extend(rest);
+    Some(path)
+}
+
+/// `text` with the shell escapes `\\` and `\$` undone (left to right, so
+/// `\\\\` is `\\`), as some terminals write a dropped Windows path.
+fn unescape_shell(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&n @ ('\\' | '$')) = chars.peek() {
+                out.push(n);
+                chars.next();
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The first share (`\\host\share`) named in pasted text that is not
+/// mounted in WSL: for a hint when the text is not a drop. Each path in
+/// it is read as written and with the shell escapes undone; a path that
+/// either reading puts under a mounted share is not counted.
+pub fn unmounted_share(text: &str, wsl: &WslDrop) -> Option<String> {
+    text.lines().find_map(|line| {
+        let line = line.trim();
+        let words = if line.contains(['"', '\'']) {
+            quoted_words(line).unwrap_or_else(|| vec![line.to_string()])
+        } else {
+            split_at_windows_starts(line)
+        };
+        words.iter().find_map(|word| {
+            let word = unquote(word.trim());
+            let readings: Vec<Vec<String>> = [unescape_shell(word), word.to_string()]
+                .iter()
+                .filter_map(|w| unc_parts(w))
+                .filter(|p| !is_wsl_host(&p[0]))
+                .collect();
+            if readings
+                .iter()
+                .any(|p| under_share(p, &wsl.shares).is_some())
+            {
+                return None;
+            }
+            readings.first().map(|p| format!("\\\\{}\\{}", p[0], p[1]))
+        })
+    })
 }
 
 /// The `root` of `[automount]` in `/etc/wsl.conf`, or WSL's default
@@ -228,7 +429,9 @@ pub fn automount_root(conf: Option<&str>) -> PathBuf {
 /// (Rio writes `C:\\Users\\…`). Read as words split by unquoted
 /// whitespace (`"…"` and `'…'` keep everything), then one path per line,
 /// then split where a new Windows path starts after a space, then the
-/// whole text as one path. A part may also be a Linux path.
+/// whole text as one path. A part may also be a Linux path. Last, the same
+/// readings of the text with the shell escapes `\\` and `\$` undone
+/// (`\\\\server\\share-g\$\\a.txt`, see [`unescape_shell`]).
 pub fn windows_paths(
     text: &str,
     wsl: &WslDrop,
@@ -238,13 +441,20 @@ pub fn windows_paths(
     if whole.is_empty() {
         return None;
     }
-    let readings = [
-        quoted_words(whole),
-        Some(whole.lines().map(str::to_string).collect()),
-        Some(split_at_windows_starts(whole)),
-        Some(vec![whole.to_string()]),
-    ];
-    readings.into_iter().flatten().find_map(|words| {
+    let unescaped = unescape_shell(whole);
+    let mut texts = vec![whole];
+    if unescaped != whole {
+        texts.push(&unescaped);
+    }
+    let readings = texts.into_iter().flat_map(|text| {
+        [
+            quoted_words(text),
+            Some(text.lines().map(str::to_string).collect()),
+            Some(split_at_windows_starts(text)),
+            Some(vec![text.to_string()]),
+        ]
+    });
+    readings.flatten().find_map(|words| {
         let words = words
             .iter()
             .map(|w| unquote(w.trim()))
@@ -259,8 +469,10 @@ pub fn windows_paths(
 
 /// A Windows path as a path of this Linux: `C:\…` (or `C:/…`, or with
 /// doubled backslashes) under the mount root, `\\wsl.localhost\<distro>\…`
-/// and `\\wsl$\<distro>\…` of this distribution under `/`. `None` for
-/// anything else (other UNC paths, `C:` without a separator).
+/// and `\\wsl$\<distro>\…` of this distribution under `/`, other
+/// `\\host\share\…` under where the share is mounted ([`WslDrop::shares`]).
+/// `None` for anything else (shares not mounted, `C:` without a
+/// separator).
 pub fn from_windows(word: &str, wsl: &WslDrop) -> Option<PathBuf> {
     let is_sep = |c: char| c == '\\' || c == '/';
     let parts = |rest: &str| -> Vec<String> {
@@ -284,8 +496,8 @@ pub fn from_windows(word: &str, wsl: &WslDrop) -> Option<PathBuf> {
     }
     let mut parts = parts(rest).into_iter();
     let host = parts.next()?;
-    if !(host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$")) {
-        return None;
+    if !is_wsl_host(&host) {
+        return under_share(&unc_parts(word)?, &wsl.shares);
     }
     let distro = parts.next()?;
     if !wsl
@@ -707,6 +919,7 @@ mod tests {
         WslDrop {
             mount_root: PathBuf::from("/mnt/"),
             distro: Some("Ubuntu".into()),
+            shares: Vec::new(),
         }
     }
 
@@ -778,11 +991,13 @@ mod tests {
         let w = WslDrop {
             mount_root: automount_root(Some(conf)),
             distro: None,
+            shares: Vec::new(),
         };
         assert_eq!(from_windows(r"C:\a", &w), Some("/win/c/a".into()));
         let w = WslDrop {
             mount_root: "/".into(),
             distro: None,
+            shares: Vec::new(),
         };
         assert_eq!(from_windows(r"C:\a", &w), Some("/c/a".into()));
     }
@@ -869,5 +1084,216 @@ mod tests {
             route_paste(&search, r"C:\a", &exists, Some(&w)),
             PasteUse::Type(r"C:\a".into())
         );
+    }
+    /// `/proc/mounts` of a WSL2 with shares mounted from `/etc/fstab`
+    /// (9p, `aname=drvfs`), and lines that are not shares of a server.
+    const MOUNTS: &str = "\
+C:\\134 /mnt/c 9p rw,noatime,dirsync,aname=drvfs;path=C:\\;uid=1000;gid=1000,trans=fd 0 0
+//fileserver.example/share-g$ /mnt/share-g 9p ro,noatime,aname=drvfs;path=UNC\\fileserver.example/share-g$;uid=1000,trans=fd 0 0
+//FileServer.example/share-gx /mnt/gx 9p rw,aname=drvfs;path=UNC\\FileServer.example/share-gx,trans=fd 0 0
+//fileserver.example/share-g$/深い\\040所 /mnt/deep 9p rw,aname=drvfs;path=UNC\\fileserver.example/share-g$/深い所,trans=fd 0 0
+//nas/my\\040docs /mnt/my\\040docs 9p rw,aname=drvfs,trans=fd 0 0
+//other/share /mnt/other 9p rw,aname=drvfsx;path=x,trans=fd 0 0
+//cifs/share /mnt/cifs cifs rw,vers=3.0 0 0
+tmpfs /tmp tmpfs rw 0 0
+";
+
+    fn wsl_with_shares() -> WslDrop {
+        WslDrop {
+            shares: share_mounts(MOUNTS),
+            ..wsl()
+        }
+    }
+
+    #[test]
+    fn reads_the_shares_in_proc_mounts() {
+        let shares = share_mounts(MOUNTS);
+        let found: Vec<(Vec<&str>, &str)> = shares
+            .iter()
+            .map(|m| {
+                (
+                    m.source.iter().map(String::as_str).collect(),
+                    m.target.to_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (vec!["fileserver.example", "share-g$"], "/mnt/share-g"),
+                (vec!["FileServer.example", "share-gx"], "/mnt/gx"),
+                (
+                    vec!["fileserver.example", "share-g$", "深い 所"],
+                    "/mnt/deep"
+                ),
+                (vec!["nas", "my docs"], "/mnt/my docs"),
+            ]
+        );
+        // WSL1 (drvfs), the source with escaped backslashes; a source
+        // that is not a UNC path, with `path=UNC\…` in the options.
+        let wsl1 = share_mounts(
+            "\\134\\134srv\\134pub /mnt/pub drvfs rw,noatime 0 0\n\
+             drvfs /mnt/z 9p rw,aname=drvfs;path=UNC\\srv\\z;uid=1000 0 0\n\
+             C: /mnt/c drvfs rw 0 0\n",
+        );
+        assert_eq!(
+            wsl1,
+            vec![
+                ShareMount {
+                    source: vec!["srv".into(), "pub".into()],
+                    target: "/mnt/pub".into(),
+                },
+                ShareMount {
+                    source: vec!["srv".into(), "z".into()],
+                    target: "/mnt/z".into(),
+                },
+            ]
+        );
+        assert_eq!(share_mounts(""), Vec::new());
+        assert_eq!(share_mounts("garbage\n\n//a/b /x 9p\n"), Vec::new());
+    }
+
+    #[test]
+    fn the_lines_of_proc_mounts_read_are_limited() {
+        let line = "//srv/s /mnt/s drvfs rw 0 0\n";
+        let many = line.repeat(MOUNTS_MAX_LINES + 10);
+        assert_eq!(share_mounts(&many).len(), MOUNTS_MAX_LINES);
+    }
+
+    #[test]
+    fn converts_paths_on_mounted_shares() {
+        let w = wsl_with_shares();
+        let p = |s: &str| from_windows(s, &w);
+        let file = Some(PathBuf::from("/mnt/share-g/dir/file.xlsx"));
+        assert_eq!(p(r"\\fileserver.example\share-g$\dir\file.xlsx"), file);
+        // Doubled backslashes, slashes, and host and share in other case.
+        assert_eq!(p(r"\\\\fileserver.example\\share-g$\\dir\\file.xlsx"), file);
+        assert_eq!(p("//fileserver.example/share-g$/dir/file.xlsx"), file);
+        assert_eq!(p(r"\\FILESERVER.EXAMPLE\Share-G$\dir\file.xlsx"), file);
+        assert_eq!(
+            p(r"\\fileserver.example\share-gx\a"),
+            Some("/mnt/gx/a".into())
+        );
+        // The share itself.
+        assert_eq!(
+            p(r"\\fileserver.example\share-g$"),
+            Some("/mnt/share-g".into())
+        );
+        // The longest source wins: a folder of the share mounted apart.
+        assert_eq!(
+            p(r"\\fileserver.example\share-g$\深い 所\海 と 空.jpg"),
+            Some("/mnt/deep/海 と 空.jpg".into())
+        );
+        // `\040` in /proc/mounts is a space.
+        assert_eq!(
+            p(r"\\nas\my docs\a b.txt"),
+            Some("/mnt/my docs/a b.txt".into())
+        );
+        // Parts are compared whole: `share-g` is neither `share-g$` nor
+        // `share-gx`.
+        assert_eq!(p(r"\\fileserver.example\share-g\a"), None);
+        assert_eq!(p(r"\\fileserver.example\share-gxy\a"), None);
+        // Not mounted, not a drvfs mount, or leaving the share.
+        assert_eq!(p(r"\\elsewhere\share\a"), None);
+        assert_eq!(p(r"\\cifs\share\a"), None);
+        assert_eq!(p(r"\\other\share\a"), None);
+        assert_eq!(p(r"\\fileserver.example\share-g$\..\..\etc\passwd"), None);
+        assert_eq!(p(r"\\fileserver.example"), None);
+        // Drives and this distribution, as before.
+        assert_eq!(
+            p(r"C:\Users\me\a.txt"),
+            Some("/mnt/c/Users/me/a.txt".into())
+        );
+        assert_eq!(
+            p(r"\\wsl.localhost\Ubuntu\home\me\a.txt"),
+            Some("/home/me/a.txt".into())
+        );
+    }
+
+    #[test]
+    fn reads_shell_escaped_paths_on_shares() {
+        let w = wsl_with_shares();
+        let file = "/mnt/share-g/dir/file.xlsx";
+        let spaced = "/mnt/share-g/My Docs/報告 2026.xlsx";
+        let other = "/mnt/gx/a$b.txt";
+        let exists = only(&[file, spaced, other, W]);
+        let wp = |text: &str| windows_paths(text, &w, &exists);
+        // As the terminal of the Issue writes it.
+        assert_eq!(
+            wp(r"\\\\fileserver.example\\share-g\$\\dir\\file.xlsx"),
+            paths(&[file])
+        );
+        // Unescaped, plain and doubled, as before.
+        assert_eq!(
+            wp(r"\\fileserver.example\share-g$\dir\file.xlsx"),
+            paths(&[file])
+        );
+        assert_eq!(
+            wp(r"\\\\fileserver.example\\share-g$\\dir\\file.xlsx"),
+            paths(&[file])
+        );
+        // Spaces, Japanese and `$` in the names; several on lines, and
+        // mixed with a drive path.
+        assert_eq!(
+            wp(r"\\\\fileserver.example\\share-g\$\\My Docs\\報告 2026.xlsx"),
+            paths(&[spaced])
+        );
+        assert_eq!(
+            wp("\\\\\\\\fileserver.example\\\\share-g\\$\\\\dir\\\\file.xlsx\n\\\\\\\\FileServer.example\\\\share-gx\\\\a\\$b.txt\n"),
+            paths(&[file, other])
+        );
+        assert_eq!(
+            wp(
+                r"\\\\fileserver.example\\share-g\$\\My Docs\\報告 2026.xlsx C:\\Users\\me\\My Docs\\report 2026.pdf"
+            ),
+            paths(&[spaced, W])
+        );
+        // On a mounted share, but missing.
+        assert_eq!(wp(r"\\\\fileserver.example\\share-g\$\\gone.txt"), None);
+    }
+
+    #[test]
+    fn tells_of_a_share_that_is_not_mounted() {
+        let w = wsl_with_shares();
+        let file = "/mnt/share-g/dir/file.xlsx";
+        let exists = only(&[file, C]);
+        let route = |text: &str| route_paste(&Mode::Filer, text, &exists, Some(&w));
+        // The escaped share is mounted: a drop, though the text read as
+        // written names `share-g`, which is not.
+        assert_eq!(
+            route(r"\\\\fileserver.example\\share-g\$\\dir\\file.xlsx"),
+            PasteUse::Drop(vec![PathBuf::from(file)])
+        );
+        // Shares not mounted, written in any way.
+        let unmounted = PasteUse::Unmounted(r"\\elsewhere\pub$".into());
+        assert_eq!(route(r"\\elsewhere\pub$\a b.txt"), unmounted);
+        assert_eq!(route(r"\\\\elsewhere\\pub\$\\a b.txt"), unmounted);
+        assert_eq!(route(r#""\\elsewhere\pub$\a b.txt""#), unmounted);
+        assert_eq!(
+            route("\\\\fileserver.example\\share-g$\\dir\\file.xlsx\n\\\\elsewhere\\pub$\\a.txt\n"),
+            unmounted
+        );
+        // Mounted, but the file is missing: not a list of existing files.
+        assert_eq!(
+            route(r"\\\\fileserver.example\\share-g\$\\gone.txt"),
+            PasteUse::NotFiles
+        );
+        // WSL's own paths, drives and other text are not shares.
+        assert_eq!(route(r"\\wsl.localhost\Debian\a.txt"), PasteUse::NotFiles);
+        assert_eq!(route(r"C:\gone.txt"), PasteUse::NotFiles);
+        assert_eq!(route("hello"), PasteUse::NotFiles);
+        // Not WSL: as before.
+        assert_eq!(
+            route_paste(&Mode::Filer, r"\\elsewhere\pub$\a.txt", &exists, None),
+            PasteUse::NotFiles
+        );
+    }
+
+    #[test]
+    fn undoes_only_the_shell_escapes_of_backslashes_and_dollars() {
+        assert_eq!(unescape_shell(r"\\\\a\\b\$c"), r"\\a\b$c");
+        assert_eq!(unescape_shell(r"\\\\\\"), r"\\\");
+        assert_eq!(unescape_shell(r"C:\Users\a b"), r"C:\Users\a b");
+        assert_eq!(unescape_shell(r"a\ b\'c"), r"a\ b\'c");
     }
 }

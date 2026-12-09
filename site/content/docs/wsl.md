@@ -49,7 +49,9 @@ Install the Linux packages inside WSL (`sudo apt install poppler-utils libreoffi
 Files dropped from Explorer (or another Windows app) on the terminal arrive as Windows paths. Under WSL kura turns them into paths of the distribution before it checks that they exist, and then offers them as a drop (Copy / Move):
 
 - `C:\Users\me\a.txt`, `C:/Users/me/a.txt`, and the doubled form `C:\\Users\\me\\a.txt` that some terminals (Rio) paste become `/mnt/c/Users/me/a.txt`. The drive letter is lowercased. If `/etc/wsl.conf` sets `root` under `[automount]`, that is used instead of `/mnt/`.
-- `\\wsl.localhost\<distro>\home\me\a.txt` and `\\wsl$\<distro>\…` become `/home/me/a.txt`, when `<distro>` is this distribution (`WSL_DISTRO_NAME`). Paths of other distributions and other machines are not taken.
+- `\\wsl.localhost\<distro>\home\me\a.txt` and `\\wsl$\<distro>\…` become `/home/me/a.txt`, when `<distro>` is this distribution (`WSL_DISTRO_NAME`). Paths of other distributions are not taken.
+- `\\fileserver\share$\dir\file.xlsx` on a share of a file server becomes a path under where the share is mounted in WSL, as `/proc/mounts` shows it: with `//fileserver/share$ /mnt/share drvfs …` in `/etc/fstab`, it becomes `/mnt/share/dir/file.xlsx`. Mounts with drvfs count (WSL2 shows them as `9p` with `aname=drvfs`); host and share names are compared ignoring case, whole names only (`share` does not take `share2`), and when a folder of a share is mounted apart too, the longer one wins. A share mounted while kura runs is followed. If the share is not mounted, the status line says `This share is not mounted in WSL: \\fileserver\share$` — mount it (`sudo mount -a` after adding it to `/etc/fstab`) and drop again.
+- Terminals that escape the path as for a shell (`\\\\fileserver\\share\$\\file.xlsx`) are read too: when the paths as written do not all exist, kura undoes `\\` and `\$` and tries again.
 - Several files may come one per line, or separated by spaces, quoted (`"…"` or `'…'`) or not.
 
 ## Zone.Identifier files {#zone-identifier}

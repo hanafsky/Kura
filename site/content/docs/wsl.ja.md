@@ -49,7 +49,9 @@ WSL の中に Linux のパッケージを入れます（`sudo apt install popple
 エクスプローラー（などの Windows のアプリ）から端末に落としたファイルは、Windows のパスで届きます。WSL では、kura はそれをディストリビューションのパスに直してから実在を確かめ、ドロップとして（コピー／移動）尋ねます：
 
 - `C:\Users\me\a.txt`、`C:/Users/me/a.txt`、端末によって（Rio）貼り付けられるバックスラッシュが二重の形 `C:\\Users\\me\\a.txt` は `/mnt/c/Users/me/a.txt` になります。ドライブ文字は小文字にします。`/etc/wsl.conf` の `[automount]` に `root` があれば、`/mnt/` の代わりにそれを使います。
-- `\\wsl.localhost\<distro>\home\me\a.txt` と `\\wsl$\<distro>\…` は、`<distro>` がこのディストリビューション（`WSL_DISTRO_NAME`）のとき `/home/me/a.txt` になります。ほかのディストリビューションやほかのマシンのパスは受け取りません。
+- `\\wsl.localhost\<distro>\home\me\a.txt` と `\\wsl$\<distro>\…` は、`<distro>` がこのディストリビューション（`WSL_DISTRO_NAME`）のとき `/home/me/a.txt` になります。ほかのディストリビューションのパスは受け取りません。
+- ファイルサーバーの共有の `\\fileserver\share$\dir\file.xlsx` は、`/proc/mounts` に出ている、その共有を WSL でマウントした場所の下のパスになります。`/etc/fstab` に `//fileserver/share$ /mnt/share drvfs …` があれば `/mnt/share/dir/file.xlsx` です。対象は drvfs のマウントです（WSL2 では `9p` で `aname=drvfs` と出ます）。ホスト名と共有名は大文字と小文字を区別せず、名前全体で比べます（`share` は `share2` に合いません）。共有の中のフォルダーも別にマウントしてあれば、長いほうを採ります。kura を起動したあとでマウントした共有にも追従します。マウントしていない共有なら、ステータスラインに `この共有は WSL にマウントされていません：\\fileserver\share$` と出ます。マウントして（`/etc/fstab` に足して `sudo mount -a`）、もう一度ドロップしてください。
+- シェル向けにエスケープしてパスを渡す端末（`\\\\fileserver\\share\$\\file.xlsx`）も読めます。書かれたままのパスがすべては実在しないとき、`\\` と `\$` を戻して読み直します。
 - 複数のファイルは、1 行に 1 つでも、空白区切り（引用符 `"…"`・`'…'` の有無を問わず）でもかまいません。
 
 ## Zone.Identifier のファイル {#zone-identifier}
