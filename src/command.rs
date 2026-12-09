@@ -8359,8 +8359,14 @@ mod tests {
             // The marks are the dropped entries only, even in the folder
             // the pane showed already.
             app.left.marked.clear();
-            app.left.selected = 0; // b.txt
+            app.left.selected = app
+                .left
+                .items
+                .iter()
+                .position(|e| e.file_name() == "b.txt")
+                .unwrap();
             let _ = app.apply(Command::ToggleMark);
+            assert_eq!(shown(&app.left).2, ["b.txt".to_string()]);
             let _ = app.apply(Command::OfferDrop(dropped(outside.path())));
             let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
             assert_eq!(
@@ -8389,7 +8395,8 @@ mod tests {
                 host: "web".into(),
                 path: "/r".into(),
             };
-            app.left = Pane::with_fs(fs, remote.clone()).unwrap();
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
+            assert_eq!(app.left.location, remote);
             let _ = app.apply(Command::OfferDrop(dropped(outside.path())));
             let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
             assert_eq!(
@@ -8397,8 +8404,43 @@ mod tests {
                 Location::Local(outside.path().to_path_buf())
             );
             assert_eq!(app.left.items[app.left.selected].file_name(), "my file.txt");
-            // The host stays in the history, for Back.
-            assert!(app.left.history.entries().contains(&remote));
+            // Ctrl-o goes back to the host, on the open session.
+            let _ = app.apply(Command::HistoryBack(1));
+            assert_eq!(app.left.location, remote);
+            assert_eq!(app.pending_connect, None);
+            assert_eq!(app.left.items[0].file_name(), "a.txt");
+        }
+
+        #[test]
+        fn reveal_of_a_hidden_first_entry_tells_both_and_selects_one_shown() {
+            let (dst, _other, outside, mut app) = setup();
+            fs::write(outside.path().join(".dot"), "d").unwrap();
+            fs::write(outside.path().join("b.txt"), "b").unwrap();
+            // Dot entries hidden (`.`).
+            app.left.hiding = crate::app::Hiding::All;
+            let paths = vec![
+                outside.path().join(".dot"),
+                outside.path().join("my file.txt"),
+                dst.path().join("x"),
+            ];
+            let _ = app.apply(Command::OfferDrop(paths));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert_eq!(
+                shown(&app.left),
+                (
+                    outside.path().to_path_buf(),
+                    "my file.txt".into(),
+                    vec!["my file.txt".into()]
+                )
+            );
+            assert_eq!(
+                message(&app),
+                "Hidden by a filter: .dot; 1 dropped item(s) in other folders not shown"
+            );
+            // Alone, the filter is told of as by `reveal`.
+            let _ = app.apply(Command::OfferDrop(vec![outside.path().join(".dot")]));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert_eq!(message(&app), "Hidden by a filter: .dot");
         }
 
         #[test]

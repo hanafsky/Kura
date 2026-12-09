@@ -334,6 +334,15 @@ fn reveal_dropped(app: &mut App, paths: &[PathBuf], to: PaneType) {
         paths.iter().partition(|p| p.parent() == parent);
     let pane = app.current_pane_mut();
     let shown = pane.items.iter().any(|e| e.path() == first.as_path());
+    if !shown {
+        // The first is hidden by a filter: the cursor on the next one shown.
+        let next = here
+            .iter()
+            .find_map(|p| pane.items.iter().position(|e| e.path() == p.as_path()));
+        if let Some(pos) = next {
+            pane.selected = pos;
+        }
+    }
     if here.len() > 1 {
         let listed: Vec<usize> = pane
             .items
@@ -347,12 +356,21 @@ fn reveal_dropped(app: &mut App, paths: &[PathBuf], to: PaneType) {
             pane.mark_index(i);
         }
     }
-    // A hidden first entry was told of already; that is the news to keep.
-    if shown && !elsewhere.is_empty() {
-        let n = elsewhere.len();
+    let n = elsewhere.len();
+    if n == 0 {
+        // A hidden first entry was told of by `reveal`.
+        return;
+    }
+    if shown {
         app.notify_info(tf!(
             "{n} dropped item(s) in other folders not shown",
             "別のフォルダにある {n} 件は開いていない"
+        ));
+    } else {
+        let name = crate::archive::shown(&display_name(first));
+        app.notify_error(tt!(
+            "Hidden by a filter: {name}; {n} dropped item(s) in other folders not shown",
+            "表示の絞り込みで隠れている: {name}。別のフォルダにある {n} 件は開いていない"
         ));
     }
 }

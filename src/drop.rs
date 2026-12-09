@@ -7,7 +7,7 @@
 //! [`crate::terminal::enter`]) and [`route_paste`] decides what it is:
 //! text for the prompt being typed in, a drop when every part of it is an
 //! existing file ([`dropped_paths`]), or nothing. A drop opens the menu of
-//! [`DropOffer`] (Copy / Move / Show / Cancel), which does not depend on how the
+//! [`DropOffer`] (Copy / Move / Open their folder / Cancel), which does not depend on how the
 //! paths came: [`uri_list`] reads the `text/uri-list` of a drag and drop
 //! protocol the same way.
 
