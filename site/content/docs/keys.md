@@ -100,7 +100,7 @@ The mouse does nothing while a name is typed (search, rename, new folder, patter
 
 ### Selecting text {#select-text}
 
-While kura takes the mouse, a drag goes to kura instead of selecting text in the terminal. In the text of the `P` preview, the text viewer and the diff viewer, kura selects it itself: press the left button on the text and drag. The characters from where you pressed to where the mouse is are shown reversed, across rows and lines; letting go copies them to the clipboard, and the status line says how many. Only the text is copied: not the line numbers, the border, the other pane or the indent of a wrapped Markdown list; lines are separated by line breaks, and a line wrapped on the screen stays one line. A wide character (Japanese, for one) is taken whole, even from its right half. Letting go without moving is a click, as before.
+While kura takes the mouse, a drag goes to kura instead of selecting text in the terminal. In the text of the `P` preview, the text viewer and the diff viewer, kura selects it itself: press the left button on the text and drag. The characters from where you pressed to where the mouse is are shown reversed, across rows and lines; letting go copies them to the clipboard, and the status line says how many. Only the text is copied: not the line numbers, the border, the other pane or the indent of a wrapped Markdown list; lines are separated by line breaks, and a line wrapped on the screen stays one line. A wide character (Japanese, for one) is taken whole, even from its right half. A move of less than 2 cells (across plus down) stays a click, as before, and the clipboard is kept.
 
 - The selection stops at the edge of the text; it does not scroll. Scrolling, the next entry, the file read again, `m` or a resize drop it, and nothing is copied: an old selection never copies new text. Any key drops it too.
 - What is copied is the text as it is in the file (rendered Markdown: as shown; `m` shows the source). Tabs are not shown in these views, but are copied when they lie inside the selection.
@@ -108,7 +108,6 @@ While kura takes the mouse, a drag goes to kura instead of selecting text in the
 - It goes the way `t` goes: OSC 52 and/or the system's clipboard tools (`KURA_CLIPBOARD`).
 
 **The terminal's own selection.** Hold `Shift` while dragging to select text in the terminal anyway: this works in most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal, Rio). Copy it the terminal's way: `Ctrl+Shift+C` in Rio and most terminals on Linux, `Ctrl+C` in Windows Terminal. It takes whole rows of the screen, so the other pane, the border and the line numbers come too, and the sidebar or the other panes of herdr or tmux. On macOS, iTerm2 uses `Option` (⌥) and Terminal.app `Fn` (or turn off View > Allow Mouse Reporting there). `KURA_MOUSE=off` turns the mouse off again for one run.
-
 
 ## Drag and drop {#drop}
 

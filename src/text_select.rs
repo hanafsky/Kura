@@ -5,8 +5,9 @@
 //! - Pressing the left button on the text and moving it chooses the
 //!   characters between where it went down and where it is, across rows
 //!   and lines; they are shown reversed. Letting go copies them the way
-//!   `t` copies names ([`crate::clipboard::copy_text_for`]). Letting go
-//!   without moving is a click, as before (it does nothing on the text).
+//!   `t` copies names ([`crate::clipboard::copy_text_for`]). A move of
+//!   less than [`crate::mouse::SELECT_CELLS`] is a click, as before (it
+//!   does nothing on the text).
 //! - Which characters are under a cell is worked out from the same layout
 //!   the text is drawn with ([`crate::text_view::visible_sources`]): the
 //!   wrapping, the line numbers and the hanging indent of rendered
@@ -79,10 +80,42 @@ pub struct Point {
 #[derive(Debug, PartialEq, Eq)]
 pub struct TooLong;
 
-fn line_chars(doc: &TextDoc, line: usize) -> Vec<char> {
-    doc.lines.get(line).map_or_else(Vec::new, |l| {
-        l.spans.iter().flat_map(|s| s.content.chars()).collect()
-    })
+/// The characters of the lines of a document, each split out once (a
+/// line may be megabytes long: a minified file).
+struct Lines<'a> {
+    doc: &'a TextDoc,
+    split: Vec<(usize, Vec<char>)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many lines were split into characters (in this test thread).
+    static SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl<'a> Lines<'a> {
+    fn new(doc: &'a TextDoc) -> Self {
+        Lines {
+            doc,
+            split: Vec::new(),
+        }
+    }
+
+    fn get(&mut self, line: usize) -> &[char] {
+        let at = match self.split.iter().position(|(l, _)| *l == line) {
+            Some(at) => at,
+            None => {
+                #[cfg(test)]
+                SPLITS.with(|n| n.set(n.get() + 1));
+                let chars = self.doc.lines.get(line).map_or_else(Vec::new, |l| {
+                    l.spans.iter().flat_map(|s| s.content.chars()).collect()
+                });
+                self.split.push((line, chars));
+                self.split.len() - 1
+            }
+        };
+        &self.split[at].1
+    }
 }
 
 /// Columns a character takes, as the text views count them.
@@ -111,7 +144,7 @@ fn row_end(rows: &[RowSource], r: usize) -> Point {
 /// place: the start of the row (left of it), its end (right of it), the
 /// start of the first row (above) or the end of the last (below).
 fn cell_bounds(
-    doc: &TextDoc,
+    lines: &mut Lines,
     rows: &[RowSource],
     inner: Rect,
     (x, y): (u16, u16),
@@ -138,7 +171,7 @@ fn cell_bounds(
     if x < col {
         return Some((start, start));
     }
-    let chars = line_chars(doc, row.line);
+    let chars = lines.get(row.line);
     for k in row.chars.clone() {
         let w = chars.get(k).copied().map_or(0, width);
         if w > 0 && x < col + w {
@@ -166,9 +199,9 @@ fn cell_bounds(
 
 /// The places the choice `sel` starts and ends at in `doc` laid out as
 /// `rows` (`None` when nothing is drawn).
-fn range_in(doc: &TextDoc, rows: &[RowSource], sel: &Selection) -> Option<(Point, Point)> {
-    let a = cell_bounds(doc, rows, sel.view.inner, sel.anchor)?;
-    let h = cell_bounds(doc, rows, sel.view.inner, sel.head)?;
+fn range_in(lines: &mut Lines, rows: &[RowSource], sel: &Selection) -> Option<(Point, Point)> {
+    let a = cell_bounds(lines, rows, sel.view.inner, sel.anchor)?;
+    let h = cell_bounds(lines, rows, sel.view.inner, sel.head)?;
     Some((a.0.min(h.0), a.1.max(h.1)))
 }
 
@@ -215,23 +248,22 @@ pub fn text_between(
 /// The text chosen by `sel` in `doc` (drawn as `sel.view`).
 pub fn selected_text(doc: &TextDoc, sel: &Selection, max: usize) -> Result<String, TooLong> {
     let rows = rows_of(doc, &sel.view);
-    match range_in(doc, &rows, sel) {
+    match range_in(&mut Lines::new(doc), &rows, sel) {
         Some((start, end)) if start < end => text_between(doc, start, end, max),
         _ => Ok(String::new()),
     }
 }
 
 /// Show the characters chosen by `sel` reversed in `buf`, where `doc`
-/// was just drawn as `sel.view`. Only the text: not the line numbers or
-/// the hanging indent.
-pub fn paint(buf: &mut Buffer, doc: &TextDoc, sel: &Selection) {
+/// was just drawn as `sel.view` laid out as `rows`. Only the text: not
+/// the line numbers or the hanging indent.
+pub fn paint(buf: &mut Buffer, doc: &TextDoc, sel: &Selection, rows: &[RowSource]) {
     let inner = sel.view.inner;
-    let rows = rows_of(doc, &sel.view);
-    let Some((start, end)) = range_in(doc, &rows, sel) else {
+    let mut lines = Lines::new(doc);
+    let Some((start, end)) = range_in(&mut lines, rows, sel) else {
         return;
     };
     let reversed = Style::default().add_modifier(Modifier::REVERSED);
-    let mut chars: (usize, Vec<char>) = (usize::MAX, Vec::new());
     for (r, row) in rows.iter().enumerate() {
         let (Ok(dy), true) = (
             u16::try_from(r),
@@ -239,13 +271,11 @@ pub fn paint(buf: &mut Buffer, doc: &TextDoc, sel: &Selection) {
         ) else {
             continue;
         };
-        if chars.0 != row.line {
-            chars = (row.line, line_chars(doc, row.line));
-        }
+        let chars = lines.get(row.line);
         let y = inner.y.saturating_add(dy);
         let mut col = text_x(inner, row);
         for k in row.chars.clone() {
-            let w = chars.1.get(k).copied().map_or(0, width);
+            let w = chars.get(k).copied().map_or(0, width);
             let p = Point {
                 line: row.line,
                 ch: k,
@@ -407,13 +437,14 @@ mod tests {
         for doc in &docs {
             let (view, buf) = drawn(doc, 20, 12, None);
             let rows = rows_of(doc, &view);
+            let mut lines = Lines::new(doc);
             let mut on_text = 0;
             for (y, row) in (view.inner.y..view.inner.bottom()).zip(&rows) {
                 let mut last: Option<(Point, Point)> = None;
                 // After the hanging indent.
                 let from = text_x(view.inner, row);
                 for x in u16::try_from(from).unwrap()..view.inner.right() {
-                    let (s, e) = cell_bounds(doc, &rows, view.inner, (x, y)).unwrap();
+                    let (s, e) = cell_bounds(&mut lines, &rows, view.inner, (x, y)).unwrap();
                     let symbol = buf[(x, y)].symbol();
                     if s < e {
                         on_text += 1;
@@ -514,6 +545,34 @@ mod tests {
         };
         let (_, buf) = drawn(&doc, 12, 6, Some(&other));
         assert!(!buf[(x, y)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn a_long_line_is_laid_out_and_split_once_per_draw() {
+        // One line of a minified file, wrapped over the whole view.
+        let doc = TextDoc::plain("t".into(), &"abcdefgh ".repeat(200_000));
+        let (view, _) = drawn(&doc, 40, 12, None);
+        let sel = Selection {
+            view,
+            anchor: (tx(&view) + 3, view.inner.y + 1),
+            head: (tx(&view) + 20, view.inner.y + 8),
+            moved: true,
+        };
+        let count = |n: &'static std::thread::LocalKey<std::cell::Cell<usize>>| {
+            n.with(std::cell::Cell::take)
+        };
+        count(&text_view::LAYOUTS);
+        count(&SPLITS);
+        let (_, buf) = drawn(&doc, 40, 12, Some(&sel));
+        assert!(buf[(tx(&view) + 3, view.inner.y + 1)]
+            .modifier
+            .contains(Modifier::REVERSED));
+        assert_eq!(count(&text_view::LAYOUTS), 1, "laid out once");
+        assert_eq!(count(&SPLITS), 1, "the line is split once");
+        // Copying: laid out and split once too.
+        assert!(!selected_text(&doc, &sel, MAX_BYTES).unwrap().is_empty());
+        assert_eq!(count(&text_view::LAYOUTS), 1);
+        assert_eq!(count(&SPLITS), 1);
     }
 
     #[test]

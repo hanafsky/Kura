@@ -57,6 +57,10 @@ pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// Cells (across plus down) an entry has to be dragged before it can be
 /// dropped on the other pane: a shorter move stays a click.
 pub const DRAG_CELLS: u16 = 3;
+/// Cells (across plus down) the mouse has to move from where it went down
+/// on text before it chooses text: a hand that shakes by a cell still
+/// clicks (and the clipboard is kept).
+pub const SELECT_CELLS: u16 = 2;
 
 /// `ratio` within [`MIN_RATIO`]..=[`MAX_RATIO`].
 pub fn clamp_ratio(ratio: u16) -> u16 {
@@ -293,6 +297,21 @@ struct ItemDrag {
     over: Option<PaneType>,
 }
 
+/// The button went down on text: where, and the cell the mouse was last
+/// at once it moved [`SELECT_CELLS`] (`None` before: still a click).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TextDrag {
+    start: (u16, u16),
+    last: Option<(u16, u16)>,
+}
+
+impl TextDrag {
+    /// The mouse is at `(x, y)`: whether text is being chosen now.
+    fn chooses(&self, (x, y): (u16, u16)) -> bool {
+        self.last.is_some() || x.abs_diff(self.start.0) + y.abs_diff(self.start.1) >= SELECT_CELLS
+    }
+}
+
 /// Mouse state between events: the last click (for double clicks), the
 /// pane border being dragged and the last wheel event.
 #[derive(Debug)]
@@ -304,9 +323,8 @@ pub struct MouseState {
     pen: bool,
     /// An entry of a file list is being dragged.
     item: Option<ItemDrag>,
-    /// Text is being chosen ([`crate::text_select`]): the cell the mouse
-    /// was last at.
-    text: Option<(u16, u16)>,
+    /// The button went down on text ([`crate::text_select`]).
+    text: Option<TextDrag>,
     /// Rows the wheel moves in a list, the text viewer and the diff.
     wheel_rows: usize,
     /// The last wheel event where the wheel steps through files or pages:
@@ -397,7 +415,10 @@ impl MouseState {
                 if on_text {
                     self.last_click = None;
                     self.item = None;
-                    self.text = Some((x, y));
+                    self.text = Some(TextDrag {
+                        start: (x, y),
+                        last: None,
+                    });
                     return MouseAction::of(Command::SelectTextStart { col: x, row: y });
                 }
                 self.text = None;
@@ -414,13 +435,28 @@ impl MouseState {
                 action
             }
             MouseEventKind::Drag(MouseButton::Left) if self.text.is_some() => {
-                // Only when it reaches another cell.
-                (self.text.replace((x, y)) != Some((x, y)))
-                    .then(|| MouseAction::of(Command::SelectTextTo { col: x, row: y }))?
+                let text = self.text.as_mut()?;
+                // From a move of a few cells on, and only when it reaches
+                // another cell.
+                if !text.chooses((x, y)) || text.last == Some((x, y)) {
+                    return None;
+                }
+                text.last = Some((x, y));
+                MouseAction::of(Command::SelectTextTo { col: x, row: y })
             }
             MouseEventKind::Up(MouseButton::Left) if self.text.is_some() => {
-                self.text = None;
-                MouseAction::of(Command::SelectTextEnd)
+                let text = self.text.take()?;
+                // Up to where it is let go (it may have moved since the last
+                // drag); a short move stays a click.
+                let mut commands = Vec::new();
+                if text.chooses((x, y)) && text.last != Some((x, y)) {
+                    commands.push(Command::SelectTextTo { col: x, row: y });
+                }
+                commands.push(Command::SelectTextEnd);
+                Some(MouseAction {
+                    commands,
+                    enter: false,
+                })
             }
             MouseEventKind::Drag(MouseButton::Left) if self.item.is_some() => {
                 self.drag_item(map, mode, x, y)
@@ -1407,6 +1443,52 @@ mod tests {
         // Outside the text: nothing starts.
         assert_eq!(at(down(0, 0)), []);
         assert_eq!(at(drag(5, 3)), []);
+    }
+
+    #[test]
+    fn a_shaking_click_stays_a_click_and_the_end_is_where_it_is_let_go() {
+        let t = Instant::now();
+        let map = ScreenMap {
+            text: text_at(Rect::new(1, 2, 78, 10)),
+            ..ScreenMap::default()
+        };
+        let viewer = viewer_mode();
+        let mut m = MouseState::default();
+        let mut at = |e| cmds(m.translate(&map, &viewer, 500, false, e, t));
+        // Moved by one cell: still a click (no text is chosen).
+        assert_eq!(
+            at(down(5, 3)),
+            [Command::SelectTextStart { col: 5, row: 3 }]
+        );
+        assert_eq!(at(drag(6, 3)), []);
+        assert_eq!(at(up(6, 3)), [Command::SelectTextEnd]);
+        assert_eq!(at(down(5, 3)).len(), 1);
+        assert_eq!(at(drag(5, 4)), []);
+        assert_eq!(at(up(5, 4)), [Command::SelectTextEnd]);
+        // Two cells: chosen; back near the start it stays chosen.
+        assert_eq!(at(down(5, 3)).len(), 1);
+        assert_eq!(at(drag(7, 3)), [Command::SelectTextTo { col: 7, row: 3 }]);
+        assert_eq!(at(drag(6, 3)), [Command::SelectTextTo { col: 6, row: 3 }]);
+        assert_eq!(at(up(6, 3)), [Command::SelectTextEnd]);
+        // Let go elsewhere than the last drag (or with no drag at all):
+        // up to there.
+        assert_eq!(at(down(5, 3)).len(), 1);
+        assert_eq!(at(drag(9, 3)), [Command::SelectTextTo { col: 9, row: 3 }]);
+        assert_eq!(
+            at(up(12, 5)),
+            [
+                Command::SelectTextTo { col: 12, row: 5 },
+                Command::SelectTextEnd
+            ]
+        );
+        assert_eq!(at(down(5, 3)).len(), 1);
+        assert_eq!(
+            at(up(5, 6)),
+            [
+                Command::SelectTextTo { col: 5, row: 6 },
+                Command::SelectTextEnd
+            ]
+        );
     }
 
     #[test]

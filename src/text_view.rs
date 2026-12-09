@@ -567,6 +567,8 @@ fn visible(
     height: u16,
     offset: usize,
 ) -> Vec<(RowSource, Line<'static>)> {
+    #[cfg(test)]
+    LAYOUTS.with(|n| n.set(n.get() + 1));
     let offset = clamp_offset(doc, width, height, offset);
     let text_width = text_width(width, height);
     let height = height as usize;
@@ -610,6 +612,12 @@ fn visible(
     rows.into_iter().skip(skip).take(height).collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`visible`] laid out a document (in this test thread).
+    pub static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where each row [`visible_rows`] draws comes from ([`RowSource`]),
 /// top to bottom.
 pub fn visible_sources(doc: &TextDoc, width: u16, height: u16, offset: usize) -> Vec<RowSource> {
@@ -623,20 +631,29 @@ pub fn visible_sources(doc: &TextDoc, width: u16, height: u16, offset: usize) ->
 /// `offset` display rows: wrapped content with a relative line number
 /// (the count to type before `j`) in front of each row. An offset past the
 /// end shows the last full page (see [`clamp_offset`]).
+#[cfg(test)]
 pub fn visible_rows(doc: &TextDoc, width: u16, height: u16, offset: usize) -> Vec<Line<'static>> {
+    numbered(visible(doc, width, height, offset), height).0
+}
+
+/// The rows of [`visible`] with their line numbers in front, and where
+/// each comes from.
+fn numbered(
+    rows: Vec<(RowSource, Line<'static>)>,
+    height: u16,
+) -> (Vec<Line<'static>>, Vec<RowSource>) {
     let number_width = number_cols(height) - 1;
-    visible(doc, width, height, offset)
-        .into_iter()
+    rows.into_iter()
         .enumerate()
-        .map(|(i, (_, row))| {
+        .map(|(i, (source, row))| {
             let mut spans = vec![Span::styled(
                 format!("{i:>number_width$} "),
                 Style::default().fg(Color::DarkGray),
             )];
             spans.extend(row.spans);
-            Line::from(spans)
+            (Line::from(spans), source)
         })
-        .collect()
+        .unzip()
 }
 
 /// Number of rows [`wrap_line`] makes of `line`, without building them.
@@ -688,7 +705,11 @@ pub fn draw(
     };
     let inner = block.inner(area);
     let offset = clamp_offset(doc, inner.width, inner.height, offset);
-    let rows = visible_rows(doc, inner.width, inner.height, offset);
+    // Laid out once, for the text and for the choice on it.
+    let (rows, sources) = numbered(
+        visible(doc, inner.width, inner.height, offset),
+        inner.height,
+    );
     f.render_widget(Paragraph::new(rows).block(block), area);
     let view = crate::text_select::TextView {
         inner,
@@ -696,7 +717,7 @@ pub fn draw(
         doc: doc.id,
     };
     if let Some(sel) = selection.filter(|s| s.view == view) {
-        crate::text_select::paint(f.buffer_mut(), doc, sel);
+        crate::text_select::paint(f.buffer_mut(), doc, sel, &sources);
     }
     ((inner.width, inner.height), offset, view)
 }
