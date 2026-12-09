@@ -1806,7 +1806,7 @@ mod tests {
         // `q` cancels, never quits; other keys do nothing (`t` too).
         assert_eq!(run(&m, &[KeyCode::Esc]), [Command::Back]);
         assert_eq!(run(&m, &[ch('q')]), [Command::Back]);
-        assert!(run(&m, &[ch('t'), ch('y'), ch('x')]).is_empty());
+        assert!(run(&m, &[ch('t'), ch('y'), ch('x'), ch('?')]).is_empty());
     }
 
     #[test]

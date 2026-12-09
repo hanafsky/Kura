@@ -234,7 +234,7 @@ The command runs in the active pane's folder. Afterwards both panes are read aga
 
 ### The command menu
 
-`:` lists the commands of the config file in the active pane: `j` / `k` move, `Enter` runs the highlighted one, `:`, `q` or `Esc` closes the menu. Its keys are the mode `commands`.
+`:` lists the commands of the config file in the active pane, then kura's own (Copy names / paths, `t`; see [Copying names and paths](@/docs/keys.md#copy-names)): `j` / `k` move, `Enter` runs the highlighted one, `:`, `q` or `Esc` closes the menu. Its keys are the mode `commands`.
 
 Quitting (`q`) while background commands still run asks first: `N command(s) still running. Quit anyway? (y/n)`. `y` quits and leaves them running; any other key cancels.
 
