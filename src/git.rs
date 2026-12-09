@@ -474,11 +474,14 @@ mod tests {
         for stuck in ["rev-parse", "status"] {
             let tmp = tempfile::tempdir().unwrap();
             let (git, pid) = fake_git(tmp.path(), stuck);
-            let limit = Duration::from_millis(500);
+            let limit = Duration::from_millis(1500);
             let (got, took) = read_on_thread(&git, tmp.path(), limit, || false);
             assert_eq!(got, None, "{stuck}: the status is unknown");
             assert!(took >= limit, "{stuck}: stopped early ({took:?})");
-            assert!(took < Duration::from_secs(5), "{stuck}: took {took:?}");
+            assert!(
+                took < limit + Duration::from_secs(3),
+                "{stuck}: took {took:?}"
+            );
             assert!(gone(&pid), "{stuck}: its sleep was left running");
         }
     }
