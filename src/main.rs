@@ -92,6 +92,7 @@ mod terminal;
 #[cfg(unix)]
 mod test_socket;
 mod text_load;
+mod text_select;
 mod text_view;
 mod ui;
 mod undo;

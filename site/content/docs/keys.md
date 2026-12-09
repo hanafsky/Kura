@@ -91,13 +91,23 @@ The mouse is off by default, so that a drag selects text in the terminal. `[gene
 | Wheel in the preview (`Enter`, also over the whole screen) | Next / previous image, video or document; the pages of a PDF or Office document. Wheel events within 150 ms of each other are one step (here and over the `P` preview), so one flick of a trackpad does not skip many |
 | Wheel over the `P` preview | Next / previous entry of the file list |
 | Drag an entry onto the other pane | Copy or move it there: a menu asks (see [Drag and drop](#drop)). With marks, the marked entries go. The other pane's border lights up while the entry is over it; a short move stays a click |
+| Drag over text in the `P` preview, the text viewer or the diff | Choose characters, across rows and lines (shown reversed), and copy them when you let go, the way `t` copies names (`KURA_CLIPBOARD`). See [Selecting text](#select-text) |
 | Drag the border between the panes | Change their widths, also with the `P` preview and the `Enter` preview. Each pane keeps at least 12 columns, and the share is kept when the terminal is resized (while kura runs; `[startup] pane_ratio` sets the start). `{` / `}` / `_` do the same from the keyboard |
 
 The mouse does nothing while a name is typed (search, rename, new folder, pattern) or a dialog asks a question.
 
-**Selecting text.** While kura takes the mouse, a drag goes to kura instead of selecting text. Hold `Shift` while dragging to select text anyway: this works in most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal). On macOS, iTerm2 uses `Option` (⌥) and Terminal.app `Fn` (or turn off View > Allow Mouse Reporting there). `KURA_MOUSE=off` turns the mouse off again for one run.
-
 {{ <clip name="mouse" lang="en" /> }}
+
+### Selecting text {#select-text}
+
+While kura takes the mouse, a drag goes to kura instead of selecting text in the terminal. In the text of the `P` preview, the text viewer and the diff viewer, kura selects it itself: press the left button on the text and drag. The characters from where you pressed to where the mouse is are shown reversed, across rows and lines; letting go copies them to the clipboard, and the status line says how many. Only the text is copied: not the line numbers, the border, the other pane or the indent of a wrapped Markdown list; lines are separated by line breaks, and a line wrapped on the screen stays one line. A wide character (Japanese, for one) is taken whole, even from its right half. A move of less than 2 cells (across plus down) stays a click, as before, and the clipboard is kept.
+
+- The selection stops at the edge of the text; it does not scroll. Scrolling, the next entry, the file read again, `m` or a resize drop it, and nothing is copied: an old selection never copies new text. Any key drops it too.
+- What is copied is the text as it is in the file (rendered Markdown: as shown; `m` shows the source). Tabs are not shown in these views, but are copied when they lie inside the selection.
+- At most 64 KiB is copied at once (some terminals take no more through OSC 52); a longer selection is not copied at all, and the status line says so.
+- It goes the way `t` goes: OSC 52 and/or the system's clipboard tools (`KURA_CLIPBOARD`).
+
+**The terminal's own selection.** Hold `Shift` while dragging to select text in the terminal anyway: this works in most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal, Windows Terminal, Rio). Copy it the terminal's way: `Ctrl+Shift+C` in Rio and most terminals on Linux, `Ctrl+C` in Windows Terminal. It takes whole rows of the screen, so the other pane, the border and the line numbers come too, and the sidebar or the other panes of herdr or tmux. On macOS, iTerm2 uses `Option` (⌥) and Terminal.app `Fn` (or turn off View > Allow Mouse Reporting there). `KURA_MOUSE=off` turns the mouse off again for one run.
 
 ## Drag and drop {#drop}
 
@@ -107,10 +117,13 @@ The mouse does nothing while a name is typed (search, rename, new folder, patter
 | --- | --- |
 | `c` / `Enter` | Copy them here (the default) |
 | `m` | Move them here |
+| `o` | Open the folder they are in, in this pane, without taking them in (dropped from outside) |
 | `h` / `l` | Into the left / right pane's folder (dropped from outside) |
 | `Esc` / `q` | Cancel |
 
 `j` / `k` and `↓` / `↑` move in the menu, and a click chooses a row. Copying and moving work as `c` / `m`: a name already taken asks Overwrite / Skip / Keep both, `u` takes it back, and it is in `kura log`. On an ssh host the files are uploaded. A file moved into the folder it is in, and a folder dropped into itself, are refused; a file copied into its own folder is kept as `name (copy)`.
+
+`o` leaves the files where they are: the pane opens the folder of the first one, with the cursor on it, like "Show in Finder" (so a dropped folder is selected in its parent; `Enter` goes in). The others in that folder are marked, ready for `c`, `m`, `d` and the like; those in other folders are left out, and the status line counts them. If the first one is hidden by a filter (a dot file, `[startup] hide`), the cursor goes to the next one shown, and the status line says both. A pane on an ssh host or inside an archive switches to the local files, as the files dropped are local; `Ctrl-o` goes back.
 
 Pasted text counts as a drop only when every path in it exists (absolute paths or `file://` URLs; escaped with `\`, quoted, or one per line). Under WSL, Windows paths dropped from Windows apps count too (`C:\…` as `/mnt/c/…`, `\\wsl.localhost\<distro>\…` as `/…`; see [WSL](@/docs/wsl.md#drop-from-windows)). Other text pasted on the file list is not run as keys. While a name is typed (search, rename, new folder, pattern, a note of the red pen, the `z` list), a paste goes into the prompt as text, also for dropped files (line breaks are left out).
 

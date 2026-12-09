@@ -5,7 +5,7 @@
 //! prefix, `gg` / `G`, `q`, text input, dialogs, `Ctrl` in the viewer).
 
 use crate::i18n::tt;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::{backend::Backend, Terminal};
 use std::ops::ControlFlow;
 use std::sync::mpsc;
@@ -374,6 +374,7 @@ const DROP_KEYS: Bindings = &[
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char('c'), Command::DropChoose(DropChoice::Copy)),
     (KeyCode::Char('m'), Command::DropChoose(DropChoice::Move)),
+    (KeyCode::Char('o'), Command::DropChoose(DropChoice::Reveal)),
     (
         KeyCode::Char('h'),
         Command::DropInto(crate::mode::PaneType::Left),
@@ -1038,6 +1039,8 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
     // A status message stays until the next key press.
     app.message = None;
     app.touched();
+    // So does text chosen with the mouse.
+    app.clear_text_selection();
     if let Some(cmd) = keys.translate(&app.mode, key) {
         return run_command(terminal, app, keys, cmd);
     }
@@ -1113,8 +1116,10 @@ fn handle_mouse<B: Backend<Error = io::Error> + Write>(
         ev,
         Instant::now(),
     );
+    // Text chosen with the mouse stays until the button goes down again.
+    let cleared = matches!(ev.kind, MouseEventKind::Down(_)) && app.clear_text_selection();
     let Some(action) = action else {
-        return Ok(ControlFlow::Continue(false));
+        return Ok(ControlFlow::Continue(cleared));
     };
     app.message = None;
     app.touched();
@@ -1780,6 +1785,10 @@ mod tests {
         assert_eq!(run(&d, &[KeyCode::Enter]), [Command::Open]);
         assert_eq!(run(&d, &[ch('c')]), [Command::DropChoose(DropChoice::Copy)]);
         assert_eq!(run(&d, &[ch('m')]), [Command::DropChoose(DropChoice::Move)]);
+        assert_eq!(
+            run(&d, &[ch('o')]),
+            [Command::DropChoose(DropChoice::Reveal)]
+        );
         use crate::mode::PaneType::{Left, Right};
         assert_eq!(run(&d, &[ch('h')]), [Command::DropInto(Left)]);
         assert_eq!(run(&d, &[KeyCode::Left]), [Command::DropInto(Left)]);

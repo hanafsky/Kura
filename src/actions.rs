@@ -275,7 +275,8 @@ fn into_itself_error(transfer: &Transfer, p: &Path) -> Text {
 /// An answer in the drop menu ([`Mode::Drop`]): copy or move the dropped
 /// entries into the folder of the pane they were dropped on, like `c` /
 /// `m` (collisions, progress, undo, the log of what the user did and the
-/// AI guard included).
+/// AI guard included), or open the folder they are in
+/// ([`reveal_dropped`]).
 pub fn choose_drop(app: &mut App, choice: DropChoice) {
     let Mode::Drop { offer, .. } = std::mem::replace(&mut app.mode, Mode::Filer) else {
         return;
@@ -283,6 +284,13 @@ pub fn choose_drop(app: &mut App, choice: DropChoice) {
     let moving = match choice {
         DropChoice::Copy => false,
         DropChoice::Move => true,
+        DropChoice::Reveal => {
+            // Only offered for files from outside.
+            if offer.from == DropFrom::Outside {
+                reveal_dropped(app, &offer.paths, offer.to);
+            }
+            return;
+        }
         DropChoice::Cancel => {
             app.notify_info(Tr::new("Drop cancelled", "ドロップをやめた"));
             return;
@@ -296,6 +304,74 @@ pub fn choose_drop(app: &mut App, choice: DropChoice) {
             }
             transfer_items(app, offer.paths, moving);
         }
+    }
+}
+
+/// Open the folder of local files dropped from outside kura in the pane
+/// `to` (made the active one), without taking them in: the folder of the
+/// first, with the cursor on it, as [`Command::Reveal`] does. A pane on an
+/// ssh host or in an archive switches to the local files; `Back` returns.
+///
+/// When more of them are in that folder, they are marked, ready for `c`,
+/// `m`, `d` and the like. Those in other folders are left out and counted
+/// on the status line. A dropped folder is selected in its parent, as a
+/// file is (`Enter` goes in).
+///
+/// [`Command::Reveal`]: crate::command::Command::Reveal
+fn reveal_dropped(app: &mut App, paths: &[PathBuf], to: PaneType) {
+    let Some(first) = paths.first() else {
+        return;
+    };
+    if app.active != to {
+        app.switch_pane();
+    }
+    if !app.reveal(first) {
+        return;
+    }
+    let parent = first.parent();
+    // Compared as given: no more reads of the disk than opening the folder.
+    let (here, elsewhere): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        paths.iter().partition(|p| p.parent() == parent);
+    let pane = app.current_pane_mut();
+    let shown = pane.items.iter().any(|e| e.path() == first.as_path());
+    if !shown {
+        // The first is hidden by a filter: the cursor on the next one shown.
+        let next = here
+            .iter()
+            .find_map(|p| pane.items.iter().position(|e| e.path() == p.as_path()));
+        if let Some(pos) = next {
+            pane.selected = pos;
+        }
+    }
+    if here.len() > 1 {
+        let listed: Vec<usize> = pane
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| here.iter().any(|p| e.path() == p.as_path()))
+            .map(|(i, _)| i)
+            .collect();
+        pane.marked.clear();
+        for i in listed {
+            pane.mark_index(i);
+        }
+    }
+    let n = elsewhere.len();
+    if n == 0 {
+        // A hidden first entry was told of by `reveal`.
+        return;
+    }
+    if shown {
+        app.notify_info(tf!(
+            "{n} dropped item(s) in other folders not shown",
+            "別のフォルダにある {n} 件は開いていない"
+        ));
+    } else {
+        let name = crate::archive::shown(&display_name(first));
+        app.notify_error(tt!(
+            "Hidden by a filter: {name}; {n} dropped item(s) in other folders not shown",
+            "表示の絞り込みで隠れている: {name}。別のフォルダにある {n} 件は開いていない"
+        ));
     }
 }
 

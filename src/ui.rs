@@ -96,8 +96,16 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         // The offset is limited to the current size here, so that it also
         // follows a terminal resize; at the end it stays at the end.
         let wanted = if *at_end { usize::MAX } else { *offset };
-        let (size, clamped) = text_view::draw(f, content_area, block, doc, wanted);
+        let (size, clamped, view) = text_view::draw(
+            f,
+            content_area,
+            block,
+            doc,
+            wanted,
+            app.text_selection.as_ref(),
+        );
         *offset = clamped;
+        screen.text = Some(view);
         app.viewer_size = Some(size);
     } else {
         let (left_area, right_area) = mouse::split_panes(content_area, app.pane_ratio);
@@ -361,7 +369,13 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 if app.pane_preview_shows_media() {
                     draw_media_preview(f, preview_area, app);
                 } else if let Some(preview) = &app.text_preview {
-                    draw_text_preview(f, preview_area, &preview.content, &app.keymap);
+                    screen.text = draw_text_preview(
+                        f,
+                        preview_area,
+                        &preview.content,
+                        &app.keymap,
+                        app.text_selection.as_ref(),
+                    );
                 }
             }
             _ => {
@@ -515,6 +529,13 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     }
 
     draw_status_line(f, chunks[2], app);
+    // A choice made in a view that is no longer drawn is dropped.
+    if app
+        .text_selection
+        .is_some_and(|s| Some(s.view) != screen.text)
+    {
+        app.text_selection = None;
+    }
     app.screen = screen;
 
     if let Some(footer) = footer_area {
@@ -614,17 +635,18 @@ fn highlight_border(f: &mut Frame, area: Rect) {
 }
 
 /// The drop menu ([`Mode::Drop`]): what was dropped, where to, and
-/// Copy / Move / Cancel. Returns where the list is, for the mouse.
+/// its choices ([`crate::drop::DropOffer::choices`]). Returns where the
+/// list is, for the mouse.
 fn draw_drop_menu(
     f: &mut Frame,
     offer: &crate::drop::DropOffer,
     selected: usize,
     to: &str,
 ) -> ListArea {
-    use crate::drop::DropChoice;
+    let choices = offer.choices();
     let area = f.area();
     let mut popup = centered_rect(50, 20, area);
-    popup.height = u16::try_from(DropChoice::ALL.len())
+    popup.height = u16::try_from(choices.len())
         .unwrap_or(u16::MAX)
         .saturating_add(2)
         .min(area.height);
@@ -637,7 +659,7 @@ fn draw_drop_menu(
     let title = tf!(" Drop {what} into {to} ", " {what} を {to} へ ");
     let bottom = (offer.from == crate::drop::DropFrom::Outside)
         .then(|| Tr::new(" h/l: choose the pane ", " h/l: ペインを選ぶ ").get());
-    let texts: Vec<String> = DropChoice::ALL
+    let texts: Vec<String> = choices
         .iter()
         .map(|choice| format!("{:<4}{}", choice.key(), choice.label().get()))
         .collect();
@@ -674,7 +696,7 @@ fn draw_drop_menu(
     ListArea {
         area: popup,
         offset: 0,
-        len: DropChoice::ALL.len(),
+        len: choices.len(),
     }
 }
 
@@ -2612,12 +2634,14 @@ fn draw_media_preview(f: &mut Frame, area: Rect, app: &mut App) {
 }
 
 /// Text preview pane (`P`): the file's first lines, or why there are none.
+/// Returns where the text was drawn, for the mouse.
 fn draw_text_preview(
     f: &mut Frame,
     area: Rect,
     content: &PreviewContent,
     keymap: &crate::keymap::Keymap,
-) {
+    selection: Option<&crate::text_select::Selection>,
+) -> Option<crate::text_select::TextView> {
     let title = match content {
         PreviewContent::Text(doc) => crate::archive::shown(&doc.title),
         PreviewContent::Message(_) => Tr::new("Preview", "プレビュー").get().to_string(),
@@ -2632,14 +2656,15 @@ fn draw_text_preview(
         ))
         .title_bottom(hint_footer(&crate::hints::pane_preview(keymap), area));
     match content {
-        PreviewContent::Text(doc) => {
-            text_view::draw(f, area, block, doc, 0);
+        PreviewContent::Text(doc) => Some(text_view::draw(f, area, block, doc, 0, selection).2),
+        PreviewContent::Message(msg) => {
+            f.render_widget(
+                Paragraph::new(Span::styled(msg.as_str(), Style::default().fg(Color::Gray)))
+                    .block(block),
+                area,
+            );
+            None
         }
-        PreviewContent::Message(msg) => f.render_widget(
-            Paragraph::new(Span::styled(msg.as_str(), Style::default().fg(Color::Gray)))
-                .block(block),
-            area,
-        ),
     }
 }
 
@@ -3233,7 +3258,13 @@ mod tests {
         let doc = crate::text_view::TextDoc::plain(EVIL.into(), "x");
         let content = PreviewContent::Text(doc);
         harmless(&dialog_rows(80, 10, |f| {
-            draw_text_preview(f, f.area(), &content, &crate::keymap::Keymap::default());
+            draw_text_preview(
+                f,
+                f.area(),
+                &content,
+                &crate::keymap::Keymap::default(),
+                None,
+            );
         }));
         let (_tmp, mut app) = evil_app();
         let _ = app.apply(crate::command::Command::Open);
@@ -5167,10 +5198,11 @@ mod tests {
             );
             assert!(rows.iter().any(|r| r.contains("c   ここへコピー")));
             assert!(rows.iter().any(|r| r.contains("m   ここへ移動")));
+            assert!(rows.iter().any(|r| r.contains("o   その場所をここで開く")));
             assert!(rows.iter().any(|r| r.contains("やめる")));
             assert!(rows.iter().any(|r| r.contains("h/l: ペインを選ぶ")));
             let list = app.screen.list.expect("the menu is clickable");
-            assert_eq!(list.len, 3);
+            assert_eq!(list.len, 4);
             // The pane they go into is lit; `l` makes it the right one,
             // named in the title.
             let (left, right) = crate::mouse::split_panes(Rect::new(0, 1, 80, 22), app.pane_ratio);
