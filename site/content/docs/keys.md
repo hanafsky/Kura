@@ -212,7 +212,7 @@ After `S`. The first row, `Local`, brings the pane back to the local directory i
 
 ## History list
 
-After `H`. The directories this pane showed, newest first; `*` marks where the pane is. Directories on an ssh host show as `host:/path`, the home as `~`; local ones that no longer exist are dimmed and marked `(gone)`.
+After `H`. The directories this pane showed, newest first, also before kura last started (see [The history across restarts](@/docs/basics.md#history-file)); `*` marks where the pane is. Directories on an ssh host show as `host:/path`, the home as `~`; local ones that no longer exist are dimmed and marked `(gone)`.
 
 | Key | Action |
 | --- | --- |
