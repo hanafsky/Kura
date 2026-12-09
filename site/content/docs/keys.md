@@ -107,10 +107,13 @@ The mouse does nothing while a name is typed (search, rename, new folder, patter
 | --- | --- |
 | `c` / `Enter` | Copy them here (the default) |
 | `m` | Move them here |
+| `o` | Open the folder they are in, in this pane, without taking them in (dropped from outside) |
 | `h` / `l` | Into the left / right pane's folder (dropped from outside) |
 | `Esc` / `q` | Cancel |
 
 `j` / `k` and `↓` / `↑` move in the menu, and a click chooses a row. Copying and moving work as `c` / `m`: a name already taken asks Overwrite / Skip / Keep both, `u` takes it back, and it is in `kura log`. On an ssh host the files are uploaded. A file moved into the folder it is in, and a folder dropped into itself, are refused; a file copied into its own folder is kept as `name (copy)`.
+
+`o` leaves the files where they are: the pane opens the folder of the first one, with the cursor on it, like "Show in Finder" (so a dropped folder is selected in its parent; `Enter` goes in). The others in that folder are marked, ready for `c`, `m`, `d` and the like; those in other folders are left out, and the status line counts them. A pane on an ssh host or inside an archive switches to the local files, as the files dropped are local; `Ctrl-o` goes back.
 
 Pasted text counts as a drop only when every path in it exists (absolute paths or `file://` URLs; escaped with `\`, quoted, or one per line). Under WSL, Windows paths dropped from Windows apps count too (`C:\…` as `/mnt/c/…`, `\\wsl.localhost\<distro>\…` as `/…`; see [WSL](@/docs/wsl.md#drop-from-windows)). Other text pasted on the file list is not run as keys. While a name is typed (search, rename, new folder, pattern, a note of the red pen, the `z` list), a paste goes into the prompt as text, also for dropped files (line breaks are left out).
 

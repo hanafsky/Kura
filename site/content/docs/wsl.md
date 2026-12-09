@@ -46,7 +46,7 @@ Install the Linux packages inside WSL (`sudo apt install poppler-utils libreoffi
 
 ## Dropping files from Windows {#drop-from-windows}
 
-Files dropped from Explorer (or another Windows app) on the terminal arrive as Windows paths. Under WSL kura turns them into paths of the distribution before it checks that they exist, and then offers them as a drop (Copy / Move):
+Files dropped from Explorer (or another Windows app) on the terminal arrive as Windows paths. Under WSL kura turns them into paths of the distribution before it checks that they exist, and then offers them as a drop (Copy / Move / Open their folder):
 
 - `C:\Users\me\a.txt`, `C:/Users/me/a.txt`, and the doubled form `C:\\Users\\me\\a.txt` that some terminals (Rio) paste become `/mnt/c/Users/me/a.txt`. The drive letter is lowercased. If `/etc/wsl.conf` sets `root` under `[automount]`, that is used instead of `/mnt/`.
 - `\\wsl.localhost\<distro>\home\me\a.txt` and `\\wsl$\<distro>\…` become `/home/me/a.txt`, when `<distro>` is this distribution (`WSL_DISTRO_NAME`). Paths of other distributions are not taken.

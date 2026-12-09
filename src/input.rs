@@ -374,6 +374,7 @@ const DROP_KEYS: Bindings = &[
     (KeyCode::Enter, Command::Open),
     (KeyCode::Char('c'), Command::DropChoose(DropChoice::Copy)),
     (KeyCode::Char('m'), Command::DropChoose(DropChoice::Move)),
+    (KeyCode::Char('o'), Command::DropChoose(DropChoice::Reveal)),
     (
         KeyCode::Char('h'),
         Command::DropInto(crate::mode::PaneType::Left),
@@ -1775,6 +1776,10 @@ mod tests {
         assert_eq!(run(&d, &[KeyCode::Enter]), [Command::Open]);
         assert_eq!(run(&d, &[ch('c')]), [Command::DropChoose(DropChoice::Copy)]);
         assert_eq!(run(&d, &[ch('m')]), [Command::DropChoose(DropChoice::Move)]);
+        assert_eq!(
+            run(&d, &[ch('o')]),
+            [Command::DropChoose(DropChoice::Reveal)]
+        );
         use crate::mode::PaneType::{Left, Right};
         assert_eq!(run(&d, &[ch('h')]), [Command::DropInto(Left)]);
         assert_eq!(run(&d, &[KeyCode::Left]), [Command::DropInto(Left)]);

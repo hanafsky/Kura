@@ -614,17 +614,18 @@ fn highlight_border(f: &mut Frame, area: Rect) {
 }
 
 /// The drop menu ([`Mode::Drop`]): what was dropped, where to, and
-/// Copy / Move / Cancel. Returns where the list is, for the mouse.
+/// its choices ([`crate::drop::DropOffer::choices`]). Returns where the
+/// list is, for the mouse.
 fn draw_drop_menu(
     f: &mut Frame,
     offer: &crate::drop::DropOffer,
     selected: usize,
     to: &str,
 ) -> ListArea {
-    use crate::drop::DropChoice;
+    let choices = offer.choices();
     let area = f.area();
     let mut popup = centered_rect(50, 20, area);
-    popup.height = u16::try_from(DropChoice::ALL.len())
+    popup.height = u16::try_from(choices.len())
         .unwrap_or(u16::MAX)
         .saturating_add(2)
         .min(area.height);
@@ -637,7 +638,7 @@ fn draw_drop_menu(
     let title = tf!(" Drop {what} into {to} ", " {what} を {to} へ ");
     let bottom = (offer.from == crate::drop::DropFrom::Outside)
         .then(|| Tr::new(" h/l: choose the pane ", " h/l: ペインを選ぶ ").get());
-    let texts: Vec<String> = DropChoice::ALL
+    let texts: Vec<String> = choices
         .iter()
         .map(|choice| format!("{:<4}{}", choice.key(), choice.label().get()))
         .collect();
@@ -674,7 +675,7 @@ fn draw_drop_menu(
     ListArea {
         area: popup,
         offset: 0,
-        len: DropChoice::ALL.len(),
+        len: choices.len(),
     }
 }
 
@@ -5158,10 +5159,11 @@ mod tests {
             );
             assert!(rows.iter().any(|r| r.contains("c   ここへコピー")));
             assert!(rows.iter().any(|r| r.contains("m   ここへ移動")));
+            assert!(rows.iter().any(|r| r.contains("o   その場所をここで開く")));
             assert!(rows.iter().any(|r| r.contains("やめる")));
             assert!(rows.iter().any(|r| r.contains("h/l: ペインを選ぶ")));
             let list = app.screen.list.expect("the menu is clickable");
-            assert_eq!(list.len, 3);
+            assert_eq!(list.len, 4);
             // The pane they go into is lit; `l` makes it the right one,
             // named in the title.
             let (left, right) = crate::mouse::split_panes(Rect::new(0, 1, 80, 22), app.pane_ratio);

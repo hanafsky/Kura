@@ -46,7 +46,7 @@ WSL の中に Linux のパッケージを入れます（`sudo apt install popple
 
 ## Windows からのドロップ {#drop-from-windows}
 
-エクスプローラー（などの Windows のアプリ）から端末に落としたファイルは、Windows のパスで届きます。WSL では、kura はそれをディストリビューションのパスに直してから実在を確かめ、ドロップとして（コピー／移動）尋ねます：
+エクスプローラー（などの Windows のアプリ）から端末に落としたファイルは、Windows のパスで届きます。WSL では、kura はそれをディストリビューションのパスに直してから実在を確かめ、ドロップとして（コピー／移動／その場所を開く）尋ねます：
 
 - `C:\Users\me\a.txt`、`C:/Users/me/a.txt`、端末によって（Rio）貼り付けられるバックスラッシュが二重の形 `C:\\Users\\me\\a.txt` は `/mnt/c/Users/me/a.txt` になります。ドライブ文字は小文字にします。`/etc/wsl.conf` の `[automount]` に `root` があれば、`/mnt/` の代わりにそれを使います。
 - `\\wsl.localhost\<distro>\home\me\a.txt` と `\\wsl$\<distro>\…` は、`<distro>` がこのディストリビューション（`WSL_DISTRO_NAME`）のとき `/home/me/a.txt` になります。ほかのディストリビューションのパスは受け取りません。
