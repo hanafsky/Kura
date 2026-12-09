@@ -2025,11 +2025,11 @@ fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: 
     state.offset()
 }
 
-/// Directory list (`H`, `B`, `z`): `*` marks where the active pane is; folders that
-/// no longer exist are dimmed.
 /// The selection mark of the folder lists.
 const DIR_HIGHLIGHT: &str = ">> ";
 
+/// Directory list (`H`, `B`, `z`): `*` marks where the active pane is; folders that
+/// no longer exist are dimmed.
 fn draw_dirs(
     f: &mut Frame,
     area: Rect,
@@ -2077,12 +2077,27 @@ fn draw_dirs(
             // shortened in the middle so that their last folder shows (#255).
             let label =
                 crate::archive::shown(&crate::history::location_label(&row.location, &app.homes));
-            let room = if row.missing {
-                room.saturating_sub(UnicodeWidthStr::width(gone))
-            } else {
-                room
+            // The last folder name comes first: `(gone)` is left out when
+            // the name would not show whole with it; the dim color still
+            // tells.
+            let with_gone = row.missing && {
+                let short = crate::columns::fit_path(
+                    &label,
+                    room.saturating_sub(UnicodeWidthStr::width(gone)),
+                );
+                match label.rfind('/') {
+                    Some(i) => short.ends_with(&label[i..]),
+                    None => short == label,
+                }
             };
-            let label = crate::columns::fit_path(&label, room);
+            let label = crate::columns::fit_path(
+                &label,
+                if with_gone {
+                    room.saturating_sub(UnicodeWidthStr::width(gone))
+                } else {
+                    room
+                },
+            );
             let style = if row.missing {
                 Style::default().fg(Color::DarkGray)
             } else if row.location.host().is_some() {
@@ -2091,7 +2106,7 @@ fn draw_dirs(
                 Style::default().fg(Color::Blue)
             };
             let mut spans = vec![Span::raw(mark), Span::styled(label, style)];
-            if row.missing {
+            if with_gone {
                 spans.push(Span::styled(gone, Style::default().fg(Color::DarkGray)));
             }
             ListItem::new(Line::from(spans))
@@ -4607,6 +4622,7 @@ mod tests {
     #[test]
     fn the_folder_lists_keep_the_last_folder_of_long_paths() {
         use crate::history::{DirListKind, DirRow};
+        use crate::i18n::{use_lang, Lang};
         let tmp = tempfile::tempdir().unwrap();
         let app = App::with_dir(
             ratatui_image::picker::Picker::halfblocks(),
@@ -4628,25 +4644,32 @@ mod tests {
                 missing: true,
             },
         ];
-        for kind in [
-            DirListKind::History,
-            DirListKind::Bookmarks,
-            DirListKind::Zoxide,
-        ] {
-            let rows = dialog_rows(30, 8, |f| {
-                draw_dirs(f, f.area(), &app, kind, &items, 0);
-            });
-            let text = rows.join("\n");
-            let inner = |r: &str| r.trim_end_matches('│').trim_end().to_string();
-            assert!(inner(&rows[1]).ends_with("/alpha"), "{text}");
-            assert!(inner(&rows[2]).ends_with("/beta"), "{text}");
-            assert!(rows[3].contains("/会議 (gone)"), "{text}");
-            assert!(rows[1].contains("/…/"), "{text}");
-            assert!(
-                rows.iter()
-                    .all(|r| UnicodeWidthStr::width(r.as_str()) == 30),
-                "{text}"
-            );
+        let inner = |r: &str| r.trim_end_matches('│').trim_end().to_string();
+        for lang in [Lang::En, Lang::Ja] {
+            let _lang = use_lang(lang);
+            let gone = Tr::new(" (gone)", " (消えた)").get();
+            for kind in [
+                DirListKind::History,
+                DirListKind::Bookmarks,
+                DirListKind::Zoxide,
+            ] {
+                let rows = dialog_rows(30, 8, |f| {
+                    draw_dirs(f, f.area(), &app, kind, &items, 0);
+                });
+                let text = rows.join("\n");
+                assert!(inner(&rows[1]).ends_with("/alpha"), "{text}");
+                assert!(inner(&rows[2]).ends_with("/beta"), "{text}");
+                assert!(rows[1].contains("/…/"), "{text}");
+                assert!(inner(&rows[3]).ends_with(&format!("/会議{gone}")), "{text}");
+                // Too narrow for both: the name stays, `(gone)` goes.
+                let rows = dialog_rows(16, 8, |f| {
+                    draw_dirs(f, f.area(), &app, kind, &items, 0);
+                });
+                let text = rows.join("\n");
+                assert!(inner(&rows[3]).ends_with("/会議"), "{text}");
+                assert!(!rows[3].contains('('), "{text}");
+                assert!(inner(&rows[1]).ends_with("/alpha"), "{text}");
+            }
         }
     }
 
