@@ -390,6 +390,13 @@ fn row_line(
     let mut piece = String::new();
     let mut piece_style = Style::default();
     for &(ch, style) in &cells[range] {
+        if let Some(mark) = mark(ch) {
+            if !piece.is_empty() {
+                spans.push(Span::styled(std::mem::take(&mut piece), piece_style));
+            }
+            spans.push(Span::styled(mark, style.patch(mark_style())));
+            continue;
+        }
         if style != piece_style && !piece.is_empty() {
             spans.push(Span::styled(std::mem::take(&mut piece), piece_style));
         }
@@ -425,6 +432,50 @@ fn kinsoku(cells: &[(char, Style)], start: usize, end: usize) -> usize {
 }
 
 fn char_width(ch: char) -> usize {
+    cell_width(ch)
+}
+
+/// What is drawn for a character of the text that cannot be drawn as
+/// itself (#252), `None` for the others:
+///
+/// - A control character (an escape sequence would reach the terminal):
+///   `^[` for ESC and the other C0 characters and DEL, `⟨U+0085⟩` for
+///   the C1 ones. A tab is left out: it takes no cell, as before.
+/// - A character that sets the writing direction
+///   ([`crate::archive::is_direction`]), which could show the text in
+///   another order than it is read (Trojan Source): `⟨U+202E⟩`.
+///
+/// Only the drawing changes: the document keeps the character, and a
+/// choice copies it ([`crate::text_select`]).
+pub fn mark(ch: char) -> Option<String> {
+    if !is_marked(ch) {
+        return None;
+    }
+    let code = u32::from(ch);
+    match char::from_u32(code ^ 0x40) {
+        Some(c) if code < 0x20 || code == 0x7f => Some(format!("^{c}")),
+        _ => Some(format!("\u{27e8}U+{code:04X}\u{27e9}")),
+    }
+}
+
+/// Whether [`mark`] draws `ch` as a mark.
+fn is_marked(ch: char) -> bool {
+    ch != '\t' && (ch.is_control() || crate::archive::is_direction(ch))
+}
+
+/// Style of a [`mark`] over the style of its text.
+fn mark_style() -> Style {
+    Style::default().fg(Color::Red)
+}
+
+/// Columns a character of the text takes as drawn: its [`mark`] for one
+/// that has one. Laying the text out, choosing it with the mouse and
+/// drawing the choice all count with this, so a mark never moves the
+/// characters after it away from where they are chosen.
+pub fn cell_width(ch: char) -> usize {
+    if is_marked(ch) {
+        return mark(ch).map_or(0, |m| m.chars().map(|c| c.width().unwrap_or(0)).sum());
+    }
     ch.width().unwrap_or(0)
 }
 
@@ -665,9 +716,10 @@ pub fn row_count(line: &Line, width: usize) -> usize {
 /// Number of rows [`wrap_hanging`] makes of `line`.
 pub fn row_count_hanging(line: &Line, width: usize, hang: Option<&Line>) -> usize {
     // A character is never wider than its UTF-8 length, so a line with no
-    // more bytes than columns fits in one row (the common case).
+    // more bytes than columns fits in one row (the common case). A
+    // [`mark`] is wider: a short line with one is counted.
     let bytes: usize = line.spans.iter().map(|s| s.content.len()).sum();
-    if bytes <= width {
+    if bytes <= width && !line.spans.iter().any(|s| s.content.chars().any(is_marked)) {
         return 1;
     }
     if hang.is_some() {
@@ -1226,5 +1278,101 @@ mod tests {
         assert_eq!(decode_prefix(&bytes), Some("ok"));
         assert_eq!(decode_prefix(&[0xff, b'a', b'b']), None);
         assert_eq!(decode_prefix(b"a\0b"), None);
+    }
+
+    /// A line with an escape sequence and a right-to-left override.
+    const EVIL: &str = "x\u{1b}[31my\u{202e}z";
+
+    #[test]
+    fn control_and_direction_characters_are_drawn_as_marks() {
+        assert_eq!(mark('\u{1b}').as_deref(), Some("^["));
+        assert_eq!(mark('\0').as_deref(), Some("^@"));
+        assert_eq!(mark('\r').as_deref(), Some("^M"));
+        assert_eq!(mark('\u{7f}').as_deref(), Some("^?"));
+        assert_eq!(mark('\u{9b}').as_deref(), Some("\u{27e8}U+009B\u{27e9}"));
+        assert_eq!(mark('\u{202e}').as_deref(), Some("\u{27e8}U+202E\u{27e9}"));
+        for c in ['\u{200f}', '\u{061c}', '\u{2028}', '\u{2067}'] {
+            assert!(mark(c).is_some(), "{c:?}");
+        }
+        // A tab takes no cell, as before; other text is itself.
+        for c in ['\t', 'a', ' ', 'あ', '\u{301}', '\u{27e8}'] {
+            assert_eq!(mark(c), None, "{c:?}");
+        }
+        // Laid out as wide as it is drawn.
+        for c in ['\u{1b}', '\0', '\u{7f}', '\u{9b}', '\u{202e}', '\u{2066}'] {
+            let drawn = Line::raw(mark(c).unwrap()).width();
+            assert_eq!(cell_width(c), drawn, "{c:?}");
+        }
+    }
+
+    /// The text of the rows of `doc` drawn in `w` × `h` cells, and
+    /// whether a cell holds ESC or U+202E.
+    fn drawn_rows(doc: &TextDoc, w: u16, h: u16) -> (Vec<String>, bool) {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| {
+            let _ = draw(f, f.area(), Block::default(), doc, 0, None);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let mut raw = false;
+        let rows = (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| {
+                        let s = buf[(x, y)].symbol();
+                        raw |= s.contains(['\u{1b}', '\u{202e}']);
+                        s
+                    })
+                    .collect()
+            })
+            .collect();
+        (rows, raw)
+    }
+
+    #[test]
+    fn every_renderer_draws_the_marks_and_keeps_the_text() {
+        let docs = [
+            TextDoc::plain("p".into(), EVIL),
+            TextDoc::for_file("r".into(), Path::new("a.rs"), &format!("// {EVIL}\n")),
+            TextDoc::diff("d".into(), &format!("@@ -1 +1 @@\n+{EVIL}\n")),
+            TextDoc::markdown("m".into(), &format!("{EVIL}\n")),
+        ];
+        for doc in &docs {
+            let (rows, raw) = drawn_rows(doc, 40, 4);
+            assert!(!raw, "{}: {rows:?}", doc.title);
+            assert!(
+                rows.iter()
+                    .any(|r| r.contains("x^[[31my\u{27e8}U+202E\u{27e9}z")),
+                "{}: {rows:?}",
+                doc.title
+            );
+            // The document keeps the characters (what is copied or sent).
+            let text: String = doc.lines.iter().map(text_of).collect();
+            assert!(text.contains(EVIL), "{}: {text:?}", doc.title);
+        }
+    }
+
+    #[test]
+    fn marks_are_counted_as_wide_as_they_are_drawn() {
+        let lines = [
+            Line::raw("a\u{202e}b"),
+            Line::raw("\u{1b}\u{1b}\u{1b}"),
+            Line::from(vec![Span::raw("ab\u{2066}"), Span::raw("日本\u{7f}")]),
+        ];
+        for line in &lines {
+            for width in 0..20 {
+                let rows = wrap_line(line, width);
+                assert_eq!(row_count(line, width), rows.len(), "{line} at {width}");
+                // A row is wider than the area only for a mark that does
+                // not fit any row.
+                for row in &rows {
+                    assert!(row.width() <= width.max(8), "{row} at {width}");
+                }
+            }
+        }
+        // Scrolled to the bottom, the last row shows (5 columns of text:
+        // the mark wraps).
+        let doc = TextDoc::plain("t".into(), "a\u{202e}b\nc\n");
+        assert_eq!(max_offset(&doc, 7, 1), 3);
     }
 }

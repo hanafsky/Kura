@@ -501,14 +501,23 @@ impl Finer {
     }
 }
 
+/// Info lines made harmless for the screen ([`crate::archive::shown`]):
+/// they carry what came from outside (an error from the host, the first
+/// line a converter wrote to stderr, a document's own metadata).
+fn harmless(info: Vec<String>) -> Vec<String> {
+    info.iter().map(|l| crate::archive::shown(l)).collect()
+}
+
 struct Entry {
     target: Target,
     stamp: Stamp,
     title: String,
+    /// Made harmless ([`harmless`]).
     info: Vec<String>,
     /// Number of pages of a document (see [`media::Loaded::pages`]).
     pages: Option<usize>,
-    /// Why the file could not be fetched from its host (also in `info`).
+    /// Why the file could not be fetched from its host (also in `info`),
+    /// made harmless too.
     fetch_error: Option<String>,
     /// The local file it was loaded from (the fetched copy of a file on a
     /// host), to decode again for the red pen.
@@ -863,7 +872,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                 (Some(f), Some(host)) => (f.stamp, fetch(f, host, &target.path, cache)),
                 _ => (stamp(&target.path), Ok(target.path.clone())),
             };
-            let fetch_error = source.as_ref().err().cloned();
+            let fetch_error = source.as_ref().err().map(|e| crate::archive::shown(e));
             let local_source = source.as_ref().ok().cloned();
             let stop = queue.cancel_flag(&target);
             let cancelled = move || stop.load(Ordering::Relaxed);
@@ -953,7 +962,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     target: target.clone(),
                     stamp,
                     title: loaded.title,
-                    info,
+                    info: harmless(info),
                     pages: loaded.pages,
                     fetch_error,
                     source: local_source.clone(),
@@ -1500,7 +1509,7 @@ impl Previewer {
                         e.image = match result {
                             Some(Ok(pic)) => Image::Ready(pic, key),
                             Some(Err(msg)) => {
-                                e.info.push(msg);
+                                e.info.push(crate::archive::shown(&msg));
                                 Image::None
                             }
                             // Stopped while still asked for (the preview
@@ -3327,5 +3336,59 @@ exit 1",
         p.evict();
         assert!(p.entries.iter().all(|e| e.bytes < CACHE_BYTES));
         assert!(p.entries.iter().any(|e| e.target.path == Path::new("0")));
+    }
+
+    /// What may not reach the screen as it is: ESC (an escape sequence)
+    /// and U+202E (turns the writing direction around).
+    fn assert_harmless(line: &str) {
+        assert!(
+            !line.contains('\u{1b}') && !line.contains('\u{202e}'),
+            "{line:?}"
+        );
+    }
+
+    #[test]
+    fn an_error_from_the_host_is_shown_harmless() {
+        let path = Path::new("/srv/a.png");
+        let fs = host_fs(&[(path, &png_bytes(4, 4))]);
+        let listing = listed(&fs, path);
+        fs.fail_reads_with("/srv/a.png", "lost \u{1b}[2J\u{202e}gnp.exe");
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show_from(on("web", &fs), listing, vec![]);
+        p.wait_idle();
+        let info = p.shown_info().unwrap().to_vec();
+        assert_eq!(info, ["Cannot fetch over ssh: lost ?[2J?gnp.exe"]);
+        // The status line gets it harmless too.
+        let reason = p.take_fetch_error().unwrap();
+        assert_harmless(&reason);
+        assert!(reason.ends_with("lost ?[2J?gnp.exe"), "{reason}");
+    }
+
+    /// Needs `sh`.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_converter_says_on_stderr_is_shown_harmless() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let soffice = d.join("soffice");
+        document::tests::write_script(
+            &soffice,
+            "printf 'bad \\033[31mred\\342\\200\\256fdp.exe\\n' >&2\nexit 1",
+        );
+        let tools = document::Tools {
+            soffice: Some(soffice.clone()),
+            pdftoppm: Some(soffice.clone()),
+            pdfinfo: Some(soffice),
+            ..Default::default()
+        };
+        let a = d.join("a.pptx");
+        std::fs::write(&a, b"a").unwrap();
+        let mut p = Previewer::with_tools(Picker::halfblocks(), tools);
+        p.show(a, vec![]);
+        p.wait_idle();
+        let info = p.shown_info().unwrap().to_vec();
+        let line = info.iter().find(|l| l.contains("red")).unwrap();
+        assert_harmless(line);
+        assert!(line.ends_with("bad ?[31mred?fdp.exe"), "{info:?}");
     }
 }

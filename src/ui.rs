@@ -2658,9 +2658,11 @@ fn draw_text_preview(
     match content {
         PreviewContent::Text(doc) => Some(text_view::draw(f, area, block, doc, 0, selection).2),
         PreviewContent::Message(msg) => {
+            // It may carry an error from the host or from an archive's
+            // library.
+            let msg = crate::archive::shown(msg);
             f.render_widget(
-                Paragraph::new(Span::styled(msg.as_str(), Style::default().fg(Color::Gray)))
-                    .block(block),
+                Paragraph::new(Span::styled(msg, Style::default().fg(Color::Gray))).block(block),
                 area,
             );
             None
@@ -3270,6 +3272,21 @@ mod tests {
         let _ = app.apply(crate::command::Command::Open);
         assert!(matches!(app.mode, Mode::Viewer { .. }), "not in the viewer");
         harmless(&dialog_rows(80, 10, |f| ui(f, &mut app)));
+    }
+
+    #[test]
+    fn a_message_in_the_text_preview_is_harmless() {
+        // An error from the host, for one.
+        let content = PreviewContent::Message(format!("Cannot read: {EVIL}"));
+        harmless(&dialog_rows(80, 10, |f| {
+            draw_text_preview(
+                f,
+                f.area(),
+                &content,
+                &crate::keymap::Keymap::default(),
+                None,
+            );
+        }));
     }
 
     #[test]

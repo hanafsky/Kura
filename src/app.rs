@@ -1625,7 +1625,8 @@ impl App {
                 return;
             }
             Loaded::Failed(e) => {
-                let text = fs_error_message(&e, &key.1);
+                // The error may come from the host.
+                let text = crate::archive::shown(&fs_error_message(&e, &key.1));
                 preview.show(Some(key), PreviewContent::Message(text.clone()));
                 self.notify_error(text);
                 return;
@@ -1681,7 +1682,8 @@ impl App {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let reason = crate::sftp::localized(&reason).unwrap_or(&reason);
-            let text = format!("{reason}: {name}");
+            // The reason was made harmless by the preview; the name not.
+            let text = format!("{reason}: {}", crate::archive::shown(&name));
             self.notify_error(text);
         }
     }
@@ -1810,7 +1812,8 @@ impl App {
             Loaded::Failed(e) => {
                 let path = PathBuf::from(&doc.title);
                 self.mode = Mode::Filer;
-                self.notify_error(fs_error_message(&e, &path));
+                let text = fs_error_message(&e, &path);
+                self.notify_error(crate::archive::shown(&text));
             }
         }
     }

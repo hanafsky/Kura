@@ -615,6 +615,8 @@ pub mod mem {
         nodes: Arc<Mutex<BTreeMap<PathBuf, Node>>>,
         /// Entries that are listed but cannot be read (permission denied).
         unreadable: Mutex<std::collections::HashSet<PathBuf>>,
+        /// Entries whose reads fail with the message the host gave.
+        failing: Mutex<std::collections::HashMap<PathBuf, String>>,
         /// Stands for a connection that broke ([`Fs::is_alive`]).
         dead: std::sync::atomic::AtomicBool,
         /// `rename` fails as across devices (`EXDEV`).
@@ -672,7 +674,19 @@ pub mod mem {
             self.unreadable.lock().unwrap().insert(PathBuf::from(path));
         }
 
+        /// Make reading the entry at `path` (its metadata and contents)
+        /// fail with `message`, as a host may word it.
+        pub fn fail_reads_with(&self, path: &str, message: &str) {
+            self.failing
+                .lock()
+                .unwrap()
+                .insert(PathBuf::from(path), message.to_string());
+        }
+
         fn check_readable(&self, path: &Path) -> io::Result<()> {
+            if let Some(message) = self.failing.lock().unwrap().get(path) {
+                return Err(io::Error::other(message.clone()));
+            }
             match self.unreadable.lock().unwrap().contains(path) {
                 true => Err(denied()),
                 false => Ok(()),
