@@ -535,7 +535,7 @@ impl App {
                 Mode::Commands { .. } => self.move_external_cursor(usize::MAX, true),
                 Mode::Help { selected, rows, .. } => *selected = rows.len().saturating_sub(1),
                 Mode::Compare { selected } => *selected = CompareBy::ALL.len() - 1,
-                Mode::Drop { selected, .. } => *selected = DropChoice::ALL.len() - 1,
+                Mode::Drop { offer, selected } => *selected = offer.choices().len() - 1,
                 Mode::CopyNames { selected, .. } => *selected = CopyAs::ROWS - 1,
                 Mode::Preview => self.preview_to_end(true),
                 Mode::Viewer {
@@ -711,7 +711,16 @@ impl App {
             }
             Command::DragToPane { .. } => self.drag_hover = None,
             Command::DragHover(pane) => self.drag_hover = pane.filter(|_| filer),
-            Command::DropChoose(choice) => crate::actions::choose_drop(self, choice),
+            Command::DropChoose(choice) => {
+                // A key for a row this menu does not show does nothing.
+                let shown = match &self.mode {
+                    Mode::Drop { offer, .. } => offer.choices().contains(&choice),
+                    _ => false,
+                };
+                if shown {
+                    crate::actions::choose_drop(self, choice);
+                }
+            }
             Command::DropInto(pane) => {
                 // The text preview hides the other pane.
                 let hidden = self.text_preview.is_some() && pane != self.active;
@@ -722,8 +731,9 @@ impl App {
                 }
             }
             Command::Open if matches!(self.mode, Mode::Drop { .. }) => {
-                if let Mode::Drop { selected, .. } = self.mode {
-                    let choice = DropChoice::ALL[selected.min(DropChoice::ALL.len() - 1)];
+                if let Mode::Drop { offer, selected } = &self.mode {
+                    let choices = offer.choices();
+                    let choice = choices[(*selected).min(choices.len() - 1)];
                     crate::actions::choose_drop(self, choice);
                 }
             }
@@ -951,7 +961,9 @@ impl App {
             Command::Help => self.open_help(),
             // Sent from outside (`kura msg`); refused (with a message) while
             // a prompt or dialog is open.
-            Command::Reveal(path) if self.leave_for_external("reveal") => self.reveal(&path),
+            Command::Reveal(path) if self.leave_for_external("reveal") => {
+                self.reveal(&path);
+            }
             Command::ChangeDir(path) if self.leave_for_external("cd") => self.change_dir_to(&path),
             // Filer-only commands issued in another mode.
             _ => {}
@@ -1395,21 +1407,22 @@ impl App {
     /// [`Command::Reveal`]: list the parent of `path` in the active pane
     /// and put the cursor on `path`. The marks are kept when the pane
     /// already shows that directory.
-    fn reveal(&mut self, path: &Path) {
+    /// Returns whether the pane shows the parent of `path` now.
+    pub(crate) fn reveal(&mut self, path: &Path) -> bool {
         let Some(parent) = path.parent() else {
             // The root has no parent: show it instead.
             self.change_dir_to(path);
-            return;
+            return false;
         };
         if let Err(e) = path.symlink_metadata() {
             self.notify_error(fs_error_message(&e, path));
-            return;
+            return false;
         }
         let pane = self.current_pane_mut();
         if pane.local_dir() != Some(parent) {
             if let Err(e) = pane.change_dir_local(parent.to_path_buf()) {
                 self.notify_error(fs_error_message(&e, parent));
-                return;
+                return false;
             }
         }
         let pane = self.current_pane_mut();
@@ -1423,6 +1436,7 @@ impl App {
                 ));
             }
         }
+        true
     }
 
     /// [`Command::ChangeDir`]: move the active pane to the directory `path`.
@@ -1532,8 +1546,8 @@ impl App {
                     selected.saturating_sub(n)
                 };
             }
-            Mode::Drop { selected, .. } => {
-                let last = DropChoice::ALL.len() - 1;
+            Mode::Drop { offer, selected } => {
+                let last = offer.choices().len() - 1;
                 *selected = if down {
                     selected.saturating_add(n).min(last)
                 } else {
@@ -8166,9 +8180,9 @@ mod tests {
             let _ = app.apply(Command::MoveDown(1));
             assert!(matches!(app.mode, Mode::Drop { selected: 1, .. }));
             let _ = app.apply(Command::GoBottom);
-            assert!(matches!(app.mode, Mode::Drop { selected: 2, .. }));
+            assert!(matches!(app.mode, Mode::Drop { selected: 3, .. }));
             let _ = app.apply(Command::MoveDown(5));
-            assert!(matches!(app.mode, Mode::Drop { selected: 2, .. }));
+            assert!(matches!(app.mode, Mode::Drop { selected: 3, .. }));
             let _ = app.apply(Command::Open); // Cancel
             assert!(matches!(app.mode, Mode::Filer));
             assert_eq!(message(&app), "Drop cancelled");
@@ -8280,6 +8294,178 @@ mod tests {
                 panic!("no drop menu");
             };
             assert_eq!(offer.to, PaneType::Left);
+        }
+
+        /// The entries the pane `p` shows: its folder, the name under the
+        /// cursor and the marked names (sorted).
+        fn shown(p: &Pane) -> (PathBuf, String, Vec<String>) {
+            let mut marked: Vec<String> = p
+                .marked
+                .iter()
+                .map(|m| m.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            marked.sort();
+            let cursor = p.items[p.selected]
+                .file_name()
+                .to_string_lossy()
+                .into_owned();
+            (p.location.path().to_path_buf(), cursor, marked)
+        }
+
+        #[test]
+        fn reveal_opens_the_folder_of_a_dropped_file_without_taking_it_in() {
+            let (dst, _other, outside, mut app) = setup();
+            fs::write(outside.path().join("b.txt"), "b").unwrap();
+            let file = outside.path().join("my file.txt");
+            let _ = app.apply(Command::OfferDrop(vec![file.clone()]));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert!(matches!(app.mode, Mode::Filer));
+            assert_eq!(
+                shown(&app.left),
+                (outside.path().to_path_buf(), "my file.txt".into(), vec![])
+            );
+            assert!(!dst.path().join("my file.txt").exists());
+            assert!(file.is_file());
+            // A folder is selected in its parent, as a file is.
+            let _ = app.apply(Command::OfferDrop(vec![outside.path().join("写真")]));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert_eq!(
+                shown(&app.left),
+                (outside.path().to_path_buf(), "写真".into(), vec![])
+            );
+        }
+
+        #[test]
+        fn reveal_marks_the_dropped_entries_in_the_folder_and_counts_the_others() {
+            let (dst, _other, outside, mut app) = setup();
+            fs::write(outside.path().join("b.txt"), "b").unwrap();
+            let elsewhere = dst.path().join("x");
+            let mut paths = dropped(outside.path());
+            paths.push(elsewhere);
+            let _ = app.apply(Command::OfferDrop(paths));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert_eq!(
+                shown(&app.left),
+                (
+                    outside.path().to_path_buf(),
+                    "my file.txt".into(),
+                    vec!["my file.txt".into(), "写真".into()]
+                )
+            );
+            assert_eq!(
+                message(&app),
+                "1 dropped item(s) in other folders not shown"
+            );
+            // The marks are the dropped entries only, even in the folder
+            // the pane showed already.
+            app.left.marked.clear();
+            app.left.selected = app
+                .left
+                .items
+                .iter()
+                .position(|e| e.file_name() == "b.txt")
+                .unwrap();
+            let _ = app.apply(Command::ToggleMark);
+            assert_eq!(shown(&app.left).2, ["b.txt".to_string()]);
+            let _ = app.apply(Command::OfferDrop(dropped(outside.path())));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert_eq!(
+                shown(&app.left).2,
+                ["my file.txt".to_string(), "写真".to_string()]
+            );
+        }
+
+        #[test]
+        fn reveal_opens_the_folder_in_the_pane_chosen_in_the_menu() {
+            let (dst, _other, outside, mut app) = setup();
+            let _ = app.apply(Command::OfferDrop(dropped(outside.path())));
+            let _ = app.apply(Command::DropInto(PaneType::Right));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert_eq!(app.active, PaneType::Right);
+            assert_eq!(app.right.location.path(), outside.path());
+            assert_eq!(app.left.location.path(), dst.path());
+        }
+
+        #[test]
+        fn reveal_on_an_ssh_host_switches_the_pane_to_the_local_files() {
+            use crate::vfs::{mem::MemFs, Location};
+            let (_dst, _other, outside, mut app) = setup();
+            let fs = MemFs::with(&["/r"], &[("/r/a.txt", "hello")]);
+            let remote = Location::Remote {
+                host: "web".into(),
+                path: "/r".into(),
+            };
+            app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
+            assert_eq!(app.left.location, remote);
+            let _ = app.apply(Command::OfferDrop(dropped(outside.path())));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert_eq!(
+                app.left.location,
+                Location::Local(outside.path().to_path_buf())
+            );
+            assert_eq!(app.left.items[app.left.selected].file_name(), "my file.txt");
+            // Ctrl-o goes back to the host, on the open session.
+            let _ = app.apply(Command::HistoryBack(1));
+            assert_eq!(app.left.location, remote);
+            assert_eq!(app.pending_connect, None);
+            assert_eq!(app.left.items[0].file_name(), "a.txt");
+        }
+
+        #[test]
+        fn reveal_of_a_hidden_first_entry_tells_both_and_selects_one_shown() {
+            let (dst, _other, outside, mut app) = setup();
+            fs::write(outside.path().join(".dot"), "d").unwrap();
+            fs::write(outside.path().join("b.txt"), "b").unwrap();
+            // Dot entries hidden (`.`).
+            app.left.hiding = crate::app::Hiding::All;
+            let paths = vec![
+                outside.path().join(".dot"),
+                outside.path().join("my file.txt"),
+                dst.path().join("x"),
+            ];
+            let _ = app.apply(Command::OfferDrop(paths));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert_eq!(
+                shown(&app.left),
+                (
+                    outside.path().to_path_buf(),
+                    "my file.txt".into(),
+                    vec!["my file.txt".into()]
+                )
+            );
+            assert_eq!(
+                message(&app),
+                "Hidden by a filter: .dot; 1 dropped item(s) in other folders not shown"
+            );
+            // Alone, the filter is told of as by `reveal`.
+            let _ = app.apply(Command::OfferDrop(vec![outside.path().join(".dot")]));
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert_eq!(message(&app), "Hidden by a filter: .dot");
+        }
+
+        #[test]
+        fn a_drag_between_the_panes_offers_no_reveal() {
+            let (dst, other, _outside, mut app) = setup();
+            let _ = app.apply(Command::DragToPane {
+                from: PaneType::Left,
+            });
+            let Mode::Drop { offer, .. } = &app.mode else {
+                panic!("no drop menu");
+            };
+            assert!(!offer.choices().contains(&DropChoice::Reveal));
+            let _ = app.apply(Command::GoBottom);
+            assert!(matches!(app.mode, Mode::Drop { selected: 2, .. }));
+            let _ = app.apply(Command::Open); // Cancel
+            assert_eq!(message(&app), "Drop cancelled");
+            // Its key does nothing there: the menu stays.
+            let _ = app.apply(Command::DragToPane {
+                from: PaneType::Left,
+            });
+            let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
+            assert!(matches!(app.mode, Mode::Drop { .. }));
+            assert_eq!(app.left.location.path(), dst.path());
+            assert_eq!(app.right.location.path(), other.path());
+            assert!(!other.path().join("x").exists());
         }
 
         #[test]

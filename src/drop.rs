@@ -7,7 +7,7 @@
 //! [`crate::terminal::enter`]) and [`route_paste`] decides what it is:
 //! text for the prompt being typed in, a drop when every part of it is an
 //! existing file ([`dropped_paths`]), or nothing. A drop opens the menu of
-//! [`DropOffer`] (Copy / Move / Cancel), which does not depend on how the
+//! [`DropOffer`] (Copy / Move / Open their folder / Cancel), which does not depend on how the
 //! paths came: [`uri_list`] reads the `text/uri-list` of a drag and drop
 //! protocol the same way.
 
@@ -35,22 +35,42 @@ pub struct DropOffer {
     pub to: PaneType,
 }
 
+impl DropOffer {
+    /// The rows of the menu for this drop, in order: the first is the
+    /// default (Enter) and the last is Cancel.
+    ///
+    /// Showing where the entries are is offered only for files from
+    /// outside: entries dragged from a pane are already shown there.
+    pub fn choices(&self) -> &'static [DropChoice] {
+        match self.from {
+            DropFrom::Outside => &[
+                DropChoice::Copy,
+                DropChoice::Move,
+                DropChoice::Reveal,
+                DropChoice::Cancel,
+            ],
+            DropFrom::Pane(_) => &[DropChoice::Copy, DropChoice::Move, DropChoice::Cancel],
+        }
+    }
+}
+
 /// The rows of the drop menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropChoice {
     Copy,
     Move,
+    /// Not take them in: open the folder they are in, with the cursor on
+    /// the first of them.
+    Reveal,
     Cancel,
 }
 
 impl DropChoice {
-    /// In menu order; the first is the default.
-    pub const ALL: [DropChoice; 3] = [DropChoice::Copy, DropChoice::Move, DropChoice::Cancel];
-
     pub fn label(self) -> Tr {
         match self {
             DropChoice::Copy => Tr::new("Copy here", "ここへコピー"),
             DropChoice::Move => Tr::new("Move here", "ここへ移動"),
+            DropChoice::Reveal => Tr::new("Open their folder here", "その場所をここで開く"),
             DropChoice::Cancel => Tr::new("Cancel", "やめる"),
         }
     }
@@ -60,6 +80,7 @@ impl DropChoice {
         match self {
             DropChoice::Copy => "c",
             DropChoice::Move => "m",
+            DropChoice::Reveal => "o",
             DropChoice::Cancel => "Esc",
         }
     }
