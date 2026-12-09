@@ -2025,6 +2025,9 @@ fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: 
     state.offset()
 }
 
+/// The selection mark of the folder lists.
+const DIR_HIGHLIGHT: &str = ">> ";
+
 /// Directory list (`H`, `B`, `z`): `*` marks where the active pane is; folders that
 /// no longer exist are dimmed.
 fn draw_dirs(
@@ -2062,14 +2065,39 @@ fn draw_dirs(
         f.render_widget(text, area);
         return 0;
     }
+    let gone = Tr::new(" (gone)", " (消えた)").get();
+    // Inside the borders, besides `>> ` and the mark.
+    let room = usize::from(area.width).saturating_sub(2 + DIR_HIGHLIGHT.len() + 2);
     let rows: Vec<ListItem> = items
         .iter()
         .enumerate()
         .map(|(i, row)| {
             let mark = if current == Some(i) { "* " } else { "  " };
-            // Folders from the history, bookmarks or zoxide's output.
+            // Folders from the history, bookmarks or zoxide's output,
+            // shortened in the middle so that their last folder shows (#255).
             let label =
                 crate::archive::shown(&crate::history::location_label(&row.location, &app.homes));
+            // The last folder name comes first: `(gone)` is left out when
+            // the name would not show whole with it; the dim color still
+            // tells.
+            let with_gone = row.missing && {
+                let short = crate::columns::fit_path(
+                    &label,
+                    room.saturating_sub(UnicodeWidthStr::width(gone)),
+                );
+                match label.rfind('/') {
+                    Some(i) => short.ends_with(&label[i..]),
+                    None => short == label,
+                }
+            };
+            let label = crate::columns::fit_path(
+                &label,
+                if with_gone {
+                    room.saturating_sub(UnicodeWidthStr::width(gone))
+                } else {
+                    room
+                },
+            );
             let style = if row.missing {
                 Style::default().fg(Color::DarkGray)
             } else if row.location.host().is_some() {
@@ -2078,11 +2106,8 @@ fn draw_dirs(
                 Style::default().fg(Color::Blue)
             };
             let mut spans = vec![Span::raw(mark), Span::styled(label, style)];
-            if row.missing {
-                spans.push(Span::styled(
-                    Tr::new(" (gone)", " (消えた)").get(),
-                    Style::default().fg(Color::DarkGray),
-                ));
+            if with_gone {
+                spans.push(Span::styled(gone, Style::default().fg(Color::DarkGray)));
             }
             ListItem::new(Line::from(spans))
         })
@@ -2092,7 +2117,7 @@ fn draw_dirs(
     let list = List::new(rows)
         .block(block)
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-        .highlight_symbol(">> ");
+        .highlight_symbol(DIR_HIGHLIGHT);
     f.render_stateful_widget(list, area, &mut state);
     state.offset()
 }
@@ -4592,6 +4617,60 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("No matching folder"), "{text}");
+    }
+
+    #[test]
+    fn the_folder_lists_keep_the_last_folder_of_long_paths() {
+        use crate::history::{DirListKind, DirRow};
+        use crate::i18n::{use_lang, Lang};
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().into(),
+        )
+        .unwrap();
+        let deep = PathBuf::from("/x/dev/project/src/components/widgets");
+        let items = vec![
+            DirRow {
+                location: crate::vfs::Location::Local(deep.join("alpha")),
+                missing: false,
+            },
+            DirRow {
+                location: crate::vfs::Location::Local(deep.join("beta")),
+                missing: false,
+            },
+            DirRow {
+                location: crate::vfs::Location::Local(deep.join("資料").join("会議")),
+                missing: true,
+            },
+        ];
+        let inner = |r: &str| r.trim_end_matches('│').trim_end().to_string();
+        for lang in [Lang::En, Lang::Ja] {
+            let _lang = use_lang(lang);
+            let gone = Tr::new(" (gone)", " (消えた)").get();
+            for kind in [
+                DirListKind::History,
+                DirListKind::Bookmarks,
+                DirListKind::Zoxide,
+            ] {
+                let rows = dialog_rows(30, 8, |f| {
+                    draw_dirs(f, f.area(), &app, kind, &items, 0);
+                });
+                let text = rows.join("\n");
+                assert!(inner(&rows[1]).ends_with("/alpha"), "{text}");
+                assert!(inner(&rows[2]).ends_with("/beta"), "{text}");
+                assert!(rows[1].contains("/…/"), "{text}");
+                assert!(inner(&rows[3]).ends_with(&format!("/会議{gone}")), "{text}");
+                // Too narrow for both: the name stays, `(gone)` goes.
+                let rows = dialog_rows(16, 8, |f| {
+                    draw_dirs(f, f.area(), &app, kind, &items, 0);
+                });
+                let text = rows.join("\n");
+                assert!(inner(&rows[3]).ends_with("/会議"), "{text}");
+                assert!(!rows[3].contains('('), "{text}");
+                assert!(inner(&rows[1]).ends_with("/alpha"), "{text}");
+            }
+        }
     }
 
     #[test]
