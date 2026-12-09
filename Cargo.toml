@@ -1,6 +1,6 @@
 [package]
 name = "kura"
-version = "1.13.0"
+version = "1.14.0"
 edition = "2021"
 # The newest `rust-version` among the dependencies (notify); `#[expect]`
 # with a reason needs 1.81.
