@@ -331,6 +331,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `sync_to_other` | Open this folder in the other pane | filer |
 | `copy_at_paths` | Send `@path`s to an agent / the clipboard | filer, changes |
 | `copy_files` | Copy as files to the system clipboard | filer |
+| `copy_names` | Copy the names or paths as text (menu) | filer |
 | `delete` | Move to the Trash (asks first) | filer |
 | `delete_permanent` | Delete permanently (asks first) | filer |
 | `rename_start` | Rename | filer |

@@ -284,7 +284,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 };
                 let other = if left_active { &app.right } else { &app.left };
                 let offset = draw_commands(f, list_area, &app.externals, &app.keymap, *selected);
-                screen.list = mode_list(list_area, offset, app.externals.len());
+                screen.list = mode_list(list_area, offset, app.command_menu_len());
                 let offset = draw_pane(
                     f,
                     pane_area,
@@ -503,6 +503,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         screen.list = Some(draw_drop_menu(f, offer, *selected, &to));
     }
 
+    if let Mode::CopyNames { offer, selected } = &app.mode {
+        screen.list = Some(draw_copy_names(f, offer, *selected));
+    }
+
     if let Mode::SendTarget {
         targets, selected, ..
     } = &app.mode
@@ -671,6 +675,100 @@ fn draw_drop_menu(
         area: popup,
         offset: 0,
         len: DropChoice::ALL.len(),
+    }
+}
+
+/// The menu of what to copy as text ([`Mode::CopyNames`]): one row per
+/// way, with its key and what it copies (the first entry), and Cancel.
+/// Returns where the list is, for the mouse.
+fn draw_copy_names(
+    f: &mut Frame,
+    offer: &crate::copy_names::CopyOffer,
+    selected: usize,
+) -> ListArea {
+    use crate::copy_names::{CopyAs, CANCEL};
+    let area = f.area();
+    let mut popup = centered_rect(50, 20, area);
+    popup.height = u16::try_from(CopyAs::ROWS)
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
+    popup.y = area.y + (area.height - popup.height) / 2;
+    let n = offer.count;
+    let title = if n == 1 {
+        Tr::new(" Copy as text ", " 文字としてコピー ")
+            .get()
+            .to_string()
+    } else {
+        tf!(" Copy {n} items as text ", " {n} 件を文字としてコピー ")
+    };
+    let bottom = Tr::new(" Enter: copy, Esc: cancel ", " Enter: コピー, Esc: やめる ").get();
+    let label_width = CopyAs::ALL
+        .iter()
+        .map(|how| how.label().get().width())
+        .max()
+        .unwrap_or(0);
+    // Key and label, then what is copied (shown harmless; the first line
+    // of several, with `…`).
+    let mut texts: Vec<(String, String)> = CopyAs::ALL
+        .iter()
+        .map(|&how| {
+            let label = how.label().get();
+            let head = format!(
+                "{:<4}{label}{}  ",
+                how.key(),
+                " ".repeat(label_width - label.width())
+            );
+            let text = offer.text(how);
+            let mut lines = text.lines();
+            let first = crate::archive::shown(lines.next().unwrap_or_default());
+            let sample = if lines.next().is_some() {
+                format!("{first} …")
+            } else {
+                first
+            };
+            (head, sample)
+        })
+        .collect();
+    texts.push((format!("{:<4}{}", "Esc", CANCEL.get()), String::new()));
+    // Wide enough for the keys and labels and the titles (borders
+    // included); what is copied fills the rest, cut at the border.
+    let longest = texts
+        .iter()
+        .map(|(head, sample)| head.width() + sample.width())
+        .chain([title.width(), bottom.width()])
+        .max()
+        .unwrap_or(0);
+    popup = with_width(
+        popup,
+        dialog_width(area, 50, longest.saturating_add(2)),
+        area,
+    );
+    let block = Block::default()
+        .title(title)
+        .title_bottom(bottom)
+        .borders(Borders::ALL);
+    let rows: Vec<ListItem> = texts
+        .into_iter()
+        .enumerate()
+        .map(|(i, (head, sample))| {
+            let style = if i == selected {
+                Style::default().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default()
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(head, style),
+                Span::styled(sample, style.fg(Color::DarkGray)),
+            ]))
+        })
+        .collect();
+    f.render_widget(Clear, popup);
+    f.render_widget(List::new(rows).block(block), popup);
+    ListArea {
+        area: popup,
+        offset: 0,
+        len: CopyAs::ROWS,
     }
 }
 
@@ -1334,7 +1432,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
             items, selected, ..
         } => (*selected, items.len()),
         Mode::Help { rows, selected, .. } => (*selected, rows.len()),
-        Mode::Commands { selected } => (*selected, app.externals.len()),
+        Mode::Commands { selected } => (*selected, app.command_menu_len()),
         Mode::Compare { selected } => (*selected, crate::compare::CompareBy::ALL.len()),
         Mode::Plan => app
             .plan
@@ -2115,29 +2213,45 @@ fn draw_commands(
         ))
         .title_bottom(hint_footer(&crate::hints::commands(keymap), area));
     let width = |s: &str| UnicodeWidthStr::width(s);
-    let name_width = items.iter().map(|c| width(&c.name)).max().unwrap_or(0);
-    let keys: Vec<String> = items
+    // (name, key, what is run, in the background): the commands of the
+    // config file, then kura's own.
+    let entries: Vec<(String, String, String, bool)> = items
         .iter()
-        .map(|c| c.key.map(|k| k.label()).unwrap_or_default())
+        .map(|c| {
+            (
+                c.name.clone(),
+                c.key.map(|k| k.label()).unwrap_or_default(),
+                c.run_text.clone(),
+                c.mode == crate::external::RunMode::Background,
+            )
+        })
+        .chain(crate::external::MENU_BUILTINS.iter().map(|b| {
+            let key = crate::keymap::keys_for(crate::keymap::KeyMode::Filer, keymap, b.action)
+                .first()
+                .map(crate::keymap::Key::label)
+                .unwrap_or_default();
+            (
+                b.name.get().to_string(),
+                key,
+                b.about.get().to_string(),
+                false,
+            )
+        }))
         .collect();
-    let key_width = keys.iter().map(|k| width(k)).max().unwrap_or(0);
-    let rows: Vec<ListItem> = items
-        .iter()
-        .zip(&keys)
-        .map(|(c, key)| {
+    let name_width = entries.iter().map(|e| width(&e.0)).max().unwrap_or(0);
+    let key_width = entries.iter().map(|e| width(&e.1)).max().unwrap_or(0);
+    let rows: Vec<ListItem> = entries
+        .into_iter()
+        .map(|(name, key, run, background)| {
             let mut spans = vec![
-                Span::raw(format!(
-                    "{}{}  ",
-                    c.name,
-                    " ".repeat(name_width - width(&c.name))
-                )),
+                Span::raw(format!("{name}{}  ", " ".repeat(name_width - width(&name)))),
                 Span::styled(
-                    format!("{key}{}  ", " ".repeat(key_width - width(key))),
+                    format!("{key}{}  ", " ".repeat(key_width - width(&key))),
                     Style::default().fg(Color::Green),
                 ),
-                Span::styled(c.run_text.clone(), Style::default().fg(Color::DarkGray)),
+                Span::styled(run, Style::default().fg(Color::DarkGray)),
             ];
-            if c.mode == crate::external::RunMode::Background {
+            if background {
                 spans.push(Span::styled(
                     Tr::new("  (background)", "  (バックグラウンド)").get(),
                     Style::default().fg(Color::DarkGray),
@@ -3411,6 +3525,70 @@ mod tests {
                 let _ = app.apply(crate::command::Command::Back);
             }
         }
+    }
+
+    /// The copy menu (`t`) shows every key and label, and how to leave it,
+    /// on a narrow screen, however long the name copied; in English and
+    /// Japanese. The name is shown harmless.
+    #[test]
+    fn the_copy_menu_shows_its_keys_on_a_narrow_screen() {
+        use crate::copy_names::{CopyAs, CANCEL};
+        use crate::i18n::{use_lang, Lang};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let long = format!("{}.txt", "長い名前".repeat(30));
+        std::fs::write(root.join(&long), "a").unwrap();
+        std::fs::write(root.join(EVIL), "a").unwrap();
+        let mut app =
+            App::with_dir(ratatui_image::picker::Picker::halfblocks(), root.clone()).unwrap();
+        for lang in [Lang::En, Lang::Ja] {
+            let _lang = use_lang(lang);
+            for (w, h) in [(40, 12), (60, 15), (120, 30)] {
+                for name in [long.as_str(), EVIL] {
+                    app.current_pane_mut().marked.clear();
+                    app.current_pane_mut().marked.insert(root.join(name));
+                    let _ = app.apply(crate::command::Command::CopyNames);
+                    assert!(matches!(app.mode, Mode::CopyNames { .. }));
+                    let rows = dialog_rows(w, h, |f| ui(f, &mut app));
+                    if name == EVIL {
+                        harmless(&rows);
+                    }
+                    let text = squeezed(&rows);
+                    let wants = CopyAs::ALL
+                        .iter()
+                        .map(|how| format!("{}{}", how.key(), how.label().get()))
+                        .chain([
+                            format!("Esc{}", CANCEL.get()),
+                            Tr::new("Esc: cancel", "Esc: やめる").get().to_string(),
+                        ]);
+                    for want in wants {
+                        let want: String = want.split_whitespace().collect();
+                        assert!(
+                            text.contains(&want),
+                            "{want} {lang:?} {w}x{h}\n{}",
+                            rows.join("\n")
+                        );
+                    }
+                    let _ = app.apply(crate::command::Command::Back);
+                }
+            }
+        }
+    }
+
+    /// The command menu (`:`) lists kura's own commands with their key,
+    /// also without commands of the config file.
+    #[test]
+    fn the_command_menu_lists_copy_names_with_its_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().into(),
+        )
+        .unwrap();
+        let _ = app.apply(crate::command::Command::CommandMenu);
+        let rows = dialog_rows(100, 15, |f| ui(f, &mut app));
+        let text = squeezed(&rows);
+        assert!(text.contains("Copynames/pathst"), "{}", rows.join("\n"));
     }
 
     #[test]

@@ -10,7 +10,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 
 | Key | Action |
 | --- | --- |
-| `q` | Quit kura. Not while typing (search, rename, new folder, a pattern for `+` / `-` / `|`, a red pen note) or in a dialog (delete confirmation, paste conflict, send target), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document), the `A` / `W` / `S` / `H` / `B` lists, the `:` command menu, the `=` compare menu and the `?` key help it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
+| `q` | Quit kura. Not while typing (search, rename, new folder, a pattern for `+` / `-` / `|`, a red pen note) or in a dialog (delete confirmation, paste conflict, send target, the `t` copy menu), and in the text and diff viewers, the full-screen preview (`Enter` on an image, video or document), the `A` / `W` / `S` / `H` / `B` lists, the `:` command menu, the `=` compare menu and the `?` key help it closes the view instead and returns to the file list. In the file list it quits, also while the `P` preview is shown. |
 | `0`–`9` | Count prefix for the next key, e.g. `4j`, `3` `↓`, `3` `PageDown`. In the file list, the text and diff viewers, the preview and the `A` / `W` / `H` / `B` lists. |
 | `gg` | Go to the top (file list, viewers, lists). |
 | `?` | List the keys of the current mode, with the changes of the [config file](@/docs/config.md): keys, action name and what it does. `j` / `k`, `gg` / `G`, `Home` / `End`, `PageDown` / `PageUp` move; `?`, `q`, `Esc` or `Enter` go back. Not while typing or in a dialog. |
@@ -44,6 +44,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `>` | Open this pane's directory in the other pane (the focus stays) |
 | `Y` | Copy the selection as `@path` references, or send them to an agent in herdr (or to Claude Code connected with [`/ide`](@/docs/agents.md#claude-ide)) |
 | `C` | Copy the selection to the system clipboard as files, to paste in Finder, Explorer, Slack or a mail (see [Copying files to other apps](@/docs/basics.md#copy-files)) |
+| `t` | Copy the names, relative paths or full paths of the selection to the system clipboard as text, one per line (see [Copying names and paths](#copy-names)) |
 | `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` (the dialog says `no Trash on <host>`) |
 | `X` | Delete the selection permanently (asks first) |
 | `r` | Rename |
@@ -73,7 +74,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `b` | Bookmark this pane's directory, or remove its bookmark (see [Moving](@/docs/basics.md#moving)) |
 | `B` | List the bookmarks, to go to one |
 | `z` | List the directories zoxide knows, to go to one (see [zoxide list](#zoxide-list)) |
-| `:` | List the external commands of the config file, to run one |
+| `:` | List the external commands of the config file and kura's own (`t`), to run one |
 | `q` | Quit |
 
 ## Mouse {#mouse}
@@ -122,6 +123,19 @@ Terminals that paste the paths of dropped files: Ghostty, iTerm2, Terminal.app, 
 For Herdr.app, [a report in herdr's discussion #6137](https://github.com/herdrdev/herdr/discussions/6137) says that files dropped on a terminal of a remote machine are put in a hidden folder on that machine, in that report `~/.local/state/herdr-core/default/files/t1/`. If so, open that folder in kura to move them into the project.
 
 **A known herdr issue.** In a local herdr session on macOS, an image file dropped from Finder may not reach the pane at all, while other files do ([herdr issue #4315](https://github.com/herdrdev/herdr/issues/4315), open; reported with herdr 0.8.2 and 0.9.1). The workaround given there also works with kura: copy the file's path in Finder (`⌥⌘C`) and paste it into kura, where a pasted path that exists counts as a drop.
+
+## Copying names and paths {#copy-names}
+
+After `t` (also in the `:` menu): copy the selection to the system clipboard as text, one entry per line, as it is (no `@`, no quotes, unlike `Y`).
+
+| Key | Copies | Example |
+| --- | --- | --- |
+| `n` / `Enter` | Name | `report 2024.xlsx` |
+| `r` | Relative path: from the folder kura was started in, like `Y`; outside it, or on an ssh host, the full path | `docs/report 2024.xlsx` |
+| `f` | Full path: the absolute path; `host:/path` on an ssh host; inside an archive the path goes on through it | `/home/me/proj/docs/report 2024.xlsx`, `web:/srv/a.txt`, `/home/me/a.zip/dir/b.txt` |
+| `Esc` / `q` | Cancel | |
+
+`j` / `k` and `↓` / `↑` move in the menu, `Enter` copies the highlighted row, and a double click chooses a row. Each row shows what it copies (the first entry). The clipboard is written as for `Y` (`KURA_CLIPBOARD`: OSC 52 and the native tools), but never sent to an agent, also in herdr and tmux. It works on ssh hosts and inside archives too. The marks are cleared after a copy.
 
 ## Visual selection
 
@@ -245,7 +259,7 @@ After `z`. The directories [zoxide](https://github.com/ajeetdsouza/zoxide) knows
 
 ## Command menu
 
-After `:`. The [external commands](@/docs/config.md#external-commands) of the config file, with their keys.
+After `:`. The [external commands](@/docs/config.md#external-commands) of the config file, with their keys, then kura's own: Copy names / paths (`t`).
 
 | Key | Action |
 | --- | --- |

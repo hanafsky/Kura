@@ -107,6 +107,7 @@ pub fn mode_name(mode: &Mode) -> &'static str {
         Mode::PasteConflict { .. } => "paste_conflict",
         Mode::ConfirmTransfer { .. } => "confirm_transfer",
         Mode::Drop { .. } => "drop",
+        Mode::CopyNames { .. } => "copy_names",
         Mode::ConfirmReload { .. } => "confirm_reload",
         Mode::ConfirmQuit { .. } => "confirm_quit",
         Mode::SendTarget { .. } => "send_target",
@@ -255,6 +256,7 @@ impl App {
                 | Mode::PasteConflict { .. }
                 | Mode::ConfirmTransfer { .. }
                 | Mode::Drop { .. }
+                | Mode::CopyNames { .. }
                 | Mode::ConfirmReload { .. }
                 | Mode::ConfirmQuit { .. }
                 | Mode::SendTarget { .. }

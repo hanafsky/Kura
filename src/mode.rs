@@ -80,6 +80,12 @@ pub enum Mode {
         offer: crate::drop::DropOffer,
         selected: usize,
     },
+    /// What to copy as text (`t`): the names, the relative paths or the
+    /// full paths of the entries; see [`crate::copy_names`].
+    CopyNames {
+        offer: crate::copy_names::CopyOffer,
+        selected: usize,
+    },
     /// `c` / `m` / `p` would bring a place denied to AI into a folder AI
     /// may use ([`crate::guard`]): `y` goes on, any other key cancels.
     ConfirmTransfer {

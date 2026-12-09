@@ -219,6 +219,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         ),
     ),
     (
+        "copy_names",
+        Command::CopyNames,
+        Tr::new(
+            "Copy the names or paths to the clipboard as text",
+            "名前やパスを文字としてクリップボードへ",
+        ),
+    ),
+    (
         "delete",
         Command::Delete(DeleteKind::Normal),
         Tr::new("Move to the Trash", "ゴミ箱へ"),
@@ -701,6 +709,7 @@ impl KeyMode {
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
             | Mode::Drop { .. }
+            | Mode::CopyNames { .. }
             | Mode::ConfirmQuit { .. }
             | Mode::ConfirmReload { .. }
             | Mode::SendTarget { .. }
@@ -1056,6 +1065,7 @@ mod tests {
             "reload_config",
             "copy_at_paths",
             "copy_files",
+            "copy_names",
             "open",
             "open_editor",
             "open_external",

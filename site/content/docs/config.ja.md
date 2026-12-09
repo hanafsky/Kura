@@ -331,6 +331,7 @@ mode = "background"
 | `sync_to_other` | このフォルダを反対のペインで開く | filer |
 | `copy_at_paths` | `@path` をエージェントへ送る／クリップボードへ | filer, changes |
 | `copy_files` | ファイルとしてシステムのクリップボードへ | filer |
+| `copy_names` | 名前やパスを文字としてコピー（メニュー） | filer |
 | `delete` | ゴミ箱へ（確認あり） | filer |
 | `delete_permanent` | 完全に削除（確認あり） | filer |
 | `rename_start` | 名前を変える | filer |
