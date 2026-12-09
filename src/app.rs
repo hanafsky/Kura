@@ -2217,7 +2217,7 @@ mod tests {
         fs.fail_reads_with("/srv/a.png", reason);
         let origin = crate::preview::Origin::Remote {
             host: "web".into(),
-            fs: fs.clone(),
+            fs: Arc::<crate::vfs::mem::MemFs>::clone(&fs),
         };
         let listed = crate::preview::Listed {
             path: PathBuf::from("/srv/a.png"),
