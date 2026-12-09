@@ -964,6 +964,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         if app.poll_free_space() {
             dirty = true;
         }
+        if app.poll_history() {
+            dirty = true;
+        }
         if app.poll_clip_files() {
             dirty = true;
         }

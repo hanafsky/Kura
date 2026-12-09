@@ -21,7 +21,7 @@ kura は設定ファイルが無くても動きます。設定ファイルがあ
 `Ctrl-r` で、再起動せずにファイルを読み直します。
 
 - 誤りのあるファイルは**まったく使いません**。最初の誤りをステータスラインに出し、今の設定のままにします。直して（`kura config check` で全部の誤りを出せます）もう一度 `Ctrl-r` を押してください。
-- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`pane_zoom`・`video_player`・`html` の設定を除く）・`watch`・`input_source`・`mouse`・`send_confirm`・`claude_ide` は起動時に読むので、kura の再起動が要ります。
+- キーと設定はすぐ変わります。`[startup]`・`[preview]`（`pane_zoom`・`video_player`・`html` の設定を除く）・`watch`・`input_source`・`mouse`・`history_persist`・`send_confirm`・`claude_ide` は起動時に読むので、kura の再起動が要ります。
 - `[ai]` が変わる（`allow`・`deny` の項目の追加・削除、`claude_settings`）か、`[log] private` の項目が消える・`[log] human_changes` が有効になるか、外部コマンドが追加・変更される（`name` と `run`）か `opener`（`o` で起動するプログラム）・`video_player`（`w` で起動するプログラム）・`html_renderer`（HTML を描くプログラム）が変わるときは、先に変更点を出します。`y` で新しいファイルを使い、それ以外のキーでは今の設定のままです。ファイルを書き換えた AI が、自分の範囲を広げたりコマンドを気づかれずに足したりできないようにするためです。AI ガード（Claude Code の設定を含む）を読み直すのもこのときだけです。
 - 読み直せるのはあなたのキーだけです。AI から届いた操作（`kura msg`）では読み直せません。
 
@@ -83,6 +83,7 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 | `opener` | コマンド（例 `"code -r"`） | `KURA_OPENER` | `o` で使うプログラム。空白で区切り、`<program> <args...> <path>` の形で実行します。 |
 | `watch` | `"native"`（既定） · `"poll"` · `"off"` | `KURA_WATCH` | ペインが変更に気づく方法。OS のイベント、1 秒ごとの読み直し、監視なし（`R` で読み直す）。 |
 | `free_space` | `true`（既定） · `false` | — | ペインの下の枠に、そのディスクの空き容量を出す（[サイズと更新日時の列](@/docs/basics.ja.md#size-and-date-columns)を参照）。`false` で出さなくなり、枠のためのディスクや ssh の接続先への問い合わせもしません。圧縮ファイルから取り出すときの容量の確認は、そのまま行います。`Ctrl-r` で変更が効きます。 |
+| `history_persist` | `true`（既定） · `false` | — | ペインごとの[フォルダの履歴](@/docs/basics.ja.md#moving)（`H`・`Ctrl-o`）を、次の起動のために `$XDG_STATE_HOME/kura/history` に残す。`false` ではファイルを読みも書きもしません（すでにあるファイルはそのまま）。起動時に読みます。 |
 | `input_source` | 入力ソースの ID、または `"off"` | — | macOS のみ。kura の起動時に選ぶ入力ソース（Vim 風のキーがすぐ効くように）。既定は `"com.apple.keylayout.ABC"`（英数）。`"off"` で切り替えません。 |
 | `lang` | `"auto"`（既定） · `"en"` · `"ja"` | `KURA_LANG` | 画面の言語（ステータスライン、ダイアログ、一覧のタイトル、下端のキーの案内、キーの一覧 `?`）。`auto` は `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に設定されているものが `ja` で始まれば日本語、それ以外は英語。キー名・ファイル名・OS のエラー・操作名・設定の項目名はそのまま、プログラムが読むもの（`kura msg`・`kura config check`・agent-guide）は英語のままです。`Ctrl-r` で変更が効きます。 |
 | `wheel_rows` | `1` から `20` までの整数（既定 `1`） | — | マウスのホイール 1 回で一覧のカーソルが動く行数、テキストビューアと差分がスクロールする行数（[マウス](@/docs/keys.ja.md#mouse)を参照）。プレビューのファイル送り・ページ送りはこの値によらず 1 枚ずつです。`Ctrl-r` で変更が効きます。 |

@@ -40,7 +40,7 @@ weight = 6
 | 変数 | 効果 |
 | --- | --- |
 | `XDG_CONFIG_HOME` | [設定ファイル](@/docs/config.ja.md) を置くフォルダの基点（`$XDG_CONFIG_HOME/kura/config.toml`）。未設定なら `~/.config`。 |
-| `XDG_STATE_HOME` | kura が状態を置くフォルダの基点。どれも `$XDG_STATE_HOME/kura/` に置きます：既定のエージェントのログ（`agent-changes.log`）、自分の操作のログ（`human-changes.log`。`kura log` が読む）、AI から頼まれた操作のログ（[`ai-actions.log`](@/docs/ai-safety.ja.md)）、お気に入り（`bookmarks`）。未設定なら `~/.local/state`。 |
+| `XDG_STATE_HOME` | kura が状態を置くフォルダの基点。どれも `$XDG_STATE_HOME/kura/` に置きます：既定のエージェントのログ（`agent-changes.log`）、自分の操作のログ（`human-changes.log`。`kura log` が読む）、AI から頼まれた操作のログ（[`ai-actions.log`](@/docs/ai-safety.ja.md)）、お気に入り（`bookmarks`）、フォルダの履歴（`history`）。未設定なら `~/.local/state`。 |
 | `HOME`（なければ `USERPROFILE`） | 既定のエージェントのログの場所に使います。`HOME` は `W` の一覧でパスを `~` に縮めるのにも使います。 |
 | `XDG_RUNTIME_DIR` | `kura msg` のソケットの置き場所：`$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`。未設定なら `<一時フォルダ>/kura-<uid>/kura-<pid>.sock`（一時フォルダは `$TMPDIR`、なければ `/tmp`）。 |
 

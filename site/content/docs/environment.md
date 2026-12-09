@@ -40,7 +40,7 @@ Most `KURA_*` settings can also be written in the [config file](@/docs/config.md
 | Variable | Effect |
 | --- | --- |
 | `XDG_CONFIG_HOME` | Base directory of the [config file](@/docs/config.md) (`$XDG_CONFIG_HOME/kura/config.toml`). Falls back to `~/.config`. |
-| `XDG_STATE_HOME` | Base directory of kura's state, all in `$XDG_STATE_HOME/kura/`: the default agent log (`agent-changes.log`), the log of what you did (`human-changes.log`, read by `kura log`), the log of what AI asked for ([`ai-actions.log`](@/docs/ai-safety.md)) and the bookmarks (`bookmarks`). Falls back to `~/.local/state`. |
+| `XDG_STATE_HOME` | Base directory of kura's state, all in `$XDG_STATE_HOME/kura/`: the default agent log (`agent-changes.log`), the log of what you did (`human-changes.log`, read by `kura log`), the log of what AI asked for ([`ai-actions.log`](@/docs/ai-safety.md)), the bookmarks (`bookmarks`) and the folder history (`history`). Falls back to `~/.local/state`. |
 | `HOME` (else `USERPROFILE`) | Used for the default agent log; `HOME` also shortens paths to `~` in the `W` list. |
 | `XDG_RUNTIME_DIR` | Directory of the `kura msg` sockets: `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`, or `<temp dir>/kura-<uid>/kura-<pid>.sock` when unset (the temp dir is `$TMPDIR`, else `/tmp`). |
 

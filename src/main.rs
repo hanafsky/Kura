@@ -55,6 +55,7 @@ mod graphics;
 mod guard;
 mod hints;
 mod history;
+mod history_file;
 mod home;
 mod html;
 mod html_serve;
@@ -182,6 +183,13 @@ fn run(
         app.config_file.settings.log_keep(),
     );
     app.guard = policy;
+    // The folder history of the last kura, put before this one's.
+    app.history_store = history_file::HistoryStore::from_settings(
+        &app.config_file.settings,
+        history_file::history_path_from_env(),
+        app.homes.clone(),
+        history_file::private_at_start(private, &app.journal, &app.launch_dir),
+    );
     if app.config_file.settings.claude_ide() {
         let dir = claude_ide::lock_dir(
             std::env::var_os("CLAUDE_CONFIG_DIR"),
@@ -215,6 +223,7 @@ fn run(
         let _ = terminal.draw(|f| ui::ui(f, &mut app));
     }
     let left_over = app.shutdown_tasks();
+    app.finish_history();
     // A pane kura zoomed in herdr for the full-screen preview.
     app.release_pane_zoom();
     res?;

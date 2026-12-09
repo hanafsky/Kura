@@ -754,6 +754,9 @@ pub struct App {
     /// File of the bookmarked folders (`b`, `B`); `None` if no location
     /// could be worked out (and always in tests, which set their own).
     pub bookmarks_file: Option<PathBuf>,
+    /// Reads and writes the folder history file ([`crate::history_file`]);
+    /// off in tests and with `[general] history_persist = false`.
+    pub history_store: crate::history_file::HistoryStore,
     /// Open SFTP sessions, reused when another pane opens the same host.
     pub connections: Vec<Connection>,
     /// The `~/.ssh/config` the host list (`S`) reads.
@@ -912,6 +915,7 @@ impl App {
             } else {
                 crate::bookmarks::bookmarks_path_from_env()
             },
+            history_store: crate::history_file::HistoryStore::off(),
             connections: Vec::new(),
             ssh_config: SshConfig::from_env(),
             progress: Box::new(crate::progress::Silent),

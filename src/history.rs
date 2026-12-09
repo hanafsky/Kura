@@ -1,6 +1,7 @@
 //! Folder history: each pane remembers the directories it showed (local
 //! or on an ssh host), for going back (`Ctrl-o`) and forward (`Ctrl-i` /
-//! `Tab`) and for the history list (`H`). Kept for the session only.
+//! `Tab`) and for the history list (`H`). Kept in a file across sessions
+//! unless turned off; see [`crate::history_file`].
 //!
 //! The list of directories (`Mode::Dirs`) is generic so that other lists of
 //! folders can share its keys and drawing.
@@ -23,6 +24,8 @@ pub const MAX_HISTORY: usize = 100;
 pub struct DirHistory {
     entries: Vec<Location>,
     index: usize,
+    /// Goes up whenever the entries change, so that they are saved again.
+    revision: u64,
 }
 
 impl DirHistory {
@@ -31,6 +34,7 @@ impl DirHistory {
         Self {
             entries: vec![start],
             index: 0,
+            revision: 0,
         }
     }
 
@@ -50,6 +54,40 @@ impl DirHistory {
             self.entries.drain(..extra);
         }
         self.index = self.entries.len() - 1;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Put `older` (from an earlier session, oldest first) before the
+    /// entries, as if visited before them. A folder in `older` more than
+    /// once, or also among the entries, is kept at its newest place only;
+    /// the entries and the current one stay as they are. The oldest go
+    /// beyond [`MAX_HISTORY`]. Returns how far the entries moved: an
+    /// index into them taken before is that much higher now.
+    pub fn merge_older(&mut self, older: Vec<Location>) -> usize {
+        let mut kept = newest_once(older);
+        kept.retain(|l| l.archive().is_none() && !self.entries.contains(l));
+        if kept.is_empty() {
+            return 0;
+        }
+        let added = kept.len();
+        kept.append(&mut self.entries);
+        let extra = kept.len().saturating_sub(MAX_HISTORY);
+        kept.drain(..extra);
+        self.entries = kept;
+        self.index = (self.index + added).saturating_sub(extra);
+        self.revision = self.revision.wrapping_add(1);
+        added.saturating_sub(extra)
+    }
+
+    /// The entries to keep for the next session: oldest first, each
+    /// folder once, at its newest place.
+    pub fn to_save(&self) -> Vec<Location> {
+        newest_once(self.entries.clone())
+    }
+
+    /// Changes whenever the entries change.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The visited directories, oldest first.
@@ -92,6 +130,18 @@ impl DirHistory {
         }
         found
     }
+}
+
+/// `list` with each location once, at its last (newest) place.
+pub fn newest_once(list: Vec<Location>) -> Vec<Location> {
+    let mut out: Vec<Location> = Vec::with_capacity(list.len());
+    for location in list.into_iter().rev() {
+        if !out.contains(&location) {
+            out.push(location);
+        }
+    }
+    out.reverse();
+    out
 }
 
 /// A local folder that no longer exists; `Ctrl-o` / `Ctrl-i` skip it.
@@ -392,6 +442,69 @@ mod tests {
         assert_eq!(h.entries().len(), MAX_HISTORY);
         assert_eq!(h.entries()[0], local("/6"));
         assert_eq!(h.index(), MAX_HISTORY - 1);
+    }
+
+    #[test]
+    fn an_older_history_goes_before_this_one() {
+        let mut h = DirHistory::new(local("/start"));
+        h.record(&local("/x"));
+        h.set_index(0);
+        let before = h.revision();
+        // `/x` is this session's: the older one is dropped. `/b` twice:
+        // kept where it was last.
+        let moved = h.merge_older(vec![local("/b"), local("/a"), local("/x"), local("/b")]);
+        assert_eq!(moved, 2);
+        assert_eq!(
+            paths(&h),
+            [
+                Path::new("/a"),
+                Path::new("/b"),
+                Path::new("/start"),
+                Path::new("/x")
+            ]
+        );
+        // Still on `/start`.
+        assert_eq!(h.entries()[h.index()], local("/start"));
+        assert_ne!(h.revision(), before);
+        // Nothing new: unchanged.
+        let before = h.revision();
+        assert_eq!(h.merge_older(vec![local("/start")]), 0);
+        assert_eq!(h.revision(), before);
+        assert_eq!(h.entries().len(), 4);
+    }
+
+    #[test]
+    fn merging_keeps_the_limit_and_the_current_entry() {
+        let mut h = DirHistory::new(local("/start"));
+        h.record(&local("/now"));
+        let older: Vec<Location> = (0..MAX_HISTORY).map(|i| local(&format!("/{i}"))).collect();
+        // 100 added, the 2 oldest of them dropped again.
+        assert_eq!(h.merge_older(older), MAX_HISTORY - 2);
+        assert_eq!(h.entries().len(), MAX_HISTORY);
+        // The oldest went; this session's are all there.
+        assert_eq!(h.entries()[0], local("/2"));
+        assert_eq!(h.entries()[h.index()], local("/now"));
+        assert_eq!(h.index(), MAX_HISTORY - 1);
+
+        // Moved back to the start of a long session: still there after.
+        let mut h = DirHistory::new(local("/s0"));
+        for i in 1..MAX_HISTORY {
+            h.record(&local(&format!("/s{i}")));
+        }
+        h.set_index(0);
+        assert_eq!(h.merge_older(vec![local("/old")]), 0);
+        assert_eq!(h.entries().len(), MAX_HISTORY);
+        assert_eq!(h.index(), 0);
+        assert_eq!(h.entries()[0], local("/s0"));
+    }
+
+    #[test]
+    fn saved_entries_name_each_folder_once() {
+        let mut h = DirHistory::new(local("/a"));
+        for p in ["/b", "/a", "/c", "/b"] {
+            h.record(&local(p));
+        }
+        assert_eq!(h.to_save(), [local("/a"), local("/c"), local("/b")]);
     }
 
     #[test]

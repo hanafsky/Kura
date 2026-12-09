@@ -142,6 +142,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     setting(
         "general",
+        "history_persist",
+        Kind::Bool,
+        None,
+        "Keep each pane's folder history (`H`, `Ctrl-o`) in the state folder for the next start (default true); false neither reads nor writes it",
+    ),
+    setting(
+        "general",
         "input_source",
         Kind::Text,
         None,
@@ -574,6 +581,11 @@ impl Settings {
     /// (default true).
     pub fn free_space(&self) -> bool {
         self.flag("general", "free_space").unwrap_or(true)
+    }
+
+    /// `[general] history_persist` (default true).
+    pub fn history_persist(&self) -> bool {
+        self.flag("general", "history_persist").unwrap_or(true)
     }
 
     /// `[log] human_changes` (default true).
@@ -2714,6 +2726,16 @@ run = "tar --files={files}"
             assert_eq!(errs[0].item, "general.wheel_rows", "{bad}");
             assert_eq!(rows(&text), 1, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_history_is_kept_unless_turned_off() {
+        let kept = |text: &str| parse(text).0.settings.history_persist();
+        assert!(kept(""));
+        assert!(kept("[general]\nhistory_persist = true\n"));
+        assert!(!kept("[general]\nhistory_persist = false\n"));
+        let errs = errors("[general]\nhistory_persist = \"no\"\n");
+        assert_eq!(errs[0].item, "general.history_persist");
     }
 
     #[test]
