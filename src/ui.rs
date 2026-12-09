@@ -1527,11 +1527,17 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         .filter(|m| m.level == MessageLevel::Error);
     // Adding up folders (`I`) first: `Esc` stops that first.
     // Reading an archive to enter it (`Esc` stops it before the rest).
-    let task = [app.archives.line(), app.sizes.line(), app.tasks.line()]
-        .into_iter()
-        .flatten()
-        .reduce(|a, b| format!("{a}  |  {b}"))
-        .filter(|_| error.is_none());
+    // Reading a folder to go there, likewise.
+    let task = [
+        app.archives.line(),
+        app.dir_open.line(),
+        app.sizes.line(),
+        app.tasks.line(),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(|a, b| format!("{a}  |  {b}"))
+    .filter(|_| error.is_none());
     if let Some(line) = task {
         let style = Style::default()
             .fg(Color::Yellow)
@@ -2184,7 +2190,9 @@ fn draw_dirs(
         f.render_widget(text, area);
         return 0;
     }
-    let gone = Tr::new(" (gone)", " (消えた)").get();
+    // Whether the local folders are there, as known now (asked in the
+    // background: [`crate::dir_check`]).
+    let now = std::time::Instant::now();
     // Inside the borders, besides `>> ` and the mark.
     let room = usize::from(area.width).saturating_sub(2 + DIR_HIGHLIGHT.len() + 2);
     let rows: Vec<ListItem> = items
@@ -2192,32 +2200,30 @@ fn draw_dirs(
         .enumerate()
         .map(|(i, row)| {
             let mark = if current == Some(i) { "* " } else { "  " };
+            let presence = app.dir_presence(&row.location, now);
+            let note = presence.note().map(Tr::get);
             // Folders from the history, bookmarks or zoxide's output,
             // shortened in the middle so that their last folder shows (#255).
             let label =
                 crate::archive::shown(&crate::history::location_label(&row.location, &app.homes));
-            // The last folder name comes first: `(gone)` is left out when
-            // the name would not show whole with it; the dim color still
-            // tells.
-            let with_gone = row.missing && {
+            // The last folder name comes first: `(gone)` (or `(checking)`,
+            // `(no reply)`) is left out when the name would not show whole
+            // with it; the dim color still tells.
+            let note = note.filter(|note| {
                 let short = crate::columns::fit_path(
                     &label,
-                    room.saturating_sub(UnicodeWidthStr::width(gone)),
+                    room.saturating_sub(UnicodeWidthStr::width(*note)),
                 );
                 match label.rfind('/') {
                     Some(i) => short.ends_with(&label[i..]),
                     None => short == label,
                 }
-            };
+            });
             let label = crate::columns::fit_path(
                 &label,
-                if with_gone {
-                    room.saturating_sub(UnicodeWidthStr::width(gone))
-                } else {
-                    room
-                },
+                room.saturating_sub(note.map_or(0, UnicodeWidthStr::width)),
             );
-            let style = if row.missing {
+            let style = if presence.dimmed() {
                 Style::default().fg(Color::DarkGray)
             } else if row.location.host().is_some() {
                 Style::default().fg(Color::Cyan)
@@ -2225,8 +2231,8 @@ fn draw_dirs(
                 Style::default().fg(Color::Blue)
             };
             let mut spans = vec![Span::raw(mark), Span::styled(label, style)];
-            if with_gone {
-                spans.push(Span::styled(gone, Style::default().fg(Color::DarkGray)));
+            if let Some(note) = note {
+                spans.push(Span::styled(note, Style::default().fg(Color::DarkGray)));
             }
             ListItem::new(Line::from(spans))
         })
@@ -3390,7 +3396,6 @@ mod tests {
         let rows = |name: &str| {
             vec![DirRow {
                 location: crate::vfs::Location::Local(PathBuf::from("/x").join(name)),
-                missing: false,
             }]
         };
         for kind in [
@@ -4845,6 +4850,8 @@ mod tests {
             ))],
             selected: 0,
         };
+        app.dir_checks
+            .ask(&tmp.path().join("gone"), std::time::Instant::now());
         let mut term = Terminal::new(TestBackend::new(200, 12)).unwrap();
         term.draw(|f| ui(f, &mut app)).unwrap();
         let rows: Vec<String> = {
@@ -4877,7 +4884,7 @@ mod tests {
         use crate::history::{DirListKind, DirRow};
         use crate::i18n::{use_lang, Lang};
         let tmp = tempfile::tempdir().unwrap();
-        let app = App::with_dir(
+        let mut app = App::with_dir(
             ratatui_image::picker::Picker::halfblocks(),
             tmp.path().into(),
         )
@@ -4886,17 +4893,19 @@ mod tests {
         let items = vec![
             DirRow {
                 location: crate::vfs::Location::Local(deep.join("alpha")),
-                missing: false,
             },
             DirRow {
                 location: crate::vfs::Location::Local(deep.join("beta")),
-                missing: false,
             },
             DirRow {
                 location: crate::vfs::Location::Local(deep.join("資料").join("会議")),
-                missing: true,
             },
         ];
+        app.dir_checks.learn(
+            &deep.join("資料").join("会議"),
+            false,
+            std::time::Instant::now(),
+        );
         let inner = |r: &str| r.trim_end_matches('│').trim_end().to_string();
         for lang in [Lang::En, Lang::Ja] {
             let _lang = use_lang(lang);

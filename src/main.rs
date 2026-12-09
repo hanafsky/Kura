@@ -42,6 +42,7 @@ mod config_cli;
 mod copy_names;
 mod delete_confirm;
 mod diff;
+mod dir_check;
 mod dir_size;
 mod document;
 mod draw_cache;

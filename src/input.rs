@@ -866,6 +866,8 @@ fn loading(app: &App) -> bool {
     app.preview.busy()
         || app.text_loading()
         || app.archives.active()
+        || app.dir_open.active()
+        || app.dir_checks.busy(Instant::now())
         || app.clip_files.running
         || app.ade_sends.busy()
 }
@@ -985,6 +987,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.poll_history() {
+            dirty = true;
+        }
+        if app.poll_dirs() {
             dirty = true;
         }
         if app.poll_clip_files() {
@@ -1129,6 +1134,34 @@ fn handle_mouse<B: Backend<Error = io::Error> + Write>(
     Ok(ControlFlow::Continue(true))
 }
 
+/// Whether `cmd` is held back because a folder is being read to go there
+/// ([`crate::dir_check`]): in the file list, only `Esc` (stop waiting),
+/// `Ctrl-o` / `Ctrl-i` (step on from the folder waited for) and quitting
+/// go through. Before, the folder was read while the keys waited, and
+/// they acted on it once it showed; now it may never show (a dead NFS
+/// server), and a key like `d` must not act on the folder still shown
+/// instead. So they are dropped, with the status line saying why.
+fn waits_for_folder(app: &mut App, cmd: &Command) -> bool {
+    if !app.dir_open.active() || !matches!(app.mode, Mode::Filer) {
+        return false;
+    }
+    if matches!(
+        cmd,
+        Command::CancelTask
+            | Command::HistoryBack(_)
+            | Command::HistoryForward(_)
+            | Command::Quit
+            | Command::ConfirmQuit
+    ) {
+        return false;
+    }
+    app.notify_info(crate::i18n::Tr::new(
+        "Still opening a folder: Esc stops waiting",
+        "フォルダを開いている途中: Esc で待つのをやめる",
+    ));
+    true
+}
+
 /// Carry out a command of the user, then what it left for the event loop
 /// (the editor, a command in the terminal, an ssh connection).
 fn run_command<B: Backend<Error = io::Error> + Write>(
@@ -1137,6 +1170,9 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
     keys: &mut KeyState,
     cmd: Command,
 ) -> io::Result<ControlFlow<()>> {
+    if waits_for_folder(app, &cmd) {
+        return Ok(ControlFlow::Continue(()));
+    }
     if app.apply_from(crate::guard::Origin::User, cmd).is_break() {
         return Ok(ControlFlow::Break(()));
     }
@@ -1258,6 +1294,55 @@ fn csi_key(params: &[u8], fin: u8) -> Option<KeyCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_list_keys_wait_while_a_folder_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("a")).unwrap();
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().to_path_buf(),
+        )
+        .unwrap();
+        assert!(!waits_for_folder(&mut app, &Command::MoveDown(1)));
+        app.dir_open.threaded = true;
+        app.dir_open.read = Some(std::sync::Arc::new(|p: &std::path::Path| {
+            std::thread::sleep(Duration::from_millis(200));
+            crate::vfs::Fs::read_dir(&crate::vfs::LocalFs, p)
+        }));
+        let a = crate::vfs::Location::Local(tmp.path().join("a"));
+        app.open_dir_later(a, None, None);
+        assert!(app.dir_open.active());
+        // `j`, `x`: not on the folder still shown.
+        assert!(waits_for_folder(&mut app, &Command::MoveDown(1)));
+        let delete = Command::Delete(crate::delete_confirm::DeleteKind::Normal);
+        assert!(waits_for_folder(&mut app, &delete));
+        assert!(app.message.as_ref().unwrap().text.contains("Esc"));
+        // `Esc`, `Ctrl-o` / `Ctrl-i` and quitting go through.
+        for cmd in [
+            Command::CancelTask,
+            Command::HistoryBack(1),
+            Command::HistoryForward(1),
+            Command::Quit,
+        ] {
+            assert!(!waits_for_folder(&mut app, &cmd), "{cmd:?}");
+        }
+        // Another screen: its keys are its own.
+        app.mode = Mode::Dirs {
+            kind: crate::history::DirListKind::History,
+            items: Vec::new(),
+            selected: 0,
+        };
+        assert!(!waits_for_folder(&mut app, &Command::MoveDown(1)));
+        app.mode = Mode::Filer;
+        let until = Instant::now() + Duration::from_secs(5);
+        while app.dir_open.active() && Instant::now() < until {
+            app.poll_dirs();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.left.current_dir(), tmp.path().join("a"));
+        assert!(!waits_for_folder(&mut app, &Command::MoveDown(1)));
+    }
     use crate::mode::PatternKind;
     use crate::paste::{ConflictChoice, Resolution};
     use crate::text_view::TextDoc;

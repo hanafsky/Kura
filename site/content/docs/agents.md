@@ -284,7 +284,7 @@ The actions `kura msg do` accepts:
 | `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` | Move the cursor (`--count` repeats) |
 | `move_left` `move_right` | Switch panes / go to the parent folder (`h` / `l`) |
 | `sync_from_other` `sync_to_other` | Open the other pane's folder here / this folder there (`<` / `>`) |
-| `history_back` `history_forward` | Back / forward in the folder history |
+| `history_back` `history_forward` | Back / forward in the folder history. A local folder is read in the background: the answer may say `Moving in the background`, then `state` (`"opening"`) and the AI log tell where the pane went. Other file list actions fail with `busy` meanwhile |
 | `toggle_mark` `invert_marks` | Mark / unmark, invert the marks (`*`) |
 | `compare_names` `compare_times` `compare_sizes` | Compare the two panes' folders by name, modified time or size and mark what differs (`=`; both folders must be allowed; the counts leave out what the AI may not see; comparing contents is not allowed) |
 | `toggle_text_preview` `toggle_markdown` | Preview in the other pane / Markdown rendered or source |

@@ -438,14 +438,25 @@ impl Pane {
     /// List `location` through `fs`, keeping the sort and filter settings.
     /// Nothing changes if the directory cannot be read.
     pub fn open(&mut self, fs: Arc<dyn Fs>, location: Location) -> io::Result<()> {
-        let entries = read_entries(
-            &*fs,
-            location.path(),
-            self.sort,
-            self.reverse,
-            self.dirs_first,
-        )?;
-        self.git = location.local_path().and_then(git::read_status);
+        let entries = fs.read_dir(location.path())?;
+        let git = location.local_path().and_then(git::read_status);
+        self.show_read(fs, location, entries, git);
+        Ok(())
+    }
+
+    /// Show `entries` read from `location` through `fs` (with its git
+    /// status), sorted and filtered with the pane's settings: the second
+    /// half of [`Pane::open`], for a folder read in the background
+    /// ([`crate::dir_check`]).
+    pub fn show_read(
+        &mut self,
+        fs: Arc<dyn Fs>,
+        location: Location,
+        mut entries: Vec<Entry>,
+        git: Option<GitStatus>,
+    ) {
+        sort_entries(&mut entries, self.sort, self.reverse, self.dirs_first);
+        self.git = git;
         if let Some(dir) = location.local_path() {
             self.last_local = Some(dir.to_path_buf());
         }
@@ -458,7 +469,6 @@ impl Pane {
         self.items = self.filtered(entries);
         self.selected = 0;
         self.marked.clear();
-        Ok(())
     }
 
     /// Move to the parent directory and put the cursor on the directory we
@@ -775,6 +785,11 @@ pub struct App {
     pub archives: crate::archive_fs::Archives,
     /// The free space of the panes' disks ([`crate::free_space`]).
     pub free_space: crate::free_space::FreeSpace,
+    /// Whether the folders of the lists (`H`, `B`, `z`) and of `Ctrl-o` /
+    /// `Ctrl-i` are there, asked in the background ([`crate::dir_check`]).
+    pub dir_checks: crate::dir_check::DirChecks,
+    /// A local folder from those being read in the background to show it.
+    pub dir_open: crate::dir_check::DirOpen,
     /// Watcher reloads of the panes a task writes in ([`TaskReloads`]).
     pub task_reloads: TaskReloads,
     /// Keys changed by the config file, shown by the key help (`?`); the
@@ -926,6 +941,8 @@ impl App {
             sizes: crate::dir_size::Sizes::default(),
             archives: crate::archive_fs::Archives::default(),
             free_space: crate::free_space::FreeSpace::default(),
+            dir_checks: crate::dir_check::DirChecks::default(),
+            dir_open: crate::dir_check::DirOpen::default(),
             task_reloads: TaskReloads::default(),
             keymap: crate::keymap::Keymap::default(),
             guard: crate::guard::Policy::only(&launch_dir),

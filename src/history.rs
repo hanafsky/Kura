@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::app::{fs_error_message, App};
 use crate::i18n::Tr;
@@ -108,9 +109,21 @@ impl DirHistory {
     /// Position up to `n` entries older (`back`) or newer than the current
     /// one, not counting the entries `skip` rejects (folders that are
     /// gone); `None` when there is no such entry in that direction.
+    #[cfg(test)]
     pub fn step(&self, n: usize, back: bool, skip: impl Fn(&Location) -> bool) -> Option<usize> {
+        self.step_from(self.index, n, back, skip)
+    }
+
+    /// [`DirHistory::step`] from entry `from` instead of the current one.
+    pub fn step_from(
+        &self,
+        from: usize,
+        n: usize,
+        back: bool,
+        skip: impl Fn(&Location) -> bool,
+    ) -> Option<usize> {
         let mut found = None;
-        let mut i = self.index;
+        let mut i = from.min(self.entries.len().saturating_sub(1));
         let mut left = n;
         while left > 0 {
             i = if back {
@@ -144,12 +157,6 @@ pub fn newest_once(list: Vec<Location>) -> Vec<Location> {
     out
 }
 
-/// A local folder that no longer exists; `Ctrl-o` / `Ctrl-i` skip it.
-/// Folders on an ssh host are never checked.
-pub fn is_gone(location: &Location) -> bool {
-    location.local_path().is_some_and(|p| !p.is_dir())
-}
-
 /// What a directory list (`Mode::Dirs`) shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirListKind {
@@ -174,20 +181,17 @@ impl DirListKind {
     }
 }
 
-/// One row of a directory list.
+/// One row of a directory list. Whether its folder is there is asked in
+/// the background and looked up when it is drawn ([`crate::dir_check`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirRow {
     pub location: Location,
-    /// The (local) directory no longer exists: shown dimmed.
-    pub missing: bool,
 }
 
 impl DirRow {
-    /// A row for `location`; whether it is missing is checked on the local
-    /// disk only (an ssh host may not be connected).
+    /// A row for `location`.
     pub fn new(location: Location) -> Self {
-        let missing = is_gone(&location);
-        Self { location, missing }
+        Self { location }
     }
 }
 
@@ -214,10 +218,32 @@ pub enum GoTo {
 
 impl App {
     /// `Ctrl-o` / `Ctrl-i` (`Tab`): go `n` directories back or forward in
-    /// the active pane's history, skipping local folders that are gone.
+    /// the active pane's history, skipping local folders known to be gone
+    /// or not answering. Whether they are is asked in the background, and
+    /// a local folder is read in the background too: a folder found gone
+    /// then is skipped as well ([`crate::dir_check`]).
+    ///
+    /// For an AI ([`crate::dir_check::DirOpen::agent`]), a folder the AI
+    /// guard did not allow before (the step went past one found gone
+    /// meanwhile) is checked now, and not gone to if refused.
     pub fn history_step(&mut self, n: usize, back: bool) {
-        match self.current_pane().history.step(n, back, is_gone) {
-            Some(index) => self.go_to_history(index),
+        let now = Instant::now();
+        let entries = self.current_pane().history.entries().to_vec();
+        self.dir_checks.ask_all(&entries, now);
+        match self.history_target(n, back, now) {
+            Some(index) => {
+                if let Some(mut agent) = self.dir_open.agent.clone() {
+                    let to = &entries[index];
+                    if !agent.checked.contains(to) {
+                        if !self.agent_may_go(&agent.op, to) {
+                            return;
+                        }
+                        agent.checked.push(to.clone());
+                        self.dir_open.agent = Some(agent);
+                    }
+                }
+                self.go_to_history(index, Some((n, back)));
+            }
             None => self.notify_info(if back {
                 Tr::new("No older directory", "これより前のフォルダがない")
             } else {
@@ -226,17 +252,26 @@ impl App {
         }
     }
 
+    /// The entry of the active pane's history `n` directories back or
+    /// forward, as `Ctrl-o` / `Ctrl-i` go at `now`: past the folders known
+    /// to be gone or not answering, from the entry being opened if one is
+    /// (pressed again before it showed).
+    pub fn history_target(&self, n: usize, back: bool, now: Instant) -> Option<usize> {
+        let history = &self.current_pane().history;
+        let from = self
+            .dir_open
+            .history_target(self.active == crate::mode::PaneType::Left)
+            .unwrap_or(history.index());
+        history.step_from(from, n, back, |l| self.dir_skipped(l, now))
+    }
+
     /// `H`: list the active pane's history, newest first, starting on the
     /// current directory.
     pub fn open_history(&mut self) {
+        let entries = self.current_pane().history.entries().to_vec();
+        self.dir_checks.ask_all(&entries, Instant::now());
         let history = &self.current_pane().history;
-        let items: Vec<DirRow> = history
-            .entries()
-            .iter()
-            .rev()
-            .cloned()
-            .map(DirRow::new)
-            .collect();
+        let items: Vec<DirRow> = entries.into_iter().rev().map(DirRow::new).collect();
         let selected = items.len() - 1 - history.index();
         self.mode = Mode::Dirs {
             kind: DirListKind::History,
@@ -297,21 +332,31 @@ impl App {
         }
         // A missing folder fails to open, with its error in the status line.
         match kind {
-            DirListKind::History => self.go_to_history(items.len() - 1 - selected),
+            DirListKind::History => self.go_to_history(items.len() - 1 - selected, None),
             DirListKind::Bookmarks | DirListKind::Zoxide => {
                 let location = items[selected].location.clone();
-                let _ = self.go_to_location(location);
+                if location.local_path().is_some() {
+                    self.open_dir_later(location, None, None);
+                } else {
+                    let _ = self.go_to_location(location);
+                }
             }
         }
     }
 
     /// Show entry `index` of the active pane's history and make it the
-    /// current one; the history is left as it was if that fails.
-    fn go_to_history(&mut self, index: usize) {
+    /// current one; the history is left as it was if that fails. A local
+    /// folder is read in the background; `step`: the `Ctrl-o` / `Ctrl-i`
+    /// that goes there.
+    fn go_to_history(&mut self, index: usize, step: Option<(usize, bool)>) {
         let pane = self.current_pane_mut();
         let Some(location) = pane.history.entries().get(index).cloned() else {
             return;
         };
+        if location.local_path().is_some() {
+            self.open_dir_later(location, Some(index), step);
+            return;
+        }
         let before = pane.history.index();
         // Moved first, so that opening the directory does not record it
         // again (and drop the newer entries).
@@ -552,17 +597,5 @@ mod tests {
             path: "/var/www".into(),
         };
         assert_eq!(location_label(&remote, &homes), "web:/var/www");
-    }
-
-    #[test]
-    fn rows_of_missing_local_folders_are_marked() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(!DirRow::new(Location::Local(tmp.path().to_path_buf())).missing);
-        assert!(DirRow::new(Location::Local(tmp.path().join("gone"))).missing);
-        let remote = Location::Remote {
-            host: "web".into(),
-            path: "/gone".into(),
-        };
-        assert!(!DirRow::new(remote).missing);
     }
 }
