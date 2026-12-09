@@ -25,6 +25,9 @@ use std::{
 /// How long the git commands of [`read_status`] may take in all.
 pub const STATUS_LIMIT: Duration = Duration::from_secs(5);
 
+/// How long the output of a git that ended is waited for at least.
+const OUTPUT_GRACE: Duration = Duration::from_millis(200);
+
 /// Status of one entry, as shown in front of its name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FileStatus {
@@ -242,17 +245,19 @@ fn run_git(
     let mut child = cmd.spawn().ok()?;
     let pgid = i32::try_from(child.id()).unwrap_or(0);
     // Killed as a whole, before it is reaped (its group id cannot be
-    // taken by another group meanwhile).
-    let stop = |child: &mut Child| {
+    // taken by another group meanwhile); unregistered once reaped, so
+    // that kura ending never kills a group of that id again.
+    let stop = |child: &mut Child, registered: Option<crate::cleanup::Registered>| {
         crate::cleanup::kill_group(pgid);
         let _ = child.kill();
         let _ = child.wait();
+        drop(registered);
         None
     };
-    let _registered = if cfg!(unix) {
+    let registered = if cfg!(unix) {
         // None: kura is ending, and the group is killed already.
         let Some(r) = crate::cleanup::register(pgid, dir) else {
-            return stop(&mut child);
+            return stop(&mut child, None);
         };
         Some(r)
     } else {
@@ -275,21 +280,31 @@ fn run_git(
             let _ = tx.send(buf);
         });
     if reader.is_err() {
-        return stop(&mut child);
+        return stop(&mut child, registered);
     }
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return None,
-            Ok(None) if cancelled() || Instant::now() >= deadline => return stop(&mut child),
+            // Reaped: what it left in its group (an fsmonitor daemon) is
+            // not kura's to kill.
+            Ok(Some(status)) => {
+                drop(registered);
+                if !status.success() {
+                    return None;
+                }
+                break;
+            }
+            Ok(None) if cancelled() || Instant::now() >= deadline => {
+                return stop(&mut child, registered)
+            }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(_) => return stop(&mut child),
+            Err(_) => return stop(&mut child, registered),
         }
     }
-    // Something it left running may hold the pipe: not waited for past
-    // the deadline.
-    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()
+    // Something it left running may hold the pipe: not waited for long
+    // past the deadline, but long enough for the output of a git that
+    // ended just before it.
+    let left = deadline.saturating_duration_since(Instant::now());
+    rx.recv_timeout(left.max(OUTPUT_GRACE)).ok()
 }
 
 /// Read the git status of `dir`. Returns `None` outside a work tree, when

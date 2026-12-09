@@ -615,3 +615,46 @@ fn a_folder_left_before_it_is_read_does_not_start_git() {
     assert_eq!(started.load(Ordering::SeqCst), 0);
     assert_eq!(app.left.current_dir(), tmp.path().join("b"));
 }
+
+fn stage(at: u8) -> Stage {
+    Stage(AtomicU8::new(at))
+}
+
+#[test]
+fn a_read_chosen_again_while_git_is_about_to_start_runs_git() {
+    let s = stage(Stage::READING);
+    s.cancel();
+    // The reading thread sees it not waited for...
+    let seen = s.0.load(Ordering::Acquire);
+    assert_eq!(seen, Stage::READING_UNWAITED);
+    // ...and the folder is chosen again before it decides.
+    assert!(s.resume());
+    // Its decision on what it saw does not stand: it decides again.
+    assert_eq!(s.start_git_from(seen), Err(Stage::READING));
+    assert_eq!(s.0.load(Ordering::Acquire), Stage::READING);
+    assert!(s.start_git());
+    assert_eq!(s.0.load(Ordering::Acquire), Stage::GIT);
+}
+
+#[test]
+fn the_stages_of_a_read() {
+    // Waited for: git runs, and stops when left.
+    let s = stage(Stage::READING);
+    assert!(s.start_git());
+    assert!(s.resume());
+    s.cancel();
+    assert!(s.git_stopped());
+    assert!(!s.resume());
+    // Left while reading: git does not start; chosen again then, it is
+    // read anew.
+    let s = stage(Stage::READING);
+    s.cancel();
+    assert!(!s.start_git());
+    assert!(s.git_stopped());
+    assert!(!s.resume());
+    // Left and chosen again while reading: git runs.
+    let s = stage(Stage::READING);
+    s.cancel();
+    assert!(s.resume());
+    assert!(s.start_git());
+}

@@ -382,13 +382,30 @@ impl Stage {
             || matches!(self.0.load(Ordering::Acquire), Self::READING | Self::GIT)
     }
 
-    /// The entries are read: whether git may run.
+    /// The entries are read: whether git may run (it is still waited
+    /// for, perhaps again).
     fn start_git(&self) -> bool {
-        if self.swap(Self::READING, Self::GIT) {
-            return true;
+        let mut seen = self.0.load(Ordering::Acquire);
+        loop {
+            match self.start_git_from(seen) {
+                Ok(run) => return run,
+                Err(now) => seen = now,
+            }
         }
-        self.0.store(Self::GIT_STOPPED, Ordering::Release);
-        false
+    }
+
+    /// One try of [`Stage::start_git`], `seen` being the stage last seen:
+    /// `Err` with the stage now if it changed meanwhile (chosen again or
+    /// left), to be tried again.
+    fn start_git_from(&self, seen: u8) -> Result<bool, u8> {
+        let to = if seen == Self::READING {
+            Self::GIT
+        } else {
+            Self::GIT_STOPPED
+        };
+        self.0
+            .compare_exchange(seen, to, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| to == Self::GIT)
     }
 
     fn git_stopped(&self) -> bool {
