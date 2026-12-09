@@ -230,9 +230,9 @@ fn read_mounts() -> Option<String> {
 }
 
 /// The shares of file servers in the text of `/proc/mounts`: lines of
-/// drvfs (WSL1) and of 9p with `aname=drvfs` (WSL2) whose source is a UNC
-/// path (`//host/share`, `\\host\share`, or else the `path=UNC\…` of
-/// the options). Octal escapes (`\040`) are undone. At most
+/// drvfs (WSL1), of 9p with `aname=drvfs` (WSL2), and of Linux's SMB
+/// client (cifs, smb3) whose source is a UNC path (`//host/share`,
+/// `\\host\share`, or for drvfs else the `path=UNC\…` of the options). Octal escapes (`\040`) are undone. At most
 /// [`MOUNTS_MAX_LINES`] lines are read.
 pub fn share_mounts(mounts: &str) -> Vec<ShareMount> {
     mounts
@@ -251,11 +251,16 @@ pub fn share_mounts(mounts: &str) -> Vec<ShareMount> {
                     && options
                         .split(',')
                         .any(|o| o == "aname=drvfs" || o.starts_with("aname=drvfs;")));
-            if !drvfs {
+            // Mounted by Linux's SMB client: the source is `//host/share`.
+            let smb = fstype == "cifs" || fstype == "smb3";
+            if !drvfs && !smb {
                 return None;
             }
             let source = String::from_utf8_lossy(&octal_unescape(source)).into_owned();
             let source = unc_parts(&source).or_else(|| {
+                if !drvfs {
+                    return None;
+                }
                 let path = options
                     .split([',', ';'])
                     .find_map(|o| o.strip_prefix("path="))?;
@@ -1095,6 +1100,8 @@ C:\\134 /mnt/c 9p rw,noatime,dirsync,aname=drvfs;path=C:\\;uid=1000;gid=1000,tra
 //nas/my\\040docs /mnt/my\\040docs 9p rw,aname=drvfs,trans=fd 0 0
 //other/share /mnt/other 9p rw,aname=drvfsx;path=x,trans=fd 0 0
 //cifs/share /mnt/cifs cifs rw,vers=3.0 0 0
+//NAS2/Photos\\040Old /mnt/photos smb3 rw,vers=3.1.1 0 0
+//nfs/share /mnt/nfs nfs4 rw 0 0
 tmpfs /tmp tmpfs rw 0 0
 ";
 
@@ -1127,6 +1134,8 @@ tmpfs /tmp tmpfs rw 0 0
                     "/mnt/deep"
                 ),
                 (vec!["nas", "my docs"], "/mnt/my docs"),
+                (vec!["cifs", "share"], "/mnt/cifs"),
+                (vec!["NAS2", "Photos Old"], "/mnt/photos"),
             ]
         );
         // WSL1 (drvfs), the source with escaped backslashes; a source
@@ -1134,7 +1143,8 @@ tmpfs /tmp tmpfs rw 0 0
         let wsl1 = share_mounts(
             "\\134\\134srv\\134pub /mnt/pub drvfs rw,noatime 0 0\n\
              drvfs /mnt/z 9p rw,aname=drvfs;path=UNC\\srv\\z;uid=1000 0 0\n\
-             C: /mnt/c drvfs rw 0 0\n",
+             C: /mnt/c drvfs rw 0 0\n\
+             share /mnt/q cifs rw,path=UNC\\srv\\q 0 0\n",
         );
         assert_eq!(
             wsl1,
@@ -1195,7 +1205,13 @@ tmpfs /tmp tmpfs rw 0 0
         assert_eq!(p(r"\\fileserver.example\share-gxy\a"), None);
         // Not mounted, not a drvfs mount, or leaving the share.
         assert_eq!(p(r"\\elsewhere\share\a"), None);
-        assert_eq!(p(r"\\cifs\share\a"), None);
+        assert_eq!(p(r"\\nfs\share\a"), None);
+        // Shares mounted with Linux's SMB client (cifs, smb3).
+        assert_eq!(p(r"\\cifs\share\a"), Some("/mnt/cifs/a".into()));
+        assert_eq!(
+            p(r"\\nas2\photos old\海.jpg"),
+            Some("/mnt/photos/海.jpg".into())
+        );
         assert_eq!(p(r"\\other\share\a"), None);
         assert_eq!(p(r"\\fileserver.example\share-g$\..\..\etc\passwd"), None);
         assert_eq!(p(r"\\fileserver.example"), None);
