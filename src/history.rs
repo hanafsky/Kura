@@ -109,9 +109,21 @@ impl DirHistory {
     /// Position up to `n` entries older (`back`) or newer than the current
     /// one, not counting the entries `skip` rejects (folders that are
     /// gone); `None` when there is no such entry in that direction.
+    #[cfg(test)]
     pub fn step(&self, n: usize, back: bool, skip: impl Fn(&Location) -> bool) -> Option<usize> {
+        self.step_from(self.index, n, back, skip)
+    }
+
+    /// [`DirHistory::step`] from entry `from` instead of the current one.
+    pub fn step_from(
+        &self,
+        from: usize,
+        n: usize,
+        back: bool,
+        skip: impl Fn(&Location) -> bool,
+    ) -> Option<usize> {
         let mut found = None;
-        let mut i = self.index;
+        let mut i = from.min(self.entries.len().saturating_sub(1));
         let mut left = n;
         while left > 0 {
             i = if back {
@@ -210,22 +222,47 @@ impl App {
     /// or not answering. Whether they are is asked in the background, and
     /// a local folder is read in the background too: a folder found gone
     /// then is skipped as well ([`crate::dir_check`]).
+    ///
+    /// For an AI ([`crate::dir_check::DirOpen::agent`]), a folder the AI
+    /// guard did not allow before (the step went past one found gone
+    /// meanwhile) is checked now, and not gone to if refused.
     pub fn history_step(&mut self, n: usize, back: bool) {
         let now = Instant::now();
         let entries = self.current_pane().history.entries().to_vec();
         self.dir_checks.ask_all(&entries, now);
-        let target = self
-            .current_pane()
-            .history
-            .step(n, back, |l| self.dir_skipped(l, now));
-        match target {
-            Some(index) => self.go_to_history(index, Some((n, back))),
+        match self.history_target(n, back, now) {
+            Some(index) => {
+                if let Some(mut agent) = self.dir_open.agent.clone() {
+                    let to = &entries[index];
+                    if !agent.checked.contains(to) {
+                        if !self.agent_may_go(&agent.op, to) {
+                            return;
+                        }
+                        agent.checked.push(to.clone());
+                        self.dir_open.agent = Some(agent);
+                    }
+                }
+                self.go_to_history(index, Some((n, back)));
+            }
             None => self.notify_info(if back {
                 Tr::new("No older directory", "これより前のフォルダがない")
             } else {
                 Tr::new("No newer directory", "これより後のフォルダがない")
             }),
         }
+    }
+
+    /// The entry of the active pane's history `n` directories back or
+    /// forward, as `Ctrl-o` / `Ctrl-i` go at `now`: past the folders known
+    /// to be gone or not answering, from the entry being opened if one is
+    /// (pressed again before it showed).
+    pub fn history_target(&self, n: usize, back: bool, now: Instant) -> Option<usize> {
+        let history = &self.current_pane().history;
+        let from = self
+            .dir_open
+            .history_target(self.active == crate::mode::PaneType::Left)
+            .unwrap_or(history.index());
+        history.step_from(from, n, back, |l| self.dir_skipped(l, now))
     }
 
     /// `H`: list the active pane's history, newest first, starting on the

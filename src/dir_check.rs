@@ -41,8 +41,8 @@ pub const CHECK_LIMIT: Duration = Duration::from_secs(2);
 pub const MAX_ACTIVE: usize = 8;
 
 /// Threads asking at most, those that never came back included (a dead
-/// NFS server keeps them): beyond, the questions waiting show as "no
-/// reply".
+/// NFS server keeps them): beyond, the questions wait, showing the last
+/// answer (or "checking").
 pub const MAX_THREADS: usize = 64;
 
 /// Folders remembered at most; beyond, those answered are forgotten.
@@ -118,6 +118,8 @@ pub struct DirChecks {
     tx: Sender<Answer>,
     rx: Receiver<Answer>,
     stat: Stat,
+    /// [`CHECK_LIMIT`] (tests make it shorter).
+    pub limit: Duration,
     /// Ask on threads (off in tests: on the spot).
     pub threaded: bool,
 }
@@ -141,6 +143,7 @@ impl DirChecks {
             tx,
             rx,
             stat,
+            limit: CHECK_LIMIT,
             threaded: !cfg!(test),
         }
     }
@@ -151,11 +154,11 @@ impl DirChecks {
             return Presence::Unknown;
         };
         if k.asking {
-            let late = match k.started {
-                Some(started) => now.saturating_duration_since(started) >= CHECK_LIMIT,
-                // No thread left to ask with: every one is stuck.
-                None => self.running.len() >= MAX_THREADS,
-            };
+            // Waiting for a thread (all of them may be stuck on other
+            // folders): the last answer, else "checking".
+            let late = k
+                .started
+                .is_some_and(|started| now.saturating_duration_since(started) >= self.limit);
             if late {
                 return Presence::NoReply;
             }
@@ -235,7 +238,7 @@ impl DirChecks {
     fn active(&self, now: Instant) -> usize {
         self.running
             .iter()
-            .filter(|(_, started)| now.saturating_duration_since(*started) < CHECK_LIMIT)
+            .filter(|(_, started)| now.saturating_duration_since(*started) < self.limit)
             .count()
     }
 
@@ -318,7 +321,7 @@ impl DirChecks {
         self.start(now);
         let before = self.polled;
         changed |= self.running.iter().any(|(_, started)| {
-            let due = *started + CHECK_LIMIT;
+            let due = *started + self.limit;
             due > before && due <= now
         });
         self.polled = now;
@@ -343,7 +346,17 @@ pub type ReadDir = Arc<dyn Fn(&Path) -> io::Result<Vec<Entry>> + Send + Sync>;
 /// What reading a folder gave: its entries and its git status.
 type Read = io::Result<(Vec<Entry>, Option<GitStatus>)>;
 
-/// A local folder being read to show it in the active pane.
+/// Folders read at the same time at most, those that never came back
+/// included (a dead NFS server keeps them).
+pub const MAX_READS: usize = 8;
+
+/// A folder being read on a thread of its own.
+struct Reading {
+    path: PathBuf,
+    rx: Receiver<Read>,
+}
+
+/// A local folder waiting to be shown in the active pane.
 struct Opening {
     /// The pane (`true`: the left one) and where it was: the folder, the
     /// history's revision and its current entry. If any of them changed
@@ -359,13 +372,32 @@ struct Opening {
     /// `Ctrl-o` / `Ctrl-i` asked for it (`n` and back): if it is gone, the
     /// step is taken again without it.
     step: Option<(usize, bool)>,
+    /// An AI asked for it (`kura msg do <action>`).
+    agent: Option<AgentGo>,
     name: String,
-    rx: Receiver<Read>,
 }
 
-/// The folder being read to show it ([`App::dir_open`]).
+/// A request of an AI that moves a pane (`kura msg do history_back`).
+#[derive(Clone, Debug)]
+pub struct AgentGo {
+    /// What it asked, for the AI log.
+    pub op: String,
+    /// The folders the AI guard allowed for it; another one it ends up
+    /// going to (one found gone was gone past) is checked first
+    /// ([`App::agent_may_go`]).
+    pub checked: Vec<Location>,
+}
+
+/// The folder waiting to be shown, and the folders being read
+/// ([`App::dir_open`]).
 pub struct DirOpen {
     opening: Option<Opening>,
+    /// Reads not finished, also of folders no longer waited for; a folder
+    /// read already is not read again on another thread.
+    reads: Vec<Reading>,
+    /// Set while a request of an AI runs: the folders it goes to are
+    /// checked by the AI guard ([`App::agent_may_go`]) and what they show.
+    pub agent: Option<AgentGo>,
     /// Reads instead of the pane's filesystem (tests make it slow).
     pub read: Option<ReadDir>,
     /// Read on a thread of its own (off in tests: on the spot).
@@ -376,6 +408,8 @@ impl Default for DirOpen {
     fn default() -> Self {
         DirOpen {
             opening: None,
+            reads: Vec::new(),
+            agent: None,
             read: None,
             threaded: !cfg!(test),
         }
@@ -383,18 +417,27 @@ impl Default for DirOpen {
 }
 
 impl DirOpen {
-    /// Whether a folder is being read.
+    /// Whether a folder is waited for.
     pub fn active(&self) -> bool {
         self.opening.is_some()
     }
 
-    /// The status line while reading.
+    /// The status line while waiting.
     pub fn line(&self) -> Option<String> {
         let name = &self.opening.as_ref()?.name;
         Some(tf!(
             "Opening {name}…  Esc: cancel",
             "{name} を開いている…  Esc: 止める"
         ))
+    }
+
+    /// The history entry waited for in the pane (`left`): `Ctrl-o` /
+    /// `Ctrl-i` pressed again step on from there.
+    pub fn history_target(&self, left: bool) -> Option<usize> {
+        self.opening
+            .as_ref()
+            .filter(|o| o.left == left)
+            .and_then(|o| o.history)
     }
 }
 
@@ -437,7 +480,6 @@ impl App {
         };
         let path = location.path().to_path_buf();
         let name = crate::archive::shown(&crate::history::location_label(&location, &self.homes));
-        let (tx, rx) = mpsc::channel();
         self.dir_open.opening = Some(Opening {
             left: self.active == PaneType::Left,
             from: pane.location.clone(),
@@ -447,7 +489,25 @@ impl App {
             fs: Arc::clone(&fs),
             history,
             step,
-            name,
+            agent: self.dir_open.agent.clone(),
+            name: name.clone(),
+        });
+        // Read already (a folder that did not answer, chosen again): its
+        // answer is waited for, on no other thread.
+        if self.dir_open.reads.iter().any(|r| r.path == path) {
+            return;
+        }
+        if self.dir_open.threaded && self.dir_open.reads.len() >= MAX_READS {
+            self.dir_open.opening = None;
+            self.notify_error(tf!(
+                "Cannot open {name}: too many folders are not answering",
+                "{name} を開けない: 応答しないフォルダが多すぎる"
+            ));
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.dir_open.reads.push(Reading {
+            path: path.clone(),
             rx,
         });
         let read = self.dir_open.read.clone();
@@ -473,14 +533,40 @@ impl App {
             .name("kura-dir-open".into())
             .spawn(work);
         if let Err(e) = spawned {
+            self.dir_open.reads.retain(|r| r.path != path);
             self.dir_open.opening = None;
             self.notify_error(fs_error_message(&e, &path));
         }
     }
 
+    /// The reads that finished: the one waited for, if it is among them.
+    fn finished_reads(&mut self) -> Option<Read> {
+        let waited = self
+            .dir_open
+            .opening
+            .as_ref()
+            .map(|o| o.location.path().to_path_buf());
+        let mut got = None;
+        self.dir_open.reads.retain(|r| {
+            let read = match r.rx.try_recv() {
+                Ok(read) => read,
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err(io::Error::other("the folder could not be read"))
+                }
+            };
+            if waited.as_deref() == Some(r.path.as_path()) {
+                got = Some(read);
+            }
+            false
+        });
+        got
+    }
+
     /// Show the folder read meanwhile, if the active pane is still where
     /// it was; whether the screen changed.
     fn poll_dir_open(&mut self) -> bool {
+        let got = self.finished_reads();
         let Some(o) = &self.dir_open.opening else {
             return false;
         };
@@ -491,15 +577,16 @@ impl App {
             || pane.history.index() != o.index;
         if moved {
             // Went elsewhere meanwhile: what is read is not shown.
+            let name = o.name.clone();
             self.dir_open.opening = None;
+            self.notify_info(tf!(
+                "Did not open {name}: the pane moved meanwhile",
+                "{name} を開かなかった: その間にペインが動いた"
+            ));
             return true;
         }
-        let got = match o.rx.try_recv() {
-            Ok(got) => got,
-            Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err(io::Error::other("the folder could not be read"))
-            }
+        let Some(got) = got else {
+            return false;
         };
         let Some(o) = self.dir_open.opening.take() else {
             return false;
@@ -526,6 +613,11 @@ impl App {
                     pane.history.set_index(i);
                 }
                 pane.show_read(o.fs, o.location, entries, git);
+                // The cursor is on another entry now: the preview may
+                // show it to an AI only if it may use it.
+                if let Some(agent) = &o.agent {
+                    let _ = self.check_shown(&agent.op);
+                }
             }
             Err(e) => {
                 let gone = matches!(
@@ -536,8 +628,13 @@ impl App {
                     self.dir_checks.learn(&path, false, now);
                 }
                 match o.step {
-                    // `Ctrl-o` / `Ctrl-i` skip it, as one known to be gone.
-                    Some((n, back)) if gone => self.history_step(n, back),
+                    // `Ctrl-o` / `Ctrl-i` skip it, as one known to be gone;
+                    // for an AI, the folder gone to instead is checked.
+                    Some((n, back)) if gone => {
+                        let before = std::mem::replace(&mut self.dir_open.agent, o.agent);
+                        self.history_step(n, back);
+                        self.dir_open.agent = before;
+                    }
                     _ => self.notify_error(fs_error_message(&e, &path)),
                 }
             }
