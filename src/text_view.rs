@@ -273,8 +273,19 @@ fn highlight(text: &str, syntax: &SyntaxReference) -> Vec<Line<'static>> {
         if i >= HIGHLIGHT_MAX_LINES || line.len() > HIGHLIGHT_MAX_LINE_BYTES {
             highlighting = false;
         }
+        // A Windows line ending ends the line, as for plain text: the
+        // highlighter may leave its `\r` in a piece of its own, which
+        // would be drawn as a mark.
+        let unix;
+        let source = match line.strip_suffix("\r\n") {
+            Some(l) => {
+                unix = format!("{l}\n");
+                unix.as_str()
+            }
+            None => line,
+        };
         let ranges = if highlighting {
-            h.highlight_line(line, syntax_set()).ok()
+            h.highlight_line(source, syntax_set()).ok()
         } else {
             None
         };
@@ -473,10 +484,18 @@ fn mark_style() -> Style {
 /// drawing the choice all count with this, so a mark never moves the
 /// characters after it away from where they are chosen.
 pub fn cell_width(ch: char) -> usize {
-    if is_marked(ch) {
-        return mark(ch).map_or(0, |m| m.chars().map(|c| c.width().unwrap_or(0)).sum());
+    if !is_marked(ch) {
+        return ch.width().unwrap_or(0);
     }
-    ch.width().unwrap_or(0)
+    // Counted without making the mark (a log full of escapes is laid out
+    // often): `^[`, or `⟨U+202E⟩` (every marked character is below
+    // U+10000, so four digits).
+    let code = u32::from(ch);
+    if code < 0x20 || code == 0x7f {
+        2
+    } else {
+        8
+    }
 }
 
 /// Index ranges of `cells` that make up each display row: the first row
@@ -1374,5 +1393,29 @@ mod tests {
         // the mark wraps).
         let doc = TextDoc::plain("t".into(), "a\u{202e}b\nc\n");
         assert_eq!(max_offset(&doc, 7, 1), 3);
+    }
+
+    #[test]
+    fn windows_line_endings_show_no_marks() {
+        let code = "fn a() {}\r\n// x\r\nlet s = \"y\";\r\n";
+        let md = "# T\r\n\r\npara\r\n\r\n```rust\r\nfn a() {}\r\n```\r\n";
+        let mut source = TextDoc::markdown("s".into(), md);
+        source.show_markdown_source(true);
+        let docs = [
+            TextDoc::for_file("r".into(), Path::new("a.rs"), code),
+            TextDoc::for_file("y".into(), Path::new("a.py"), "x = 1\r\n# c\r\n"),
+            TextDoc::plain("p".into(), code),
+            TextDoc::diff("d".into(), "@@ -1 +1 @@\r\n-a\r\n+b\r\n"),
+            TextDoc::markdown("m".into(), md),
+            source,
+        ];
+        for doc in &docs {
+            let (rows, _) = drawn_rows(doc, 40, 10);
+            assert!(
+                rows.iter().all(|r| !r.contains("^M")),
+                "{}: {rows:?}",
+                doc.title
+            );
+        }
     }
 }
