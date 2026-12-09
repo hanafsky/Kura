@@ -8,13 +8,17 @@
 //! disk) and runs in a process group of its own, killed as a whole when
 //! the time is up or the read is cancelled (#264). The status is then
 //! unknown: `None`, as outside a repository, and the folder is listed
-//! without it.
+//! without it (and without the branch). A git that ends by itself leaves
+//! its group alone: `git status` may start `git fsmonitor--daemon` there
+//! (`core.fsmonitor`), which is meant to outlive it.
 
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
+    io::Read,
     path::Path,
-    process::Command,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -207,8 +211,10 @@ impl GitStatus {
 }
 
 /// Run `git` (the program `git`) in `dir` until `deadline` (or until
-/// `cancelled`), in a process group of its own killed as a whole when it
-/// is stopped; its stdout, or `None` on any failure.
+/// `cancelled`); its stdout, or `None` on any failure. It runs in a
+/// process group of its own, registered with [`crate::cleanup`] while it
+/// runs, and killed as a whole only when it is stopped: what it leaves
+/// running once it ends by itself (an fsmonitor daemon) is left alone.
 fn run_git(
     git: &OsStr,
     dir: &Path,
@@ -216,11 +222,74 @@ fn run_git(
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Vec<u8>> {
-    let left = deadline.checked_duration_since(Instant::now())?;
+    if cancelled() || Instant::now() >= deadline {
+        return None;
+    }
     let mut cmd = Command::new(git);
     // Don't take index.lock: other tools may be committing concurrently.
-    cmd.arg("--no-optional-locks").arg("-C").arg(dir).args(args);
-    crate::document::run_with(cmd, left, "git", cancelled, Some(dir)).ok()
+    cmd.arg("--no-optional-locks")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0)
+    };
+    let mut child = cmd.spawn().ok()?;
+    let pgid = i32::try_from(child.id()).unwrap_or(0);
+    // Killed as a whole, before it is reaped (its group id cannot be
+    // taken by another group meanwhile).
+    let stop = |child: &mut Child| {
+        crate::cleanup::kill_group(pgid);
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    };
+    let _registered = if cfg!(unix) {
+        // None: kura is ending, and the group is killed already.
+        let Some(r) = crate::cleanup::register(pgid, dir) else {
+            return stop(&mut child);
+        };
+        Some(r)
+    } else {
+        None
+    };
+    // Read on a thread, so that a full pipe never blocks git.
+    let stdout = child.stdout.take();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("kura-git-out".into())
+        .spawn(move || {
+            let buf = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut buf = Vec::new();
+                if let Some(mut pipe) = stdout {
+                    let _ = pipe.read_to_end(&mut buf);
+                }
+                buf
+            }))
+            .unwrap_or_default();
+            let _ = tx.send(buf);
+        });
+    if reader.is_err() {
+        return stop(&mut child);
+    }
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if cancelled() || Instant::now() >= deadline => return stop(&mut child),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return stop(&mut child),
+        }
+    }
+    // Something it left running may hold the pipe: not waited for past
+    // the deadline.
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
 }
 
 /// Read the git status of `dir`. Returns `None` outside a work tree, when
@@ -510,5 +579,47 @@ mod tests {
         assert_eq!(got, None);
         assert!(took < Duration::from_secs(5), "took {took:?}");
         assert!(gone(&pid), "its sleep was left running");
+    }
+
+    /// A git that ends by itself leaves what it started in its group
+    /// running (`git fsmonitor--daemon`).
+    #[cfg(unix)]
+    #[test]
+    fn what_a_git_that_ends_leaves_running_is_not_killed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (pid, alive) = (tmp.path().join("pid"), tmp.path().join("alive"));
+        let script = tmp.path().join("git");
+        let body = format!(
+            "#!/bin/sh\n\
+             case \"$4\" in\n\
+             rev-parse) printf '\\n' ;;\n\
+             status) (sleep 1; echo alive > '{}') </dev/null >/dev/null 2>&1 &\n\
+             echo $! > '{}'; printf '# branch.head main\\000' ;;\n\
+             esac\n",
+            alive.display(),
+            pid.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (got, _) = read_on_thread(&script, tmp.path(), Duration::from_secs(10), || false);
+        assert_eq!(got.expect("a status").branch.as_deref(), Some("main"));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !alive.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let survived = alive.exists();
+        if !survived {
+            // Not left behind for other tests.
+            if let Some(p) = std::fs::read_to_string(&pid)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .filter(|p| *p > 0)
+            {
+                // SAFETY: kill(2) on the subshell this test started.
+                unsafe { libc::kill(p, libc::SIGKILL) };
+            }
+        }
+        assert!(survived, "what git left running was killed");
     }
 }
