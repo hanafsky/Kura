@@ -711,7 +711,16 @@ impl App {
             }
             Command::DragToPane { .. } => self.drag_hover = None,
             Command::DragHover(pane) => self.drag_hover = pane.filter(|_| filer),
-            Command::DropChoose(choice) => crate::actions::choose_drop(self, choice),
+            Command::DropChoose(choice) => {
+                // A key for a row this menu does not show does nothing.
+                let shown = match &self.mode {
+                    Mode::Drop { offer, .. } => offer.choices().contains(&choice),
+                    _ => false,
+                };
+                if shown {
+                    crate::actions::choose_drop(self, choice);
+                }
+            }
             Command::DropInto(pane) => {
                 // The text preview hides the other pane.
                 let hidden = self.text_preview.is_some() && pane != self.active;
@@ -8343,7 +8352,10 @@ mod tests {
                     vec!["my file.txt".into(), "写真".into()]
                 )
             );
-            assert_eq!(message(&app), "1 dropped in other folders not shown");
+            assert_eq!(
+                message(&app),
+                "1 dropped item(s) in other folders not shown"
+            );
             // The marks are the dropped entries only, even in the folder
             // the pane showed already.
             app.left.marked.clear();
@@ -8403,12 +8415,12 @@ mod tests {
             assert!(matches!(app.mode, Mode::Drop { selected: 2, .. }));
             let _ = app.apply(Command::Open); // Cancel
             assert_eq!(message(&app), "Drop cancelled");
-            // Chosen by its key anyway: nothing happens.
+            // Its key does nothing there: the menu stays.
             let _ = app.apply(Command::DragToPane {
                 from: PaneType::Left,
             });
             let _ = app.apply(Command::DropChoose(DropChoice::Reveal));
-            assert!(matches!(app.mode, Mode::Filer));
+            assert!(matches!(app.mode, Mode::Drop { .. }));
             assert_eq!(app.left.location.path(), dst.path());
             assert_eq!(app.right.location.path(), other.path());
             assert!(!other.path().join("x").exists());

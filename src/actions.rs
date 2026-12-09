@@ -351,7 +351,7 @@ fn reveal_dropped(app: &mut App, paths: &[PathBuf], to: PaneType) {
     if shown && !elsewhere.is_empty() {
         let n = elsewhere.len();
         app.notify_info(tf!(
-            "{n} dropped in other folders not shown",
+            "{n} dropped item(s) in other folders not shown",
             "別のフォルダにある {n} 件は開いていない"
         ));
     }
