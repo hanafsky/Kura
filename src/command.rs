@@ -156,6 +156,13 @@ pub enum Command {
     /// While an entry is dragged: the pane it would be dropped on, to show
     /// it (`None` when it would not be dropped anywhere).
     DragHover(Option<PaneType>),
+    /// The left button went down on the text of the viewer or the `P`
+    /// preview: text may be chosen from here ([`crate::text_select`]).
+    SelectTextStart { col: u16, row: u16 },
+    /// The mouse moved there with the button down: choose up to here.
+    SelectTextTo { col: u16, row: u16 },
+    /// The button went up: copy what was chosen.
+    SelectTextEnd,
     /// Answer the drop menu.
     DropChoose(crate::drop::DropChoice),
     /// In the menu of files dropped from outside: put them into this
@@ -711,6 +718,9 @@ impl App {
             }
             Command::DragToPane { .. } => self.drag_hover = None,
             Command::DragHover(pane) => self.drag_hover = pane.filter(|_| filer),
+            Command::SelectTextStart { col, row } => self.select_text_start(col, row),
+            Command::SelectTextTo { col, row } => self.select_text_to(col, row),
+            Command::SelectTextEnd => self.select_text_end(),
             Command::DropChoose(choice) => {
                 // A key for a row this menu does not show does nothing.
                 let shown = match &self.mode {
