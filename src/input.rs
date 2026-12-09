@@ -865,6 +865,8 @@ fn loading(app: &App) -> bool {
     app.preview.busy()
         || app.text_loading()
         || app.archives.active()
+        || app.dir_open.active()
+        || app.dir_checks.busy(Instant::now())
         || app.clip_files.running
         || app.ade_sends.busy()
 }
@@ -984,6 +986,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.poll_history() {
+            dirty = true;
+        }
+        if app.poll_dirs() {
             dirty = true;
         }
         if app.poll_clip_files() {

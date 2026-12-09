@@ -759,11 +759,12 @@ impl App {
             .map(|m| m.text.clone());
     }
 
-    /// `Esc` in the file list: stop reading an archive to enter it, or
-    /// adding up folders (`I`) if that runs, else cancel the running task. What was copied stays (and is
-    /// recorded); the tasks waiting go on.
+    /// `Esc` in the file list: stop reading an archive to enter it (or a
+    /// folder to go there), or adding up folders (`I`) if that runs, else
+    /// cancel the running task. What was copied stays (and is recorded);
+    /// the tasks waiting go on.
     pub fn cancel_task(&mut self) {
-        if self.cancel_archive() {
+        if self.cancel_archive() || self.cancel_dir_open() {
             return;
         }
         if self.sizes.cancel() {

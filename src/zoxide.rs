@@ -164,6 +164,9 @@ impl App {
             }
             return;
         }
+        let now = std::time::Instant::now();
+        self.dir_checks
+            .ask_all(all.iter().map(|r| &r.location), now);
         self.zoxide.all = all;
         self.zoxide.query.clear();
         let items = self.zoxide.all.clone();
@@ -270,7 +273,6 @@ mod tests {
             .iter()
             .map(|p| DirRow {
                 location: Location::Local(PathBuf::from(p)),
-                missing: false,
             })
             .collect();
         let found = |q: &str| -> Vec<PathBuf> {
@@ -335,7 +337,6 @@ mod tests {
             .iter()
             .map(|p| DirRow {
                 location: Location::Local(PathBuf::from(p)),
-                missing: false,
             })
             .collect();
         let paths = |q: &str| -> Vec<PathBuf> {
@@ -431,7 +432,11 @@ mod tests {
             unreachable!()
         };
         assert_eq!(
-            items.iter().map(|r| r.missing).collect::<Vec<_>>(),
+            items
+                .iter()
+                .map(|r| app.dir_presence(&r.location, std::time::Instant::now())
+                    == crate::dir_check::Presence::Gone)
+                .collect::<Vec<_>>(),
             [false, true, false]
         );
 

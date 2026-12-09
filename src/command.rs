@@ -6246,7 +6246,11 @@ mod tests {
         };
         items
             .iter()
-            .map(|r| (r.location.path().to_path_buf(), r.missing))
+            .map(|r| {
+                let now = std::time::Instant::now();
+                let gone = app.dir_presence(&r.location, now) == crate::dir_check::Presence::Gone;
+                (r.location.path().to_path_buf(), gone)
+            })
             .collect()
     }
 
@@ -6419,7 +6423,11 @@ mod tests {
         };
         items
             .iter()
-            .map(|r| (r.location.path().to_path_buf(), r.missing))
+            .map(|r| {
+                let now = std::time::Instant::now();
+                let gone = app.dir_presence(&r.location, now) == crate::dir_check::Presence::Gone;
+                (r.location.path().to_path_buf(), gone)
+            })
             .collect()
     }
 
@@ -7251,7 +7259,15 @@ mod tests {
                 .map(|r| crate::history::location_label(&r.location, &[]))
                 .collect();
             assert_eq!(labels[1..3], ["web:/r/sub", "web:/r"]);
-            assert!(items.iter().all(|r| !r.missing));
+            let now = std::time::Instant::now();
+            // Folders on a host are not asked about.
+            assert!(
+                items
+                    .iter()
+                    .filter(|r| r.location.host().is_some())
+                    .all(|r| app.dir_presence(&r.location, now)
+                        == crate::dir_check::Presence::Unknown)
+            );
 
             // The session ended: choosing /r/sub connects again, then
             // lists it (not the home) and makes it the current entry.

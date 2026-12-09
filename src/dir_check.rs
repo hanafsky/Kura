@@ -1,0 +1,569 @@
+//! Whether the local folders of the folder lists (`H`, `B`, `z`) and of
+//! `Ctrl-o` / `Ctrl-i` are still there, and going to those folders, off
+//! the event loop (#256).
+//!
+//! A folder on a dead NFS server, an autofs path (`/net/host/...`) or a
+//! disk taken out can keep `stat` and `read_dir` from returning, so the
+//! event loop never waits for them:
+//!
+//! - [`DirChecks`] asks whether a folder is there on a thread of its own,
+//!   [`MAX_ACTIVE`] at a time; the others wait their turn. A question not
+//!   answered within [`CHECK_LIMIT`] shows as "no reply"; its thread is
+//!   left to itself, and the folder is not asked about again until it
+//!   answers. Every question has a number, and an answer to an older one
+//!   (the folder was learned about since) is dropped.
+//! - [`DirOpen`] reads the folder chosen in a list (or the one `Ctrl-o` /
+//!   `Ctrl-i` goes to) in the background. The pane shows it once it is
+//!   read, unless the pane moved meanwhile; `Esc` stops waiting.
+//!
+//! Folders on an ssh host are not asked about: the host may not be
+//! connected, and they are opened as before.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::app::{fs_error_message, App};
+use crate::git::{self, GitStatus};
+use crate::i18n::{tf, Tr};
+use crate::mode::{Mode, PaneType};
+use crate::vfs::{Entry, Fs, LocalFs, Location};
+
+/// How long a folder may take to say whether it is there before it shows
+/// as "no reply" (and `Ctrl-o` / `Ctrl-i` go past it).
+pub const CHECK_LIMIT: Duration = Duration::from_secs(2);
+
+/// Questions asked at the same time, not counting those past
+/// [`CHECK_LIMIT`].
+pub const MAX_ACTIVE: usize = 8;
+
+/// Threads asking at most, those that never came back included (a dead
+/// NFS server keeps them): beyond, the questions waiting show as "no
+/// reply".
+pub const MAX_THREADS: usize = 64;
+
+/// Folders remembered at most; beyond, those answered are forgotten.
+const MAX_KNOWN: usize = 4096;
+
+/// An answer younger than this is used without asking again (`Ctrl-o`
+/// held down asks once).
+const FRESH: Duration = Duration::from_secs(1);
+
+/// Stack of an asking thread: it only calls `stat`.
+const STACK: usize = 256 * 1024;
+
+/// Whether a local folder is there, as known now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// Not asked about (or on an ssh host).
+    Unknown,
+    /// Asked about for the first time; no answer yet.
+    Checking,
+    Here,
+    Gone,
+    /// No answer within [`CHECK_LIMIT`].
+    NoReply,
+}
+
+impl Presence {
+    /// The note after the folder's name in a list, if any.
+    pub fn note(self) -> Option<Tr> {
+        match self {
+            Presence::Gone => Some(Tr::new(" (gone)", " (消えた)")),
+            Presence::Checking => Some(Tr::new(" (checking)", " (確かめ中)")),
+            Presence::NoReply => Some(Tr::new(" (no reply)", " (応答なし)")),
+            Presence::Unknown | Presence::Here => None,
+        }
+    }
+
+    /// Shown dimmed: it cannot be gone to now.
+    pub fn dimmed(self) -> bool {
+        matches!(self, Presence::Gone | Presence::NoReply)
+    }
+}
+
+/// Tells whether a path is a folder (`Path::is_dir` outside tests).
+pub type Stat = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// What is known about one folder.
+struct Known {
+    /// Number of the latest question; only its answer is taken.
+    question: u64,
+    /// That question is not answered yet.
+    asking: bool,
+    /// When its thread started (`None`: waiting for one).
+    started: Option<Instant>,
+    /// The last answer (a folder is there) and when it came.
+    answer: Option<(bool, Instant)>,
+}
+
+/// An answer: the folder, the number of its question, and whether it is a
+/// folder (`None`: the check panicked).
+type Answer = (PathBuf, u64, Option<bool>);
+
+/// The folders asked about ([`App::dir_checks`]).
+pub struct DirChecks {
+    known: HashMap<PathBuf, Known>,
+    /// Questions waiting for a thread, oldest first.
+    waiting: VecDeque<(PathBuf, u64)>,
+    /// Threads not back yet: their question and when they started.
+    running: Vec<(u64, Instant)>,
+    next: u64,
+    /// Last time [`DirChecks::poll`] ran: a question passing its limit
+    /// since changes what is shown.
+    polled: Instant,
+    tx: Sender<Answer>,
+    rx: Receiver<Answer>,
+    stat: Stat,
+    /// Ask on threads (off in tests: on the spot).
+    pub threaded: bool,
+}
+
+impl Default for DirChecks {
+    fn default() -> Self {
+        DirChecks::with_stat(Arc::new(|p: &Path| p.is_dir()))
+    }
+}
+
+impl DirChecks {
+    /// Asking with `stat` (tests make it slow).
+    pub fn with_stat(stat: Stat) -> Self {
+        let (tx, rx) = mpsc::channel();
+        DirChecks {
+            known: HashMap::new(),
+            waiting: VecDeque::new(),
+            running: Vec::new(),
+            next: 0,
+            polled: Instant::now(),
+            tx,
+            rx,
+            stat,
+            threaded: !cfg!(test),
+        }
+    }
+
+    /// Whether the local folder `path` is there, as known at `now`.
+    pub fn presence(&self, path: &Path, now: Instant) -> Presence {
+        let Some(k) = self.known.get(path) else {
+            return Presence::Unknown;
+        };
+        if k.asking {
+            let late = match k.started {
+                Some(started) => now.saturating_duration_since(started) >= CHECK_LIMIT,
+                // No thread left to ask with: every one is stuck.
+                None => self.running.len() >= MAX_THREADS,
+            };
+            if late {
+                return Presence::NoReply;
+            }
+        }
+        match k.answer {
+            Some((true, _)) => Presence::Here,
+            Some((false, _)) => Presence::Gone,
+            None if k.asking => Presence::Checking,
+            None => Presence::Unknown,
+        }
+    }
+
+    /// Ask whether `path` is a folder, unless it is being asked already or
+    /// was answered just now. Does not wait.
+    pub fn ask(&mut self, path: &Path, now: Instant) {
+        if let Some(k) = self.known.get(path) {
+            let fresh = k
+                .answer
+                .is_some_and(|(_, at)| now.saturating_duration_since(at) < FRESH);
+            if k.asking || fresh {
+                return;
+            }
+        } else if self.known.len() >= MAX_KNOWN {
+            self.known.retain(|_, k| k.asking);
+            if self.known.len() >= MAX_KNOWN {
+                return;
+            }
+        }
+        self.next = self.next.wrapping_add(1);
+        let question = self.next;
+        let k = self.known.entry(path.to_path_buf()).or_insert(Known {
+            question,
+            asking: false,
+            started: None,
+            answer: None,
+        });
+        k.question = question;
+        k.asking = true;
+        k.started = None;
+        if self.waiting.len() >= MAX_KNOWN {
+            let known = &self.known;
+            self.waiting
+                .retain(|(p, q)| known.get(p).is_some_and(|k| k.asking && k.question == *q));
+        }
+        self.waiting.push_back((path.to_path_buf(), question));
+        self.start(now);
+    }
+
+    /// Ask about the local ones of `locations`.
+    pub fn ask_all<'a>(&mut self, locations: impl IntoIterator<Item = &'a Location>, now: Instant) {
+        for location in locations {
+            if let Some(path) = location.local_path() {
+                self.ask(path, now);
+            }
+        }
+    }
+
+    /// `path` was found to be a folder or not (reading it): newer than
+    /// any answer still on its way, which is dropped.
+    pub fn learn(&mut self, path: &Path, here: bool, now: Instant) {
+        if !self.known.contains_key(path) && self.known.len() >= MAX_KNOWN {
+            self.known.retain(|_, k| k.asking);
+        }
+        self.next = self.next.wrapping_add(1);
+        self.known.insert(
+            path.to_path_buf(),
+            Known {
+                question: self.next,
+                asking: false,
+                started: None,
+                answer: Some((here, now)),
+            },
+        );
+    }
+
+    /// Questions being answered that are not past their limit.
+    fn active(&self, now: Instant) -> usize {
+        self.running
+            .iter()
+            .filter(|(_, started)| now.saturating_duration_since(*started) < CHECK_LIMIT)
+            .count()
+    }
+
+    /// Give waiting questions a thread, as far as there are free ones.
+    fn start(&mut self, now: Instant) {
+        loop {
+            if self.threaded
+                && (self.active(now) >= MAX_ACTIVE || self.running.len() >= MAX_THREADS)
+            {
+                return;
+            }
+            let Some((path, question)) = self.waiting.pop_front() else {
+                return;
+            };
+            let Some(k) = self
+                .known
+                .get_mut(&path)
+                .filter(|k| k.asking && k.question == question)
+            else {
+                continue;
+            };
+            k.started = Some(now);
+            let stat = Arc::clone(&self.stat);
+            if !self.threaded {
+                let here = ask_now(&stat, &path);
+                self.take(&path, question, here, now);
+                continue;
+            }
+            let tx = self.tx.clone();
+            let thread_path = path.clone();
+            let spawned = std::thread::Builder::new()
+                .name("kura-dir-check".into())
+                .stack_size(STACK)
+                .spawn(move || {
+                    let here = ask_now(&stat, &thread_path);
+                    let _ = tx.send((thread_path, question, here));
+                });
+            match spawned {
+                Ok(_) => self.running.push((question, now)),
+                Err(_) => {
+                    // Not asked: tried again the next time it is wanted.
+                    if let Some(k) = self.known.get_mut(&path) {
+                        k.asking = false;
+                        k.started = None;
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Keep the answer to `question` about `path` if it is the latest
+    /// question; whether it was.
+    fn take(&mut self, path: &Path, question: u64, here: Option<bool>, now: Instant) -> bool {
+        let Some(k) = self
+            .known
+            .get_mut(path)
+            .filter(|k| k.asking && k.question == question)
+        else {
+            return false;
+        };
+        k.asking = false;
+        k.started = None;
+        if let Some(here) = here {
+            k.answer = Some((here, now));
+        }
+        true
+    }
+
+    /// Keep the answers that came and start the questions waiting; whether
+    /// what is shown changed (an answer, or a question past its limit).
+    pub fn poll(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        while let Ok((path, question, here)) = self.rx.try_recv() {
+            if let Some(i) = self.running.iter().position(|(q, _)| *q == question) {
+                self.running.swap_remove(i);
+            }
+            changed |= self.take(&path, question, here, now);
+        }
+        self.start(now);
+        let before = self.polled;
+        changed |= self.running.iter().any(|(_, started)| {
+            let due = *started + CHECK_LIMIT;
+            due > before && due <= now
+        });
+        self.polled = now;
+        changed
+    }
+
+    /// Whether an answer may come soon (the event loop then looks more
+    /// often).
+    pub fn busy(&self, now: Instant) -> bool {
+        self.active(now) > 0 || (!self.waiting.is_empty() && self.running.len() < MAX_THREADS)
+    }
+}
+
+/// Ask `stat` about `path`; `None` if it panicked.
+fn ask_now(stat: &Stat, path: &Path) -> Option<bool> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stat(path))).ok()
+}
+
+/// Reads a folder's entries (the pane's filesystem outside tests).
+pub type ReadDir = Arc<dyn Fn(&Path) -> io::Result<Vec<Entry>> + Send + Sync>;
+
+/// What reading a folder gave: its entries and its git status.
+type Read = io::Result<(Vec<Entry>, Option<GitStatus>)>;
+
+/// A local folder being read to show it in the active pane.
+struct Opening {
+    /// The pane (`true`: the left one) and where it was: the folder, the
+    /// history's revision and its current entry. If any of them changed
+    /// meanwhile, the folder read is not shown.
+    left: bool,
+    from: Location,
+    revision: u64,
+    index: usize,
+    location: Location,
+    fs: Arc<dyn Fs>,
+    /// The history entry it is (made the current one when shown).
+    history: Option<usize>,
+    /// `Ctrl-o` / `Ctrl-i` asked for it (`n` and back): if it is gone, the
+    /// step is taken again without it.
+    step: Option<(usize, bool)>,
+    name: String,
+    rx: Receiver<Read>,
+}
+
+/// The folder being read to show it ([`App::dir_open`]).
+pub struct DirOpen {
+    opening: Option<Opening>,
+    /// Reads instead of the pane's filesystem (tests make it slow).
+    pub read: Option<ReadDir>,
+    /// Read on a thread of its own (off in tests: on the spot).
+    pub threaded: bool,
+}
+
+impl Default for DirOpen {
+    fn default() -> Self {
+        DirOpen {
+            opening: None,
+            read: None,
+            threaded: !cfg!(test),
+        }
+    }
+}
+
+impl DirOpen {
+    /// Whether a folder is being read.
+    pub fn active(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    /// The status line while reading.
+    pub fn line(&self) -> Option<String> {
+        let name = &self.opening.as_ref()?.name;
+        Some(tf!(
+            "Opening {name}…  Esc: cancel",
+            "{name} を開いている…  Esc: 止める"
+        ))
+    }
+}
+
+impl App {
+    /// Whether `location` is there, as known now (ssh hosts: unknown).
+    pub fn dir_presence(&self, location: &Location, now: Instant) -> Presence {
+        match location {
+            Location::Local(path) => self.dir_checks.presence(path, now),
+            _ => Presence::Unknown,
+        }
+    }
+
+    /// Whether `Ctrl-o` / `Ctrl-i` go past `location`: it is gone, or it
+    /// did not answer.
+    pub fn dir_skipped(&self, location: &Location, now: Instant) -> bool {
+        matches!(
+            self.dir_presence(location, now),
+            Presence::Gone | Presence::NoReply
+        )
+    }
+
+    /// Show the local folder `location` in the active pane once it is read
+    /// in the background (at once in tests). `history`: the entry of the
+    /// pane's history it is; `step`: the `Ctrl-o` / `Ctrl-i` asked for it.
+    pub fn open_dir_later(
+        &mut self,
+        location: Location,
+        history: Option<usize>,
+        step: Option<(usize, bool)>,
+    ) {
+        let pane = self.current_pane();
+        // The pane's own filesystem when it is local (or in a local
+        // archive: the disk it is on), else the local disk.
+        let fs: Arc<dyn Fs> = match &pane.location {
+            Location::Local(_) => Arc::clone(&pane.fs),
+            Location::Archive { outer, .. } if outer.host().is_none() => {
+                pane.fs.archive_base().unwrap_or_else(|| Arc::new(LocalFs))
+            }
+            _ => Arc::new(LocalFs),
+        };
+        let path = location.path().to_path_buf();
+        let name = crate::archive::shown(&crate::history::location_label(&location, &self.homes));
+        let (tx, rx) = mpsc::channel();
+        self.dir_open.opening = Some(Opening {
+            left: self.active == PaneType::Left,
+            from: pane.location.clone(),
+            revision: pane.history.revision(),
+            index: pane.history.index(),
+            location,
+            fs: Arc::clone(&fs),
+            history,
+            step,
+            name,
+            rx,
+        });
+        let read = self.dir_open.read.clone();
+        let thread_path = path.clone();
+        let work = move || {
+            let path = thread_path;
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let entries = match &read {
+                    Some(read) => read(&path)?,
+                    None => fs.read_dir(&path)?,
+                };
+                Ok((entries, git::read_status(&path)))
+            }))
+            .unwrap_or_else(|_| Err(io::Error::other("the folder could not be read")));
+            let _ = tx.send(got);
+        };
+        if !self.dir_open.threaded {
+            work();
+            self.poll_dir_open();
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("kura-dir-open".into())
+            .spawn(work);
+        if let Err(e) = spawned {
+            self.dir_open.opening = None;
+            self.notify_error(fs_error_message(&e, &path));
+        }
+    }
+
+    /// Show the folder read meanwhile, if the active pane is still where
+    /// it was; whether the screen changed.
+    fn poll_dir_open(&mut self) -> bool {
+        let Some(o) = &self.dir_open.opening else {
+            return false;
+        };
+        let pane = self.current_pane();
+        let moved = o.left != (self.active == PaneType::Left)
+            || pane.location != o.from
+            || pane.history.revision() != o.revision
+            || pane.history.index() != o.index;
+        if moved {
+            // Went elsewhere meanwhile: what is read is not shown.
+            self.dir_open.opening = None;
+            return true;
+        }
+        let got = match o.rx.try_recv() {
+            Ok(got) => got,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(io::Error::other("the folder could not be read"))
+            }
+        };
+        let Some(o) = self.dir_open.opening.take() else {
+            return false;
+        };
+        let path = o.location.path().to_path_buf();
+        let now = Instant::now();
+        match got {
+            Ok((entries, git)) => {
+                self.dir_checks.learn(&path, true, now);
+                // A dialog or list was opened meanwhile: not taken from
+                // under it.
+                if !matches!(self.mode, Mode::Filer) {
+                    let name = &o.name;
+                    self.notify_info(tf!(
+                        "{name} can be opened now",
+                        "{name} を開けるようになった"
+                    ));
+                    return true;
+                }
+                let pane = self.current_pane_mut();
+                // Moved first, so that showing it does not record it
+                // again (and drop the newer entries).
+                if let Some(i) = o.history {
+                    pane.history.set_index(i);
+                }
+                pane.show_read(o.fs, o.location, entries, git);
+            }
+            Err(e) => {
+                let gone = matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                );
+                if gone {
+                    self.dir_checks.learn(&path, false, now);
+                }
+                match o.step {
+                    // `Ctrl-o` / `Ctrl-i` skip it, as one known to be gone.
+                    Some((n, back)) if gone => self.history_step(n, back),
+                    _ => self.notify_error(fs_error_message(&e, &path)),
+                }
+            }
+        }
+        true
+    }
+
+    /// Keep the answers about the folders and show a folder read
+    /// meanwhile. Called in the event loop; whether the screen changed.
+    pub fn poll_dirs(&mut self) -> bool {
+        let checked = self.dir_checks.poll(Instant::now());
+        // Only a list shows the answers.
+        let shown = checked && matches!(self.mode, Mode::Dirs { .. });
+        self.poll_dir_open() || shown
+    }
+
+    /// `Esc`: stop waiting for a folder to be read; whether one was.
+    pub fn cancel_dir_open(&mut self) -> bool {
+        let Some(o) = self.dir_open.opening.take() else {
+            return false;
+        };
+        let name = o.name;
+        self.notify_info(tf!("Stopped opening {name}", "{name} を開くのを止めた"));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

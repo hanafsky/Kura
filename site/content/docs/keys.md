@@ -68,7 +68,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `W` | List the git worktrees |
 | `S` | List the ssh hosts, to open one in this pane (see [ssh hosts](@/docs/ssh.md)) |
 | `Ctrl-r` | Read the config file again (see [Configuration file](@/docs/config.md#reading-it-again)) |
-| `Ctrl-o` | Back to the previous directory of this pane, skipping local ones that no longer exist (see [Moving](@/docs/basics.md#moving)) |
+| `Ctrl-o` | Back to the previous directory of this pane, skipping local ones that no longer exist or do not answer (see [Moving](@/docs/basics.md#moving)) |
 | `Ctrl-i`, `Tab` | Forward again (in a terminal `Ctrl-i` and `Tab` are the same key) |
 | `H` | List this pane's directory history, to go back to one |
 | `b` | Bookmark this pane's directory, or remove its bookmark (see [Moving](@/docs/basics.md#moving)) |
@@ -226,7 +226,7 @@ After `S`. The first row, `Local`, brings the pane back to the local directory i
 
 ## History list
 
-After `H`. The directories this pane showed, newest first, also before kura last started (see [The history across restarts](@/docs/basics.md#history-file)); `*` marks where the pane is. Directories on an ssh host show as `host:/path`, the home as `~`; local ones that no longer exist are dimmed and marked `(gone)`.
+After `H`. The directories this pane showed, newest first, also before kura last started (see [The history across restarts](@/docs/basics.md#history-file)); `*` marks where the pane is. Directories on an ssh host show as `host:/path`, the home as `~`; local ones that no longer exist are dimmed and marked `(gone)`, those being checked `(checking)`, those that do not answer within 2 seconds dimmed and marked `(no reply)`.
 
 | Key | Action |
 | --- | --- |
@@ -236,7 +236,7 @@ After `H`. The directories this pane showed, newest first, also before kura last
 
 ## Bookmark list
 
-After `B`. The bookmarked directories in the order they were added; `*` marks the one the pane is in. Directories on an ssh host show as `host:/path`, the home as `~`; local ones that no longer exist are dimmed and marked `(gone)`.
+After `B`. The bookmarked directories in the order they were added; `*` marks the one the pane is in. Directories on an ssh host show as `host:/path`, the home as `~`; local ones that no longer exist are dimmed and marked `(gone)`, those being checked `(checking)`, those that do not answer within 2 seconds dimmed and marked `(no reply)`.
 
 | Key | Action |
 | --- | --- |
@@ -247,7 +247,7 @@ After `B`. The bookmarked directories in the order they were added; `*` marks th
 
 ## zoxide list
 
-After `z`. The directories [zoxide](https://github.com/ajeetdsouza/zoxide) knows (`zoxide query --list --score`), best first; `*` marks the one the pane is in and local ones that no longer exist are dimmed and marked `(gone)`. Typing narrows the list down: every word (split at spaces) must be in the path, ignoring case (romaji finds Japanese names too, as in `/`). Letters, digits and `q` are typed, so the list has keys of its own, which the config file cannot change. Without zoxide the status line says `zoxide not found` and nothing opens. To teach zoxide the directories you move to in kura, see [`zoxide_add`](@/docs/config.md#general).
+After `z`. The directories [zoxide](https://github.com/ajeetdsouza/zoxide) knows (`zoxide query --list --score`), best first; `*` marks the one the pane is in and local ones that no longer exist are dimmed and marked `(gone)`, those being checked `(checking)`, those that do not answer within 2 seconds dimmed and marked `(no reply)`. Typing narrows the list down: every word (split at spaces) must be in the path, ignoring case (romaji finds Japanese names too, as in `/`). Letters, digits and `q` are typed, so the list has keys of its own, which the config file cannot change. Without zoxide the status line says `zoxide not found` and nothing opens. To teach zoxide the directories you move to in kura, see [`zoxide_add`](@/docs/config.md#general).
 
 | Key | Action |
 | --- | --- |

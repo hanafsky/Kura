@@ -394,8 +394,11 @@ impl App {
             Command::HistoryBack(n) | Command::HistoryForward(n) => {
                 let back = matches!(cmd, Command::HistoryBack(_));
                 let history = &current.history;
+                // As `Ctrl-o` / `Ctrl-i` go: past the folders known to be
+                // gone or not answering.
+                let now = std::time::Instant::now();
                 history
-                    .step(*n, back, crate::history::is_gone)
+                    .step(*n, back, |l| self.dir_skipped(l, now))
                     .and_then(|i| history.entries().get(i))
                     .map(|l| Touch::Folder(l.clone()))
                     .into_iter()
