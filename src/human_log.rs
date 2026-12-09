@@ -1629,29 +1629,31 @@ mod tests {
         let w = world();
         let secret = w.home.join("secret");
         fs::create_dir_all(&secret).unwrap();
-        std::os::unix::fs::symlink(&secret, w.proj.join("link")).unwrap();
+        std::os::unix::fs::symlink(&secret, w.proj.join("the_link")).unwrap();
         let mut j = journal_in(&w, &w.proj, &["~/secret"], false);
-        let via = w.proj.join("link");
+        let via = w.proj.join("the_link");
         j.write(
             None,
             &[
                 Change::new(
                     "rename",
-                    local(&via.join("x1")),
-                    local(&via.join("y1")),
+                    local(&via.join("x_1")),
+                    local(&via.join("y_1")),
                     true,
                 ),
                 Change::new(
                     "move",
-                    local(&via.join("z1")),
-                    local(&w.proj.join("z1")),
+                    local(&via.join("z_1")),
+                    local(&w.proj.join("z_1")),
                     true,
                 ),
             ],
         );
+        // Names with `_`: the random part of a temporary folder's name is
+        // alphanumeric, so it never holds them by chance.
         let text = raw(&w.log);
-        assert!(!text.contains("x1") && !text.contains("y1") && !text.contains("secret"));
-        assert!(!text.contains("link"), "{text}");
+        assert!(!text.contains("x_1") && !text.contains("y_1") && !text.contains("secret"));
+        assert!(!text.contains("the_link"), "{text}");
         let got = entries(&w.log);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].from.as_deref(), Some(PRIVATE));
