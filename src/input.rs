@@ -1790,8 +1790,7 @@ mod tests {
     fn copy_names_menu_keys() {
         let m = Mode::CopyNames {
             offer: crate::copy_names::CopyOffer {
-                count: 0,
-                texts: Default::default(),
+                entries: Default::default(),
             },
             selected: 0,
         };

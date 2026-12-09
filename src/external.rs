@@ -1008,7 +1008,7 @@ pub fn run_in_terminal<B: Backend<Error = io::Error>>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::{MessageLevel, Pane};
     use crate::command::Command;
@@ -1270,7 +1270,7 @@ mod tests {
         );
     }
 
-    fn external(name: &str, run: &str, mode: RunMode) -> External {
+    pub(crate) fn external(name: &str, run: &str, mode: RunMode) -> External {
         External {
             name: name.into(),
             run: template(run),
@@ -1466,11 +1466,13 @@ mod tests {
     #[test]
     fn the_menu_lists_and_runs_the_commands() {
         let (_tmp, mut app) = setup(Vec::new());
-        // Without commands of the config file: kura's own only.
+        // Without commands of the config file: kura's own only, and the
+        // first row is one of them.
         let _ = app.apply(Command::CommandMenu);
         assert!(matches!(app.mode, Mode::Commands { selected: 0 }));
-        let _ = app.apply(Command::GoBottom);
-        assert!(matches!(app.mode, Mode::Commands { selected: 0 }));
+        let _ = app.apply(Command::Open);
+        assert!(app.pending_run.is_none());
+        assert!(matches!(app.mode, Mode::CopyNames { .. }));
         let _ = app.apply(Command::Back);
 
         app.externals = vec![

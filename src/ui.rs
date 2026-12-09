@@ -694,7 +694,7 @@ fn draw_copy_names(
         .saturating_add(2)
         .min(area.height);
     popup.y = area.y + (area.height - popup.height) / 2;
-    let n = offer.count;
+    let n = offer.count();
     let title = if n == 1 {
         Tr::new(" Copy as text ", " 文字としてコピー ")
             .get()
@@ -719,10 +719,9 @@ fn draw_copy_names(
                 how.key(),
                 " ".repeat(label_width - label.width())
             );
-            let text = offer.text(how);
-            let mut lines = text.lines();
-            let first = crate::archive::shown(lines.next().unwrap_or_default());
-            let sample = if lines.next().is_some() {
+            // A line break in a name shows as `?`, not as another entry.
+            let first = crate::archive::shown(offer.first(how));
+            let sample = if offer.count() > 1 {
                 format!("{first} …")
             } else {
                 first
@@ -2240,7 +2239,7 @@ fn draw_commands(
         .collect();
     let name_width = entries.iter().map(|e| width(&e.0)).max().unwrap_or(0);
     let key_width = entries.iter().map(|e| width(&e.1)).max().unwrap_or(0);
-    let rows: Vec<ListItem> = entries
+    let mut rows: Vec<ListItem> = entries
         .into_iter()
         .map(|(name, key, run, background)| {
             let mut spans = vec![
@@ -2260,6 +2259,18 @@ fn draw_commands(
             ListItem::new(Line::from(spans))
         })
         .collect();
+    // Without commands of the config file: where to add them (not a row
+    // to choose: the cursor and the mouse stop at kura's own).
+    if items.is_empty() {
+        rows.push(ListItem::new(Line::from(Span::styled(
+            Tr::new(
+                "Your own: [[commands]] in config.toml",
+                "自分のコマンドは config.toml の [[commands]] で足せる",
+            )
+            .get(),
+            Style::default().fg(Color::DarkGray),
+        ))));
+    }
     let mut state = ListState::default();
     state.select(Some(selected));
     let list = List::new(rows)
@@ -3577,6 +3588,25 @@ mod tests {
 
     /// The command menu (`:`) lists kura's own commands with their key,
     /// also without commands of the config file.
+    /// One name with a line break shows on one row, as one entry (no `…`).
+    #[test]
+    fn the_copy_menu_shows_one_name_with_a_line_break_as_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("x\ny.txt"), "a").unwrap();
+        let mut app =
+            App::with_dir(ratatui_image::picker::Picker::halfblocks(), root.clone()).unwrap();
+        app.current_pane_mut().marked.insert(root.join("x\ny.txt"));
+        let _ = app.apply(crate::command::Command::CopyNames);
+        let rows = dialog_rows(100, 15, |f| ui(f, &mut app));
+        let row = rows
+            .iter()
+            .find(|r| r.contains("n   Name"))
+            .expect("the name row");
+        assert!(row.contains("x?y.txt"), "{row}");
+        assert!(!row.contains('…'), "{row}");
+    }
+
     #[test]
     fn the_command_menu_lists_copy_names_with_its_key() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3589,6 +3619,18 @@ mod tests {
         let rows = dialog_rows(100, 15, |f| ui(f, &mut app));
         let text = squeezed(&rows);
         assert!(text.contains("Copynames/pathst"), "{}", rows.join("\n"));
+        // Where to add commands of one's own, while there are none.
+        let hint = "[[commands]]inconfig.toml";
+        assert!(text.contains(hint), "{}", rows.join("\n"));
+        let _ = app.apply(crate::command::Command::Back);
+        app.externals = vec![crate::external::tests::external(
+            "One",
+            "true",
+            crate::external::RunMode::Terminal,
+        )];
+        let _ = app.apply(crate::command::Command::CommandMenu);
+        let rows = dialog_rows(100, 15, |f| ui(f, &mut app));
+        assert!(!squeezed(&rows).contains(hint), "{}", rows.join("\n"));
     }
 
     #[test]

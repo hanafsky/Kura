@@ -131,11 +131,11 @@ After `t` (also in the `:` menu): copy the selection to the system clipboard as 
 | Key | Copies | Example |
 | --- | --- | --- |
 | `n` / `Enter` | Name | `report 2024.xlsx` |
-| `r` | Relative path: from the folder kura was started in, like `Y`; outside it, or on an ssh host, the full path | `docs/report 2024.xlsx` |
+| `r` | Relative path: from the folder kura was started in, like `Y` (inside an archive through it: `a.zip/dir/f.txt`); outside it, or on an ssh host, the full path | `docs/report 2024.xlsx` |
 | `f` | Full path: the absolute path; `host:/path` on an ssh host; inside an archive the path goes on through it | `/home/me/proj/docs/report 2024.xlsx`, `web:/srv/a.txt`, `/home/me/a.zip/dir/b.txt` |
 | `Esc` / `q` | Cancel | |
 
-`j` / `k` and `↓` / `↑` move in the menu, `Enter` copies the highlighted row, and a double click chooses a row. Each row shows what it copies (the first entry). The clipboard is written as for `Y` (`KURA_CLIPBOARD`: OSC 52 and the native tools), but never sent to an agent, also in herdr and tmux. It works on ssh hosts and inside archives too. The marks are cleared after a copy.
+`j` / `k` and `↓` / `↑` move in the menu, `Enter` copies the highlighted row, and a double click chooses a row. Each row shows what it copies (the first entry). The clipboard is written as for `Y` (`KURA_CLIPBOARD`: OSC 52 and the native tools), but never sent to an agent, also in herdr and tmux. It works on ssh hosts and inside archives too. The marks are cleared after a copy. Several entries are not copied when one of them has a line break in its name (the lines would no longer be one entry each); the status line names it. One such entry alone is copied as it is.
 
 ## Visual selection
 

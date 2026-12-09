@@ -69,33 +69,57 @@ pub const CANCEL: Tr = Tr::new("Cancel", "やめる");
 /// while it is shown (a refresh), the text does not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CopyOffer {
-    /// How many entries.
-    pub count: usize,
-    /// The text of each [`CopyAs::ALL`], one entry per line, raw.
-    pub texts: [String; 3],
+    /// What each [`CopyAs::ALL`] copies: one string per entry, raw.
+    pub entries: [Vec<String>; 3],
 }
 
 impl CopyOffer {
     pub fn new(location: &Location, paths: &[PathBuf], launch_dir: &Path) -> CopyOffer {
         CopyOffer {
-            count: paths.len(),
-            texts: CopyAs::ALL.map(|how| text_for(how, location, paths, launch_dir)),
+            entries: CopyAs::ALL.map(|how| {
+                paths
+                    .iter()
+                    .map(|p| one(how, location, p, launch_dir))
+                    .collect()
+            }),
         }
     }
 
-    pub fn text(&self, how: CopyAs) -> &str {
-        &self.texts[how.index()]
+    /// How many entries.
+    pub fn count(&self) -> usize {
+        self.entries[0].len()
+    }
+
+    /// The text copied: the entries one per line.
+    pub fn text(&self, how: CopyAs) -> String {
+        self.entries[how.index()].join("\n")
+    }
+
+    /// The first entry (shown in the menu).
+    pub fn first(&self, how: CopyAs) -> &str {
+        self.entries[how.index()].first().map_or("", String::as_str)
+    }
+
+    /// With more than one entry, the first that holds a line break: the
+    /// lines would no longer be one entry each, so they are not copied.
+    /// One entry alone is copied as it is.
+    pub fn line_break(&self, how: CopyAs) -> Option<&str> {
+        let entries = &self.entries[how.index()];
+        if entries.len() < 2 {
+            return None;
+        }
+        entries
+            .iter()
+            .find(|e| e.contains(['\n', '\r']))
+            .map(String::as_str)
     }
 }
 
 /// The text copied for `paths` (entries of a pane at `location`), one per
 /// line.
+#[cfg(test)]
 pub fn text_for(how: CopyAs, location: &Location, paths: &[PathBuf], launch_dir: &Path) -> String {
-    paths
-        .iter()
-        .map(|p| one(how, location, p, launch_dir))
-        .collect::<Vec<_>>()
-        .join("\n")
+    CopyOffer::new(location, paths, launch_dir).text(how)
 }
 
 fn one(how: CopyAs, location: &Location, path: &Path, launch_dir: &Path) -> String {
@@ -142,15 +166,23 @@ impl App {
             self.notify_info(Tr::new("Copy cancelled", "コピーをやめた"));
             return;
         };
+        if let Some(entry) = offer.line_break(how) {
+            let shown = crate::archive::shown(entry);
+            self.notify_error(tf!(
+                "Cannot copy them together: a name has a line break: {shown}",
+                "改行を含む名前があるので、まとめてはコピーできない: {shown}"
+            ));
+            return;
+        }
         let text = offer.text(how);
-        if !crate::clipboard::copy_text_for(self, text) {
+        if !crate::clipboard::copy_text_for(self, &text) {
             return;
         }
         crate::actions::clear_sent_marks(self);
-        let n = offer.count;
+        let n = offer.count();
         let message = match (n, how) {
             (1, _) => {
-                let shown = crate::archive::shown(text);
+                let shown = crate::archive::shown(&text);
                 tf!("Copied {shown}", "{shown} をコピー")
             }
             (_, CopyAs::Name) => tf!("Copied {n} names", "{n} 件の名前をコピー"),
@@ -180,7 +212,7 @@ mod tests {
 
     fn texts(location: &Location, paths: &[&str], launch: &str) -> [String; 3] {
         let paths: Vec<PathBuf> = paths.iter().map(|s| p(s)).collect();
-        CopyOffer::new(location, &paths, Path::new(launch)).texts
+        CopyAs::ALL.map(|how| text_for(how, location, &paths, Path::new(launch)))
     }
 
     #[test]
@@ -295,6 +327,61 @@ mod tests {
             assert!(matches!(app.mode, Mode::Filer));
             assert_eq!(last_copy(), Some(want.clone()), "{how:?}");
             assert_eq!(message(&app), format!("Copied {want}"));
+        }
+    }
+
+    #[test]
+    fn in_a_folder_below_the_launch_directory_name_and_relative_differ() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut app = app_in(dir);
+        fs::create_dir(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/x y.txt"), "x").unwrap();
+        app.left = Pane::new(dir.join("sub")).unwrap();
+        for (how, want) in [
+            (CopyAs::Name, "x y.txt".to_string()),
+            (CopyAs::Relative, "sub/x y.txt".to_string()),
+            (CopyAs::Full, dir.join("sub/x y.txt").display().to_string()),
+        ] {
+            let _ = app.apply(Command::CopyNames);
+            let _ = app.apply(Command::CopyNamesAs(how));
+            assert_eq!(last_copy(), Some(want), "{how:?}");
+        }
+    }
+
+    #[test]
+    fn several_entries_with_a_line_break_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut app = app_in(dir);
+        for broken in ["x\ny.txt", "x\ry.txt"] {
+            fs::write(dir.join(broken), "x").unwrap();
+            let _ = app.apply(Command::Refresh);
+            let marked = [dir.join("c"), dir.join(broken)];
+            for how in CopyAs::ALL {
+                app.current_pane_mut().marked.extend(marked.iter().cloned());
+                let _ = app.apply(Command::CopyNames);
+                let _ = app.apply(Command::CopyNamesAs(how));
+                assert_eq!(last_copy(), None, "{broken:?} {how:?}");
+                let m = app.message.as_ref().unwrap();
+                assert_eq!(m.level, crate::app::MessageLevel::Error);
+                assert!(
+                    m.en.starts_with("Cannot copy them together: a name has a line break: "),
+                    "{}",
+                    m.en
+                );
+                // Shown harmless; the marks stay to try again.
+                assert!(!m.text.contains(['\n', '\r']), "{:?}", m.text);
+                assert_eq!(app.current_pane().marked_count(), 2);
+                app.current_pane_mut().marked.clear();
+            }
+            // Alone, it is copied as it is.
+            app.current_pane_mut().marked.insert(dir.join(broken));
+            let _ = app.apply(Command::CopyNames);
+            let _ = app.apply(Command::CopyNamesAs(CopyAs::Name));
+            assert_eq!(last_copy().as_deref(), Some(broken));
+            fs::remove_file(dir.join(broken)).unwrap();
+            let _ = app.apply(Command::Refresh);
         }
     }
 
