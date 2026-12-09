@@ -65,6 +65,11 @@ pub struct TextDoc {
     /// indents and quote bars), indexed like `lines`. Empty when no line
     /// has one; rows then wrap character by character as in source code.
     pub hangs: Vec<Line<'static>>,
+    /// Whether each line holds a character drawn as a [`mark`], indexed
+    /// like `lines` and found once when they are made ([`has_marks`]):
+    /// counting rows is then as fast without one. A line past its end is
+    /// counted as if it had one (exactly).
+    marked: Vec<bool>,
     /// Markdown source, kept to switch between the rendered and the source
     /// view (`m`). `None` for other files.
     markdown_source: Option<String>,
@@ -102,11 +107,19 @@ impl TextDoc {
         Self {
             title,
             renderer,
+            marked: lines.iter().map(has_marks).collect(),
             lines,
             hangs: Vec::new(),
             markdown_source: None,
             id: next_id(),
         }
+    }
+
+    /// Number of rows line `i` takes in `width` columns
+    /// ([`row_count_hanging`], with what is known of its marks).
+    fn rows_of(&self, i: usize, width: usize) -> usize {
+        let marked = self.marked.get(i).copied().unwrap_or(true);
+        rows_counted(&self.lines[i], width, self.hangs.get(i), marked)
     }
 
     pub fn plain(title: String, text: &str) -> Self {
@@ -171,6 +184,7 @@ impl TextDoc {
             self.lines = rendered.lines;
             self.hangs = rendered.hangs;
         }
+        self.marked = self.lines.iter().map(has_marks).collect();
         self.markdown_source = Some(text);
         self.id = next_id();
     }
@@ -601,11 +615,8 @@ fn text_width(width: u16, height: u16) -> usize {
 /// (0 when everything fits). Offsets count display rows, not lines.
 pub fn max_offset(doc: &TextDoc, width: u16, height: u16) -> usize {
     let text_width = text_width(width, height);
-    let total: usize = doc
-        .lines
-        .iter()
-        .enumerate()
-        .map(|(i, line)| row_count_hanging(line, text_width, doc.hangs.get(i)))
+    let total: usize = (0..doc.lines.len())
+        .map(|i| doc.rows_of(i, text_width))
         .sum();
     total.saturating_sub(height as usize)
 }
@@ -617,8 +628,8 @@ pub fn clamp_offset(doc: &TextDoc, width: u16, height: u16, offset: usize) -> us
     let text_width = text_width(width, height);
     let needed = offset.saturating_add(height as usize);
     let mut total = 0usize;
-    for (i, line) in doc.lines.iter().enumerate() {
-        total += row_count_hanging(line, text_width, doc.hangs.get(i));
+    for i in 0..doc.lines.len() {
+        total += doc.rows_of(i, text_width);
         if total >= needed {
             return offset;
         }
@@ -655,8 +666,8 @@ fn visible(
     // large files: skip whole lines by counting their rows first.
     let mut skip = offset;
     let mut first = doc.lines.len();
-    for (i, line) in doc.lines.iter().enumerate() {
-        let n = row_count_hanging(line, text_width, doc.hangs.get(i));
+    for i in 0..doc.lines.len() {
+        let n = doc.rows_of(i, text_width);
         if skip < n {
             first = i;
             break;
@@ -742,18 +753,27 @@ pub fn row_count(line: &Line, width: usize) -> usize {
 }
 
 /// Number of rows [`wrap_hanging`] makes of `line`.
+#[cfg(test)]
 pub fn row_count_hanging(line: &Line, width: usize, hang: Option<&Line>) -> usize {
+    rows_counted(line, width, hang, has_marks(line))
+}
+
+/// Whether `line` holds a character drawn as a [`mark`] (looked for by
+/// its first byte first, [`may_mark`]: decoding every line is slow).
+fn has_marks(line: &Line) -> bool {
+    line.spans
+        .iter()
+        .any(|s| s.content.bytes().any(may_mark) && s.content.chars().any(is_marked))
+}
+
+/// [`row_count_hanging`] knowing whether `line` has marks
+/// ([`has_marks`]).
+fn rows_counted(line: &Line, width: usize, hang: Option<&Line>, marked: bool) -> usize {
     // A character is never wider than its UTF-8 length, so a line with no
     // more bytes than columns fits in one row (the common case). A
-    // [`mark`] is wider: a short line with one is counted (looked for by
-    // its first byte first, [`may_mark`]: decoding every line is slow).
+    // [`mark`] is wider: a short line with one is counted.
     let bytes: usize = line.spans.iter().map(|s| s.content.len()).sum();
-    let marked = || {
-        line.spans
-            .iter()
-            .any(|s| s.content.bytes().any(may_mark) && s.content.chars().any(is_marked))
-    };
-    if bytes <= width && !marked() {
+    if bytes <= width && !marked {
         return 1;
     }
     if hang.is_some() {
@@ -1467,6 +1487,49 @@ mod tests {
             let (rows, _) = drawn_rows(&doc, 30, 3);
             assert!(rows[0].contains("let a = 1;^M"), "{}: {rows:?}", doc.title);
             assert_eq!(text_of(&doc.lines[0]), "let a = 1;\r", "{}", doc.title);
+        }
+    }
+
+    /// What a document keeps of each line's marks is what counting the
+    /// line again finds, however it was made, and its rows are counted
+    /// as they are wrapped.
+    fn assert_marks_kept(doc: &TextDoc) {
+        let found: Vec<bool> = doc
+            .lines
+            .iter()
+            .map(|l| l.spans.iter().any(|s| s.content.chars().any(is_marked)))
+            .collect();
+        assert_eq!(doc.marked, found, "{}", doc.title);
+        for (i, line) in doc.lines.iter().enumerate() {
+            for width in [0, 3, 5, 9, 12, 40] {
+                assert_eq!(
+                    doc.rows_of(i, width),
+                    wrap_hanging(line, width, doc.hangs.get(i)).len(),
+                    "{} line {i} at {width}",
+                    doc.title
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_document_keeps_the_marks_of_its_lines() {
+        let text =
+            format!("plain\n{EVIL}\n\tx\n- a \u{2066}b\n\n| a | \u{1b} |\n|---|---|\n| c | d |\n");
+        let mut md = TextDoc::markdown("m".into(), &text);
+        assert_marks_kept(&md);
+        assert!(md.marked.iter().any(|&m| m) && md.marked.iter().any(|&m| !m));
+        md.show_markdown_source(true);
+        assert_marks_kept(&md);
+        md.show_markdown_source(false);
+        assert_marks_kept(&md);
+        for doc in [
+            TextDoc::plain("p".into(), &text),
+            TextDoc::for_file("r".into(), Path::new("a.rs"), &text),
+            TextDoc::for_file("b".into(), Path::new("a.rs"), &format!("\0{text}")),
+            TextDoc::diff("d".into(), &format!("@@ -1 +1 @@\n+{EVIL}\n-x\n")),
+        ] {
+            assert_marks_kept(&doc);
         }
     }
 }
