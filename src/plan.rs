@@ -126,11 +126,10 @@ enum RawStep {
 }
 
 /// Text from an AI made safe for the screen: control characters (which
-/// could move the cursor or change colours) become `?`.
+/// could move the cursor or change colours) and writing-direction
+/// characters become `?` ([`crate::archive::shown`]).
 pub fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
+    crate::archive::shown(text)
 }
 
 /// A path of a plan: absolute, or relative to `base`; no `..`.
@@ -946,6 +945,11 @@ mod tests {
 
     fn plan(steps: Value) -> Value {
         json!({ "version": 1, "title": "Test", "steps": steps })
+    }
+
+    #[test]
+    fn clean_makes_controls_and_writing_direction_harmless() {
+        assert_eq!(clean("a\u{1b}[2Jb\u{202e}c\u{2068}d"), "a?[2Jb?c?d");
     }
 
     #[test]

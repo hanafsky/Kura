@@ -371,10 +371,12 @@ impl Agent {
             return "Claude Code (/ide)".to_string();
         }
         let kind = self.agent.as_deref().unwrap_or("agent");
-        match &self.name {
+        // The names come from herdr or tmux, where anyone may set them.
+        let label = match &self.name {
             Some(name) if name != kind => format!("{kind} \"{name}\" ({})", self.pane_id),
             _ => format!("{kind} ({})", self.pane_id),
-        }
+        };
+        crate::archive::shown(&label)
     }
 
     /// The target that stands for Claude Code connected with `/ide`

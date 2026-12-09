@@ -1084,6 +1084,8 @@ pub(crate) fn move_to_trash(ctx: &trash::TrashContext, path: &Path) -> Result<()
 
 /// Short, single-line message for a failed move to the trash.
 fn trash_error_message(err: &trash::Error, path: &Path) -> String {
+    // As it is: a plan's failed step goes back to its sender
+    // ([`crate::plan`]); the status line makes it harmless itself.
     let name = display_name(path);
     let reason = match err {
         trash::Error::Os { description, .. } | trash::Error::Unknown { description } => {
@@ -1131,6 +1133,9 @@ fn short_reason(description: &str) -> String {
     tail.lines().next().unwrap_or("").trim().to_string()
 }
 
+/// The name of `path` for messages, as it is: the status line makes it
+/// harmless ([`crate::app::Message`]); a dialog that shows it passes it
+/// through [`crate::archive::shown`] itself.
 pub fn display_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -1179,6 +1184,30 @@ mod tests {
     use super::*;
     use crate::vfs::LocalFs;
     use std::fs;
+
+    /// Every name a [`Progress`] is told.
+    struct Names(Vec<String>);
+
+    impl Progress for Names {
+        fn update(&mut self, status: &crate::progress::Status) -> bool {
+            self.0.push(status.name.to_string());
+            true
+        }
+    }
+
+    #[test]
+    fn trashing_tells_the_names_as_they_are() {
+        // `kura msg state` reports them; `progress::text` makes them
+        // harmless for the status line.
+        let tmp = tempfile::tempdir().unwrap();
+        let evil = "a\u{1b}[2Jb\u{202e}c";
+        fs::write(tmp.path().join(evil), "x").unwrap();
+        let bin = crate::undo::tests::FakeBin::new(&tmp.path().join("bin"));
+        let mut names = Names(Vec::new());
+        let out = trash_all(&bin, &[tmp.path().join(evil)], &mut names);
+        assert!(!out.cancelled);
+        assert_eq!(names.0, vec![evil.to_string()]);
+    }
 
     #[test]
     fn trash_errors_are_shortened() {

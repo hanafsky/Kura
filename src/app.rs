@@ -664,7 +664,10 @@ impl Message {
     fn new(level: MessageLevel, text: crate::i18n::Text) -> Message {
         Message {
             level,
-            text: text.get().to_string(),
+            // Names, paths and sftp servers' reasons go into messages:
+            // made harmless for the screen ([`crate::archive::shown`]),
+            // kept as they are for `kura msg`.
+            text: crate::archive::shown(text.get()),
             en: text.en,
         }
     }
@@ -2040,6 +2043,26 @@ mod tests {
         let err = io::Error::from_raw_os_error(libc::EACCES);
         let msg = fs_error_message(&err, Path::new("/very/long/path/to/a_locked"));
         assert_eq!(msg, "Permission denied: a_locked");
+    }
+
+    #[test]
+    fn the_status_line_makes_the_reason_and_the_name_harmless() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        // A reason as an sftp server may send it, and a name to match.
+        let err = io::Error::other("no\u{1b}[2J\u{202e}way");
+        let path = Path::new("/x/a\u{1b}]0;t\u{7}b\u{2066}c");
+        let raw = fs_error_message(&err, path);
+        let msg = Message::new(MessageLevel::Error, raw.clone().into());
+        assert!(!msg.text.chars().any(char::is_control), "{:?}", msg.text);
+        assert!(
+            !msg.text.contains(['\u{202e}', '\u{2066}']),
+            "{:?}",
+            msg.text
+        );
+        assert_eq!(msg.text, "no?[2J?way: a?]0;t?b?c");
+        // What goes back to `kura msg`, or to an agent, is as it was.
+        assert_eq!(msg.en, raw);
+        assert_eq!(raw, "no\u{1b}[2J\u{202e}way: a\u{1b}]0;t\u{7}b\u{2066}c");
     }
 
     #[test]

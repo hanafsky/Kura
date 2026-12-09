@@ -83,12 +83,14 @@ impl Ask {
 }
 
 /// The AI's message for the screen: control characters (escape sequences)
-/// made spaces, at most [`MAX_MESSAGE`] characters.
+/// made spaces, writing-direction characters `?`
+/// ([`crate::archive::shown`]), at most [`MAX_MESSAGE`] characters.
 pub fn clean_message(text: &str) -> String {
-    let cleaned: String = text
+    let spaced: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
+    let cleaned = crate::archive::shown(&spaced);
     let trimmed = cleaned.trim();
     let mut out: String = trimmed.chars().take(MAX_MESSAGE).collect();
     if trimmed.chars().count() > MAX_MESSAGE {
@@ -551,6 +553,7 @@ mod tests {
     #[test]
     fn the_message_is_cleaned_and_cut() {
         assert_eq!(clean_message(" a\nb\x1b[31m "), "a b [31m");
+        assert_eq!(clean_message("a\u{202e}b\u{2067}c"), "a?b?c");
         let long = "x".repeat(MAX_MESSAGE + 10);
         assert_eq!(clean_message(&long).chars().count(), MAX_MESSAGE + 1);
     }

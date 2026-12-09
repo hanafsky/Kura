@@ -637,7 +637,8 @@ impl Sizes {
     pub fn line(&self) -> Option<String> {
         let job = self.job.as_ref()?;
         let at = job.at.load(Ordering::Relaxed).min(job.roots.len() - 1);
-        let name = name_of(job.roots[at].place.path());
+        // On the screen only ([`crate::archive::shown`]).
+        let name = crate::archive::shown(&name_of(job.roots[at].place.path()));
         let files = job.counter.files.load(Ordering::Relaxed);
         let size = format_size(job.counter.bytes.load(Ordering::Relaxed));
         let line = if job.roots.len() > 1 {
@@ -656,12 +657,9 @@ impl Sizes {
     }
 }
 
-/// The last part of `path` (or all of it: `/`).
+/// The last part of `path` (or all of it: `/`), as it is.
 fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
+    crate::actions::display_name(path)
 }
 
 /// The message once `I` is done.

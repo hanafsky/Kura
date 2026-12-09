@@ -288,11 +288,10 @@ pub fn outcome_message(out: &Outcome, total: usize) -> (bool, Text) {
 /// Most renames listed in the question.
 const MAX_LISTED: usize = 15;
 
-/// A name for the screen, control characters replaced.
+/// A name for the screen, control and writing-direction characters
+/// replaced ([`crate::archive::shown`]).
 fn shown(name: &str) -> String {
-    name.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
+    crate::archive::shown(name)
 }
 
 /// The lines of the question about `renames` (without borders), at most
@@ -300,7 +299,7 @@ fn shown(name: &str) -> String {
 /// the answer keys always fit. `host` is the ssh host the folder is on.
 pub fn dialog_lines(renames: &[Rename], host: Option<&str>, max_lines: usize) -> Vec<String> {
     let n = renames.len();
-    let header = match host {
+    let header = match host.map(shown) {
         Some(host) => tf!(
             "Rename {n} item(s) on {host}?",
             "{host} の {n} 件の名前を変える?"
@@ -545,6 +544,23 @@ mod tests {
             .iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn the_question_makes_the_host_harmless() {
+        let lines = dialog_lines(&r(&[("a", "b")]), Some("h\u{1b}[2Jo\u{202e}st"), 10).concat();
+        assert!(!lines.contains(['\u{1b}', '\u{202e}']), "{lines:?}");
+        assert!(lines.contains("h?[2Jo?st"), "{lines:?}");
+    }
+
+    #[test]
+    fn the_question_makes_the_names_harmless() {
+        let lines = dialog_lines(&r(&[("a\u{1b}[2Jb\u{202e}c", "d\u{2066}e")]), None, 10).concat();
+        assert!(
+            !lines.contains(['\u{1b}', '\u{202e}', '\u{2066}']),
+            "{lines:?}"
+        );
+        assert!(lines.contains("a?[2Jb?c → d?e"), "{lines:?}");
     }
 
     #[test]

@@ -275,6 +275,22 @@ fn clearing_forgets_every_total() {
 }
 
 #[test]
+fn the_progress_names_the_folder_harmlessly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("a\u{1b}[2Jb\u{202e}c");
+    std::fs::create_dir(&dir).unwrap();
+    let mut sizes = Sizes {
+        threaded: true,
+        ..Sizes::default()
+    };
+    sizes.start(Arc::new(crate::vfs::LocalFs), vec![root(&dir)]);
+    let line = sizes.line().unwrap();
+    sizes.cancel();
+    assert!(!line.contains(['\u{1b}', '\u{202e}']), "{line:?}");
+    assert!(line.contains("a?[2Jb?c"), "{line:?}");
+}
+
+#[test]
 fn a_running_walk_can_be_cancelled_and_reports_progress() {
     let tmp = tempfile::tempdir().unwrap();
     let mut sizes = Sizes {

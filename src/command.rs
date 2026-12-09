@@ -2491,6 +2491,39 @@ mod tests {
         assert_eq!(selected_name(&app), "zz");
     }
 
+    /// A name with an escape sequence and a right-to-left override.
+    const EVIL: &str = "a\u{1b}[2Jb\u{202e}txt";
+
+    fn harmless(text: &str) {
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(!text.contains('\u{202e}'), "{text:?}");
+        assert!(text.contains("a?[2Jb?txt"), "{text:?}");
+    }
+
+    #[test]
+    fn rename_shows_the_names_harmlessly_and_keeps_them_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join(EVIL), "x").unwrap();
+        let mut app = app_in(tmp.path());
+        let to = format!("{EVIL}2");
+        crate::actions::rename_selected(&mut app, &to);
+        assert!(tmp.path().join(&to).is_file());
+        // The status line is harmless; `kura msg` gets the names as they are.
+        harmless(message(&app));
+        let en = &app.message.as_ref().unwrap().en;
+        assert_eq!(en, &format!("Renamed to {to}"));
+        // The undo question keeps them too; its dialog makes them harmless
+        // (`ui::tests::the_undo_question_makes_the_name_harmless`).
+        let _ = app.apply(Command::Undo);
+        let Mode::ConfirmUndo { question } = &app.mode else {
+            panic!("no undo question");
+        };
+        assert!(
+            question.contains(&format!("Renamed {EVIL} to {to}")),
+            "{question:?}"
+        );
+    }
+
     #[test]
     fn rename_back_changes_nothing() {
         let tmp = abcd();
@@ -7939,6 +7972,28 @@ mod tests {
             let _ = s.app.apply(Command::CopyToOther);
             assert!(matches!(s.app.mode, Mode::Filer));
             assert!(s.proj.join("o.txt").exists());
+        }
+
+        #[test]
+        fn the_reason_to_ask_keeps_the_denied_name_as_it_is() {
+            let mut s = setup();
+            let out = s.out.clone();
+            let name = format!("{EVIL}.pem");
+            fs::write(out.join(&name), "p").unwrap();
+            s.app.left.change_dir(out.clone()).unwrap();
+            while selected_name(&s.app) != name {
+                let _ = s.app.apply(Command::MoveDown(1));
+            }
+            let _ = s.app.apply(Command::CopyToOther);
+            let Mode::ConfirmTransfer { reason, .. } = &s.app.mode else {
+                panic!("no warning");
+            };
+            // As it is; the dialog makes it harmless
+            // (`ui::tests::the_transfer_reason_is_harmless`).
+            assert!(reason.contains(&name), "{reason:?}");
+            // The copy keeps the name as it is.
+            let _ = s.app.apply(Command::ConfirmTransfer);
+            assert!(s.proj.join(&name).is_file());
         }
 
         #[test]

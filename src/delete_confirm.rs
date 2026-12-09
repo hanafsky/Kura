@@ -3,8 +3,9 @@
 //! Kept free of terminal I/O so the behaviour can be unit tested.
 
 use crossterm::event::KeyCode;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use crate::actions::display_name;
 use crate::i18n::{tf, Tr};
 
 /// How the confirmed items will be removed.
@@ -54,13 +55,6 @@ pub fn dialog_title(kind: DeleteKind) -> &'static str {
     .get()
 }
 
-fn display_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
-}
-
 /// Text lines shown inside the dialog (without borders).
 ///
 /// `max_lines` is the number of rows available inside the dialog; the name
@@ -78,7 +72,8 @@ pub fn dialog_lines(
         DeleteKind::Normal => vec![tf!("Move {n} item(s) to Trash?", "{n} 件をゴミ箱へ移す?")],
         DeleteKind::Permanent => vec![
             tf!("Permanently delete {n} item(s)?", "{n} 件を完全に削除する?"),
-            match host {
+            // From `~/.ssh/config`.
+            match host.map(crate::archive::shown) {
                 Some(h) => tf!(
                     "This cannot be undone (no Trash on {h}).",
                     "元に戻せない ({h} にはゴミ箱がない)。"
@@ -96,7 +91,11 @@ pub fn dialog_lines(
     let mut names: Vec<String> = Vec::new();
     if room > 0 && n > 0 {
         if n <= room {
-            names.extend(items.iter().map(|p| format!("  {}", display_name(p))));
+            names.extend(
+                items
+                    .iter()
+                    .map(|p| format!("  {}", crate::archive::shown(&display_name(p)))),
+            );
         } else {
             // Reserve one row for the "and M more" line.
             let shown = room - 1;
@@ -104,7 +103,7 @@ pub fn dialog_lines(
                 items
                     .iter()
                     .take(shown)
-                    .map(|p| format!("  {}", display_name(p))),
+                    .map(|p| format!("  {}", crate::archive::shown(&display_name(p)))),
             );
             names.push(tf!("  ... and {} more", "  ... ほか {} 件", n - shown));
         }
@@ -136,6 +135,19 @@ pub fn dialog_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_question_makes_the_host_harmless() {
+        let lines = dialog_lines(
+            &[PathBuf::from("/a")],
+            DeleteKind::Permanent,
+            Some("h\u{1b}[2Jo\u{202e}st"),
+            10,
+        )
+        .concat();
+        assert!(!lines.contains(['\u{1b}', '\u{202e}']), "{lines:?}");
+        assert!(lines.contains("h?[2Jo?st"), "{lines:?}");
+    }
 
     fn paths(n: usize) -> Vec<PathBuf> {
         (0..n).map(|i| PathBuf::from(format!("/d/f{i}"))).collect()
