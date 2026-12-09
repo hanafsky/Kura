@@ -24,9 +24,14 @@ struct Gate {
 
 impl Gate {
     fn new() -> Self {
+        Gate::holding(HELD)
+    }
+
+    /// Holding calls at most `held`.
+    fn holding(held: Duration) -> Self {
         Gate {
             open: Arc::new(AtomicBool::new(false)),
-            until: Instant::now() + HELD,
+            until: Instant::now() + held,
             calls: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -380,8 +385,8 @@ fn ctrl_o_goes_past_a_folder_found_gone_when_read() {
 #[test]
 fn ctrl_o_goes_past_a_folder_that_does_not_answer() {
     let (tmp, mut app) = visited();
-    let gate = Gate::new();
-    // Only `a` hangs.
+    // `a` hangs well past its limit.
+    let gate = Gate::holding(4 * HELD);
     let held = tmp.path().join("a");
     let stat_gate = gate.clone();
     app.dir_checks = threaded(Arc::new(move |p: &Path| {
@@ -390,7 +395,7 @@ fn ctrl_o_goes_past_a_folder_that_does_not_answer() {
         }
         p.is_dir()
     }));
-    app.dir_checks.limit = Duration::from_millis(100);
+    app.dir_checks.limit = Duration::from_secs(1);
     app.dir_open.threaded = true;
     let entries = app.left.history.entries().to_vec();
     app.dir_checks.ask_all(&entries, Instant::now());

@@ -303,6 +303,17 @@ impl App {
             );
             return Err(self.agent_failure(text, "viewer"));
         }
+        // A folder is being read to go there ([`crate::dir_check`]): the
+        // file list would act on the folder still shown, so (like the
+        // user's keys) only going on in the history waits for nothing.
+        let steps = matches!(action, "history_back" | "history_forward");
+        if self.dir_open.active() && matches!(self.mode, Mode::Filer) && !steps {
+            let text = tt!(
+                "Cannot {op}: a folder is still being opened; try again later",
+                "{op} はできない: フォルダを開いている途中。後でやり直す"
+            );
+            return Err(self.agent_failure(text, "busy"));
+        }
         let cmd = cmd.clone().with_count(count);
         let touches = self.touches(&cmd);
         for touch in &touches {
@@ -342,6 +353,15 @@ impl App {
                 });
                 let _ = self.apply(cmd);
                 self.dir_open.agent = None;
+                // Read in the background: where the pane ends up (a
+                // folder found gone is gone past, and checked again) is
+                // not known yet.
+                if steps && self.dir_open.active() && self.message.is_none() {
+                    self.notify_info(crate::i18n::Tr::new(
+                        "Moving in the background: state and the AI log tell where the pane went",
+                        "裏で移動中: ペインの行き先は state と AI のログで分かる",
+                    ));
+                }
             }
         }
         self.check_shown(&op)
@@ -531,6 +551,8 @@ impl App {
             "mode": mode_name(&self.mode),
             "active": active,
             "preview": self.text_preview.is_some(),
+            // A folder being read to go there (`history_back`).
+            "opening": self.dir_open.active(),
             "left": self.pane_state(&self.left),
             "right": self.pane_state(&self.right),
             "tasks": self.tasks.state(&visible),
@@ -899,6 +921,10 @@ mod tests {
             s.app.dir_open.threaded = threaded;
             let outcome = act(&mut s.app, "history_back");
             if threaded {
+                // Not known yet when it answers: it says so.
+                let said = outcome.unwrap();
+                let said = said["message"].as_str().unwrap_or_default();
+                assert!(said.contains("in the background"), "{said}");
                 until_shown(&mut s.app);
             } else {
                 assert_eq!(reason(outcome), "outside");
@@ -918,6 +944,33 @@ mod tests {
                 log_lines(&s.log)
             );
         }
+    }
+
+    #[test]
+    fn file_list_actions_wait_while_a_folder_is_read() {
+        let mut s = setup();
+        s.app.left.change_dir_local(s.proj.join("sub")).unwrap();
+        s.app.left.change_dir_local(s.proj.clone()).unwrap();
+        s.app.dir_checks.threaded = true;
+        s.app.dir_open.threaded = true;
+        s.app.dir_open.read = Some(std::sync::Arc::new(|p: &Path| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::vfs::Fs::read_dir(&crate::vfs::LocalFs, p)
+        }));
+        assert!(act(&mut s.app, "history_back").is_ok());
+        assert!(s.app.dir_open.active());
+        let state = s.app.handle_request(Request::State).unwrap();
+        assert_eq!(state["state"]["opening"], true);
+        // Not on the folder still shown.
+        let before = s.app.left.selected;
+        assert_eq!(reason(act(&mut s.app, "move_down")), "busy");
+        assert_eq!(s.app.left.selected, before);
+        assert_eq!(s.app.left.current_dir(), s.proj);
+        until_shown(&mut s.app);
+        assert_eq!(s.app.left.current_dir(), s.proj.join("sub"));
+        assert!(act(&mut s.app, "move_down").is_ok());
+        let state = s.app.handle_request(Request::State).unwrap();
+        assert_eq!(state["state"]["opening"], false);
     }
 
     #[test]

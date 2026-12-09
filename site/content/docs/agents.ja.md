@@ -284,7 +284,7 @@ kura はそれぞれ `$XDG_RUNTIME_DIR/kura/kura-<pid>.sock`（`XDG_RUNTIME_DIR`
 | `move_down` `move_up` `page_down` `page_up` `half_page_down` `half_page_up` `go_top` `go_bottom` | カーソルの移動（`--count` で繰り返し） |
 | `move_left` `move_right` | ペインの切り替え／親フォルダへ（`h` / `l`） |
 | `sync_from_other` `sync_to_other` | 反対のペインのフォルダをこちらで開く／このフォルダを反対で開く（`<` / `>`） |
-| `history_back` `history_forward` | フォルダの履歴を戻る／進む |
+| `history_back` `history_forward` | フォルダの履歴を戻る／進む。ローカルのフォルダは裏で読むので、返事が `Moving in the background` のときは、ペインの行き先を `state`（`"opening"`）と AI のログで確かめる。その間、ほかのファイル一覧の操作は `busy` で断られる |
 | `toggle_mark` `invert_marks` | 印を付ける／外す、印を反転（`*`） |
 | `compare_names` `compare_times` `compare_sizes` | 左右のフォルダを名前・更新日時・大きさで比べ、違うものに印を付ける（`=`。両方のフォルダが許可されていること。件数には AI に見せないものを数えない。中身の比較はできない） |
 | `toggle_text_preview` `toggle_markdown` | 反対のペインのプレビュー／Markdown の表示と原文の切り替え |
