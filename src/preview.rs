@@ -501,23 +501,17 @@ impl Finer {
     }
 }
 
-/// Info lines made harmless for the screen ([`crate::archive::shown`]):
-/// they carry what came from outside (an error from the host, the first
-/// line a converter wrote to stderr, a document's own metadata).
-fn harmless(info: Vec<String>) -> Vec<String> {
-    info.iter().map(|l| crate::archive::shown(l)).collect()
-}
-
 struct Entry {
     target: Target,
     stamp: Stamp,
     title: String,
-    /// Made harmless ([`harmless`]).
+    /// As they came: made harmless where they are drawn
+    /// ([`Previewer::draw_body`]).
     info: Vec<String>,
     /// Number of pages of a document (see [`media::Loaded::pages`]).
     pages: Option<usize>,
     /// Why the file could not be fetched from its host (also in `info`),
-    /// made harmless too.
+    /// as it came (the status line makes it harmless).
     fetch_error: Option<String>,
     /// The local file it was loaded from (the fetched copy of a file on a
     /// host), to decode again for the red pen.
@@ -872,7 +866,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                 (Some(f), Some(host)) => (f.stamp, fetch(f, host, &target.path, cache)),
                 _ => (stamp(&target.path), Ok(target.path.clone())),
             };
-            let fetch_error = source.as_ref().err().map(|e| crate::archive::shown(e));
+            let fetch_error = source.as_ref().err().cloned();
             let local_source = source.as_ref().ok().cloned();
             let stop = queue.cancel_flag(&target);
             let cancelled = move || stop.load(Ordering::Relaxed);
@@ -962,7 +956,7 @@ fn run_job(job: Job, queue: &Queue, cache: &Path) -> (Target, Option<Done>) {
                     target: target.clone(),
                     stamp,
                     title: loaded.title,
-                    info: harmless(info),
+                    info,
                     pages: loaded.pages,
                     fetch_error,
                     source: local_source.clone(),
@@ -1509,7 +1503,7 @@ impl Previewer {
                         e.image = match result {
                             Some(Ok(pic)) => Image::Ready(pic, key),
                             Some(Err(msg)) => {
-                                e.info.push(crate::archive::shown(&msg));
+                                e.info.push(msg);
                                 Image::None
                             }
                             // Stopped while still asked for (the preview
@@ -1739,10 +1733,15 @@ impl Previewer {
             pic.render(centered, f.buffer_mut());
         }
 
+        // They carry what came from outside (an error from the host, the
+        // first line a converter wrote to stderr, a document's metadata).
         let lines: Vec<Line> = entry
             .info
             .iter()
-            .map(|l| Line::from(Span::styled(l.as_str(), Style::default().fg(Color::Gray))))
+            .map(|l| {
+                let l = crate::archive::shown(l);
+                Line::from(Span::styled(l, Style::default().fg(Color::Gray)))
+            })
             .collect();
         let parts = Layout::default()
             .direction(Direction::Vertical)
@@ -3356,12 +3355,29 @@ exit 1",
         let mut p = Previewer::new(Picker::halfblocks());
         p.show_from(on("web", &fs), listing, vec![]);
         p.wait_idle();
-        let info = p.shown_info().unwrap().to_vec();
-        assert_eq!(info, ["Cannot fetch over ssh: lost ?[2J?gnp.exe"]);
-        // The status line gets it harmless too.
-        let reason = p.take_fetch_error().unwrap();
-        assert_harmless(&reason);
-        assert!(reason.ends_with("lost ?[2J?gnp.exe"), "{reason}");
+        let drawn = drawn_info(&mut p);
+        assert_harmless(&drawn);
+        assert!(
+            drawn.contains("Cannot fetch over ssh: lost ?[2J?gnp.exe"),
+            "{drawn:?}"
+        );
+        // Kept as it came, for the status line (which makes it harmless
+        // and gives it to `kura msg` as it is).
+        let raw = "Cannot fetch over ssh: lost \u{1b}[2J\u{202e}gnp.exe";
+        assert_eq!(p.shown_info().unwrap(), [raw]);
+        assert_eq!(p.take_fetch_error().as_deref(), Some(raw));
+    }
+
+    /// The rows the shown preview draws in 60 × 6 cells, one after
+    /// another.
+    fn drawn_info(p: &mut Previewer) -> String {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 6)).unwrap();
+        term.draw(|f| p.draw_body(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        (0..6)
+            .flat_map(|y| (0..60).map(move |x| (x, y)))
+            .map(|xy| buf[xy].symbol().to_string())
+            .collect()
     }
 
     /// Needs `sh`.
@@ -3386,9 +3402,8 @@ exit 1",
         let mut p = Previewer::with_tools(Picker::halfblocks(), tools);
         p.show(a, vec![]);
         p.wait_idle();
-        let info = p.shown_info().unwrap().to_vec();
-        let line = info.iter().find(|l| l.contains("red")).unwrap();
-        assert_harmless(line);
-        assert!(line.ends_with("bad ?[31mred?fdp.exe"), "{info:?}");
+        let drawn = drawn_info(&mut p);
+        assert_harmless(&drawn);
+        assert!(drawn.contains("bad ?[31mred?fdp.exe"), "{drawn:?}");
     }
 }

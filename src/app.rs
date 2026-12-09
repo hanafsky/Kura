@@ -2206,4 +2206,29 @@ mod tests {
             PreviewContent::Text(_) => panic!("not a message"),
         }
     }
+
+    #[test]
+    fn a_failed_fetch_is_harmless_on_screen_and_as_it_came_for_kura_msg() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(Picker::halfblocks(), tmp.path().into()).unwrap();
+        let fs = crate::vfs::mem::MemFs::with(&["/srv"], &[("/srv/a.png", "x")]);
+        let reason = "lost \u{1b}[2J\u{202e}gnp.exe";
+        fs.fail_reads_with("/srv/a.png", reason);
+        let origin = crate::preview::Origin::Remote {
+            host: "web".into(),
+            fs: fs.clone(),
+        };
+        let listed = crate::preview::Listed {
+            path: PathBuf::from("/srv/a.png"),
+            modified: None,
+            len: 1,
+        };
+        app.preview.show_from(origin, listed, vec![]);
+        app.preview.wait_idle();
+        app.report_fetch_error();
+        let msg = app.message.as_ref().unwrap();
+        assert_eq!(msg.text, "Cannot fetch over ssh: lost ?[2J?gnp.exe: a.png");
+        assert_eq!(msg.en, format!("Cannot fetch over ssh: {reason}: a.png"));
+    }
 }
