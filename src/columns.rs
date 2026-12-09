@@ -264,6 +264,77 @@ pub fn fit_name(name: &str, width: usize, is_dir: bool) -> (String, String) {
     (out, " ".repeat(room - head - tail))
 }
 
+/// `path` shortened to at most `width` cells by leaving out folders in
+/// its middle (#255): `~/dev/…/src/ui`. The last folder name is always
+/// kept whole when it fits, so rows of deep folders that share a long
+/// start stay apart. Whole folders are kept from the end and the start in
+/// turn, the start first: where the path begins (`~`, `/`, `host:`)
+/// tells rows apart too. A last name too long for the row keeps `…/` and
+/// is shortened by [`fit_name`]. Widths are counted as drawn, like
+/// [`fit_name`]; `path` should already be made safe to show.
+pub fn fit_path(path: &str, width: usize) -> String {
+    let cells = |s: &str| -> usize { s.graphemes(true).map(grapheme_width).sum() };
+    if cells(path) <= width {
+        return path.to_string();
+    }
+    // Folders with the `/` before them: `~/a/b` is `~`, `/a`, `/b`.
+    let mut parts: Vec<&str> = Vec::new();
+    let mut from = 0;
+    for (i, _) in path.match_indices('/').filter(|&(i, _)| i > 0) {
+        parts.push(&path[from..i]);
+        from = i;
+    }
+    parts.push(&path[from..]);
+    let last = match parts.pop() {
+        Some(last) if !parts.is_empty() => last,
+        _ => return fit_name(path, width, true).0,
+    };
+    let mut used = cells(last);
+    if used + 1 > width {
+        let name = last.strip_prefix('/').unwrap_or(last);
+        return match width.checked_sub(2) {
+            Some(room) if room > 0 => format!("…/{}", fit_name(name, room, true).0),
+            _ => fit_name(name, width, true).0,
+        };
+    }
+    // `…`, and `/` after it once the start keeps a folder.
+    used += 1;
+    let (mut head, mut tail) = (0, parts.len());
+    loop {
+        let mut grew = false;
+        if head < tail {
+            let w = cells(parts[head]) + usize::from(head == 0);
+            if used + w <= width {
+                used += w;
+                head += 1;
+                grew = true;
+            }
+        }
+        if let Some(w) = tail
+            .checked_sub(1)
+            .filter(|&i| i >= head)
+            .map(|i| cells(parts[i]))
+        {
+            if used + w <= width {
+                used += w;
+                tail -= 1;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let mut out = parts[..head].concat();
+    if head > 0 {
+        out.push('/');
+    }
+    out.push('…');
+    out.extend(parts[tail..].iter().copied());
+    out.push_str(last);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +550,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_path_that_fits_is_left_alone() {
+        assert_eq!(fit_path("~/dev/kura", 10), "~/dev/kura");
+        assert_eq!(fit_path("~/dev/kura", 40), "~/dev/kura");
+    }
+
+    #[test]
+    fn a_long_path_loses_its_middle_and_keeps_its_last_folder() {
+        let path = "~/dev/project/src/components/widgets/ui";
+        assert_eq!(fit_path(path, 18), "~/dev/…/widgets/ui");
+        assert_eq!(fit_path(path, 16), "~/…/widgets/ui");
+        assert_eq!(fit_path(path, 10), "~/dev/…/ui");
+        assert_eq!(fit_path(path, 9), "~/…/ui");
+        assert_eq!(fit_path(path, 5), "…/ui");
+        for w in 0..=cells(path) {
+            let out = fit_path(path, w);
+            assert!(cells(&out) <= w, "{out:?} {w}");
+            if w >= cells("…/ui") {
+                assert!(out.ends_with("/ui"), "{out:?} {w}");
+            }
+        }
+        // Rows that only differ at the end stay apart.
+        let a = fit_path("/home/me/dev/project/src/alpha", 12);
+        let b = fit_path("/home/me/dev/project/src/beta", 12);
+        assert!(a.ends_with("/alpha") && b.ends_with("/beta"), "{a} {b}");
+        assert!(fit_path("host:/srv/data/logs/today", 14).starts_with("host:/"));
+    }
+
+    #[test]
+    fn wide_names_are_counted_in_cells_and_never_split() {
+        let path = "~/プロジェクト/資料/二〇二六年/会議";
+        for w in 0..=cells(path) + 2 {
+            let out = fit_path(path, w);
+            assert!(cells(&out) <= w, "{out:?} {w}");
+            if w >= cells("…/会議") {
+                assert!(out.ends_with("/会議"), "{out:?} {w}");
+            }
+            // Only whole characters of the path are kept.
+            assert!(out.chars().all(|c| c == '…' || path.contains(c)), "{out:?}");
+        }
+        assert_eq!(fit_path(path, 19), "~/…/二〇二六年/会議");
+        assert_eq!(fit_path(path, 18), "~/…/会議");
+    }
+
+    #[test]
+    fn a_last_name_longer_than_the_row_is_shortened_itself() {
+        let path = "~/dev/a-very-long-folder-name-that-goes-on";
+        for w in 0..=cells(path) {
+            let out = fit_path(path, w);
+            assert!(cells(&out) <= w, "{out:?} {w}");
+        }
+        let out = fit_path(path, 16);
+        assert!(out.starts_with("…/a-very"), "{out}");
+        assert!(out.ends_with("on"), "{out}");
     }
 }
