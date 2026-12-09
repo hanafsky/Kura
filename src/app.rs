@@ -835,6 +835,9 @@ pub struct App {
     /// Where the last draw put the panes and lists, for the mouse
     /// ([`crate::mouse`]).
     pub screen: crate::mouse::ScreenMap,
+    /// Text chosen with the mouse in the text preview or viewer
+    /// ([`crate::text_select`]).
+    pub text_selection: Option<crate::text_select::Selection>,
     /// The `Enter` preview covers the whole screen (`f`); kept for the
     /// next preview ([`crate::fullscreen`]).
     pub preview_fullscreen: bool,
@@ -952,6 +955,7 @@ impl App {
             pane_zoom: crate::fullscreen::PaneZoom::default(),
             clear_screen: false,
             screen: crate::mouse::ScreenMap::default(),
+            text_selection: None,
             ask: None,
             pending_ask_edit: false,
             annotations_sent: Vec::new(),

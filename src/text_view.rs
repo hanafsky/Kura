@@ -68,6 +68,16 @@ pub struct TextDoc {
     /// Markdown source, kept to switch between the rendered and the source
     /// view (`m`). `None` for other files.
     markdown_source: Option<String>,
+    /// Different for every document made and every change of its lines
+    /// ([`next_id`]): a text selection made on one is not applied to
+    /// another ([`crate::text_select`]).
+    pub id: u64,
+}
+
+/// A new [`TextDoc::id`].
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl TextDoc {
@@ -95,6 +105,7 @@ impl TextDoc {
             lines,
             hangs: Vec::new(),
             markdown_source: None,
+            id: next_id(),
         }
     }
 
@@ -161,6 +172,7 @@ impl TextDoc {
             self.hangs = rendered.hangs;
         }
         self.markdown_source = Some(text);
+        self.id = next_id();
     }
 
     /// `git diff` output coloured by line kind.
@@ -322,6 +334,21 @@ pub fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
 /// (after a space, or before / after a wide CJK character), dropping the
 /// spaces at the break. Without `hang` it is [`wrap_line`].
 pub fn wrap_hanging(line: &Line, width: usize, hang: Option<&Line>) -> Vec<Line<'static>> {
+    let (cells, rows, hang_width) = layout(line, width, hang);
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, range)| row_line(&cells, range, (i > 0).then_some(hang).flatten(), hang_width))
+        .collect()
+}
+
+/// How [`wrap_hanging`] lays `line` out: its characters with their
+/// styles, the range of them on each row, and the columns `hang` takes in
+/// front of the rows after the first (0 when it is not drawn).
+fn layout(
+    line: &Line,
+    width: usize,
+    hang: Option<&Line>,
+) -> (Vec<(char, Style)>, Vec<std::ops::Range<usize>>, usize) {
     let cells: Vec<(char, Style)> = line
         .spans
         .iter()
@@ -333,40 +360,46 @@ pub fn wrap_hanging(line: &Line, width: usize, hang: Option<&Line>) -> Vec<Line<
     let widths: Vec<usize> = cells.iter().map(|(ch, _)| char_width(*ch)).collect();
     let hang_width = hang.map_or(0, ratatui::prelude::Line::width);
     let word = hang.is_some();
-    let rest_width = if hang_width < width {
-        width - hang_width
+    let (rest_width, shown) = if hang_width < width {
+        (width - hang_width, hang_width)
     } else {
-        width
+        (width, 0)
     };
     let rows = split_rows(&cells, &widths, width, rest_width, word);
-    rows.into_iter()
-        .enumerate()
-        .map(|(i, range)| {
-            let mut spans: Vec<Span<'static>> = Vec::new();
-            if i > 0 && hang_width < width {
-                if let Some(hang) = hang {
-                    spans.extend(
-                        hang.spans.iter().map(|s| {
-                            Span::styled(s.content.to_string(), hang.style.patch(s.style))
-                        }),
-                    );
-                }
-            }
-            let mut piece = String::new();
-            let mut piece_style = Style::default();
-            for &(ch, style) in &cells[range] {
-                if style != piece_style && !piece.is_empty() {
-                    spans.push(Span::styled(std::mem::take(&mut piece), piece_style));
-                }
-                piece_style = style;
-                piece.push(ch);
-            }
-            if !piece.is_empty() {
-                spans.push(Span::styled(piece, piece_style));
-            }
-            Line::from(spans)
-        })
-        .collect()
+    (cells, rows, shown)
+}
+
+/// One row of [`layout`]: `hang` (when given and drawn) and the
+/// characters in `range`, a span for each run of one style.
+fn row_line(
+    cells: &[(char, Style)],
+    range: std::ops::Range<usize>,
+    hang: Option<&Line>,
+    hang_width: usize,
+) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    if hang_width > 0 {
+        if let Some(hang) = hang {
+            spans.extend(
+                hang.spans
+                    .iter()
+                    .map(|s| Span::styled(s.content.to_string(), hang.style.patch(s.style))),
+            );
+        }
+    }
+    let mut piece = String::new();
+    let mut piece_style = Style::default();
+    for &(ch, style) in &cells[range] {
+        if style != piece_style && !piece.is_empty() {
+            spans.push(Span::styled(std::mem::take(&mut piece), piece_style));
+        }
+        piece_style = style;
+        piece.push(ch);
+    }
+    if !piece.is_empty() {
+        spans.push(Span::styled(piece, piece_style));
+    }
+    Line::from(spans)
 }
 
 /// Move a row break at `end` back so that Japanese closing punctuation
@@ -471,12 +504,17 @@ fn split_rows(
     rows
 }
 
+/// Columns the relative line numbers take on the left of an area
+/// `height` rows high: as wide as the largest one (`height - 1`), and a
+/// space.
+pub fn number_cols(height: u16) -> usize {
+    (height as usize).to_string().len().max(1) + 1
+}
+
 /// Columns left for text in an area of `width` × `height` cells, after
-/// the relative line numbers (as wide as the largest one, `height - 1`)
-/// and a space.
+/// the line numbers ([`number_cols`]).
 fn text_width(width: u16, height: u16) -> usize {
-    let number_width = (height as usize).to_string().len().max(1);
-    (width as usize).saturating_sub(number_width + 1)
+    (width as usize).saturating_sub(number_cols(height))
 }
 
 /// Largest scroll offset for `doc` in an area of `width` × `height` cells:
@@ -509,15 +547,29 @@ pub fn clamp_offset(doc: &TextDoc, width: u16, height: u16, offset: usize) -> us
     offset.min(total.saturating_sub(height as usize))
 }
 
-/// Rows to show for `doc` in an area of `width` × `height` cells scrolled by
-/// `offset` display rows: wrapped content with a relative line number
-/// (the count to type before `j`) in front of each row. An offset past the
-/// end shows the last full page (see [`clamp_offset`]).
-pub fn visible_rows(doc: &TextDoc, width: u16, height: u16, offset: usize) -> Vec<Line<'static>> {
+/// Where a display row of a document drawn by [`visible_rows`] comes
+/// from: the characters `chars` (indices into the characters of
+/// `doc.lines[line]`), drawn from column `indent` of the text (after the
+/// line numbers; a hanging indent of rendered Markdown before it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowSource {
+    pub line: usize,
+    pub chars: std::ops::Range<usize>,
+    pub indent: usize,
+}
+
+/// The display rows of `doc` in an area of `width` × `height` cells
+/// scrolled by `offset` rows, as [`visible_rows`] draws them: for each,
+/// its [`RowSource`] and the row itself (without the line number).
+fn visible(
+    doc: &TextDoc,
+    width: u16,
+    height: u16,
+    offset: usize,
+) -> Vec<(RowSource, Line<'static>)> {
     let offset = clamp_offset(doc, width, height, offset);
     let text_width = text_width(width, height);
     let height = height as usize;
-    let number_width = height.to_string().len().max(1);
     // Only the lines on screen are wrapped, so scrolling stays fast in
     // large files: skip whole lines by counting their rows first.
     let mut skip = offset;
@@ -532,16 +584,51 @@ pub fn visible_rows(doc: &TextDoc, width: u16, height: u16, offset: usize) -> Ve
     }
     let mut rows = Vec::new();
     for i in first..doc.lines.len() {
-        rows.extend(wrap_hanging(&doc.lines[i], text_width, doc.hangs.get(i)));
+        let hang = doc.hangs.get(i);
+        let (cells, ranges, hang_width) = layout(&doc.lines[i], text_width, hang);
+        for (r, chars) in ranges.into_iter().enumerate() {
+            let indent = if r > 0 { hang_width } else { 0 };
+            let row = row_line(
+                &cells,
+                chars.clone(),
+                (r > 0).then_some(hang).flatten(),
+                indent,
+            );
+            rows.push((
+                RowSource {
+                    line: i,
+                    chars,
+                    indent,
+                },
+                row,
+            ));
+        }
         if rows.len() >= skip + height {
             break;
         }
     }
-    rows.into_iter()
-        .skip(skip)
-        .take(height)
+    rows.into_iter().skip(skip).take(height).collect()
+}
+
+/// Where each row [`visible_rows`] draws comes from ([`RowSource`]),
+/// top to bottom.
+pub fn visible_sources(doc: &TextDoc, width: u16, height: u16, offset: usize) -> Vec<RowSource> {
+    visible(doc, width, height, offset)
+        .into_iter()
+        .map(|(source, _)| source)
+        .collect()
+}
+
+/// Rows to show for `doc` in an area of `width` × `height` cells scrolled by
+/// `offset` display rows: wrapped content with a relative line number
+/// (the count to type before `j`) in front of each row. An offset past the
+/// end shows the last full page (see [`clamp_offset`]).
+pub fn visible_rows(doc: &TextDoc, width: u16, height: u16, offset: usize) -> Vec<Line<'static>> {
+    let number_width = number_cols(height) - 1;
+    visible(doc, width, height, offset)
+        .into_iter()
         .enumerate()
-        .map(|(i, row)| {
+        .map(|(i, (_, row))| {
             let mut spans = vec![Span::styled(
                 format!("{i:>number_width$} "),
                 Style::default().fg(Color::DarkGray),
@@ -582,17 +669,19 @@ pub fn row_count_hanging(line: &Line, width: usize, hang: Option<&Line>) -> usiz
     rows
 }
 
-/// Draw `doc` inside `block`, scrolled by `offset` display rows. The
-/// highlighted language is named at the bottom left of the border.
-/// Returns the size of the text area and the offset limited to it
-/// ([`clamp_offset`]), for the caller to keep.
+/// Draw `doc` inside `block`, scrolled by `offset` display rows, with
+/// the text chosen by `selection` reversed (when it was chosen in this
+/// view). The highlighted language is named at the bottom left of the
+/// border. Returns the size of the text area and the offset limited to it
+/// ([`clamp_offset`]), for the caller to keep, and the view for the mouse.
 pub fn draw(
     f: &mut Frame,
     area: Rect,
     block: Block,
     doc: &TextDoc,
     offset: usize,
-) -> ((u16, u16), usize) {
+    selection: Option<&crate::text_select::Selection>,
+) -> ((u16, u16), usize, crate::text_select::TextView) {
     let block = match bottom_label(doc) {
         Some(label) => block.title_bottom(Line::from(label).left_aligned()),
         None => block,
@@ -601,7 +690,15 @@ pub fn draw(
     let offset = clamp_offset(doc, inner.width, inner.height, offset);
     let rows = visible_rows(doc, inner.width, inner.height, offset);
     f.render_widget(Paragraph::new(rows).block(block), area);
-    ((inner.width, inner.height), offset)
+    let view = crate::text_select::TextView {
+        inner,
+        offset,
+        doc: doc.id,
+    };
+    if let Some(sel) = selection.filter(|s| s.view == view) {
+        crate::text_select::paint(f.buffer_mut(), doc, sel);
+    }
+    ((inner.width, inner.height), offset, view)
 }
 
 /// Label at the bottom left of the border: the highlighted language, or
