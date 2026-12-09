@@ -217,7 +217,7 @@ kura log --since 2026-11-30T12:00:00Z --json   # one JSON object per line
 
 All kura write to one log, `$XDG_STATE_HOME/kura/human-changes.log` (by default `~/.local/state/kura/human-changes.log`; folder `0700`, file `0600`). A file moved in the kura of one herdr tab reaches the agent of another tab: readers choose lines by place (`--under`), not by kura. Each write opens the file, takes a lock, writes and closes, so lines never mix; the kura that trims old lines (older than `[log] keep_days`, 7 by default; beyond `[log] keep_lines`, 10000 by default) writes a new file and renames it, under the same lock, so no other kura's line is lost. Lines are sorted by time, and by `seq` within one kura. Undo stays inside the kura that did the operation. `[log] human_changes = false` turns the log off.
 
-### Private places and private mode
+### Private places and private mode {#private-places-and-private-mode}
 
 The paths of private places are never written to the file, not even hashed: an agent can read the file itself, so hiding them later would not do. Private are the places of `[ai] deny`, the `Read(...)` rules of Claude Code's `permissions.deny` (the user's, and those of the project each path is in, found by walking up from the path, whichever kura it was), `[log] private`, and `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh` and other places of keys. Paths are checked as written and as their real path (links and `..` resolved). A settings file kura cannot read makes its project private.
 

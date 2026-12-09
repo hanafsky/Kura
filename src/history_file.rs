@@ -101,6 +101,39 @@ fn harmless(line: &str) -> bool {
     crate::archive::shown(line) == line
 }
 
+/// The histories handed to the history thread, with the private places
+/// of the moment (those the log of what you did leaves out,
+/// [`crate::human_log::sensitive`]).
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub left: Vec<Location>,
+    pub right: Vec<Location>,
+    pub sensitive: crate::guard::Sensitive,
+}
+
+/// The file's text for `snapshot`, without its private places (an agent
+/// can read the file). `None` when the private places could not be read:
+/// on doubt, nothing is written (the file is kept as it was). Checking a
+/// place may read the disk (links, Claude Code's settings): done on the
+/// history thread.
+pub fn render(snapshot: &Snapshot, homes: &[PathBuf]) -> Option<String> {
+    let sensitive = &snapshot.sensitive;
+    if sensitive.is_broken() {
+        return None;
+    }
+    let shown = |list: &[Location]| -> Vec<Location> {
+        list.iter()
+            .filter(|l| !sensitive.is_private(l))
+            .cloned()
+            .collect()
+    };
+    Some(format(
+        &shown(&snapshot.left),
+        &shown(&snapshot.right),
+        homes,
+    ))
+}
+
 /// The histories in the file's bytes: lines under `[left]` and
 /// `[right]`, each folder once (its last place), the newest
 /// [`MAX_HISTORY`] of each. Lines past [`MAX_LINES`], longer than
@@ -255,7 +288,7 @@ pub struct HistoryStore {
     /// From the thread; `None` when off.
     events: Option<Receiver<Event>>,
     /// Texts to write; `None` when off or not written (private mode).
-    saves: Option<Sender<String>>,
+    saves: Option<Sender<Snapshot>>,
     /// The file was read (or found missing): from now on it may be written.
     loaded: bool,
     /// The revisions of the panes' histories last handed for writing.
@@ -294,7 +327,7 @@ impl HistoryStore {
         };
         let shown = file.clone();
         let (event_tx, events) = mpsc::channel();
-        let (save_tx, saves) = mpsc::channel::<String>();
+        let (save_tx, saves) = mpsc::channel::<Snapshot>();
         let spawned = std::thread::Builder::new()
             .name("history".into())
             .spawn(move || work(&file, &homes, &event_tx, &saves));
@@ -311,7 +344,7 @@ impl HistoryStore {
 
     /// A store fed by the test instead of a thread.
     #[cfg(test)]
-    pub fn manual(save: bool) -> (Self, Sender<Event>, Receiver<String>) {
+    pub fn manual(save: bool) -> (Self, Sender<Event>, Receiver<Snapshot>) {
         let (event_tx, events) = mpsc::channel();
         let (save_tx, saves) = mpsc::channel();
         let store = Self {
@@ -323,10 +356,11 @@ impl HistoryStore {
     }
 }
 
-/// The history thread: read the file, then write the newest text handed
-/// over until the event loop lets go. A panic ends it quietly (it would
+/// The history thread: read the file, then write the newest histories
+/// handed over (without the private places) until the event loop lets
+/// go. A panic ends it quietly (it would
 /// otherwise mess up the screen).
-fn work(file: &Path, homes: &[PathBuf], events: &Sender<Event>, saves: &Receiver<String>) {
+fn work(file: &Path, homes: &[PathBuf], events: &Sender<Event>, saves: &Receiver<Snapshot>) {
     let read = std::panic::catch_unwind(|| {
         read(file).map(|bytes| bytes.map_or_else(Saved::default, |b| parse(&b, homes)))
     });
@@ -336,12 +370,16 @@ fn work(file: &Path, homes: &[PathBuf], events: &Sender<Event>, saves: &Receiver
     if events.send(Event::Loaded(read)).is_err() {
         return;
     }
-    while let Ok(mut text) = saves.recv() {
+    while let Ok(mut snapshot) = saves.recv() {
         // Only the newest matters.
         while let Ok(newer) = saves.try_recv() {
-            text = newer;
+            snapshot = newer;
         }
-        match std::panic::catch_unwind(|| write(file, &text)) {
+        let written = std::panic::catch_unwind(|| match render(&snapshot, homes) {
+            Some(text) => write(file, &text),
+            None => Ok(()),
+        });
+        match written {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 let _ = events.send(Event::WriteFailed(e));
@@ -447,12 +485,12 @@ impl crate::app::App {
         if store.sent == Some(now) {
             return;
         }
-        let text = format(
-            &self.left.history.to_save(),
-            &self.right.history.to_save(),
-            &self.homes,
-        );
-        if saves.send(text).is_err() {
+        let snapshot = Snapshot {
+            left: self.left.history.to_save(),
+            right: self.right.history.to_save(),
+            sensitive: self.journal.sensitive.clone(),
+        };
+        if saves.send(snapshot).is_err() {
             store.saves = None;
         }
         store.sent = Some(now);
@@ -896,6 +934,85 @@ mod tests {
         assert_eq!(app.left.history.entries()[i], remote("web", "/srv"));
     }
 
+    /// The private places as kura makes them at startup (see `main.rs`),
+    /// for `config` and a home under `tmp`.
+    fn sensitive_for(tmp: &Path, config: &str, unsure: bool) -> crate::guard::Sensitive {
+        let home = tmp.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let (config, errors) = crate::config::parse(config);
+        assert!(errors.is_empty(), "{errors:?}");
+        let src = crate::guard::Sources::new(
+            &home,
+            Some(home.clone()),
+            &config.settings,
+            unsure.then(|| "a mistake".to_string()),
+        );
+        let policy = crate::guard::Policy::build(&src).0;
+        crate::human_log::sensitive(&policy, &config.settings, Some(&home))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_places_are_not_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::guard::real_path(tmp.path()).unwrap();
+        let home = tmp.join("home");
+        let config = "[ai]\ndeny = [\"~/tax\"]\n[log]\nprivate = [\"~/hr\", \"web:/etc/secret\"]\n";
+        let sensitive = sensitive_for(&tmp, config, false);
+        let at = |p: &str| Location::Local(home.join(p));
+        let snapshot = Snapshot {
+            left: vec![
+                at("src"),
+                at(".ssh"),
+                at("tax/2026"),
+                at("hr"),
+                remote("web", "/etc/secret/x"),
+                remote("web", "/srv"),
+            ],
+            right: vec![at(".aws"), at("notes")],
+            sensitive,
+        };
+        let homes = [home.clone()];
+        let text = render(&snapshot, &homes).unwrap();
+        let saved = parse(text.as_bytes(), &homes);
+        assert_eq!(saved.left, [at("src"), remote("web", "/srv")]);
+        assert_eq!(saved.right, [at("notes")]);
+        for word in [".ssh", "tax", "hr", "secret", ".aws"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
+
+        // Private places that could not be read: nothing is written.
+        let broken = Snapshot {
+            sensitive: sensitive_for(&tmp, "", true),
+            ..snapshot
+        };
+        assert_eq!(render(&broken, &homes), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_folder_stays_in_the_list_but_not_in_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::guard::real_path(tmp.path()).unwrap();
+        let home = tmp.join("home");
+        let [start, ssh] = <[PathBuf; 2]>::try_from(mkdirs(&home, &["work", ".ssh"])).unwrap();
+        let file = state_file(&tmp);
+        let mut app = app_in(&tmp, &start);
+        app.homes = vec![home.clone()];
+        app.journal.sensitive = sensitive_for(&tmp, "", false);
+        app.history_store = HistoryStore::start(Some(file.clone()), app.homes.clone(), true);
+        poll_until(&mut app, |app| app.history_store.loaded);
+        app.left.change_dir_local(ssh.clone()).unwrap();
+        app.left.change_dir_local(start.clone()).unwrap();
+        app.finish_history();
+        // In this session's list.
+        assert!(app.left.history.entries().contains(&Location::Local(ssh)));
+        // Not in the file.
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains(".ssh"), "{text}");
+        assert!(text.contains("~/work"), "{text}");
+    }
+
     #[test]
     fn nothing_is_written_before_the_file_was_read() {
         let tmp = tempfile::tempdir().unwrap();
@@ -917,10 +1034,9 @@ mod tests {
             })))
             .unwrap();
         assert!(app.poll_history());
-        let text = saves.try_recv().unwrap();
-        let saved = parse(text.as_bytes(), &app.homes);
+        let snapshot = saves.try_recv().unwrap();
         assert_eq!(
-            saved.left,
+            snapshot.left,
             [
                 local("/old"),
                 Location::Local(start.clone()),

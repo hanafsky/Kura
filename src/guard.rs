@@ -1043,6 +1043,11 @@ impl Sensitive {
         }
     }
 
+    /// Whether the rules could not be read (then every place is private).
+    pub fn is_broken(&self) -> bool {
+        self.policy.is_broken()
+    }
+
     /// Whether `place` must be kept out of the log.
     pub fn is_private(&self, place: &crate::vfs::Location) -> bool {
         match place {
