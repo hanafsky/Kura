@@ -1625,8 +1625,9 @@ impl App {
                 return;
             }
             Loaded::Failed(e) => {
-                // The error may come from the host.
-                let text = crate::archive::shown(&fs_error_message(&e, &key.1));
+                // Made harmless where it is drawn (the preview) and by
+                // the status line.
+                let text = fs_error_message(&e, &key.1);
                 preview.show(Some(key), PreviewContent::Message(text.clone()));
                 self.notify_error(text);
                 return;
@@ -1682,8 +1683,7 @@ impl App {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let reason = crate::sftp::localized(&reason).unwrap_or(&reason);
-            // The reason was made harmless by the preview; the name not.
-            let text = format!("{reason}: {}", crate::archive::shown(&name));
+            let text = format!("{reason}: {name}");
             self.notify_error(text);
         }
     }
@@ -1812,8 +1812,7 @@ impl App {
             Loaded::Failed(e) => {
                 let path = PathBuf::from(&doc.title);
                 self.mode = Mode::Filer;
-                let text = fs_error_message(&e, &path);
-                self.notify_error(crate::archive::shown(&text));
+                self.notify_error(fs_error_message(&e, &path));
             }
         }
     }
@@ -2185,5 +2184,26 @@ mod tests {
         pane.toggle_git_filter().unwrap();
         assert_eq!(pane.items.len(), 6); // .git, changed, clean, dirty, new, same
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_text_preview_keeps_the_reason_for_kura_msg() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(Picker::halfblocks(), tmp.path().into()).unwrap();
+        let mut preview = PanePreview::new();
+        let key: crate::text_view::PreviewKey = (Some("web".into()), PathBuf::from("/a"), None);
+        preview.wait_for(key, "");
+        app.text_preview = Some(preview);
+        let reason = "no\u{1b}[2J\u{202e}way";
+        app.show_text_preview(crate::text_load::Loaded::Failed(io::Error::other(reason)));
+        // Made harmless where it is drawn: the status line and the preview.
+        let msg = app.message.as_ref().unwrap();
+        assert!(msg.text.contains("no?[2J?way"), "{:?}", msg.text);
+        assert!(msg.en.contains(reason), "{:?}", msg.en);
+        match &app.text_preview.as_ref().unwrap().content {
+            PreviewContent::Message(m) => assert!(m.contains(reason), "{m:?}"),
+            PreviewContent::Text(_) => panic!("not a message"),
+        }
     }
 }

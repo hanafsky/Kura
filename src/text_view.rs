@@ -275,7 +275,8 @@ fn highlight(text: &str, syntax: &SyntaxReference) -> Vec<Line<'static>> {
         }
         // A Windows line ending ends the line, as for plain text: the
         // highlighter may leave its `\r` in a piece of its own, which
-        // would be drawn as a mark.
+        // would be drawn as a mark. Only that `\r` goes (`\r\r\n` keeps
+        // one, as `str::lines` does).
         let unix;
         let source = match line.strip_suffix("\r\n") {
             Some(l) => {
@@ -293,7 +294,8 @@ fn highlight(text: &str, syntax: &SyntaxReference) -> Vec<Line<'static>> {
             Some(ranges) => Line::from(
                 ranges
                     .into_iter()
-                    .map(|(style, s)| to_span(style, s, default_fg))
+                    // Only the `\n` left: a `\r` before it is text.
+                    .map(|(style, s)| to_span(style, s.strip_suffix('\n').unwrap_or(s), default_fg))
                     .filter(|s| !s.content.is_empty())
                     .collect::<Vec<_>>(),
             ),
@@ -472,6 +474,13 @@ pub fn mark(ch: char) -> Option<String> {
 /// Whether [`mark`] draws `ch` as a mark.
 fn is_marked(ch: char) -> bool {
     ch != '\t' && (ch.is_control() || crate::archive::is_direction(ch))
+}
+
+/// Whether a character starting with the UTF-8 byte `b` may be drawn as a
+/// [`mark`] (every one that is starts with one of these: C0 and DEL, C1
+/// `C2`, U+061C `D8`, U+200E… `E2`). Kept in step with [`is_marked`].
+fn may_mark(b: u8) -> bool {
+    b < 0x20 || b == 0x7f || matches!(b, 0xc2 | 0xd8 | 0xe2)
 }
 
 /// Style of a [`mark`] over the style of its text.
@@ -736,9 +745,15 @@ pub fn row_count(line: &Line, width: usize) -> usize {
 pub fn row_count_hanging(line: &Line, width: usize, hang: Option<&Line>) -> usize {
     // A character is never wider than its UTF-8 length, so a line with no
     // more bytes than columns fits in one row (the common case). A
-    // [`mark`] is wider: a short line with one is counted.
+    // [`mark`] is wider: a short line with one is counted (looked for by
+    // its first byte first, [`may_mark`]: decoding every line is slow).
     let bytes: usize = line.spans.iter().map(|s| s.content.len()).sum();
-    if bytes <= width && !line.spans.iter().any(|s| s.content.chars().any(is_marked)) {
+    let marked = || {
+        line.spans
+            .iter()
+            .any(|s| s.content.bytes().any(may_mark) && s.content.chars().any(is_marked))
+    };
+    if bytes <= width && !marked() {
         return 1;
     }
     if hang.is_some() {
@@ -1416,6 +1431,42 @@ mod tests {
                 "{}: {rows:?}",
                 doc.title
             );
+        }
+    }
+
+    #[test]
+    fn the_first_byte_finds_every_marked_character() {
+        let marked: Vec<char> = (0..=u32::from(char::MAX))
+            .filter_map(char::from_u32)
+            .filter(|&c| is_marked(c))
+            .collect();
+        assert!(marked.len() > 60, "{}", marked.len());
+        for &c in &marked {
+            let mut buf = [0; 4];
+            let first = c.encode_utf8(&mut buf).as_bytes()[0];
+            assert!(may_mark(first), "{c:?}");
+            // So a short line with one is counted as it is wrapped.
+            let line = Line::raw(format!("a{c}b"));
+            for width in [3, 4, 6, 9, 10] {
+                assert_eq!(
+                    row_count(&line, width),
+                    wrap_line(&line, width).len(),
+                    "{c:?} at {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_carriage_return_before_the_line_ending_shows_in_every_renderer() {
+        let text = "let a = 1;\r\r\n";
+        for doc in [
+            TextDoc::for_file("r".into(), Path::new("a.rs"), text),
+            TextDoc::plain("p".into(), text),
+        ] {
+            let (rows, _) = drawn_rows(&doc, 30, 3);
+            assert!(rows[0].contains("let a = 1;^M"), "{}: {rows:?}", doc.title);
+            assert_eq!(text_of(&doc.lines[0]), "let a = 1;\r", "{}", doc.title);
         }
     }
 }

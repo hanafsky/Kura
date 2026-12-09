@@ -510,8 +510,14 @@ impl Renderer {
     }
 }
 
+/// Columns `spans` take as drawn ([`crate::text_view::cell_width`]: a
+/// control or direction character is drawn as a wider mark).
 fn spans_width(spans: &[Span]) -> usize {
-    spans.iter().map(|s| s.content.width()).sum()
+    spans
+        .iter()
+        .flat_map(|s| s.content.chars())
+        .map(crate::text_view::cell_width)
+        .sum()
 }
 
 /// Drop trailing spaces from a prefix (the blank line inside a quote shows
@@ -729,5 +735,17 @@ mod tests {
         assert!(texts("").is_empty());
         let r = render("x\n");
         assert_eq!(r.lines.len(), r.hangs.len());
+    }
+
+    #[test]
+    fn tables_count_marks_as_wide_as_they_are_drawn() {
+        let src = "| a | b |\n|---|---|\n| x\u{1b}y | \u{202e}z |\n| long cell | q |\n";
+        let widths: Vec<usize> = render(src)
+            .lines
+            .iter()
+            .map(|l| text_of(l).chars().map(crate::text_view::cell_width).sum())
+            .collect();
+        assert!(widths.len() >= 5, "{widths:?}");
+        assert!(widths.iter().all(|&w| w == widths[0]), "{widths:?}");
     }
 }
