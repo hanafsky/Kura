@@ -1566,6 +1566,8 @@ impl Previewer {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         };
+        // The name of a file, or a title from inside it.
+        title = crate::archive::shown(&title);
         if let Some((page, total)) = self.page().filter(|&(_, total)| total > 1) {
             title.push_str(&format!("  {}/{total}", page + 1));
         }
@@ -1921,6 +1923,21 @@ mod tests {
                 panic!("no image");
             };
             assert!(matches!(**pic, Pic::Kitty(_)));
+        }
+    }
+
+    #[test]
+    fn the_title_makes_the_name_harmless() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_png(dir.path(), "a\u{1b}[2Jb\u{202e}c.png");
+        let mut p = Previewer::new(Picker::halfblocks());
+        // Before it is loaded (the file name), and after (its title).
+        p.show(a.clone(), vec![]);
+        for _ in 0..2 {
+            let title = p.title().unwrap();
+            assert!(!title.contains(['\u{1b}', '\u{202e}']), "{title:?}");
+            assert!(title.starts_with("a?[2Jb?c.png"), "{title:?}");
+            wait_loaded(&mut p, &a);
         }
     }
 

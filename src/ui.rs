@@ -92,7 +92,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     {
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(doc.title.as_str());
+            .title(crate::archive::shown(&doc.title));
         // The offset is limited to the current size here, so that it also
         // follows a terminal resize; at the end it stays at the end.
         let wanted = if *at_end { usize::MAX } else { *offset };
@@ -515,15 +515,23 @@ pub fn ui(f: &mut Frame, app: &mut App) {
 
     if let Some(footer) = footer_area {
         let prompt = match &app.mode {
-            Mode::Search { query } => format!("/{query}"),
+            // What is typed (or pasted) shows harmless; it stays as it is.
+            Mode::Search { query } => format!("/{}", crate::archive::shown(query)),
             Mode::Rename { original, buffer } => {
+                let (original, buffer) = (
+                    crate::archive::shown(original),
+                    crate::archive::shown(buffer),
+                );
                 tf!(
                     "rename: {original} -> {buffer}",
                     "名前を変更: {original} -> {buffer}"
                 )
             }
-            Mode::MakeDir { buffer } => tf!("new folder: {buffer}", "新しいフォルダ: {buffer}"),
-            Mode::Pattern { kind, buffer } => pattern_prompt(*kind, buffer),
+            Mode::MakeDir { buffer } => {
+                let buffer = crate::archive::shown(buffer);
+                tf!("new folder: {buffer}", "新しいフォルダ: {buffer}")
+            }
+            Mode::Pattern { kind, buffer } => pattern_prompt(*kind, &crate::archive::shown(buffer)),
             Mode::Annotate { step } => {
                 let placing = app.annotation.as_ref().is_some_and(|s| s.placing);
                 let number = app.annotation.as_ref().map_or(1, |s| {
@@ -619,10 +627,7 @@ fn draw_drop_menu(
     popup.y = area.y + (area.height - popup.height) / 2;
     let n = offer.paths.len();
     let what = match offer.paths.as_slice() {
-        [one] => one.file_name().map_or_else(
-            || one.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        ),
+        [one] => crate::archive::shown(&crate::actions::display_name(one)),
         _ => tf!("{n} items", "{n} 件"),
     };
     let title = tf!(" Drop {what} into {to} ", " {what} を {to} へ ");
@@ -723,6 +728,9 @@ fn draw_send_target(f: &mut Frame, targets: &[crate::ade::Agent], selected: usiz
 /// Warning before `c` / `m` / `p` bring a place denied to AI into a
 /// folder AI may use.
 fn draw_confirm_transfer(f: &mut Frame, pending: &crate::paste::PendingPaste, reason: &str) {
+    // The reason names the entry ([`crate::actions`]).
+    let reason = crate::archive::shown(reason);
+    let reason = reason.as_str();
     let verb = pending.transfer.verb_tr().get();
     let plain = Style::default();
     let paras = [
@@ -831,6 +839,9 @@ fn draw_confirm_quit(f: &mut Frame, running: usize, tasks: usize) {
 
 /// `u`: what would be undone; `y` undoes it.
 fn draw_confirm_undo(f: &mut Frame, question: &str) {
+    // The question names files ([`crate::undo::Record::question`]).
+    let question = crate::archive::shown(question);
+    let question = question.as_str();
     let paras = [
         Para::new(question, Style::default().add_modifier(Modifier::BOLD), 1),
         Para::blank(),
@@ -1059,7 +1070,10 @@ fn draw_plan(f: &mut Frame, area: Rect, app: &App) -> Option<ListArea> {
                 )),
                 (_, None, Some(p)) => Some((format!("  ! {}", p.text().get()), Color::Yellow)),
                 _ => None,
-            };
+            }
+            // A failed step's error names files, as the OS or an sftp
+            // server said it.
+            .map(|(text, color)| (crate::archive::shown(&text), color));
             match &note {
                 Some((_, Color::Red)) => {
                     spans.push(Span::styled(what, Style::default().fg(Color::Red)));
@@ -1369,9 +1383,9 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
     let git = pane
         .git
         .as_ref()
-        .map(|g| g.branch.as_deref().unwrap_or("(detached)"));
+        .map(|g| crate::archive::shown(g.branch.as_deref().unwrap_or("(detached)")));
     let info = status_info(
-        git,
+        git.as_deref(),
         marked,
         sum.as_ref(),
         cursor.as_deref(),
@@ -1531,7 +1545,7 @@ fn draw_pane(
     extras: PaneExtras,
 ) -> usize {
     let now = SystemTime::now();
-    let mut title = format!(" {} ", pane.location.display(homes));
+    let mut title = format!(" {} ", crate::archive::shown(&pane.location.display(homes)));
     // Inside an archive (#204): which kind, and that it is read-only.
     if let Some(kind) = pane
         .location
@@ -1606,7 +1620,7 @@ fn draw_pane(
         .items
         .iter()
         .map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
+            let name = crate::archive::shown(&e.file_name().to_string_lossy());
             let path = e.path();
             let style = if e.is_dir {
                 Style::default().fg(Color::Blue)
@@ -1754,7 +1768,7 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
             tf!(
                 " Agent changes: {} ",
                 " エージェントの変更: {} ",
-                crate::home::tilde_path(&app.launch_dir, &app.homes)
+                crate::archive::shown(&crate::home::tilde_path(&app.launch_dir, &app.homes))
             ),
             Style::default()
                 .fg(Color::Yellow)
@@ -1786,7 +1800,8 @@ fn draw_changes(f: &mut Frame, area: Rect, app: &App, items: &[PathBuf], selecte
         .iter()
         .enumerate()
         .map(|(i, path)| {
-            let shown = agent_changes::display_path(path, &roots);
+            // The paths come from the agents' hook log.
+            let shown = crate::archive::shown(&agent_changes::display_path(path, &roots));
             let line = match stats.get(i).copied().flatten() {
                 Some(stat) => {
                     let style = if stat.is_dir {
@@ -1830,7 +1845,7 @@ fn draw_my_changes(
     items: &[crate::human_log::Entry],
     selected: usize,
 ) -> usize {
-    let dir = crate::home::tilde_path(&app.launch_dir, &app.homes);
+    let dir = crate::archive::shown(&crate::home::tilde_path(&app.launch_dir, &app.homes));
     let title = if app.journal.is_private() {
         tf!(
             " My changes: {dir} (🔒 private: not logging) ",
@@ -1873,7 +1888,9 @@ fn draw_my_changes(
     let rows: Vec<ListItem> = items
         .iter()
         .map(|e| {
-            let text = crate::human_log::format_row(e, &roots, &today, &offset);
+            // The paths come from the log file.
+            let text =
+                crate::archive::shown(&crate::human_log::format_row(e, &roots, &today, &offset));
             let style = if e.result == "failed" {
                 Style::default().fg(Color::Red)
             } else {
@@ -1911,16 +1928,18 @@ fn draw_worktrees(
                 .add_modifier(Modifier::BOLD),
         ))
         .title_bottom(hint_footer(&crate::hints::worktrees(&app.keymap), area));
+    // Branches and paths from git, agents' names from herdr or tmux.
+    let shown = crate::archive::shown;
     let width = items
         .iter()
-        .map(|w| UnicodeWidthStr::width(w.checkout().as_str()))
+        .map(|w| UnicodeWidthStr::width(shown(&w.checkout()).as_str()))
         .max()
         .unwrap_or(0);
     let rows: Vec<ListItem> = items
         .iter()
         .enumerate()
         .map(|(i, wt)| {
-            let checkout = wt.checkout();
+            let checkout = shown(&wt.checkout());
             let pad = width.saturating_sub(UnicodeWidthStr::width(checkout.as_str()));
             let mark = if current == Some(i) { "* " } else { "  " };
             let mut spans = vec![
@@ -1930,7 +1949,7 @@ fn draw_worktrees(
                     Style::default().fg(Color::Green),
                 ),
                 Span::styled(
-                    crate::home::tilde_path(&wt.path, &app.homes),
+                    shown(&crate::home::tilde_path(&wt.path, &app.homes)),
                     Style::default().fg(Color::Blue),
                 ),
             ];
@@ -1944,7 +1963,7 @@ fn draw_worktrees(
             }
             if !wt.agents.is_empty() {
                 spans.push(Span::styled(
-                    format!("  {}", crate::worktrees::agents_label(&wt.agents)),
+                    format!("  {}", shown(&crate::worktrees::agents_label(&wt.agents))),
                     Style::default().fg(Color::Magenta),
                 ));
             }
@@ -1985,14 +2004,15 @@ fn draw_hosts(f: &mut Frame, area: Rect, app: &App, items: &[String], selected: 
         Span::raw(mark(here.is_none())),
         Span::styled("Local  ", Style::default().fg(Color::Green)),
         Span::styled(
-            crate::home::tilde_path(&local, &app.homes),
+            crate::archive::shown(&crate::home::tilde_path(&local, &app.homes)),
             Style::default().fg(Color::Blue),
         ),
     ]))];
     rows.extend(items.iter().map(|h| {
         ListItem::new(Line::from(vec![
             Span::raw(mark(here == Some(h.as_str()))),
-            Span::styled(h.clone(), Style::default().fg(Color::Cyan)),
+            // From `~/.ssh/config` and the files it includes.
+            Span::styled(crate::archive::shown(h), Style::default().fg(Color::Cyan)),
         ]))
     }));
     let mut state = ListState::default();
@@ -2024,7 +2044,10 @@ fn draw_dirs(
     )];
     // The zoxide list shows what was typed to narrow it down.
     if kind == crate::history::DirListKind::Zoxide {
-        title.push(Span::raw(format!("{}_ ", app.zoxide.query)));
+        title.push(Span::raw(format!(
+            "{}_ ",
+            crate::archive::shown(&app.zoxide.query)
+        )));
     }
     let block = Block::default()
         .borders(Borders::ALL)
@@ -2044,7 +2067,9 @@ fn draw_dirs(
         .enumerate()
         .map(|(i, row)| {
             let mark = if current == Some(i) { "* " } else { "  " };
-            let label = crate::history::location_label(&row.location, &app.homes);
+            // Folders from the history, bookmarks or zoxide's output.
+            let label =
+                crate::archive::shown(&crate::history::location_label(&row.location, &app.homes));
             let style = if row.missing {
                 Style::default().fg(Color::DarkGray)
             } else if row.location.host().is_some() {
@@ -2438,8 +2463,8 @@ fn draw_text_preview(
     keymap: &crate::keymap::Keymap,
 ) {
     let title = match content {
-        PreviewContent::Text(doc) => doc.title.as_str(),
-        PreviewContent::Message(_) => Tr::new("Preview", "プレビュー").get(),
+        PreviewContent::Text(doc) => crate::archive::shown(&doc.title),
+        PreviewContent::Message(_) => Tr::new("Preview", "プレビュー").get().to_string(),
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -2979,6 +3004,314 @@ mod tests {
         assert!(!text.contains('\u{1b}'), "{text:?}");
         assert!(!text.contains('\u{202e}'), "{text:?}");
         assert!(text.contains("a?[2Jb?txt.exe"), "{}", rows.join("\n"));
+    }
+
+    /// A name with an escape sequence and a right-to-left override.
+    const EVIL: &str = "a\u{1b}[2Jb\u{202e}txt.exe";
+
+    /// Neither the escape nor the override reaches the screen; the name
+    /// shows with `?` in their places.
+    fn harmless(rows: &[String]) {
+        let text = rows.concat();
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(!text.contains('\u{202e}'), "{text:?}");
+        assert!(text.contains("a?[2Jb?txt.exe"), "{}", rows.join("\n"));
+    }
+
+    /// An app in a folder named [`EVIL`] holding a file named so, the
+    /// cursor on it.
+    fn evil_app() -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap().join(EVIL);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(EVIL), "a").unwrap();
+        let app = App::with_dir(ratatui_image::picker::Picker::halfblocks(), dir).unwrap();
+        (tmp, app)
+    }
+
+    #[test]
+    fn the_pane_title_makes_the_folder_name_harmless() {
+        let (_tmp, mut app) = evil_app();
+        // Wide enough for the whole path in the title (the second row).
+        let rows = dialog_rows(300, 12, |f| ui(f, &mut app));
+        harmless(&rows[1..2]);
+    }
+
+    #[test]
+    fn the_git_branch_is_harmless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().into(),
+        )
+        .unwrap();
+        let mut git = crate::git::GitStatus::default();
+        git.branch = Some(EVIL.into());
+        app.left.git = Some(git);
+        harmless(&dialog_rows(100, 12, |f| ui(f, &mut app)));
+    }
+
+    #[test]
+    fn the_rename_prompt_makes_the_names_harmless() {
+        let (_tmp, mut app) = evil_app();
+        let _ = app.apply(crate::command::Command::RenameStart);
+        assert!(matches!(app.mode, Mode::Rename { .. }));
+        let rows = dialog_rows(100, 12, |f| ui(f, &mut app));
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("rename: a?[2Jb?txt.exe -> a?[2Jb?txt.exe")),
+            "{}",
+            rows.join("\n")
+        );
+        harmless(&rows);
+    }
+
+    #[test]
+    fn the_undo_question_makes_the_name_harmless() {
+        let question = format!("Undo: Renamed {EVIL} to x? (y/n)");
+        harmless(&dialog_rows(80, 15, |f| draw_confirm_undo(f, &question)));
+    }
+
+    #[test]
+    fn the_viewer_and_preview_titles_make_the_name_harmless() {
+        let doc = crate::text_view::TextDoc::plain(EVIL.into(), "x");
+        let content = PreviewContent::Text(doc);
+        harmless(&dialog_rows(80, 10, |f| {
+            draw_text_preview(f, f.area(), &content, &crate::keymap::Keymap::default());
+        }));
+        let (_tmp, mut app) = evil_app();
+        let _ = app.apply(crate::command::Command::Open);
+        assert!(matches!(app.mode, Mode::Viewer { .. }), "not in the viewer");
+        harmless(&dialog_rows(80, 10, |f| ui(f, &mut app)));
+    }
+
+    #[test]
+    fn the_worktrees_make_branches_paths_and_agents_harmless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().into(),
+        )
+        .unwrap();
+        let wt = |branch: &str, path: &str, agents: Vec<String>| crate::worktrees::Worktree {
+            path: PathBuf::from("/w").join(path),
+            head: None,
+            branch: Some(branch.into()),
+            detached: false,
+            bare: false,
+            locked: false,
+            prunable: false,
+            agents,
+        };
+        for items in [
+            vec![wt(EVIL, "p", vec![])],
+            vec![wt("main", EVIL, vec![])],
+            vec![wt("main", "p", vec![format!("claude \"{EVIL}\" (%1)")])],
+        ] {
+            harmless(&dialog_rows(100, 8, |f| {
+                draw_worktrees(f, f.area(), &app, &items, 0);
+            }));
+        }
+    }
+
+    #[test]
+    fn the_plan_screen_makes_a_failed_steps_error_harmless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let mut app =
+            App::with_dir(ratatui_image::picker::Picker::halfblocks(), root.clone()).unwrap();
+        let plan = serde_json::json!({
+            "version": 1,
+            "title": "t",
+            "steps": [{"op": "mkdir", "path": "photos"}],
+        });
+        app.open_plan(plan, None).unwrap();
+        // As the OS or an sftp server may say it.
+        let error = format!("No such file: {EVIL}");
+        app.plan.as_mut().unwrap().rows[0].outcome =
+            Some(crate::plan::Outcome2::Failed(error.clone()));
+        harmless(&dialog_rows(160, 20, |f| ui(f, &mut app)));
+        // What goes back to the sender is as it was.
+        let result = app.plan.as_ref().unwrap().result();
+        assert_eq!(result["steps"][0]["error"], error.as_str());
+    }
+
+    #[test]
+    fn the_agent_changes_make_the_paths_harmless() {
+        let (_tmp, mut app) = evil_app();
+        // The start folder (the title) and a changed file (a row).
+        let dir = app.launch_dir.clone();
+        harmless(&dialog_rows(300, 10, |f| {
+            draw_changes(f, f.area(), &app, &[dir.join(EVIL)], 0);
+        }));
+        app.launch_dir = PathBuf::from("/plain");
+        harmless(&dialog_rows(300, 10, |f| {
+            draw_changes(f, f.area(), &app, &[dir.join(EVIL)], 0);
+        }));
+        harmless(&dialog_rows(300, 10, |f| {
+            draw_changes(f, f.area(), &app, &[PathBuf::from("/plain").join(EVIL)], 0);
+        }));
+    }
+
+    #[test]
+    fn my_changes_make_the_paths_harmless() {
+        let (_tmp, mut app) = evil_app();
+        let entry = |from: &str| -> crate::human_log::Entry {
+            serde_json::from_value(serde_json::json!({
+                "time": "2026-12-09T00:00:00.000Z",
+                "seq": 1,
+                "op": "rename",
+                "from": from,
+                "to": "/plain/b",
+                "result": "ok",
+                "group": "g",
+                "instance": {"pid": 1, "started": "2026-12-09T00:00:00Z"},
+            }))
+            .unwrap()
+        };
+        // The start folder (the title), then a path from the log (a row).
+        harmless(&dialog_rows(300, 10, |f| {
+            draw_my_changes(f, f.area(), &app, &[entry("/plain/a")], 0);
+        }));
+        app.launch_dir = PathBuf::from("/plain");
+        harmless(&dialog_rows(300, 10, |f| {
+            draw_my_changes(f, f.area(), &app, &[entry(&format!("/x/{EVIL}"))], 0);
+        }));
+    }
+
+    #[test]
+    fn the_hosts_make_the_names_harmless() {
+        // The local folder, then a host from `~/.ssh/config`.
+        let (_tmp, app) = evil_app();
+        harmless(&dialog_rows(300, 10, |f| {
+            draw_hosts(f, f.area(), &app, &["plain".into()], 0);
+        }));
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().into(),
+        )
+        .unwrap();
+        harmless(&dialog_rows(300, 10, |f| {
+            draw_hosts(f, f.area(), &app, &[EVIL.into()], 0);
+        }));
+    }
+
+    #[test]
+    fn the_folder_lists_make_the_folders_harmless() {
+        use crate::history::{DirListKind, DirRow};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().into(),
+        )
+        .unwrap();
+        let rows = |name: &str| {
+            vec![DirRow {
+                location: crate::vfs::Location::Local(PathBuf::from("/x").join(name)),
+                missing: false,
+            }]
+        };
+        for kind in [
+            DirListKind::History,
+            DirListKind::Bookmarks,
+            DirListKind::Zoxide,
+        ] {
+            harmless(&dialog_rows(200, 10, |f| {
+                draw_dirs(f, f.area(), &app, kind, &rows(EVIL), 0);
+            }));
+        }
+        // What was typed to narrow zoxide's list down (pasted, maybe).
+        app.zoxide.query = EVIL.into();
+        harmless(&dialog_rows(200, 10, |f| {
+            draw_dirs(f, f.area(), &app, DirListKind::Zoxide, &rows("plain"), 0);
+        }));
+    }
+
+    #[test]
+    fn the_input_lines_make_what_is_typed_harmless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().into(),
+        )
+        .unwrap();
+        for mode in [
+            Mode::Search { query: EVIL.into() },
+            Mode::MakeDir {
+                buffer: EVIL.into(),
+            },
+            Mode::Pattern {
+                kind: crate::mode::PatternKind::Mark,
+                buffer: EVIL.into(),
+            },
+        ] {
+            app.mode = mode;
+            harmless(&dialog_rows(100, 10, |f| ui(f, &mut app)));
+        }
+    }
+
+    #[test]
+    fn the_delete_dialog_makes_the_names_harmless() {
+        let items = vec![PathBuf::from("/x").join(EVIL), PathBuf::from("/x/b")];
+        let text = render(&items, DeleteKind::Normal, 60, 15);
+        harmless(&[text]);
+    }
+
+    #[test]
+    fn the_pane_list_makes_the_names_harmless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join(EVIL), "a").unwrap();
+        let mut app =
+            App::with_dir(ratatui_image::picker::Picker::halfblocks(), root.clone()).unwrap();
+        harmless(&dialog_rows(80, 12, |f| ui(f, &mut app)));
+    }
+
+    #[test]
+    fn the_drop_menu_makes_the_name_harmless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join(EVIL), "a").unwrap();
+        let mut app =
+            App::with_dir(ratatui_image::picker::Picker::halfblocks(), root.clone()).unwrap();
+        let _ = app.apply(crate::command::Command::OfferDrop(vec![outside.join(EVIL)]));
+        assert!(matches!(app.mode, Mode::Drop { .. }));
+        harmless(&dialog_rows(100, 15, |f| ui(f, &mut app)));
+        // What is dropped is the file itself.
+        let Mode::Drop { offer, .. } = &app.mode else {
+            unreachable!()
+        };
+        assert_eq!(offer.paths, vec![outside.join(EVIL)]);
+    }
+
+    #[test]
+    fn the_send_target_makes_the_agent_names_harmless() {
+        let agents = vec![crate::ade::Agent {
+            pane_id: "w1-3".into(),
+            workspace_id: "w1".into(),
+            tab_id: "t1".into(),
+            agent: Some("codex".into()),
+            name: Some(EVIL.into()),
+            cwd: None,
+        }];
+        harmless(&dialog_rows(80, 12, |f| {
+            draw_send_target(f, &agents, 0);
+        }));
+    }
+
+    #[test]
+    fn the_transfer_reason_is_harmless() {
+        let (_tmp, app) = paste_conflict_app();
+        let Mode::PasteConflict { pending } = &app.mode else {
+            unreachable!()
+        };
+        let reason = format!("{EVIL} is denied to AI by *.exe (config)");
+        harmless(&dialog_rows(80, 15, |f| {
+            draw_confirm_transfer(f, pending, &reason);
+        }));
     }
 
     #[test]

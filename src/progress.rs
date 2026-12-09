@@ -114,9 +114,11 @@ pub fn sizes(done: u64, total: u64) -> String {
 pub fn text(s: &Status) -> String {
     let (item, items) = (s.item, s.items);
     // A local copy names the file without its size.
+    // The name of a file, on the screen ([`crate::archive::shown`]).
+    let shown = crate::archive::shown(s.name);
     let name = || match s.sized {
-        true => format!("{} {}", s.name, sizes(s.done, s.total)),
-        false => s.name.to_string(),
+        true => format!("{shown} {}", sizes(s.done, s.total)),
+        false => shown.clone(),
     };
     match s.job {
         Job::Move => {
@@ -245,6 +247,23 @@ pub fn stop_requested() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_text_names_the_file_harmlessly() {
+        for sized in [false, true] {
+            let line = text(&Status {
+                item: 1,
+                items: 2,
+                name: "a\u{1b}[2Jb\u{202e}c",
+                done: 1,
+                total: 2,
+                sized,
+                job: Job::Copy,
+            });
+            assert!(!line.contains(['\u{1b}', '\u{202e}']), "{line:?}");
+            assert!(line.contains("a?[2Jb?c"), "{line:?}");
+        }
+    }
 
     #[test]
     fn a_worker_stops_when_its_result_is_not_wanted() {
