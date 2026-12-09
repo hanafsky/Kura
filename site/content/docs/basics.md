@@ -161,7 +161,7 @@ The right end of the pane title shows the current order and its direction, e.g. 
 - **Grey background, bold**: changed in the last 10 seconds (by kura or any other program, such as a coding agent)
 - **Underlined**: changed since kura started
 
-Inside a git repository a status mark is shown before each name: `M` modified, `A` added, `D` deleted, `R` renamed, `U` conflicted, `?` untracked, `!` ignored, `+` a directory containing changes (deleted files have no row; their directory gets `+`). The current branch is shown in the status line. The status is read again whenever the listing is reloaded.
+Inside a git repository a status mark is shown before each name: `M` modified, `A` added, `D` deleted, `R` renamed, `U` conflicted, `?` untracked, `!` ignored, `+` a directory containing changes (deleted files have no row; their directory gets `+`). The current branch is shown in the status line. The status is read again whenever the listing is reloaded. git gets 5 seconds for it: a repository that takes longer (a very large one, or one on a network disk that does not answer) is listed without the marks, and git is stopped. Leaving a folder before it is read (`Esc`, or going elsewhere) stops its git too.
 
 ## Reloading and quitting
 

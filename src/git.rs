@@ -3,12 +3,23 @@
 //! `git status --porcelain=v2 --branch -z` is run once when a pane loads a
 //! directory and the result is cached in the pane. Parsing and path lookup
 //! are pure functions so they can be tested without git or a terminal.
+//!
+//! git gets [`STATUS_LIMIT`] in all (a huge repository, a stuck network
+//! disk) and runs in a process group of its own, killed as a whole when
+//! the time is up or the read is cancelled (#264). The status is then
+//! unknown: `None`, as outside a repository, and the folder is listed
+//! without it.
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
+    time::{Duration, Instant},
 };
+
+/// How long the git commands of [`read_status`] may take in all.
+pub const STATUS_LIMIT: Duration = Duration::from_secs(5);
 
 /// Status of one entry, as shown in front of its name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -195,26 +206,53 @@ impl GitStatus {
     }
 }
 
-/// Run `git` in `dir` and return stdout, or `None` on any failure.
-fn run_git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = Command::new("git")
-        // Don't take index.lock: other tools may be committing concurrently.
-        .arg("--no-optional-locks")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    output.status.success().then_some(output.stdout)
+/// Run `git` (the program `git`) in `dir` until `deadline` (or until
+/// `cancelled`), in a process group of its own killed as a whole when it
+/// is stopped; its stdout, or `None` on any failure.
+fn run_git(
+    git: &OsStr,
+    dir: &Path,
+    args: &[&str],
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Vec<u8>> {
+    let left = deadline.checked_duration_since(Instant::now())?;
+    let mut cmd = Command::new(git);
+    // Don't take index.lock: other tools may be committing concurrently.
+    cmd.arg("--no-optional-locks").arg("-C").arg(dir).args(args);
+    crate::document::run_with(cmd, left, "git", cancelled, Some(dir)).ok()
 }
 
-/// Read the git status of `dir`. Returns `None` outside a work tree or when
-/// git is not available.
+/// Read the git status of `dir`. Returns `None` outside a work tree, when
+/// git is not available, or when it takes longer than [`STATUS_LIMIT`].
 pub fn read_status(dir: &Path) -> Option<GitStatus> {
-    let prefix = run_git(dir, &["rev-parse", "--show-prefix"])?;
+    read_status_until(dir, &|| false)
+}
+
+/// [`read_status`] that stops git (and gives `None`) once `cancelled`
+/// turns true.
+pub fn read_status_until(dir: &Path, cancelled: &dyn Fn() -> bool) -> Option<GitStatus> {
+    read_status_with(OsStr::new("git"), dir, STATUS_LIMIT, cancelled)
+}
+
+/// [`read_status_until`] running the program `git` with the time `limit`
+/// for all its commands.
+pub fn read_status_with(
+    git: &OsStr,
+    dir: &Path,
+    limit: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<GitStatus> {
+    let deadline = Instant::now().checked_add(limit)?;
+    let prefix = run_git(
+        git,
+        dir,
+        &["rev-parse", "--show-prefix"],
+        deadline,
+        cancelled,
+    )?;
     let output = run_git(
+        git,
         dir,
         &[
             "status",
@@ -225,6 +263,8 @@ pub fn read_status(dir: &Path) -> Option<GitStatus> {
             "--",
             ".",
         ],
+        deadline,
+        cancelled,
     )?;
     Some(parse_status(&output, &String::from_utf8_lossy(&prefix)))
 }
@@ -334,8 +374,138 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // The temp dir may itself sit inside a repo on some machines; only
         // check the outside-repo case when git agrees it is outside.
-        if run_git(dir.path(), &["rev-parse", "--show-prefix"]).is_none() {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["rev-parse", "--show-prefix"])
+            .output()
+            .unwrap();
+        if !out.status.success() {
             assert_eq!(read_status(dir.path()), None);
         }
+    }
+
+    /// A fake `git` in `dir`: `rev-parse` and `status` answer at once,
+    /// except the command `stuck`, which starts a `sleep` of its own (the
+    /// pid of that grandchild goes in `pid`) and waits for it.
+    #[cfg(unix)]
+    fn fake_git(dir: &Path, stuck: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let pid = dir.join("pid");
+        let script = dir.join("git");
+        let body = format!(
+            "#!/bin/sh\n\
+             case \"$4\" in\n\
+             {stuck}) sleep 30 & echo $! > '{}'; wait ;;\n\
+             rev-parse) printf 'sub/\\n' ;;\n\
+             status) printf '# branch.head main\\0001 .M N... 100644 100644 100644 a a sub/a\\000' ;;\n\
+             esac\n",
+            pid.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, pid)
+    }
+
+    /// Whether the process `pid` is gone, waiting for it at most 5 s.
+    #[cfg(unix)]
+    fn gone(pid: &Path) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let Some(p) = std::fs::read_to_string(pid)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+            {
+                break p;
+            }
+            assert!(Instant::now() < until, "the fake git never started");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(pid > 0);
+        loop {
+            // SAFETY: kill(2) with signal 0 only checks that `pid` exists.
+            let alive = unsafe { libc::kill(pid, 0) } == 0;
+            if !alive {
+                return true;
+            }
+            if Instant::now() >= until {
+                // Not left behind for other tests.
+                // SAFETY: kill(2) on the sleep this test started.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Run [`read_status_with`] on a thread, waiting for it at most 10 s.
+    #[cfg(unix)]
+    fn read_on_thread(
+        git: &Path,
+        dir: &Path,
+        limit: Duration,
+        cancelled: impl Fn() -> bool + Send + 'static,
+    ) -> (Option<GitStatus>, Duration) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (git, dir) = (git.to_path_buf(), dir.to_path_buf());
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let got = read_status_with(git.as_os_str(), &dir, limit, &cancelled);
+            let _ = tx.send((got, start.elapsed()));
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("read_status did not stop")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_fake_git_answers_when_not_stuck() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (git, _) = fake_git(tmp.path(), "none");
+        let (got, _) = read_on_thread(&git, tmp.path(), Duration::from_secs(10), || false);
+        let st = got.expect("a status");
+        assert_eq!(st.branch.as_deref(), Some("main"));
+        assert_eq!(st.lookup("a", false), Some(FileStatus::Modified));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_git_status_is_stopped_at_the_limit_with_its_children() {
+        for stuck in ["rev-parse", "status"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (git, pid) = fake_git(tmp.path(), stuck);
+            let limit = Duration::from_millis(500);
+            let (got, took) = read_on_thread(&git, tmp.path(), limit, || false);
+            assert_eq!(got, None, "{stuck}: the status is unknown");
+            assert!(took >= limit, "{stuck}: stopped early ({took:?})");
+            assert!(took < Duration::from_secs(5), "{stuck}: took {took:?}");
+            assert!(gone(&pid), "{stuck}: its sleep was left running");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_git_status_stops_at_once_with_its_children() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let tmp = tempfile::tempdir().unwrap();
+        let (git, pid) = fake_git(tmp.path(), "status");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let pid_file = pid.clone();
+        // Cancelled once git is running.
+        std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !pid_file.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            flag.store(true, Ordering::SeqCst);
+        });
+        let (got, took) = read_on_thread(&git, tmp.path(), Duration::from_secs(60), move || {
+            cancel.load(Ordering::SeqCst)
+        });
+        assert_eq!(got, None);
+        assert!(took < Duration::from_secs(5), "took {took:?}");
+        assert!(gone(&pid), "its sleep was left running");
     }
 }

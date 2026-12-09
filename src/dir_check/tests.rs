@@ -2,7 +2,7 @@ use super::*;
 use crate::command::Command;
 use ratatui_image::picker::Picker;
 use std::fs;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 /// How long a slow `stat` or read is held at most, counted from when its
 /// gate was made: long enough to tell waiting from not waiting, short
@@ -490,4 +490,81 @@ fn a_cancelled_read_chosen_again_is_shown_when_it_comes() {
     gate.go();
     poll_app_until(&mut app, |a| !a.dir_open.active());
     assert_eq!(app.left.current_dir(), tmp.path().join("c"));
+}
+
+/// The git of each read: the folder, and whether it was stopped. Each
+/// waits to be stopped, at most [`HELD`].
+type GitLog = Arc<std::sync::Mutex<Vec<(PathBuf, bool)>>>;
+
+/// Reading on threads, with a git that waits to be stopped.
+fn watching_git(app: &mut App) -> GitLog {
+    let log = GitLog::default();
+    let seen = Arc::clone(&log);
+    app.dir_open.status = Some(Arc::new(move |path: &Path, cancel: &AtomicBool| {
+        let until = Instant::now() + HELD;
+        while !cancel.load(Ordering::Relaxed) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = cancel.load(Ordering::Relaxed);
+        seen.lock().unwrap().push((path.to_path_buf(), stopped));
+        None
+    }));
+    app.dir_open.threaded = true;
+    log
+}
+
+/// Waits for the git of `path` to end (at most `2 * HELD`): whether it was
+/// stopped, and how long that took.
+fn git_of(log: &GitLog, path: &Path) -> (bool, Duration) {
+    let start = Instant::now();
+    loop {
+        if let Some((_, stopped)) = log.lock().unwrap().iter().find(|(p, _)| p == path) {
+            return (*stopped, start.elapsed());
+        }
+        assert!(
+            start.elapsed() < 2 * HELD,
+            "the git of {path:?} never ended"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn esc_stops_the_git_of_the_folder() {
+    let (tmp, mut app) = visited();
+    let log = watching_git(&mut app);
+    let _ = app.apply(Command::HistoryBack(1));
+    assert!(app.dir_open.active());
+    app.cancel_task();
+    let (stopped, took) = git_of(&log, &tmp.path().join("a"));
+    assert!(stopped);
+    assert!(took < QUICK, "took {took:?}");
+}
+
+#[test]
+fn moving_the_pane_stops_the_git_of_the_folder() {
+    let (tmp, mut app) = visited();
+    let log = watching_git(&mut app);
+    let _ = app.apply(Command::HistoryBack(1));
+    let _ = app.apply(Command::ChangeDir(tmp.path().join("c")));
+    assert!(app.poll_dirs());
+    let (stopped, took) = git_of(&log, &tmp.path().join("a"));
+    assert!(stopped);
+    assert!(took < QUICK, "took {took:?}");
+}
+
+#[test]
+fn choosing_another_folder_stops_only_the_git_of_the_first() {
+    let (tmp, mut app) = visited();
+    let log = watching_git(&mut app);
+    let _ = app.apply(Command::HistoryBack(1));
+    let _ = app.apply(Command::HistoryBack(1));
+    let (stopped, took) = git_of(&log, &tmp.path().join("a"));
+    assert!(stopped);
+    assert!(took < QUICK, "took {took:?}");
+    // The one waited for runs to its end, and is shown.
+    let (stopped, _) = git_of(&log, tmp.path());
+    assert!(!stopped);
+    poll_app_until(&mut app, |a| !a.dir_open.active());
+    assert_eq!(app.left.current_dir(), tmp.path());
 }
