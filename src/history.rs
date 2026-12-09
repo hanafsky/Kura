@@ -61,12 +61,13 @@ impl DirHistory {
     /// entries, as if visited before them. A folder in `older` more than
     /// once, or also among the entries, is kept at its newest place only;
     /// the entries and the current one stay as they are. The oldest go
-    /// beyond [`MAX_HISTORY`].
-    pub fn merge_older(&mut self, older: Vec<Location>) {
+    /// beyond [`MAX_HISTORY`]. Returns how far the entries moved: an
+    /// index into them taken before is that much higher now.
+    pub fn merge_older(&mut self, older: Vec<Location>) -> usize {
         let mut kept = newest_once(older);
         kept.retain(|l| l.archive().is_none() && !self.entries.contains(l));
         if kept.is_empty() {
-            return;
+            return 0;
         }
         let added = kept.len();
         kept.append(&mut self.entries);
@@ -75,6 +76,7 @@ impl DirHistory {
         self.entries = kept;
         self.index = (self.index + added).saturating_sub(extra);
         self.revision = self.revision.wrapping_add(1);
+        added.saturating_sub(extra)
     }
 
     /// The entries to keep for the next session: oldest first, each
@@ -450,7 +452,8 @@ mod tests {
         let before = h.revision();
         // `/x` is this session's: the older one is dropped. `/b` twice:
         // kept where it was last.
-        h.merge_older(vec![local("/b"), local("/a"), local("/x"), local("/b")]);
+        let moved = h.merge_older(vec![local("/b"), local("/a"), local("/x"), local("/b")]);
+        assert_eq!(moved, 2);
         assert_eq!(
             paths(&h),
             [
@@ -465,7 +468,7 @@ mod tests {
         assert_ne!(h.revision(), before);
         // Nothing new: unchanged.
         let before = h.revision();
-        h.merge_older(vec![local("/start")]);
+        assert_eq!(h.merge_older(vec![local("/start")]), 0);
         assert_eq!(h.revision(), before);
         assert_eq!(h.entries().len(), 4);
     }
@@ -475,7 +478,8 @@ mod tests {
         let mut h = DirHistory::new(local("/start"));
         h.record(&local("/now"));
         let older: Vec<Location> = (0..MAX_HISTORY).map(|i| local(&format!("/{i}"))).collect();
-        h.merge_older(older);
+        // 100 added, the 2 oldest of them dropped again.
+        assert_eq!(h.merge_older(older), MAX_HISTORY - 2);
         assert_eq!(h.entries().len(), MAX_HISTORY);
         // The oldest went; this session's are all there.
         assert_eq!(h.entries()[0], local("/2"));
@@ -488,7 +492,7 @@ mod tests {
             h.record(&local(&format!("/s{i}")));
         }
         h.set_index(0);
-        h.merge_older(vec![local("/old")]);
+        assert_eq!(h.merge_older(vec![local("/old")]), 0);
         assert_eq!(h.entries().len(), MAX_HISTORY);
         assert_eq!(h.index(), 0);
         assert_eq!(h.entries()[0], local("/s0"));

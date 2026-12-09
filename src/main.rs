@@ -183,15 +183,13 @@ fn run(
         app.config_file.settings.log_keep(),
     );
     app.guard = policy;
-    // The folder history of the last kura, put before this one's. A kura
-    // in private mode reads it but writes nothing.
-    if app.config_file.settings.history_persist() {
-        app.history_store = history_file::HistoryStore::start(
-            history_file::history_path_from_env(),
-            app.homes.clone(),
-            !app.journal.is_private(),
-        );
-    }
+    // The folder history of the last kura, put before this one's.
+    app.history_store = history_file::HistoryStore::from_settings(
+        &app.config_file.settings,
+        history_file::history_path_from_env(),
+        app.homes.clone(),
+        app.journal.is_private(),
+    );
     if app.config_file.settings.claude_ide() {
         let dir = claude_ide::lock_dir(
             std::env::var_os("CLAUDE_CONFIG_DIR"),

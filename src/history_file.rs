@@ -2,7 +2,8 @@
 //! [`DirHistory`] is written to `$XDG_STATE_HOME/kura/history` (else
 //! `~/.local/state/kura/history`) and put back, as older entries, when
 //! kura starts again. `[general] history_persist = false` neither reads
-//! nor writes it; a kura in private mode reads it but does not write it.
+//! nor writes it; a kura started in private mode reads it but does not
+//! write it (turning private mode on or off later changes nothing).
 //!
 //! - **When**: after every move, so that a kura ended by SIGHUP (herdr
 //!   closing its pane), SIGTERM or a crash has already saved what it
@@ -269,6 +270,21 @@ impl HistoryStore {
         Self::default()
     }
 
+    /// As the settings say: off with `[general] history_persist = false`
+    /// (nothing read or written); a kura started in private mode reads
+    /// the file but does not write it.
+    pub fn from_settings(
+        settings: &crate::config::Settings,
+        file: Option<PathBuf>,
+        homes: Vec<PathBuf>,
+        private: bool,
+    ) -> Self {
+        if !settings.history_persist() {
+            return Self::off();
+        }
+        Self::start(file, homes, !private)
+    }
+
     /// Read `file` on a thread of its own, then write it whenever the
     /// event loop hands a new text (only when `save`). `None` (no home):
     /// off.
@@ -367,9 +383,29 @@ impl crate::app::App {
         match event {
             Event::Loaded(Ok(saved)) => {
                 self.history_store.loaded = true;
-                self.left.history.merge_older(saved.left);
-                self.right.history.merge_older(saved.right);
-                // The `H` list open meanwhile shows the session only.
+                let left = self.left.history.merge_older(saved.left);
+                let right = self.right.history.merge_older(saved.right);
+                let moved = match self.active {
+                    crate::mode::PaneType::Left => left,
+                    crate::mode::PaneType::Right => right,
+                };
+                // An entry waiting for its host to connect is where it was.
+                if let Some(i) = &mut self.pending_history {
+                    *i = i.saturating_add(moved);
+                }
+                // The `H` list open meanwhile: the older ones go below
+                // (newest first), the rows shown keep their places.
+                if let crate::mode::Mode::Dirs {
+                    kind: crate::history::DirListKind::History,
+                    selected,
+                    ..
+                } = self.mode
+                {
+                    self.open_history();
+                    if let crate::mode::Mode::Dirs { selected: s, .. } = &mut self.mode {
+                        *s = selected;
+                    }
+                }
                 true
             }
             Event::Loaded(Err(e)) => {
@@ -738,42 +774,126 @@ mod tests {
         app.finish_history();
     }
 
+    /// A file with an older folder `a`, and an app started in `start`
+    /// with the store made from `config` (private mode or not).
+    fn started_with(tmp: &Path, config: &str, private: bool) -> (App, PathBuf, PathBuf, Vec<u8>) {
+        let root = tmp.join("work");
+        let [start, a] = <[PathBuf; 2]>::try_from(mkdirs(&root, &["start", "a"])).unwrap();
+        let file = state_file(tmp);
+        write(&file, &format!("[left]\n{}\n", a.display())).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let (config, errors) = crate::config::parse(config);
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut app = app_in(tmp, &start);
+        app.history_store = HistoryStore::from_settings(
+            &config.settings,
+            Some(file.clone()),
+            app.homes.clone(),
+            private,
+        );
+        (app, file, a, before)
+    }
+
     #[test]
     fn turned_off_it_neither_reads_nor_writes() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("work");
-        let [start, a] = <[PathBuf; 2]>::try_from(mkdirs(&root, &["start", "a"])).unwrap();
-        let file = state_file(tmp.path());
-        write(&file, &format!("[left]\n{}\n", a.display())).unwrap();
-        let before = std::fs::read(&file).unwrap();
-
-        let mut app = app_in(tmp.path(), &start);
-        app.history_store = HistoryStore::off();
+        let (mut app, file, a, before) =
+            started_with(tmp.path(), "[general]\nhistory_persist = false\n", false);
+        // Given time to read it, it would have.
+        std::thread::sleep(Duration::from_millis(200));
         app.poll_history();
-        app.left.change_dir_local(root.clone()).unwrap();
+        app.left
+            .change_dir_local(a.parent().unwrap().to_path_buf())
+            .unwrap();
         app.poll_history();
         app.finish_history();
-        assert_eq!(app.left.history.entries().len(), 2);
+        assert!(!app.history_store.loaded);
         assert!(!app.left.history.entries().contains(&Location::Local(a)));
         assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 
     #[test]
+    fn by_default_it_reads_and_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, file, a, before) = started_with(tmp.path(), "", false);
+        poll_until(&mut app, |app| app.history_store.loaded);
+        assert_eq!(app.left.history.entries()[0], Location::Local(a.clone()));
+        app.left
+            .change_dir_local(a.parent().unwrap().to_path_buf())
+            .unwrap();
+        app.finish_history();
+        assert_ne!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
     fn private_mode_reads_but_does_not_write() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("work");
-        let [start, a] = <[PathBuf; 2]>::try_from(mkdirs(&root, &["start", "a"])).unwrap();
-        let file = state_file(tmp.path());
-        write(&file, &format!("[left]\n{}\n", a.display())).unwrap();
-        let before = std::fs::read(&file).unwrap();
-
-        let mut app = app_in(tmp.path(), &start);
-        app.history_store = HistoryStore::start(Some(file.clone()), app.homes.clone(), false);
+        let (mut app, file, a, before) = started_with(tmp.path(), "", true);
         poll_until(&mut app, |app| app.history_store.loaded);
-        assert_eq!(app.left.history.entries()[0], Location::Local(a));
-        app.left.change_dir_local(root).unwrap();
+        assert_eq!(app.left.history.entries()[0], Location::Local(a.clone()));
+        app.left
+            .change_dir_local(a.parent().unwrap().to_path_buf())
+            .unwrap();
         app.finish_history();
         assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn an_open_history_list_still_goes_where_its_rows_say() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("work");
+        let [start, a, b, old] =
+            <[PathBuf; 4]>::try_from(mkdirs(&root, &["start", "a", "b", "old"])).unwrap();
+        let mut app = app_in(tmp.path(), &start);
+        let (store, events, _saves) = HistoryStore::manual(true);
+        app.history_store = store;
+        app.left.change_dir_local(a.clone()).unwrap();
+        app.left.change_dir_local(b).unwrap();
+        // `H`, then down to `a` (newest first: b, a, start).
+        app.open_history();
+        app.move_dir_cursor(1, true);
+        events
+            .send(Event::Loaded(Ok(Saved {
+                left: vec![Location::Local(old.clone())],
+                right: vec![],
+            })))
+            .unwrap();
+        assert!(app.poll_history());
+        let crate::mode::Mode::Dirs {
+            items, selected, ..
+        } = &app.mode
+        else {
+            panic!("history list expected");
+        };
+        // The older folder is listed too, below; the cursor stays on `a`.
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[3].location, Location::Local(old));
+        assert_eq!(items[*selected].location, Location::Local(a.clone()));
+        app.open_selected_dir();
+        assert_eq!(app.left.location, Location::Local(a));
+    }
+
+    #[test]
+    fn a_history_entry_waiting_for_its_host_is_still_the_same_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("work");
+        let [start] = <[PathBuf; 1]>::try_from(mkdirs(&root, &["start"])).unwrap();
+        let mut app = app_in(tmp.path(), &start);
+        let (store, events, _saves) = HistoryStore::manual(true);
+        app.history_store = store;
+        app.left.history.record(&remote("web", "/srv"));
+        app.left.history.record(&Location::Local(start.clone()));
+        // Going back to `web:/srv` (entry 1) waits for the connection.
+        app.pending_history = Some(1);
+        events
+            .send(Event::Loaded(Ok(Saved {
+                left: vec![local("/old1"), local("/old2")],
+                right: vec![],
+            })))
+            .unwrap();
+        app.poll_history();
+        let i = app.pending_history.unwrap();
+        assert_eq!(app.left.history.entries()[i], remote("web", "/srv"));
     }
 
     #[test]

@@ -47,7 +47,7 @@ Each pane's folder history is kept in `$XDG_STATE_HOME/kura/history` (by default
 - The file is written after every move, on a thread of its own, and once more when kura quits, so a kura ended by closing its herdr pane (SIGHUP), by SIGTERM or by a crash keeps the history up to its last move.
 - With several kura open, the one that writes last wins. Each writes a temporary file (readable by you only, `0600`) and renames it over the file, so the file is never half written, even when two kura quit at once.
 - The file is read as something anyone could have written: at most 1 MiB and 4096 bytes a line; lines that are not folders, or that hold control characters or ones that turn the writing direction around, are dropped. A file kura cannot read is left as it is and not written.
-- A kura in private mode (`kura --private`, `KURA_LOG=off`, see [What you did](@/docs/agents.md#what-you-did-kura-log)) reads the history but writes nothing.
+- A kura started in private mode (`kura --private`, `KURA_LOG=off` or in a private folder, see [What you did](@/docs/agents.md#what-you-did-kura-log)) reads the history but writes none of it. Turning private mode on or off later (`p` in the `A` list) does not change that.
 - `[general] history_persist = false` neither reads nor writes the file (see [Settings](@/docs/config.md#general)).
 
 ## Marking
