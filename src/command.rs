@@ -16,6 +16,7 @@ use crate::app::{
     fs_error_message, listed, media_flags, media_origin, prefetch_paths, App, Pane, LOCAL_ONLY,
 };
 use crate::compare::CompareBy;
+use crate::copy_names::CopyAs;
 use crate::delete_confirm::DeleteKind;
 use crate::diff;
 use crate::drop::{DropChoice, DropFrom, DropOffer};
@@ -123,6 +124,12 @@ pub enum Command {
     /// clipboard as files, for pasting in Finder, Slack, a mail... (`C`,
     /// [`crate::clip_files`]).
     CopyFiles,
+    /// Open the menu to copy the names or paths of the marked entries (or
+    /// the one under the cursor) to the system clipboard as text (`t`,
+    /// [`crate::copy_names`]).
+    CopyNames,
+    /// An answer in that menu (`n` / `r` / `f`).
+    CopyNamesAs(crate::copy_names::CopyAs),
     /// Quit although external commands still run in the background, or
     /// cancel the copies running and waiting (`y` in the quit dialog;
     /// other keys cancel).
@@ -506,7 +513,7 @@ impl App {
                 Mode::Dirs { selected, .. } => *selected = 0,
                 Mode::Commands { selected } => *selected = 0,
                 Mode::Compare { selected } => *selected = 0,
-                Mode::Drop { selected, .. } => *selected = 0,
+                Mode::Drop { selected, .. } | Mode::CopyNames { selected, .. } => *selected = 0,
                 Mode::Help { selected, .. } => *selected = 0,
                 Mode::Viewer { offset, at_end, .. } => {
                     *offset = 0;
@@ -529,6 +536,7 @@ impl App {
                 Mode::Help { selected, rows, .. } => *selected = rows.len().saturating_sub(1),
                 Mode::Compare { selected } => *selected = CompareBy::ALL.len() - 1,
                 Mode::Drop { selected, .. } => *selected = DropChoice::ALL.len() - 1,
+                Mode::CopyNames { selected, .. } => *selected = CopyAs::ROWS - 1,
                 Mode::Preview => self.preview_to_end(true),
                 Mode::Viewer {
                     offset,
@@ -640,6 +648,11 @@ impl App {
             Command::SyncToOther if filer => self.sync_panes(true),
             Command::CopyAtPaths if filer || changes => crate::ade::send_at_paths(self),
             Command::CopyFiles if filer => self.copy_files_to_clipboard(),
+            Command::CopyNames if filer => self.open_copy_names(),
+            Command::CopyNamesAs(how) => self.choose_copy_names(Some(how)),
+            Command::Open if matches!(self.mode, Mode::CopyNames { .. }) => {
+                self.choose_copy_names_row();
+            }
             Command::SendConfirm => crate::ade::confirm_send_target(self),
             Command::Delete(kind) if filer => {
                 // An ssh host has no Trash: `x` asks like `X` there.
@@ -903,6 +916,7 @@ impl App {
                 Mode::PasteConflict { .. } => resolve_paste_conflict(self, ConflictChoice::Cancel),
                 Mode::ConfirmTransfer { .. } => crate::actions::confirm_transfer(self, true),
                 Mode::Drop { .. } => crate::actions::choose_drop(self, DropChoice::Cancel),
+                Mode::CopyNames { .. } => self.choose_copy_names(None),
                 Mode::ConfirmReload { .. } => {
                     self.mode = Mode::Filer;
                     self.notify_info(crate::reload::NOT_RELOADED);
@@ -1096,6 +1110,7 @@ impl App {
             | Mode::PasteConflict { .. }
             | Mode::ConfirmTransfer { .. }
             | Mode::Drop { .. }
+            | Mode::CopyNames { .. }
             | Mode::ConfirmReload { .. }
             | Mode::ConfirmQuit { .. }
             | Mode::SendTarget { .. }
@@ -1434,6 +1449,7 @@ impl App {
             | Mode::Commands { selected }
             | Mode::Compare { selected }
             | Mode::Drop { selected, .. }
+            | Mode::CopyNames { selected, .. }
             | Mode::Sort { selected }
             | Mode::SendTarget { selected, .. } => *selected = 0,
             _ => return,
@@ -1502,6 +1518,14 @@ impl App {
             }
             Mode::Help { selected, rows, .. } => {
                 let last = rows.len().saturating_sub(1);
+                *selected = if down {
+                    selected.saturating_add(n).min(last)
+                } else {
+                    selected.saturating_sub(n)
+                };
+            }
+            Mode::CopyNames { selected, .. } => {
+                let last = CopyAs::ROWS - 1;
                 *selected = if down {
                     selected.saturating_add(n).min(last)
                 } else {

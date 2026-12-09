@@ -234,7 +234,7 @@ mode = "background"
 
 ### コマンドのメニュー
 
-`:` で、設定ファイルのコマンドを今のペインに一覧で出します。`j` / `k` で動き、`Enter` で実行、`:`・`q`・`Esc` で閉じます。このキーはモード `commands` で変えられます。
+`:` で、設定ファイルのコマンドを今のペインに一覧で出します。その後に kura 自身のコマンド（名前・パスをコピー、`t`。[名前とパスのコピー](@/docs/keys.ja.md#copy-names)）が続きます。コマンドがないときは、足し方を薄い色の 1 行で出します。`j` / `k` で動き、`Enter` で実行、`:`・`q`・`Esc` で閉じます。このキーはモード `commands` で変えられます。
 
 裏で動いているコマンドがあるときに終了（`q`）しようとすると、`N 個のコマンドが実行中。それでも終了? (y/n)`（英語の画面では `N command(s) still running. Quit anyway? (y/n)`）と確かめます。`y` で終了します（コマンドは止めずに残します）。それ以外のキーで中止します。
 
@@ -331,6 +331,7 @@ mode = "background"
 | `sync_to_other` | このフォルダを反対のペインで開く | filer |
 | `copy_at_paths` | `@path` をエージェントへ送る／クリップボードへ | filer, changes |
 | `copy_files` | ファイルとしてシステムのクリップボードへ | filer |
+| `copy_names` | 名前やパスを文字としてコピー（メニュー） | filer |
 | `delete` | ゴミ箱へ（確認あり） | filer |
 | `delete_permanent` | 完全に削除（確認あり） | filer |
 | `rename_start` | 名前を変える | filer |

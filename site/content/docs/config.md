@@ -234,7 +234,7 @@ The command runs in the active pane's folder. Afterwards both panes are read aga
 
 ### The command menu
 
-`:` lists the commands of the config file in the active pane: `j` / `k` move, `Enter` runs the highlighted one, `:`, `q` or `Esc` closes the menu. Its keys are the mode `commands`.
+`:` lists the commands of the config file in the active pane, then kura's own (Copy names / paths, `t`; see [Copying names and paths](@/docs/keys.md#copy-names)); without commands, a dim line says where to add them: `j` / `k` move, `Enter` runs the highlighted one, `:`, `q` or `Esc` closes the menu. Its keys are the mode `commands`.
 
 Quitting (`q`) while background commands still run asks first: `N command(s) still running. Quit anyway? (y/n)`. `y` quits and leaves them running; any other key cancels.
 
@@ -331,6 +331,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `sync_to_other` | Open this folder in the other pane | filer |
 | `copy_at_paths` | Send `@path`s to an agent / the clipboard | filer, changes |
 | `copy_files` | Copy as files to the system clipboard | filer |
+| `copy_names` | Copy the names or paths as text (menu) | filer |
 | `delete` | Move to the Trash (asks first) | filer |
 | `delete_permanent` | Delete permanently (asks first) | filer |
 | `rename_start` | Rename | filer |

@@ -39,6 +39,7 @@ mod command;
 mod compare;
 mod config;
 mod config_cli;
+mod copy_names;
 mod delete_confirm;
 mod diff;
 mod dir_size;

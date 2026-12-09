@@ -16,6 +16,7 @@ use crate::annotate::Dir;
 use crate::app::App;
 use crate::command::Command;
 use crate::compare::CompareBy;
+use crate::copy_names::CopyAs;
 use crate::delete_confirm::{confirm_key, ConfirmAction, DeleteKind};
 use crate::drop::{route_paste, DropChoice, PasteUse};
 use crate::history::DirListKind;
@@ -60,6 +61,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('T'), Command::ToggleMarkdown),
     (KeyCode::Char('Y'), Command::CopyAtPaths),
     (KeyCode::Char('C'), Command::CopyFiles),
+    (KeyCode::Char('t'), Command::CopyNames),
     (KeyCode::Char('x'), Command::Delete(DeleteKind::Normal)),
     (KeyCode::Char('X'), Command::Delete(DeleteKind::Permanent)),
     (KeyCode::Char('r'), Command::RenameStart),
@@ -392,6 +394,21 @@ const DROP_KEYS: Bindings = &[
     (KeyCode::Char('q'), Command::Back),
 ];
 
+/// The menu of what to copy as text (`t`, [`Mode::CopyNames`]). Its keys
+/// cannot be changed.
+const COPY_NAMES_KEYS: Bindings = &[
+    (KeyCode::Char('j'), Command::MoveDown(1)),
+    (KeyCode::Down, Command::MoveDown(1)),
+    (KeyCode::Char('k'), Command::MoveUp(1)),
+    (KeyCode::Up, Command::MoveUp(1)),
+    (KeyCode::Enter, Command::Open),
+    (KeyCode::Char('n'), Command::CopyNamesAs(CopyAs::Name)),
+    (KeyCode::Char('r'), Command::CopyNamesAs(CopyAs::Relative)),
+    (KeyCode::Char('f'), Command::CopyNamesAs(CopyAs::Full)),
+    (KeyCode::Esc, Command::Back),
+    (KeyCode::Char('q'), Command::Back),
+];
+
 /// Key help (`?`). Its keys cannot be changed.
 const HELP_KEYS: Bindings = &[
     (KeyCode::Char('j'), Command::MoveDown(1)),
@@ -475,6 +492,7 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
         Mode::Compare { .. } => lookup(COMPARE_KEYS, code),
         Mode::SendTarget { .. } => lookup(SEND_TARGET_KEYS, code),
         Mode::Drop { .. } => lookup(DROP_KEYS, code),
+        Mode::CopyNames { .. } => lookup(COPY_NAMES_KEYS, code),
         Mode::Help { .. } => lookup(HELP_KEYS, code),
         Mode::Search { .. } => Some(match code {
             KeyCode::Char(c) => Command::InsertChar(c),
@@ -727,6 +745,7 @@ impl KeyState {
                 | Mode::PasteConflict { .. }
                 | Mode::ConfirmTransfer { .. }
                 | Mode::Drop { .. }
+                | Mode::CopyNames { .. }
                 | Mode::ConfirmQuit { .. }
                 | Mode::ConfirmReload { .. }
                 | Mode::SendTarget { .. }
@@ -1328,6 +1347,8 @@ mod tests {
         assert!(run(&viewer(), &[ch('P')]).is_empty());
         assert!(run(&Mode::Preview, &[ch('P')]).is_empty());
         assert_eq!(run(&f, &[ch('Y')]), [Command::CopyAtPaths]);
+        // `t`: the names or paths as text (#253).
+        assert_eq!(run(&f, &[ch('t')]), [Command::CopyNames]);
         // `C`: as files; `c` stays the copy to the other pane.
         assert_eq!(run(&f, &[ch('C')]), [Command::CopyFiles]);
         assert_eq!(run(&f, &[ch('c')]), [Command::CopyToOther]);
@@ -1763,6 +1784,28 @@ mod tests {
         assert_eq!(run(&d, &[KeyCode::Esc]), [Command::Back]);
         assert_eq!(run(&d, &[ch('q')]), [Command::Back]);
         assert!(run(&d, &[ch('x'), ch('y'), ch('d')]).is_empty());
+    }
+
+    #[test]
+    fn copy_names_menu_keys() {
+        let m = Mode::CopyNames {
+            offer: crate::copy_names::CopyOffer {
+                entries: Default::default(),
+            },
+            selected: 0,
+        };
+        assert_eq!(run(&m, &[ch('j')]), [Command::MoveDown(1)]);
+        assert_eq!(run(&m, &[KeyCode::Down]), [Command::MoveDown(1)]);
+        assert_eq!(run(&m, &[ch('k')]), [Command::MoveUp(1)]);
+        assert_eq!(run(&m, &[KeyCode::Up]), [Command::MoveUp(1)]);
+        assert_eq!(run(&m, &[KeyCode::Enter]), [Command::Open]);
+        for how in CopyAs::ALL {
+            assert_eq!(run(&m, &[ch(how.key())]), [Command::CopyNamesAs(how)]);
+        }
+        // `q` cancels, never quits; other keys do nothing (`t` too).
+        assert_eq!(run(&m, &[KeyCode::Esc]), [Command::Back]);
+        assert_eq!(run(&m, &[ch('q')]), [Command::Back]);
+        assert!(run(&m, &[ch('t'), ch('y'), ch('x'), ch('?')]).is_empty());
     }
 
     #[test]

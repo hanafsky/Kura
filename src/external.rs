@@ -888,21 +888,21 @@ impl App {
         any
     }
 
-    /// `:`: list the commands of the config file.
+    /// `:`: list the commands of the config file, and kura's own
+    /// ([`MENU_BUILTINS`]) after them.
     pub fn open_externals(&mut self) {
-        if self.externals.is_empty() {
-            self.notify_info(Tr::new(
-                "No commands: add [[commands]] to config.toml",
-                "コマンドがない: config.toml に [[commands]] を足す",
-            ));
-            return;
-        }
         self.mode = Mode::Commands { selected: 0 };
+    }
+
+    /// Rows of the command menu: the commands of the config file, then
+    /// [`MENU_BUILTINS`].
+    pub fn command_menu_len(&self) -> usize {
+        self.externals.len() + MENU_BUILTINS.len()
     }
 
     /// Move the cursor of the command menu.
     pub fn move_external_cursor(&mut self, n: usize, down: bool) {
-        let last = self.externals.len().saturating_sub(1);
+        let last = self.command_menu_len().saturating_sub(1);
         if let Mode::Commands { selected } = &mut self.mode {
             *selected = if down {
                 selected.saturating_add(n).min(last)
@@ -912,13 +912,44 @@ impl App {
         }
     }
 
-    /// Enter in the command menu: run the highlighted command.
+    /// Enter in the command menu: run the highlighted command (one of
+    /// kura's own as its key would in the file list).
     pub fn run_selected_external(&mut self) {
         if let Mode::Commands { selected } = std::mem::replace(&mut self.mode, Mode::Filer) {
-            self.run_external(Origin::User, selected);
+            match selected.checked_sub(self.externals.len()) {
+                None => self.run_external(Origin::User, selected),
+                Some(i) => {
+                    if let Some(builtin) = MENU_BUILTINS.get(i) {
+                        let _ = self.apply(builtin.command.clone());
+                    }
+                }
+            }
         }
     }
 }
+
+/// One of kura's own commands listed in the command menu (`:`), after
+/// those of the config file.
+pub struct MenuBuiltin {
+    /// The action name ([`crate::keymap::ACTIONS`]): its key in the file
+    /// list is shown.
+    pub action: &'static str,
+    pub command: crate::command::Command,
+    pub name: Tr,
+    /// What it does, in place of what a command runs.
+    pub about: Tr,
+}
+
+/// kura's own commands in the command menu.
+pub const MENU_BUILTINS: &[MenuBuiltin] = &[MenuBuiltin {
+    action: "copy_names",
+    command: crate::command::Command::CopyNames,
+    name: Tr::new("Copy names / paths", "名前・パスをコピー"),
+    about: Tr::new(
+        "name, relative or full path, as text",
+        "名前・相対パス・フルパスを文字で",
+    ),
+}];
 
 /// Hand the terminal to a [`RunMode::Terminal`] command, wait for Enter
 /// once it ended, then restore the TUI, redraw from scratch and re-read
@@ -977,7 +1008,7 @@ pub fn run_in_terminal<B: Backend<Error = io::Error>>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::{MessageLevel, Pane};
     use crate::command::Command;
@@ -1239,7 +1270,7 @@ mod tests {
         );
     }
 
-    fn external(name: &str, run: &str, mode: RunMode) -> External {
+    pub(crate) fn external(name: &str, run: &str, mode: RunMode) -> External {
         External {
             name: name.into(),
             run: template(run),
@@ -1435,15 +1466,14 @@ mod tests {
     #[test]
     fn the_menu_lists_and_runs_the_commands() {
         let (_tmp, mut app) = setup(Vec::new());
+        // Without commands of the config file: kura's own only, and the
+        // first row is one of them.
         let _ = app.apply(Command::CommandMenu);
-        assert!(matches!(app.mode, Mode::Filer));
-        assert_eq!(
-            message(&app),
-            (
-                MessageLevel::Info,
-                "No commands: add [[commands]] to config.toml"
-            )
-        );
+        assert!(matches!(app.mode, Mode::Commands { selected: 0 }));
+        let _ = app.apply(Command::Open);
+        assert!(app.pending_run.is_none());
+        assert!(matches!(app.mode, Mode::CopyNames { .. }));
+        let _ = app.apply(Command::Back);
 
         app.externals = vec![
             external("One", "echo 1", RunMode::Terminal),
@@ -1452,10 +1482,12 @@ mod tests {
         let _ = app.apply(Command::CommandMenu);
         assert!(matches!(app.mode, Mode::Commands { selected: 0 }));
         let _ = app.apply(Command::MoveDown(5));
-        assert!(matches!(app.mode, Mode::Commands { selected: 1 }));
+        // Two commands, then kura's own.
+        let last = 1 + MENU_BUILTINS.len();
+        assert!(matches!(app.mode, Mode::Commands { selected } if selected == last));
         let _ = app.apply(Command::GoTop);
         assert!(matches!(app.mode, Mode::Commands { selected: 0 }));
-        let _ = app.apply(Command::GoBottom);
+        let _ = app.apply(Command::MoveDown(1));
         // A command's key does nothing in the menu.
         let _ = app.apply(Command::RunExternal(0));
         assert!(app.pending_run.is_none());
@@ -1469,6 +1501,29 @@ mod tests {
             let _ = app.apply(close);
             assert!(matches!(app.mode, Mode::Filer));
             assert!(app.pending_run.is_none());
+        }
+    }
+
+    #[test]
+    fn the_menu_runs_kuras_own_commands_after_the_config_files() {
+        let (_tmp, mut app) = setup(vec![external("One", "echo 1", RunMode::Terminal)]);
+        assert_eq!(app.command_menu_len(), 1 + MENU_BUILTINS.len());
+        let _ = app.apply(Command::CommandMenu);
+        let _ = app.apply(Command::MoveDown(1));
+        let _ = app.apply(Command::Open);
+        assert!(app.pending_run.is_none());
+        // Copy names / paths: its menu opens, as `t` would.
+        assert!(matches!(app.mode, Mode::CopyNames { .. }));
+        // Every one of kura's own is an action with a key in the file list.
+        for b in MENU_BUILTINS {
+            let (_, cmd, _) = crate::keymap::ACTIONS
+                .iter()
+                .find(|(name, _, _)| *name == b.action)
+                .expect(b.action);
+            assert_eq!(*cmd, b.command);
+            let keymap = crate::keymap::Keymap::default();
+            let keys = crate::keymap::keys_for(crate::keymap::KeyMode::Filer, &keymap, b.action);
+            assert!(!keys.is_empty(), "{}", b.action);
         }
     }
 

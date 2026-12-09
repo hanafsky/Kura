@@ -162,11 +162,7 @@ pub fn choose_plan(env: &ClipEnv) -> Plan {
 /// A path containing whitespace is quoted as `@"path"`.
 pub fn format_at_path(path: &Path, base: &Path, style: PathStyle) -> String {
     let shown: PathBuf = match style {
-        PathStyle::Relative => match path.strip_prefix(base) {
-            Ok(rel) if rel.as_os_str().is_empty() => PathBuf::from("."),
-            Ok(rel) => rel.to_path_buf(),
-            Err(_) => path.to_path_buf(),
-        },
+        PathStyle::Relative => relative_to(path, base),
         PathStyle::Absolute => path.to_path_buf(),
     };
     let s = shown.to_string_lossy();
@@ -174,6 +170,18 @@ pub fn format_at_path(path: &Path, base: &Path, style: PathStyle) -> String {
         format!("@\"{s}\"")
     } else {
         format!("@{s}")
+    }
+}
+
+/// `path` relative to `base` (`base` itself is `.`); a path outside
+/// `base` stays as it is. The rule of `Y` (relative to the directory kura
+/// was started in), also used to copy relative paths as text
+/// ([`crate::copy_names`]).
+pub fn relative_to(path: &Path, base: &Path) -> PathBuf {
+    match path.strip_prefix(base) {
+        Ok(rel) if rel.as_os_str().is_empty() => PathBuf::from("."),
+        Ok(rel) => rel.to_path_buf(),
+        Err(_) => path.to_path_buf(),
     }
 }
 
