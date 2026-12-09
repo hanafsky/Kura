@@ -346,6 +346,18 @@ pub struct HistoryStore {
     told: bool,
 }
 
+/// Whether this kura starts in private mode, for the history: asked for
+/// (`asked`: `--private`, `KURA_LOG=off`), or started in a private place.
+/// Told apart from `journal`, which says neither when the log is off
+/// (`[log] human_changes = false`).
+pub fn private_at_start(
+    asked: bool,
+    journal: &crate::human_log::Journal,
+    launch_dir: &Path,
+) -> bool {
+    asked || journal.is_private() || journal.sensitive.is_private_local(launch_dir)
+}
+
 impl HistoryStore {
     /// Off: nothing is read or written.
     pub fn off() -> Self {
@@ -1139,6 +1151,67 @@ mod tests {
         app.poll_history();
         app.finish_history();
         assert!(saves.try_recv().is_err());
+    }
+
+    /// The journal as `main.rs` starts it, with `[log] human_changes`
+    /// off when `log` is false.
+    fn journal_for(
+        tmp: &Path,
+        launch: &Path,
+        log: bool,
+        private: bool,
+    ) -> crate::human_log::Journal {
+        crate::human_log::Journal::start(
+            Some(tmp.join("state/kura/human-changes.log")),
+            launch,
+            log,
+            private,
+            sensitive_for(tmp, "", false),
+            crate::human_log::Instance::default(),
+            crate::human_log::Keep::default(),
+        )
+    }
+
+    #[test]
+    fn private_mode_is_told_also_with_the_log_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::guard::real_path(tmp.path()).unwrap();
+        let home = tmp.join("home");
+        let [work, ssh] = <[PathBuf; 2]>::try_from(mkdirs(&home, &["work", ".ssh"])).unwrap();
+        for log in [true, false] {
+            // `--private` / `KURA_LOG=off`.
+            let journal = journal_for(&tmp, &work, log, true);
+            assert!(private_at_start(true, &journal, &work), "log {log}");
+            // Started in a private place.
+            let journal = journal_for(&tmp, &ssh, log, false);
+            assert!(private_at_start(false, &journal, &ssh), "log {log}");
+            // Neither.
+            let journal = journal_for(&tmp, &work, log, false);
+            assert!(!private_at_start(false, &journal, &work), "log {log}");
+        }
+    }
+
+    #[test]
+    fn with_the_log_off_a_private_start_still_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = "[log]\nhuman_changes = false\n";
+        let (mut app, file, a, before) = started_with(tmp.path(), config, false);
+        let (settings, _) = crate::config::parse(config);
+        app.journal = journal_for(tmp.path(), &app.launch_dir, false, true);
+        assert!(!app.journal.is_private());
+        let private = private_at_start(true, &app.journal, &app.launch_dir);
+        app.history_store = HistoryStore::from_settings(
+            &settings.settings,
+            Some(file.clone()),
+            app.homes.clone(),
+            private,
+        );
+        poll_until(&mut app, |app| app.history_store.loaded);
+        app.left
+            .change_dir_local(a.parent().unwrap().to_path_buf())
+            .unwrap();
+        app.finish_history();
+        assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 
     #[test]

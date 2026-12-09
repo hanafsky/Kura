@@ -188,7 +188,7 @@ fn run(
         &app.config_file.settings,
         history_file::history_path_from_env(),
         app.homes.clone(),
-        app.journal.is_private(),
+        history_file::private_at_start(private, &app.journal, &app.launch_dir),
     );
     if app.config_file.settings.claude_ide() {
         let dir = claude_ide::lock_dir(
