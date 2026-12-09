@@ -444,9 +444,10 @@ pub fn automount_root(conf: Option<&str>) -> PathBuf {
 /// whitespace (`"…"` and `'…'` keep everything), then one path per line,
 /// then split where a new Windows path starts after a space, then the
 /// whole text as one path. A part may also be a Linux path. Last, the same
-/// readings with the shell escapes `\\` and `\$` undone in the UNC paths
-/// (`\\\\server\\share-g\$\\a.txt`, see [`unescape_shell`]); a drive
-/// path keeps its backslashes as written.
+/// readings with the shell escapes `\\` and `\$` undone in the parts that
+/// have a doubled backslash (`\\\\server\\share-g\$\\a.txt`,
+/// `C:\\dir\\a\$b.txt`, see [`unescape_shell`]); a drive path written
+/// plainly (`C:\x\$y`) keeps its backslashes as written.
 pub fn windows_paths(
     text: &str,
     wsl: &WslDrop,
@@ -463,8 +464,9 @@ pub fn windows_paths(
         Some(vec![whole.to_string()]),
     ];
     let readings: Vec<Vec<String>> = readings.into_iter().flatten().collect();
-    // As written first; then with the shell escapes of UNC paths undone,
-    // when there are any.
+    // As written first; then with the shell escapes undone in the parts
+    // that a terminal escaped (UNC paths start with `\\`, and escaped
+    // paths double their separators), when there are any.
     let unescape = [false, true];
     let passes = if unescape_shell(whole) == whole {
         &unescape[..1]
@@ -479,7 +481,7 @@ pub fn windows_paths(
                 .filter(|w| !w.is_empty());
             let paths: Option<Vec<PathBuf>> = words
                 .map(|w| {
-                    let w = if unescape && w.starts_with(r"\\") {
+                    let w = if unescape && w.contains(r"\\") {
                         std::borrow::Cow::Owned(unescape_shell(w))
                     } else {
                         std::borrow::Cow::Borrowed(w)
@@ -1346,6 +1348,17 @@ tmpfs /tmp tmpfs rw 0 0
             paths(&["/mnt/c/x/$y"])
         );
         assert_eq!(windows_paths(r"C:\x\$y", &w, &only(&["/mnt/c/x$y"])), None);
+        // Escaped by the terminal, a drive path doubles its backslashes.
+        let file = "/mnt/c/dir/a$b.txt";
+        assert_eq!(
+            windows_paths(r"C:\\dir\\a\$b.txt", &w, &only(&[file])),
+            paths(&[file])
+        );
+        let both = only(&["/mnt/c/dir/a/$b.txt", file]);
+        assert_eq!(
+            windows_paths(r"C:\\dir\\a\$b.txt", &w, &both),
+            paths(&["/mnt/c/dir/a/$b.txt"])
+        );
         // On a share, the reading as written wins when both exist.
         let both = only(&["/mnt/s/x/$y", "/mnt/s/x$y"]);
         let text = r"\\\\srv\\s\\x\$y";
