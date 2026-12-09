@@ -48,7 +48,7 @@ Each pane's folder history is kept in `$XDG_STATE_HOME/kura/history` (by default
 - With several kura open, the one that writes last wins. Each writes a temporary file (readable by you only, `0600`) and renames it over the file, so the file is never half written, even when two kura quit at once.
 - The file is read as something anyone could have written: at most 1 MiB and 4096 bytes a line; lines that are not folders, or that hold control characters or ones that turn the writing direction around, are dropped. A file kura cannot read is left as it is and not written.
 - Private places (those [`kura log`](@/docs/agents.md#private-places-and-private-mode) leaves out: `[ai] deny`, `[log] private`, Claude Code's `Read(...)` rules, `~/.ssh`, …) are never written to the file, since an agent can read it; they stay in the `H` list until kura quits. When those rules cannot be read, the file is not written at all.
-- A kura started in private mode (`kura --private`, `KURA_LOG=off` or in a private folder, see [What you did](@/docs/agents.md#what-you-did-kura-log)) reads the history but writes none of it. Turning private mode on or off later (`p` in the `A` list) does not change that.
+- A kura started in private mode (`kura --private`, `KURA_LOG=off` or in a private folder, see [What you did](@/docs/agents.md#what-you-did-kura-log)) reads the history but writes none of it. A kura where private mode is turned on later (`p` in the `A` list) writes nothing more, even after it is turned off again.
 - `[general] history_persist = false` neither reads nor writes the file (see [Settings](@/docs/config.md#general)).
 
 ## Marking

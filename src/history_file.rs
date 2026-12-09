@@ -3,7 +3,8 @@
 //! `~/.local/state/kura/history`) and put back, as older entries, when
 //! kura starts again. `[general] history_persist = false` neither reads
 //! nor writes it; a kura started in private mode reads it but does not
-//! write it (turning private mode on or off later changes nothing).
+//! write it; one where private mode is turned on later writes nothing
+//! more, even after it is turned off again.
 //!
 //! - **When**: after every move, so that a kura ended by SIGHUP (herdr
 //!   closing its pane), SIGTERM or a crash has already saved what it
@@ -238,12 +239,13 @@ pub fn write(file: &Path, text: &str) -> io::Result<()> {
         builder.mode(0o700)
     };
     builder.create(dir)?;
-    let name = file.file_name().unwrap_or(OsStr::new(FILE_NAME));
-    let mut tmp_name = OsStr::new(".").to_os_string();
-    tmp_name.push(name);
+    let mut tmp_name = temp_prefix(file);
+    // The pid may be one of a kura gone long ago that left its file
+    // behind: a random part keeps the name new.
     tmp_name.push(format!(
-        ".tmp.{}.{}",
+        "{}.{:016x}.{}",
         std::process::id(),
+        getrandom::u64().unwrap_or(0),
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
     let tmp = dir.join(tmp_name);
@@ -266,8 +268,55 @@ pub fn write(file: &Path, text: &str) -> io::Result<()> {
         });
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
+        return result;
     }
-    result
+    // The rename itself on disk too; a disk that cannot is no error.
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// Start of the names of the temporary files next to `file`:
+/// `.history.tmp.`.
+fn temp_prefix(file: &Path) -> std::ffi::OsString {
+    let mut prefix = OsStr::new(".").to_os_string();
+    prefix.push(file.file_name().unwrap_or(OsStr::new(FILE_NAME)));
+    prefix.push(".tmp.");
+    prefix
+}
+
+/// How old a temporary file must be to count as left behind (by a kura
+/// that was killed, or that quit before its write ended).
+pub const STALE_TEMP: Duration = Duration::from_secs(60);
+
+/// Remove the temporary files next to `file` last changed more than
+/// [`STALE_TEMP`] before `now`; newer ones may be being written by
+/// another kura. Only regular files (not links) are removed.
+pub fn remove_stale_temps(file: &Path, now: std::time::SystemTime) {
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let prefix = temp_prefix(file);
+    let prefix = prefix.as_encoded_bytes();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().as_encoded_bytes().starts_with(prefix) {
+            continue;
+        }
+        let Ok(meta) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age > STALE_TEMP);
+        if meta.is_file() && stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// What the history thread tells the event loop.
@@ -362,6 +411,7 @@ impl HistoryStore {
 /// otherwise mess up the screen).
 fn work(file: &Path, homes: &[PathBuf], events: &Sender<Event>, saves: &Receiver<Snapshot>) {
     let read = std::panic::catch_unwind(|| {
+        remove_stale_temps(file, std::time::SystemTime::now());
         read(file).map(|bytes| bytes.map_or_else(Saved::default, |b| parse(&b, homes)))
     });
     let Ok(read) = read else {
@@ -475,6 +525,11 @@ impl crate::app::App {
     /// and the file was read.
     fn send_history(&mut self) {
         let store = &mut self.history_store;
+        // Private mode turned on: nothing more is written by this kura,
+        // also after it is turned off again (like the log of what you did).
+        if self.journal.is_private() {
+            store.saves = None;
+        }
         let Some(saves) = &store.saves else {
             return;
         };
@@ -1011,6 +1066,79 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains(".ssh"), "{text}");
         assert!(text.contains("~/work"), "{text}");
+    }
+
+    #[test]
+    fn temporary_files_left_behind_are_removed_but_not_new_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = state_file(tmp.path());
+        let dir = file.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let now = std::time::SystemTime::now();
+        let old = dir.join(".history.tmp.123.0");
+        let fresh = dir.join(".history.tmp.456.0");
+        let other = dir.join(".historyx.tmp.1");
+        for f in [&old, &fresh, &other] {
+            std::fs::write(f, "x").unwrap();
+        }
+        let long_ago = now - STALE_TEMP - Duration::from_secs(5);
+        for f in [&old, &other] {
+            std::fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        }
+        std::fs::write(&file, "[left]\n").unwrap();
+        remove_stale_temps(&file, now);
+        assert!(!old.exists());
+        // Maybe another kura's, being written.
+        assert!(fresh.exists());
+        // Not one of ours; nor the file itself.
+        assert!(other.exists());
+        assert!(file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temp_file_left_by_a_reused_pid_does_not_stop_writing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = state_file(tmp.path());
+        let dir = file.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        // Left by an older process with this pid, for the next numbers.
+        let next = NEXT_TEMP.load(Ordering::Relaxed);
+        let pid = std::process::id();
+        for n in next..next + 2000 {
+            std::fs::write(dir.join(format!(".history.tmp.{pid}.{n}")), "").unwrap();
+        }
+        write(&file, "[left]\n/a\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[left]\n/a\n");
+    }
+
+    #[test]
+    fn private_mode_turned_on_later_stops_the_writing_for_good() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("work");
+        let [start, a, b] = <[PathBuf; 3]>::try_from(mkdirs(&root, &["start", "a", "b"])).unwrap();
+        let mut app = app_in(tmp.path(), &start);
+        app.journal.recording = crate::human_log::Recording::On;
+        let (store, events, saves) = HistoryStore::manual(true);
+        app.history_store = store;
+        events.send(Event::Loaded(Ok(Saved::default()))).unwrap();
+        app.poll_history();
+        assert!(saves.try_recv().is_ok());
+        app.journal.recording = crate::human_log::Recording::Private { auto: false };
+        app.left.change_dir_local(a).unwrap();
+        app.poll_history();
+        assert!(saves.try_recv().is_err());
+        // Turned off again: still nothing.
+        app.journal.recording = crate::human_log::Recording::On;
+        app.left.change_dir_local(b).unwrap();
+        app.poll_history();
+        app.finish_history();
+        assert!(saves.try_recv().is_err());
     }
 
     #[test]
