@@ -285,6 +285,12 @@ fn panes_away_from_the_local_disk_run_no_git() {
     let mut pane = pane_in(&a, held.read(status), &live);
     pane.refresh().unwrap();
     assert!(pane.git_loading());
+    // The git of `a` is running by now: a thread stopped before it starts
+    // reads nothing, and that is not what is looked at here.
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while held.calls().is_empty() && std::time::Instant::now() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     // An ssh host (read here through the local disk).
     pane.open(
         Arc::new(LocalFs),

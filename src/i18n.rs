@@ -305,6 +305,12 @@ mod tests {
         while let Some(d) = dirs.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();
+                // Tests in files of their own. This goes by the name, so
+                // `tests.rs` and `tests/` are for `#[cfg(test)]` modules
+                // only: code for the screen there would not be looked at.
+                if p.file_stem().is_some_and(|n| n == "tests") {
+                    continue;
+                }
                 if p.is_dir() {
                     dirs.push(p);
                 } else if p.extension().is_some_and(|x| x == "rs") {
