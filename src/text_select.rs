@@ -18,7 +18,7 @@
 //!   cell on the screen (a tab: the text views do not expand tabs) are
 //!   copied when they lie inside the choice.
 //! - What is copied is the text as it is (not made harmless); the reversed
-//!   cells are the cells as drawn. A control or direction character is
+//!   cells are the cells as drawn. A control, direction or unseen character is
 //!   drawn as a mark ([`text_view::mark`]): its cells choose the character
 //!   itself, and the characters after it are chosen where they are drawn.
 //! - A choice belongs to one view of one document ([`TextView`]: where it
@@ -121,9 +121,19 @@ impl<'a> Lines<'a> {
 }
 
 /// Columns a character takes, as the text views draw it (a mark for a
-/// control or direction character: [`text_view::mark`]).
+/// control, direction or unseen character: [`text_view::mark`]).
 fn width(ch: char) -> usize {
     text_view::cell_width(ch)
+}
+
+/// [`width`] of character `k` of a line; with `bom`, the line starts
+/// with the byte order mark of the text, which takes no cell
+/// ([`TextDoc::bom_at`]).
+fn width_at(chars: &[char], k: usize, bom: bool) -> usize {
+    if bom && k == 0 {
+        return 0;
+    }
+    chars.get(k).copied().map_or(0, width)
 }
 
 /// Where the text of a row starts on the screen.
@@ -174,9 +184,10 @@ fn cell_bounds(
     if x < col {
         return Some((start, start));
     }
+    let bom = lines.doc.bom_at(row.line);
     let chars = lines.get(row.line);
     for k in row.chars.clone() {
-        let w = chars.get(k).copied().map_or(0, width);
+        let w = width_at(chars, k, bom);
         if w > 0 && x < col + w {
             // Combining marks after it go with it.
             let mut end = k + 1;
@@ -280,8 +291,9 @@ pub fn paint(buf: &mut Buffer, doc: &TextDoc, sel: &Selection, rows: &[RowSource
         let chars = lines.get(row.line);
         let y = inner.y.saturating_add(dy);
         let mut col = text_x(inner, row);
+        let bom = doc.bom_at(row.line);
         for k in row.chars.clone() {
-            let w = chars.get(k).copied().map_or(0, width);
+            let w = width_at(chars, k, bom);
             let p = Point {
                 line: row.line,
                 ch: k,
@@ -513,6 +525,56 @@ mod tests {
     }
 
     #[test]
+    fn an_unseen_character_is_chosen_by_its_mark_and_the_byte_order_mark_takes_no_cell() {
+        // Drawn `a⟨U+200B⟩b` and `⟨U+FEFF⟩c`: the byte order mark at the
+        // start of the text is not drawn.
+        let text = "\u{feff}a\u{200b}b\n\u{feff}c\n";
+        let doc = TextDoc::plain("t".into(), text);
+        let (view, buf) = drawn(&doc, 30, 5, None);
+        let (x, y) = (tx(&view), view.inner.y);
+        let at = |dx: u16, dy: u16| chosen(&doc, view, (x + dx, y + dy), (x + dx, y + dy));
+        // `a` is where it is drawn, and alone: the zero width space after
+        // it is a mark of its own, each cell of which chooses it.
+        assert!(buf[(x, y)].symbol().ends_with('a'));
+        assert_eq!(at(0, 0), "a");
+        for dx in 1..9 {
+            assert_eq!(at(dx, 0), "\u{200b}", "cell {dx}");
+        }
+        assert_eq!(buf[(x + 9, y)].symbol(), "b");
+        assert_eq!(at(9, 0), "b");
+        assert_eq!(at(10, 0), "");
+        // In the middle of the text, U+FEFF is a mark.
+        for dx in 0..8 {
+            assert_eq!(at(dx, 1), "\u{feff}", "cell {dx}");
+        }
+        assert_eq!(buf[(x + 8, y + 1)].symbol(), "c");
+        assert_eq!(at(8, 1), "c");
+        // What is copied is the text as it is: the marks' characters, and
+        // the byte order mark with the start of the line.
+        assert_eq!(
+            chosen(&doc, view, (x, y), (x + 8, y + 1)),
+            "a\u{200b}b\n\u{feff}c"
+        );
+        assert_eq!(
+            chosen(&doc, view, (view.inner.x, y), (x + 8, y + 1)),
+            text.trim_end()
+        );
+        // The choice is reversed over the whole mark, and only there.
+        let sel = Selection {
+            view,
+            anchor: (x + 3, y),
+            head: (x + 3, y),
+            moved: true,
+        };
+        let (_, buf) = drawn(&doc, 30, 5, Some(&sel));
+        let reversed: Vec<u16> = (x..x + 14)
+            .filter(|&c| buf[(c, y)].modifier.contains(Modifier::REVERSED))
+            .map(|c| c - x)
+            .collect();
+        assert_eq!(reversed, (1..9).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn a_choice_runs_across_rows_and_lines_by_whole_characters() {
         let doc = TextDoc::plain("t".into(), "abcdef\n日本語\nxyz\nabcdefghijKLMN\n");
         // 8 columns of text: the last line wraps after `h`.
@@ -625,8 +687,9 @@ mod tests {
         let end = Point { line: 1, ch: 3 };
         assert_eq!(text_between(&doc, start, end, 7).as_deref(), Ok("abc\ndef"));
         assert_eq!(text_between(&doc, start, end, 6), Err(TooLong));
-        // Characters with no width: any number of them fit on one row.
-        let many = "\u{200B}".repeat(MAX_BYTES);
+        // Characters with no width (joiners: not drawn as marks): any
+        // number of them fit on one row.
+        let many = "\u{200D}".repeat(MAX_BYTES);
         let doc = TextDoc::plain("t".into(), &format!("{many}a\n"));
         let (view, _) = drawn(&doc, 12, 6, None);
         let sel = Selection {
@@ -794,7 +857,7 @@ mod tests {
     #[test]
     fn too_long_a_choice_is_not_copied_and_says_so() {
         let (_dir, mut app) = app();
-        view_doc(&mut app, &format!("{}a\n", "\u{200B}".repeat(MAX_BYTES)));
+        view_doc(&mut app, &format!("{}a\n", "\u{200D}".repeat(MAX_BYTES)));
         let view = app.screen.text.unwrap();
         let _ = last_copy();
         let _ = app.apply(Command::SelectTextStart {

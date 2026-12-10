@@ -70,6 +70,11 @@ pub struct TextDoc {
     /// counting rows is then as fast without one. A line past its end is
     /// counted as if it had one (exactly).
     marked: Vec<bool>,
+    /// Whether the text starts with a byte order mark (U+FEFF as the
+    /// first character of the first line): that one is not drawn as a
+    /// [`mark`], as it says nothing but how the file is encoded. Never
+    /// for a diff, whose first line is not the start of a file.
+    bom: bool,
     /// Markdown source, kept to switch between the rendered and the source
     /// view (`m`). `None` for other files.
     markdown_source: Option<String>,
@@ -104,10 +109,12 @@ impl TextDoc {
     }
 
     fn new(title: String, renderer: Renderer, lines: Vec<Line<'static>>) -> Self {
+        let bom = renderer != Renderer::Diff && starts_with_bom(&lines);
         Self {
             title,
             renderer,
-            marked: lines.iter().map(has_marks).collect(),
+            marked: marks_of(&lines, bom),
+            bom,
             lines,
             hangs: Vec::new(),
             markdown_source: None,
@@ -119,7 +126,20 @@ impl TextDoc {
     /// ([`row_count_hanging`], with what is known of its marks).
     fn rows_of(&self, i: usize, width: usize) -> usize {
         let marked = self.marked.get(i).copied().unwrap_or(true);
-        rows_counted(&self.lines[i], width, self.hangs.get(i), marked)
+        rows_counted(
+            &self.lines[i],
+            width,
+            self.hangs.get(i),
+            marked,
+            self.bom_at(i),
+        )
+    }
+
+    /// Whether line `i` starts with the byte order mark of the text: its
+    /// first character is then drawn as it is (in no cell), not as a
+    /// [`mark`].
+    pub fn bom_at(&self, i: usize) -> bool {
+        i == 0 && self.bom
     }
 
     pub fn plain(title: String, text: &str) -> Self {
@@ -184,7 +204,8 @@ impl TextDoc {
             self.lines = rendered.lines;
             self.hangs = rendered.hangs;
         }
-        self.marked = self.lines.iter().map(has_marks).collect();
+        self.bom = starts_with_bom(&self.lines);
+        self.marked = marks_of(&self.lines, self.bom);
         self.markdown_source = Some(text);
         self.id = next_id();
     }
@@ -360,21 +381,39 @@ pub fn wrap_line(line: &Line, width: usize) -> Vec<Line<'static>> {
 /// `hang` (list indent, quote bar) and break between words where possible
 /// (after a space, or before / after a wide CJK character), dropping the
 /// spaces at the break. Without `hang` it is [`wrap_line`].
+#[cfg(test)]
 pub fn wrap_hanging(line: &Line, width: usize, hang: Option<&Line>) -> Vec<Line<'static>> {
-    let (cells, rows, hang_width) = layout(line, width, hang);
+    wrapped(line, width, hang, false)
+}
+
+/// [`wrap_hanging`]; with `bom`, the first character of `line` is the
+/// byte order mark of the text ([`TextDoc::bom_at`]).
+fn wrapped(line: &Line, width: usize, hang: Option<&Line>, bom: bool) -> Vec<Line<'static>> {
+    let (cells, rows, hang_width) = layout(line, width, hang, bom);
     rows.into_iter()
         .enumerate()
-        .map(|(i, range)| row_line(&cells, range, (i > 0).then_some(hang).flatten(), hang_width))
+        .map(|(i, range)| {
+            row_line(
+                &cells,
+                range,
+                (i > 0).then_some(hang).flatten(),
+                hang_width,
+                bom,
+            )
+        })
         .collect()
 }
 
 /// How [`wrap_hanging`] lays `line` out: its characters with their
 /// styles, the range of them on each row, and the columns `hang` takes in
-/// front of the rows after the first (0 when it is not drawn).
+/// front of the rows after the first (0 when it is not drawn). With
+/// `bom`, the first character is the byte order mark of the text, which
+/// takes no cell ([`TextDoc::bom_at`]).
 fn layout(
     line: &Line,
     width: usize,
     hang: Option<&Line>,
+    bom: bool,
 ) -> (Vec<(char, Style)>, Vec<std::ops::Range<usize>>, usize) {
     let cells: Vec<(char, Style)> = line
         .spans
@@ -384,7 +423,12 @@ fn layout(
             span.content.chars().map(move |ch| (ch, style))
         })
         .collect();
-    let widths: Vec<usize> = cells.iter().map(|(ch, _)| char_width(*ch)).collect();
+    let mut widths: Vec<usize> = cells.iter().map(|(ch, _)| char_width(*ch)).collect();
+    if bom {
+        if let Some(first) = widths.first_mut() {
+            *first = 0;
+        }
+    }
     let hang_width = hang.map_or(0, ratatui::prelude::Line::width);
     let word = hang.is_some();
     let (rest_width, shown) = if hang_width < width {
@@ -397,12 +441,15 @@ fn layout(
 }
 
 /// One row of [`layout`]: `hang` (when given and drawn) and the
-/// characters in `range`, a span for each run of one style.
+/// characters in `range`, a span for each run of one style. With `bom`,
+/// the first of `cells` is the byte order mark of the text, drawn as it
+/// is.
 fn row_line(
     cells: &[(char, Style)],
     range: std::ops::Range<usize>,
     hang: Option<&Line>,
     hang_width: usize,
+    bom: bool,
 ) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     if hang_width > 0 {
@@ -416,8 +463,9 @@ fn row_line(
     }
     let mut piece = String::new();
     let mut piece_style = Style::default();
-    for &(ch, style) in &cells[range] {
-        if let Some(mark) = mark(ch) {
+    for k in range {
+        let (ch, style) = cells[k];
+        if let Some(mark) = mark(ch).filter(|_| !(bom && k == 0)) {
             if !piece.is_empty() {
                 spans.push(Span::styled(std::mem::take(&mut piece), piece_style));
             }
@@ -471,6 +519,10 @@ fn char_width(ch: char) -> usize {
 /// - A character that sets the writing direction
 ///   ([`crate::archive::is_direction`]), which could show the text in
 ///   another order than it is read (Trojan Source): `⟨U+202E⟩`.
+/// - A character that takes no cell and so hides in the text
+///   ([`is_unseen`], #268): `⟨U+200B⟩`. The byte order mark at the start
+///   of the text is the exception, known by its place and not here
+///   ([`TextDoc::bom_at`]).
 ///
 /// Only the drawing changes: the document keeps the character, and a
 /// choice copies it ([`crate::text_select`]).
@@ -487,14 +539,41 @@ pub fn mark(ch: char) -> Option<String> {
 
 /// Whether [`mark`] draws `ch` as a mark.
 fn is_marked(ch: char) -> bool {
-    ch != '\t' && (ch.is_control() || crate::archive::is_direction(ch))
+    // Every one but U+FEFF is below U+2070: most text (Japanese, …) is
+    // above and is told apart at once (rows are counted often).
+    if ch >= MARKS_END {
+        return ch == '\u{feff}';
+    }
+    is_marked_slow(ch)
+}
+
+/// The characters from here on are not drawn as a [`mark`], but U+FEFF.
+const MARKS_END: char = '\u{2070}';
+
+/// [`is_marked`] without its shortcut: what it means.
+fn is_marked_slow(ch: char) -> bool {
+    ch != '\t' && (ch.is_control() || crate::archive::is_direction(ch) || is_unseen(ch))
+}
+
+/// Whether `ch` takes no cell and has no business hiding in a text: the
+/// soft hyphen, the zero width space, the word joiner and the invisible
+/// operators (U+2060–2064), the deprecated format characters
+/// (U+206A–206F) and U+FEFF. Not the zero width joiner and non-joiner
+/// (U+200D, U+200C): emoji sequences and some scripts are written with
+/// them.
+fn is_unseen(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{ad}' | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{206a}'..='\u{206f}' | '\u{feff}'
+    )
 }
 
 /// Whether a character starting with the UTF-8 byte `b` may be drawn as a
 /// [`mark`] (every one that is starts with one of these: C0 and DEL, C1
-/// `C2`, U+061C `D8`, U+200E… `E2`). Kept in step with [`is_marked`].
+/// and U+00AD `C2`, U+061C `D8`, U+200B… `E2`, U+FEFF `EF`). Kept in step
+/// with [`is_marked`].
 fn may_mark(b: u8) -> bool {
-    b < 0x20 || b == 0x7f || matches!(b, 0xc2 | 0xd8 | 0xe2)
+    b < 0x20 || b == 0x7f || matches!(b, 0xc2 | 0xd8 | 0xe2 | 0xef)
 }
 
 /// Style of a [`mark`] over the style of its text.
@@ -512,7 +591,9 @@ pub fn cell_width(ch: char) -> usize {
     }
     // Counted without making the mark (a log full of escapes is laid out
     // often): `^[`, or `⟨U+202E⟩` (every marked character is below
-    // U+10000, so four digits).
+    // U+10000, so four digits). The byte order mark at the start of the
+    // text takes no cell: the caller knows it by its place
+    // ([`TextDoc::bom_at`]).
     let code = u32::from(ch);
     if code < 0x20 || code == 0x7f {
         2
@@ -677,7 +758,8 @@ fn visible(
     let mut rows = Vec::new();
     for i in first..doc.lines.len() {
         let hang = doc.hangs.get(i);
-        let (cells, ranges, hang_width) = layout(&doc.lines[i], text_width, hang);
+        let bom = doc.bom_at(i);
+        let (cells, ranges, hang_width) = layout(&doc.lines[i], text_width, hang, bom);
         for (r, chars) in ranges.into_iter().enumerate() {
             let indent = if r > 0 { hang_width } else { 0 };
             let row = row_line(
@@ -685,6 +767,7 @@ fn visible(
                 chars.clone(),
                 (r > 0).then_some(hang).flatten(),
                 indent,
+                bom,
             );
             rows.push((
                 RowSource {
@@ -755,7 +838,30 @@ pub fn row_count(line: &Line, width: usize) -> usize {
 /// Number of rows [`wrap_hanging`] makes of `line`.
 #[cfg(test)]
 pub fn row_count_hanging(line: &Line, width: usize, hang: Option<&Line>) -> usize {
-    rows_counted(line, width, hang, has_marks(line))
+    rows_counted(line, width, hang, has_marks(line), false)
+}
+
+/// Whether the text of `lines` starts with a byte order mark.
+fn starts_with_bom(lines: &[Line]) -> bool {
+    lines
+        .first()
+        .and_then(|l| l.spans.iter().find_map(|s| s.content.chars().next()))
+        == Some('\u{feff}')
+}
+
+/// [`has_marks`] of each of `lines`; with `bom`, not counting the byte
+/// order mark the first one starts with.
+fn marks_of(lines: &[Line], bom: bool) -> Vec<bool> {
+    let mut marked: Vec<bool> = lines.iter().map(has_marks).collect();
+    if let (true, Some(first), Some(line)) = (bom, marked.first_mut(), lines.first()) {
+        *first = line
+            .spans
+            .iter()
+            .flat_map(|s| s.content.chars())
+            .skip(1)
+            .any(is_marked);
+    }
+    marked
 }
 
 /// Whether `line` holds a character drawn as a [`mark`] (looked for by
@@ -767,8 +873,9 @@ fn has_marks(line: &Line) -> bool {
 }
 
 /// [`row_count_hanging`] knowing whether `line` has marks
-/// ([`has_marks`]).
-fn rows_counted(line: &Line, width: usize, hang: Option<&Line>, marked: bool) -> usize {
+/// ([`has_marks`]) and whether it starts with the byte order mark of the
+/// text ([`TextDoc::bom_at`]: not a mark, so not in `marked` either).
+fn rows_counted(line: &Line, width: usize, hang: Option<&Line>, marked: bool, bom: bool) -> usize {
     // A character is never wider than its UTF-8 length, so a line with no
     // more bytes than columns fits in one row (the common case). A
     // [`mark`] is wider: a short line with one is counted.
@@ -777,11 +884,23 @@ fn rows_counted(line: &Line, width: usize, hang: Option<&Line>, marked: bool) ->
         return 1;
     }
     if hang.is_some() {
-        return wrap_hanging(line, width, hang).len();
+        return wrapped(line, width, hang, bom).len();
     }
+    let chars = line.spans.iter().flat_map(|s| s.content.chars());
+    // The common case is counted without the `skip`: it is slower.
+    if bom {
+        rows_of_chars(chars.skip(1), width)
+    } else {
+        rows_of_chars(chars, width)
+    }
+}
+
+/// Number of rows `chars` take in `width` columns, broken at any
+/// character.
+fn rows_of_chars(chars: impl Iterator<Item = char>, width: usize) -> usize {
     let mut rows = 1;
     let mut row_width = 0;
-    for ch in line.spans.iter().flat_map(|s| s.content.chars()) {
+    for ch in chars {
         let cw = char_width(ch);
         if row_width + cw > width && row_width > 0 {
             rows += 1;
@@ -1455,6 +1574,13 @@ mod tests {
     }
 
     #[test]
+    fn the_shortcut_marks_the_same_characters() {
+        for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            assert_eq!(is_marked(c), is_marked_slow(c), "{c:?}");
+        }
+    }
+
+    #[test]
     fn the_first_byte_finds_every_marked_character() {
         let marked: Vec<char> = (0..=u32::from(char::MAX))
             .filter_map(char::from_u32)
@@ -1475,6 +1601,155 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The characters drawn as marks since #268.
+    const UNSEEN: [char; 14] = [
+        '\u{ad}', '\u{200b}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}',
+        '\u{206a}', '\u{206b}', '\u{206c}', '\u{206d}', '\u{206e}', '\u{206f}', '\u{feff}',
+    ];
+
+    /// The rows of `doc` as drawn, and whether a character of [`UNSEEN`]
+    /// reached the screen.
+    fn drawn_unseen(doc: &TextDoc, w: u16, h: u16) -> (Vec<String>, bool) {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| {
+            let _ = draw(f, f.area(), Block::default(), doc, 0, None);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let raw = rows.iter().any(|r| r.contains(UNSEEN));
+        (rows, raw)
+    }
+
+    #[test]
+    fn unseen_characters_are_drawn_as_marks() {
+        for c in UNSEEN {
+            let code = u32::from(c);
+            let want = format!("\u{27e8}U+{code:04X}\u{27e9}");
+            assert_eq!(mark(c).as_deref(), Some(want.as_str()), "{c:?}");
+            // Laid out as wide as it is drawn, not in no cell.
+            assert_eq!(cell_width(c), Line::raw(want).width(), "{c:?}");
+        }
+        // The joiners are part of emoji and of some scripts: themselves.
+        for c in ['\u{200c}', '\u{200d}'] {
+            assert_eq!(mark(c), None, "{c:?}");
+            assert_eq!(cell_width(c), 0, "{c:?}");
+        }
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{0646}\u{200c}\u{0647}";
+        let doc = TextDoc::plain("p".into(), family);
+        assert_eq!(doc.marked, [false]);
+        assert!(!drawn_unseen(&doc, 40, 2).0[0].contains("U+"));
+    }
+
+    #[test]
+    fn every_renderer_draws_the_unseen_characters_as_marks_and_keeps_the_text() {
+        let evil = "a\u{200b}b\u{ad}c\u{feff}d\u{2062}";
+        let docs = [
+            TextDoc::plain("p".into(), evil),
+            TextDoc::for_file("r".into(), Path::new("a.rs"), &format!("// {evil}\n")),
+            TextDoc::diff("d".into(), &format!("@@ -1 +1 @@\n+{evil}\n")),
+            TextDoc::markdown("m".into(), &format!("{evil}\n")),
+        ];
+        for doc in &docs {
+            let (rows, raw) = drawn_unseen(doc, 60, 4);
+            let all = rows.concat();
+            assert!(!raw, "{}: {rows:?}", doc.title);
+            for code in ["200B", "00AD", "FEFF", "2062"] {
+                let want = format!("\u{27e8}U+{code}\u{27e9}");
+                assert!(all.contains(&want), "{}: {code} in {rows:?}", doc.title);
+            }
+            // The document keeps the characters themselves.
+            let text: String = doc.lines.iter().map(text_of).collect();
+            assert!(text.contains(evil), "{}: {text:?}", doc.title);
+            assert_marks_kept(doc);
+        }
+    }
+
+    #[test]
+    fn unseen_characters_are_counted_as_wide_as_they_are_drawn() {
+        for c in UNSEEN {
+            let line = Line::raw(format!("a{c}b"));
+            for width in 0..20 {
+                let rows = wrap_line(&line, width);
+                assert_eq!(row_count(&line, width), rows.len(), "{c:?} at {width}");
+                for row in &rows {
+                    assert!(row.width() <= width.max(8), "{row} at {width}");
+                }
+            }
+            // 5 columns of text: `a`, the mark (a row of its own) and `b`,
+            // then `c`. Scrolled to the bottom, the last row shows.
+            let doc = TextDoc::plain("t".into(), &format!("a{c}b\nc\n"));
+            assert_eq!(max_offset(&doc, 7, 1), 3, "{c:?}");
+        }
+        // The joiners take no cell and no row.
+        let doc = TextDoc::plain("t".into(), "a\u{200d}b\nc\n");
+        assert_eq!(max_offset(&doc, 7, 1), 1);
+    }
+
+    #[test]
+    fn the_byte_order_mark_at_the_start_of_the_text_is_not_a_mark() {
+        let text = "\u{feff}# abc\n\n\u{feff}de\n";
+        let mut source = TextDoc::markdown("s".into(), text);
+        source.show_markdown_source(true);
+        let mut rendered = TextDoc::markdown("m2".into(), text);
+        rendered.show_markdown_source(true);
+        rendered.show_markdown_source(false);
+        let docs = [
+            TextDoc::plain("p".into(), text),
+            TextDoc::for_file("r".into(), Path::new("a.rs"), text),
+            TextDoc::markdown("m".into(), text),
+            source,
+            rendered,
+        ];
+        let mark = "\u{27e8}U+FEFF\u{27e9}";
+        for doc in &docs {
+            let (rows, _) = drawn_unseen(doc, 40, 6);
+            // Only the one in the middle of the text is marked.
+            assert!(!rows[0].contains("U+"), "{}: {rows:?}", doc.title);
+            assert!(rows[0].contains("abc"), "{}: {rows:?}", doc.title);
+            assert_eq!(rows.concat().matches(mark).count(), 1, "{}", doc.title);
+            assert!(
+                rows.iter().any(|r| r.contains(&format!("{mark}de"))),
+                "{}: {rows:?}",
+                doc.title
+            );
+            // The document keeps it, and its line is counted as it is
+            // drawn: in one row where the text without it fits.
+            assert!(
+                text_of(&doc.lines[0]).starts_with('\u{feff}'),
+                "{}",
+                doc.title
+            );
+            assert!(!doc.marked[0], "{}", doc.title);
+            for (i, line) in doc.lines.iter().enumerate() {
+                for width in [0, 1, 3, 5, 8, 9, 12, 40] {
+                    assert_eq!(
+                        doc.rows_of(i, width),
+                        wrapped(line, width, doc.hangs.get(i), doc.bom_at(i)).len(),
+                        "{} line {i} at {width}",
+                        doc.title
+                    );
+                }
+            }
+            assert_eq!(doc.rows_of(0, 5), 1, "{}", doc.title);
+        }
+        // 3 columns of text: `abc` is one row with the mark before it.
+        let doc = TextDoc::plain("t".into(), "\u{feff}abc\nd\n");
+        assert_eq!(max_offset(&doc, 5, 1), 1);
+        // A second one at the start is text, and so is one that starts
+        // another line or a line of a diff (not the start of a file).
+        let doc = TextDoc::plain("t".into(), "\u{feff}\u{feff}a\n\u{feff}b\n");
+        assert_eq!(doc.marked, [true, true]);
+        let (rows, _) = drawn_unseen(&doc, 40, 2);
+        assert_eq!(rows[0].trim_end(), format!("0 {mark}a"));
+        assert_eq!(rows[1].trim_end(), format!("1 {mark}b"));
+        let doc = TextDoc::diff("d".into(), "\u{feff}a\n");
+        assert_eq!(doc.marked, [true]);
+        assert!(drawn_unseen(&doc, 40, 2).0[0].contains(mark));
     }
 
     #[test]
