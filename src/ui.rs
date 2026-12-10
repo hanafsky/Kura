@@ -335,10 +335,6 @@ fn pattern_prompt(kind: PatternKind, buffer: &str) -> String {
     }
 }
 
-/// The approval screen of a plan from an AI: the title and sender on
-/// top, the steps on one side, the folder of the step under the cursor as
-/// it will be on the other.
-/// Returns the list of steps, for the mouse.
 /// Read from the disk what this frame shows outside the panes, unless it
 /// was read already ([`crate::draw_cache`]).
 fn fill_draw_cache(app: &mut App) {

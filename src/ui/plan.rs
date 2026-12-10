@@ -27,6 +27,10 @@ pub(super) fn plan_path(path: Option<&std::path::Path>, app: &App) -> String {
     crate::plan::clean(&shown)
 }
 
+/// The approval screen of a plan from an AI: the title and sender on
+/// top, the steps on one side, the folder of the step under the cursor as
+/// it will be on the other.
+/// Returns the list of steps, for the mouse.
 pub(super) fn draw_plan(f: &mut Frame, area: Rect, app: &App) -> Option<ListArea> {
     use crate::plan::{Change, Outcome2};
     let review = app.plan.as_deref()?;
