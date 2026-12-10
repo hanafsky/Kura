@@ -330,6 +330,8 @@ Deleting and comparing run in the background the same way, in the same line of t
 
 Adding up folders (`I`) runs in the background too, but on its own, outside this line of tasks, and changes nothing: `Esc` stops it first, and a second `Esc` cancels the running task.
 
+The git status of a folder is read in the background too (see [Colours and marks](@/docs/basics.md#colours-and-marks)). One taking longer than a second shows in the status line; while no task runs, `Esc` stops it.
+
 ## Sort menu
 
 After `s`.
