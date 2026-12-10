@@ -771,6 +771,10 @@ impl App {
             self.notify_info(crate::dir_size::STOPPED);
             return;
         }
+        // A copy or the like first: its line comes first.
+        if !self.tasks.active() && self.cancel_slow_git() {
+            return;
+        }
         self.tasks.cancel();
     }
 

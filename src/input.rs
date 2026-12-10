@@ -870,6 +870,7 @@ fn loading(app: &App) -> bool {
         || app.dir_checks.busy(Instant::now())
         || app.clip_files.running
         || app.ade_sends.busy()
+        || app.git_loading()
 }
 
 /// Main event loop: wait for a key, a directory change or the expiry of a
@@ -990,6 +991,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.poll_dirs() {
+            dirty = true;
+        }
+        if app.poll_git() {
             dirty = true;
         }
         if app.poll_clip_files() {
