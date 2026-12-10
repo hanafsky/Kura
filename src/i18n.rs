@@ -305,6 +305,10 @@ mod tests {
         while let Some(d) = dirs.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();
+                // Tests in files of their own (`tests.rs`, `tests/`).
+                if p.file_stem().is_some_and(|n| n == "tests") {
+                    continue;
+                }
                 if p.is_dir() {
                     dirs.push(p);
                 } else if p.extension().is_some_and(|x| x == "rs") {
