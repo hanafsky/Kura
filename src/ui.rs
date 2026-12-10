@@ -24,6 +24,10 @@ use crate::{
 use std::{path::PathBuf, time::SystemTime};
 use unicode_width::UnicodeWidthStr;
 
+/// Draws the whole screen. The order matters: the screen of the mode,
+/// the dialog or menu over it, the status line, then the prompt line.
+/// What the mouse can point at is noted on the way and kept in
+/// [`App::screen`].
 pub fn ui(f: &mut Frame, app: &mut App) {
     app.sync_text_preview();
     app.report_fetch_error();
@@ -40,18 +44,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         ])
         .split(size);
 
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(
-            "蔵",
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-        Span::styled("kura", Style::default().add_modifier(Modifier::BOLD)),
-    ]))
-    .alignment(Alignment::Center);
-    f.render_widget(header, chunks[0]);
+    draw_header(f, chunks[0]);
 
     let (content_area, footer_area) = if matches!(
         app.mode,
@@ -71,462 +64,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         (chunks[1], None)
     };
 
-    if matches!(app.mode, Mode::Plan) {
-        app.list_height = Some(content_area.height.saturating_sub(4));
-        screen.list = draw_plan(f, content_area, app);
-    } else if app.preview_fullscreen && matches!(app.mode, Mode::Preview | Mode::Annotate { .. }) {
-        // The preview over the whole screen (`f`): no file list, so the
-        // mouse finds no list or border to act on.
-        if matches!(app.mode, Mode::Preview) {
-            app.preview.draw(f, content_area);
-            screen.preview = Some(content_area);
-        } else {
-            screen.annotate = draw_annotation(f, content_area, app);
-        }
-    } else if let Mode::Viewer {
-        doc,
-        offset,
-        at_end,
-        ..
-    } = &mut app.mode
-    {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(crate::archive::shown(&doc.title));
-        // The offset is limited to the current size here, so that it also
-        // follows a terminal resize; at the end it stays at the end.
-        let wanted = if *at_end { usize::MAX } else { *offset };
-        let (size, clamped, view) = text_view::draw(
-            f,
-            content_area,
-            block,
-            doc,
-            wanted,
-            app.text_selection.as_ref(),
-        );
-        *offset = clamped;
-        screen.text = Some(view);
-        app.viewer_size = Some(size);
-    } else {
-        let (left_area, right_area) = mouse::split_panes(content_area, app.pane_ratio);
-        let panes = [left_area, right_area];
-        screen.split = Some(content_area);
-        // Inside the borders; both panes are equally high.
-        app.list_height = Some(panes[0].height.saturating_sub(2));
-        let left_active = app.active == PaneType::Left;
-        // The file list of a pane drawn in `area` (scrolled `offset` rows).
-        let pane_list = |pane: &Pane, area: Rect, offset: usize| ListArea {
-            area,
-            offset,
-            len: pane.items.len(),
-        };
-        // Where the side of `pane_area` goes in the map.
-        let set_pane = |screen: &mut ScreenMap, pane_area: Rect, list: ListArea| {
-            if pane_area == panes[0] {
-                screen.left = Some(list);
-            } else {
-                screen.right = Some(list);
-            }
-        };
-        // A list of the current mode drawn in `area`.
-        let mode_list =
-            |area: Rect, offset: usize, len: usize| Some(ListArea { area, offset, len });
-        match &app.mode {
-            // Preview replaces the pane opposite to the active one.
-            Mode::Preview => {
-                let (pane_area, preview_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let pane = if left_active { &app.left } else { &app.right };
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    pane,
-                    true,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, pane),
-                );
-                set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
-                app.preview.draw(f, preview_area);
-                screen.preview = Some(preview_area);
-            }
-            // The red pen, where the preview was.
-            Mode::Annotate { .. } => {
-                let (pane_area, preview_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let pane = if left_active { &app.left } else { &app.right };
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    pane,
-                    true,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, pane),
-                );
-                set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
-                screen.annotate = draw_annotation(f, preview_area, app);
-            }
-            // Agent changes (`A`) replace the active pane.
-            Mode::Changes { items, selected } => {
-                let (list_area, pane_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let other = if left_active { &app.right } else { &app.left };
-                let offset = draw_changes(f, list_area, app, items, *selected);
-                screen.list = mode_list(list_area, offset, items.len());
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    other,
-                    false,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, other),
-                );
-                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
-            }
-            // What the user did (`Tab` in the agent changes) replaces the
-            // active pane too.
-            Mode::MyChanges { items, selected } => {
-                let (list_area, pane_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let other = if left_active { &app.right } else { &app.left };
-                let offset = draw_my_changes(f, list_area, app, items, *selected);
-                screen.list = mode_list(list_area, offset, items.len());
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    other,
-                    false,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, other),
-                );
-                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
-            }
-            // Worktrees (`W`) replace the active pane.
-            Mode::Worktrees { items, selected } => {
-                let (list_area, pane_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let other = if left_active { &app.right } else { &app.left };
-                let offset = draw_worktrees(f, list_area, app, items, *selected);
-                screen.list = mode_list(list_area, offset, items.len());
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    other,
-                    false,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, other),
-                );
-                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
-            }
-            // The host list (`S`) replaces the active pane.
-            Mode::Hosts { items, selected } => {
-                let (list_area, pane_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let other = if left_active { &app.right } else { &app.left };
-                let offset = draw_hosts(f, list_area, app, items, *selected);
-                screen.list = mode_list(list_area, offset, items.len() + 1);
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    other,
-                    false,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, other),
-                );
-                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
-            }
-            // Directory lists (`H`, `B`, `z`) replace the active pane.
-            Mode::Dirs {
-                kind,
-                items,
-                selected,
-            } => {
-                let (list_area, pane_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let other = if left_active { &app.right } else { &app.left };
-                let offset = draw_dirs(f, list_area, app, *kind, items, *selected);
-                screen.list = mode_list(list_area, offset, items.len());
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    other,
-                    false,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, other),
-                );
-                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
-            }
-            // The command menu (`:`) replaces the active pane.
-            Mode::Commands { selected } => {
-                let (list_area, pane_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let other = if left_active { &app.right } else { &app.left };
-                let offset = draw_commands(f, list_area, &app.externals, &app.keymap, *selected);
-                screen.list = mode_list(list_area, offset, app.command_menu_len());
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    other,
-                    false,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, other),
-                );
-                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
-            }
-            // The compare menu (`=`) replaces the active pane.
-            Mode::Compare { selected } => {
-                let (list_area, pane_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let other = if left_active { &app.right } else { &app.left };
-                let offset = draw_compare(f, list_area, &app.keymap, *selected);
-                screen.list = mode_list(list_area, offset, crate::compare::CompareBy::ALL.len());
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    other,
-                    false,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, other),
-                );
-                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
-            }
-            // The key help (`?`) replaces the active pane.
-            Mode::Help {
-                of, rows, selected, ..
-            } => {
-                let (list_area, pane_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let other = if left_active { &app.right } else { &app.left };
-                draw_help(f, list_area, *of, rows, *selected);
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    other,
-                    false,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, other),
-                );
-                set_pane(&mut screen, pane_area, pane_list(other, pane_area, offset));
-            }
-            // Text preview (`P`) of the entry under the cursor.
-            _ if app.text_preview.is_some() => {
-                let (pane_area, preview_area) = if left_active {
-                    (panes[0], panes[1])
-                } else {
-                    (panes[1], panes[0])
-                };
-                let pane = if left_active { &app.left } else { &app.right };
-                let offset = draw_pane(
-                    f,
-                    pane_area,
-                    pane,
-                    true,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, pane),
-                );
-                set_pane(&mut screen, pane_area, pane_list(pane, pane_area, offset));
-                screen.preview = Some(preview_area);
-                if app.pane_preview_shows_media() {
-                    draw_media_preview(f, preview_area, app);
-                } else if let Some(preview) = &app.text_preview {
-                    screen.text = draw_text_preview(
-                        f,
-                        preview_area,
-                        &preview.content,
-                        &app.keymap,
-                        app.text_selection.as_ref(),
-                    );
-                }
-            }
-            _ => {
-                let offset = draw_pane(
-                    f,
-                    panes[0],
-                    &app.left,
-                    left_active,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, &app.left),
-                );
-                screen.left = Some(pane_list(&app.left, panes[0], offset));
-                let offset = draw_pane(
-                    f,
-                    panes[1],
-                    &app.right,
-                    !left_active,
-                    app.session_start,
-                    &app.homes,
-                    pane_extras(app, &app.right),
-                );
-                screen.right = Some(pane_list(&app.right, panes[1], offset));
-                // An entry dragged with the mouse would be dropped here, or
-                // the files dropped from outside go here.
-                let outside_to = match &app.mode {
-                    Mode::Drop { offer, .. } if offer.from == crate::drop::DropFrom::Outside => {
-                        Some(offer.to)
-                    }
-                    _ => None,
-                };
-                match app.drag_hover.or(outside_to) {
-                    Some(PaneType::Left) => highlight_border(f, panes[0]),
-                    Some(PaneType::Right) => highlight_border(f, panes[1]),
-                    None => {}
-                }
-            }
-        }
-    }
-
-    if let Mode::ConfirmDelete { items, kind } = &app.mode {
-        draw_delete_dialog(f, items, *kind, app.current_pane().location.host());
-    }
-
-    if let Mode::PasteConflict { pending } = &app.mode {
-        draw_paste_conflict(f, pending);
-    }
-
-    if let Mode::ConfirmTransfer { pending, reason } = &app.mode {
-        draw_confirm_transfer(f, pending, reason);
-    }
-
-    if let Mode::ConfirmQuit { running, tasks, .. } = &app.mode {
-        draw_confirm_quit(f, *running, *tasks);
-    }
-
-    if let Mode::ConfirmReload { changes, .. } = &app.mode {
-        draw_confirm_reload(f, changes);
-    }
-
-    if let Mode::ConfirmUndo { question } = &app.mode {
-        draw_confirm_undo(f, question);
-    }
-
-    if let (Mode::AskEdit, Some(ask)) = (&app.mode, app.ask.as_deref()) {
-        draw_ask_edit(f, ask, app);
-    }
-
-    if let Mode::ConfirmBulkRename { renames, .. } = &app.mode {
-        draw_confirm_bulk_rename(f, renames, app.current_pane().location.host());
-    }
-
-    if let Mode::Sort { selected } = &app.mode {
-        // Tall enough for every row (borders included), within the screen.
-        let area = f.area();
-        let mut popup = centered_rect(40, 20, area);
-        popup.height = u16::try_from(crate::fs_utils::SORT_MENU_ROWS)
-            .unwrap_or(u16::MAX)
-            .saturating_add(2)
-            .min(area.height);
-        popup.y = area.y + (area.height - popup.height) / 2;
-        let block = Block::default()
-            .title(Tr::new("Sort By", "ソート").get())
-            .borders(Borders::ALL);
-        let on_off = |on: bool| {
-            if on {
-                Tr::new("on", "オン").get()
-            } else {
-                Tr::new("off", "オフ").get()
-            }
-        };
-        let pane = app.current_pane();
-        let reverse = tf!("Reverse order: {}", "逆順: {}", on_off(pane.reverse));
-        let dirs_first = tf!(
-            "Directories first: {}",
-            "フォルダを先に: {}",
-            on_off(pane.dirs_first)
-        );
-        let labels: Vec<String> = crate::fs_utils::SORT_OPTIONS
-            .iter()
-            .map(|(_, label)| label.get().to_string())
-            .chain([reverse, dirs_first])
-            .collect();
-        // Wide enough for every label (borders included).
-        let longest = labels.iter().map(|l| l.width()).max().unwrap_or(0);
-        popup = with_width(
-            popup,
-            dialog_width(area, 40, longest.saturating_add(2)),
-            area,
-        );
-        let items: Vec<ListItem> = labels
-            .into_iter()
-            .enumerate()
-            .map(|(i, option)| {
-                let style = if i == *selected {
-                    Style::default().add_modifier(Modifier::REVERSED)
-                } else {
-                    Style::default()
-                };
-                ListItem::new(Line::from(Span::styled(option, style)))
-            })
-            .collect();
-        let list = List::new(items).block(block);
-        f.render_widget(Clear, popup);
-        f.render_widget(list, popup);
-        screen.list = Some(ListArea {
-            area: popup,
-            offset: 0,
-            len: crate::fs_utils::SORT_MENU_ROWS,
-        });
-    }
-
-    if let Mode::Drop { offer, selected } = &app.mode {
-        let to = match offer.to {
-            PaneType::Left => &app.left,
-            PaneType::Right => &app.right,
-        };
-        let to = to.location.display(&app.homes);
-        screen.list = Some(draw_drop_menu(f, offer, *selected, &to));
-    }
-
-    if let Mode::CopyNames { offer, selected } = &app.mode {
-        screen.list = Some(draw_copy_names(f, offer, *selected));
-    }
-
-    if let Mode::SendTarget {
-        targets, selected, ..
-    } = &app.mode
-    {
-        screen.list = Some(draw_send_target(f, targets, *selected));
-    }
+    draw_content(f, content_area, app, &mut screen);
+    draw_dialog(f, app, &mut screen);
 
     draw_status_line(f, chunks[2], app);
     // A choice made in a view that is no longer drawn is dropped.
@@ -539,63 +78,415 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     app.screen = screen;
 
     if let Some(footer) = footer_area {
-        let prompt = match &app.mode {
-            // What is typed (or pasted) shows harmless; it stays as it is.
-            Mode::Search { query } => format!("/{}", crate::archive::shown(query)),
-            Mode::Rename { original, buffer } => {
-                let (original, buffer) = (
-                    crate::archive::shown(original),
-                    crate::archive::shown(buffer),
-                );
-                tf!(
-                    "rename: {original} -> {buffer}",
-                    "名前を変更: {original} -> {buffer}"
-                )
+        draw_footer(f, footer, app);
+    }
+}
+
+/// The name of the program, on the first row.
+fn draw_header(f: &mut Frame, area: Rect) {
+    let header = Paragraph::new(Line::from(vec![
+        Span::styled(
+            "蔵",
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled("kura", Style::default().add_modifier(Modifier::BOLD)),
+    ]))
+    .alignment(Alignment::Center);
+    f.render_widget(header, area);
+}
+
+/// The screen of the mode, between the header and the status line: the
+/// plan, the preview over the whole screen, the text viewer, or the two
+/// panes ([`draw_panes`]).
+fn draw_content(f: &mut Frame, area: Rect, app: &mut App, screen: &mut ScreenMap) {
+    match &app.mode {
+        Mode::Plan => {
+            app.list_height = Some(area.height.saturating_sub(4));
+            screen.list = draw_plan(f, area, app);
+        }
+        // The preview over the whole screen (`f`): no file list, so the
+        // mouse finds no list or border to act on.
+        Mode::Preview if app.preview_fullscreen => {
+            app.preview.draw(f, area);
+            screen.preview = Some(area);
+        }
+        Mode::Annotate { .. } if app.preview_fullscreen => {
+            screen.annotate = draw_annotation(f, area, app);
+        }
+        Mode::Viewer { .. } => draw_viewer(f, area, app, screen),
+        _ => draw_panes(f, area, app, screen),
+    }
+}
+
+/// The text viewer ([`Mode::Viewer`]) over the whole of `area`.
+fn draw_viewer(f: &mut Frame, area: Rect, app: &mut App, screen: &mut ScreenMap) {
+    let Mode::Viewer {
+        doc,
+        offset,
+        at_end,
+        ..
+    } = &mut app.mode
+    else {
+        return;
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(crate::archive::shown(&doc.title));
+    // The offset is limited to the current size here, so that it also
+    // follows a terminal resize; at the end it stays at the end.
+    let wanted = if *at_end { usize::MAX } else { *offset };
+    let (size, clamped, view) =
+        text_view::draw(f, area, block, doc, wanted, app.text_selection.as_ref());
+    *offset = clamped;
+    screen.text = Some(view);
+    app.viewer_size = Some(size);
+}
+
+/// The two panes side by side in `content_area`. The mode decides what
+/// takes the place of a pane: a list of the mode replaces the active
+/// one, a preview the other one.
+fn draw_panes(f: &mut Frame, content_area: Rect, app: &mut App, screen: &mut ScreenMap) {
+    let (left_area, right_area) = mouse::split_panes(content_area, app.pane_ratio);
+    let panes = [left_area, right_area];
+    screen.split = Some(content_area);
+    // Inside the borders; both panes are equally high.
+    app.list_height = Some(panes[0].height.saturating_sub(2));
+    // Where the active pane is, and the other one.
+    let (active_area, other_area) = if app.active == PaneType::Left {
+        (panes[0], panes[1])
+    } else {
+        (panes[1], panes[0])
+    };
+    // A list of the current mode drawn in `area`.
+    let mode_list = |area: Rect, offset: usize, len: usize| Some(ListArea { area, offset, len });
+    match &app.mode {
+        // Preview replaces the pane opposite to the active one.
+        Mode::Preview => {
+            draw_one_pane(f, app, panes, true, screen);
+            app.preview.draw(f, other_area);
+            screen.preview = Some(other_area);
+        }
+        // The red pen, where the preview was.
+        Mode::Annotate { .. } => {
+            draw_one_pane(f, app, panes, true, screen);
+            screen.annotate = draw_annotation(f, other_area, app);
+        }
+        // Agent changes (`A`) replace the active pane.
+        Mode::Changes { items, selected } => {
+            let offset = draw_changes(f, active_area, app, items, *selected);
+            screen.list = mode_list(active_area, offset, items.len());
+            draw_one_pane(f, app, panes, false, screen);
+        }
+        // What the user did (`Tab` in the agent changes) replaces the
+        // active pane too.
+        Mode::MyChanges { items, selected } => {
+            let offset = draw_my_changes(f, active_area, app, items, *selected);
+            screen.list = mode_list(active_area, offset, items.len());
+            draw_one_pane(f, app, panes, false, screen);
+        }
+        // Worktrees (`W`) replace the active pane.
+        Mode::Worktrees { items, selected } => {
+            let offset = draw_worktrees(f, active_area, app, items, *selected);
+            screen.list = mode_list(active_area, offset, items.len());
+            draw_one_pane(f, app, panes, false, screen);
+        }
+        // The host list (`S`) replaces the active pane.
+        Mode::Hosts { items, selected } => {
+            let offset = draw_hosts(f, active_area, app, items, *selected);
+            screen.list = mode_list(active_area, offset, items.len() + 1);
+            draw_one_pane(f, app, panes, false, screen);
+        }
+        // Directory lists (`H`, `B`, `z`) replace the active pane.
+        Mode::Dirs {
+            kind,
+            items,
+            selected,
+        } => {
+            let offset = draw_dirs(f, active_area, app, *kind, items, *selected);
+            screen.list = mode_list(active_area, offset, items.len());
+            draw_one_pane(f, app, panes, false, screen);
+        }
+        // The command menu (`:`) replaces the active pane.
+        Mode::Commands { selected } => {
+            let offset = draw_commands(f, active_area, &app.externals, &app.keymap, *selected);
+            screen.list = mode_list(active_area, offset, app.command_menu_len());
+            draw_one_pane(f, app, panes, false, screen);
+        }
+        // The compare menu (`=`) replaces the active pane.
+        Mode::Compare { selected } => {
+            let offset = draw_compare(f, active_area, &app.keymap, *selected);
+            screen.list = mode_list(active_area, offset, crate::compare::CompareBy::ALL.len());
+            draw_one_pane(f, app, panes, false, screen);
+        }
+        // The key help (`?`) replaces the active pane.
+        Mode::Help {
+            of, rows, selected, ..
+        } => {
+            draw_help(f, active_area, *of, rows, *selected);
+            draw_one_pane(f, app, panes, false, screen);
+        }
+        // Text preview (`P`) of the entry under the cursor.
+        _ if app.text_preview.is_some() => {
+            draw_one_pane(f, app, panes, true, screen);
+            draw_pane_preview(f, other_area, app, screen);
+        }
+        _ => draw_both_panes(f, app, panes, screen),
+    }
+}
+
+/// The file list of `pane` drawn in `area`: where it is, for the mouse.
+fn draw_pane_list(f: &mut Frame, area: Rect, app: &App, pane: &Pane, active: bool) -> ListArea {
+    let offset = draw_pane(
+        f,
+        area,
+        pane,
+        active,
+        app.session_start,
+        &app.homes,
+        pane_extras(app, pane),
+    );
+    ListArea {
+        area,
+        offset,
+        len: pane.items.len(),
+    }
+}
+
+/// One of the two panes on its side of `panes` (left, right), while the
+/// mode draws something else on the other side: the active pane
+/// (`active`) beside a preview, or the other pane beside a list of the
+/// mode.
+fn draw_one_pane(f: &mut Frame, app: &App, panes: [Rect; 2], active: bool, screen: &mut ScreenMap) {
+    let left = (app.active == PaneType::Left) == active;
+    let (area, pane) = if left {
+        (panes[0], &app.left)
+    } else {
+        (panes[1], &app.right)
+    };
+    let list = draw_pane_list(f, area, app, pane, active);
+    // Where the side of `area` goes in the map.
+    if area == panes[0] {
+        screen.left = Some(list);
+    } else {
+        screen.right = Some(list);
+    }
+}
+
+/// Both file lists, in `panes` (left, right).
+fn draw_both_panes(f: &mut Frame, app: &App, panes: [Rect; 2], screen: &mut ScreenMap) {
+    let left_active = app.active == PaneType::Left;
+    screen.left = Some(draw_pane_list(f, panes[0], app, &app.left, left_active));
+    screen.right = Some(draw_pane_list(f, panes[1], app, &app.right, !left_active));
+    // An entry dragged with the mouse would be dropped here, or
+    // the files dropped from outside go here.
+    let outside_to = match &app.mode {
+        Mode::Drop { offer, .. } if offer.from == crate::drop::DropFrom::Outside => Some(offer.to),
+        _ => None,
+    };
+    match app.drag_hover.or(outside_to) {
+        Some(PaneType::Left) => highlight_border(f, panes[0]),
+        Some(PaneType::Right) => highlight_border(f, panes[1]),
+        None => {}
+    }
+}
+
+/// The `P` preview of the entry under the cursor, in `area`: an image
+/// or a video, or text.
+fn draw_pane_preview(f: &mut Frame, area: Rect, app: &mut App, screen: &mut ScreenMap) {
+    screen.preview = Some(area);
+    if app.pane_preview_shows_media() {
+        draw_media_preview(f, area, app);
+    } else if let Some(preview) = &app.text_preview {
+        screen.text = draw_text_preview(
+            f,
+            area,
+            &preview.content,
+            &app.keymap,
+            app.text_selection.as_ref(),
+        );
+    }
+}
+
+/// The dialog or menu of the mode, over what [`draw_content`] drew. A
+/// new [`Mode`] says here whether it has one.
+fn draw_dialog(f: &mut Frame, app: &App, screen: &mut ScreenMap) {
+    match &app.mode {
+        Mode::ConfirmDelete { items, kind } => {
+            draw_delete_dialog(f, items, *kind, app.current_pane().location.host());
+        }
+        Mode::PasteConflict { pending } => draw_paste_conflict(f, pending),
+        Mode::ConfirmTransfer { pending, reason } => draw_confirm_transfer(f, pending, reason),
+        Mode::ConfirmQuit { running, tasks, .. } => draw_confirm_quit(f, *running, *tasks),
+        Mode::ConfirmReload { changes, .. } => draw_confirm_reload(f, changes),
+        Mode::ConfirmUndo { question } => draw_confirm_undo(f, question),
+        Mode::AskEdit => {
+            if let Some(ask) = app.ask.as_deref() {
+                draw_ask_edit(f, ask, app);
             }
-            Mode::MakeDir { buffer } => {
-                let buffer = crate::archive::shown(buffer);
-                tf!("new folder: {buffer}", "新しいフォルダ: {buffer}")
-            }
-            Mode::Pattern { kind, buffer } => pattern_prompt(*kind, &crate::archive::shown(buffer)),
-            Mode::Annotate { step } => {
-                let placing = app.annotation.as_ref().is_some_and(|s| s.placing);
-                let number = app.annotation.as_ref().map_or(1, |s| {
-                    crate::annotate::next_number(&s.marks).saturating_sub(1)
-                });
-                crate::annotate::footer(step, placing, number)
-            }
-            Mode::Preview => {
-                // Page keys only for a document with more than one page.
-                let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
-                let video = app.preview.current().is_some_and(crate::media::is_video);
-                let on_disk = app.current_pane().location.archive().is_none();
-                let keys = crate::hints::preview_of(
-                    &app.keymap,
-                    pages,
-                    app.preview_fullscreen,
-                    video,
-                    on_disk,
-                );
-                // What to do about the missing cell size goes first, where a
-                // narrow pane does not cut it off; not while Kitty is drawn
-                // with a guessed size (nothing is wrong, and a popup is
-                // never resized: the keys would stay cut off).
-                let info = format!("[{}]", app.graphics_info);
-                let stuck = app.graphics_retry.is_some()
-                    && app.preview.picker().protocol_type()
-                        == ratatui_image::picker::ProtocolType::Halfblocks;
-                if keys.is_empty() {
-                    info
-                } else if stuck {
-                    format!("{info}   {keys}")
-                } else {
-                    format!("{keys}   {info}")
-                }
-            }
-            _ => String::new(),
-        };
-        let paragraph = Paragraph::new(prompt);
-        f.render_widget(paragraph, footer);
+        }
+        Mode::ConfirmBulkRename { renames, .. } => {
+            draw_confirm_bulk_rename(f, renames, app.current_pane().location.host());
+        }
+        Mode::Sort { selected } => {
+            screen.list = Some(draw_sort_menu(f, app.current_pane(), *selected));
+        }
+        Mode::Drop { offer, selected } => {
+            let to = match offer.to {
+                PaneType::Left => &app.left,
+                PaneType::Right => &app.right,
+            };
+            let to = to.location.display(&app.homes);
+            screen.list = Some(draw_drop_menu(f, offer, *selected, &to));
+        }
+        Mode::CopyNames { offer, selected } => {
+            screen.list = Some(draw_copy_names(f, offer, *selected));
+        }
+        Mode::SendTarget {
+            targets, selected, ..
+        } => {
+            screen.list = Some(draw_send_target(f, targets, *selected));
+        }
+        // Nothing over the screen of the mode.
+        Mode::Filer
+        | Mode::Visual { .. }
+        | Mode::Viewer { .. }
+        | Mode::Search { .. }
+        | Mode::Rename { .. }
+        | Mode::MakeDir { .. }
+        | Mode::Pattern { .. }
+        | Mode::Compare { .. }
+        | Mode::Preview
+        | Mode::Annotate { .. }
+        | Mode::Changes { .. }
+        | Mode::MyChanges { .. }
+        | Mode::Worktrees { .. }
+        | Mode::Hosts { .. }
+        | Mode::Dirs { .. }
+        | Mode::Commands { .. }
+        | Mode::Plan
+        | Mode::Help { .. } => {}
+    }
+}
+
+/// The sort menu ([`Mode::Sort`]) of `pane`. Returns where the list is,
+/// for the mouse.
+fn draw_sort_menu(f: &mut Frame, pane: &Pane, selected: usize) -> ListArea {
+    // Tall enough for every row (borders included), within the screen.
+    let area = f.area();
+    let mut popup = centered_rect(40, 20, area);
+    popup.height = u16::try_from(crate::fs_utils::SORT_MENU_ROWS)
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
+    popup.y = area.y + (area.height - popup.height) / 2;
+    let block = Block::default()
+        .title(Tr::new("Sort By", "ソート").get())
+        .borders(Borders::ALL);
+    let on_off = |on: bool| {
+        if on {
+            Tr::new("on", "オン").get()
+        } else {
+            Tr::new("off", "オフ").get()
+        }
+    };
+    let reverse = tf!("Reverse order: {}", "逆順: {}", on_off(pane.reverse));
+    let dirs_first = tf!(
+        "Directories first: {}",
+        "フォルダを先に: {}",
+        on_off(pane.dirs_first)
+    );
+    let labels: Vec<String> = crate::fs_utils::SORT_OPTIONS
+        .iter()
+        .map(|(_, label)| label.get().to_string())
+        .chain([reverse, dirs_first])
+        .collect();
+    // Wide enough for every label (borders included).
+    let longest = labels.iter().map(|l| l.width()).max().unwrap_or(0);
+    popup = with_width(
+        popup,
+        dialog_width(area, 40, longest.saturating_add(2)),
+        area,
+    );
+    let items: Vec<ListItem> = labels
+        .into_iter()
+        .enumerate()
+        .map(|(i, option)| {
+            let style = if i == selected {
+                Style::default().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default()
+            };
+            ListItem::new(Line::from(Span::styled(option, style)))
+        })
+        .collect();
+    let list = List::new(items).block(block);
+    f.render_widget(Clear, popup);
+    f.render_widget(list, popup);
+    ListArea {
+        area: popup,
+        offset: 0,
+        len: crate::fs_utils::SORT_MENU_ROWS,
+    }
+}
+
+/// The line under the panes while something is typed, and the keys of
+/// the preview and of the red pen.
+fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
+    let prompt = match &app.mode {
+        // What is typed (or pasted) shows harmless; it stays as it is.
+        Mode::Search { query } => format!("/{}", crate::archive::shown(query)),
+        Mode::Rename { original, buffer } => {
+            let (original, buffer) = (
+                crate::archive::shown(original),
+                crate::archive::shown(buffer),
+            );
+            tf!(
+                "rename: {original} -> {buffer}",
+                "名前を変更: {original} -> {buffer}"
+            )
+        }
+        Mode::MakeDir { buffer } => {
+            let buffer = crate::archive::shown(buffer);
+            tf!("new folder: {buffer}", "新しいフォルダ: {buffer}")
+        }
+        Mode::Pattern { kind, buffer } => pattern_prompt(*kind, &crate::archive::shown(buffer)),
+        Mode::Annotate { step } => {
+            let placing = app.annotation.as_ref().is_some_and(|s| s.placing);
+            let number = app.annotation.as_ref().map_or(1, |s| {
+                crate::annotate::next_number(&s.marks).saturating_sub(1)
+            });
+            crate::annotate::footer(step, placing, number)
+        }
+        Mode::Preview => preview_prompt(app),
+        _ => String::new(),
+    };
+    let paragraph = Paragraph::new(prompt);
+    f.render_widget(paragraph, footer);
+}
+
+/// The keys of the preview ([`Mode::Preview`]) and how images are drawn.
+fn preview_prompt(app: &App) -> String {
+    // Page keys only for a document with more than one page.
+    let pages = matches!(app.preview.page(), Some((_, total)) if total > 1);
+    let video = app.preview.current().is_some_and(crate::media::is_video);
+    let on_disk = app.current_pane().location.archive().is_none();
+    let keys = crate::hints::preview_of(&app.keymap, pages, app.preview_fullscreen, video, on_disk);
+    // What to do about the missing cell size goes first, where a
+    // narrow pane does not cut it off; not while Kitty is drawn
+    // with a guessed size (nothing is wrong, and a popup is
+    // never resized: the keys would stay cut off).
+    let info = format!("[{}]", app.graphics_info);
+    let stuck = app.graphics_retry.is_some()
+        && app.preview.picker().protocol_type() == ratatui_image::picker::ProtocolType::Halfblocks;
+    if keys.is_empty() {
+        info
+    } else if stuck {
+        format!("{info}   {keys}")
+    } else {
+        format!("{keys}   {info}")
     }
 }
 
