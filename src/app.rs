@@ -1625,6 +1625,8 @@ impl App {
                 return;
             }
             Loaded::Failed(e) => {
+                // Made harmless where it is drawn (the preview) and by
+                // the status line.
                 let text = fs_error_message(&e, &key.1);
                 preview.show(Some(key), PreviewContent::Message(text.clone()));
                 self.notify_error(text);
@@ -2182,5 +2184,51 @@ mod tests {
         pane.toggle_git_filter().unwrap();
         assert_eq!(pane.items.len(), 6); // .git, changed, clean, dirty, new, same
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_text_preview_keeps_the_reason_for_kura_msg() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(Picker::halfblocks(), tmp.path().into()).unwrap();
+        let mut preview = PanePreview::new();
+        let key: crate::text_view::PreviewKey = (Some("web".into()), PathBuf::from("/a"), None);
+        preview.wait_for(key, "");
+        app.text_preview = Some(preview);
+        let reason = "no\u{1b}[2J\u{202e}way";
+        app.show_text_preview(crate::text_load::Loaded::Failed(io::Error::other(reason)));
+        // Made harmless where it is drawn: the status line and the preview.
+        let msg = app.message.as_ref().unwrap();
+        assert!(msg.text.contains("no?[2J?way"), "{:?}", msg.text);
+        assert!(msg.en.contains(reason), "{:?}", msg.en);
+        match &app.text_preview.as_ref().unwrap().content {
+            PreviewContent::Message(m) => assert!(m.contains(reason), "{m:?}"),
+            PreviewContent::Text(_) => panic!("not a message"),
+        }
+    }
+
+    #[test]
+    fn a_failed_fetch_is_harmless_on_screen_and_as_it_came_for_kura_msg() {
+        let _lang = crate::i18n::use_lang(crate::i18n::Lang::En);
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::with_dir(Picker::halfblocks(), tmp.path().into()).unwrap();
+        let fs = crate::vfs::mem::MemFs::with(&["/srv"], &[("/srv/a.png", "x")]);
+        let reason = "lost \u{1b}[2J\u{202e}gnp.exe";
+        fs.fail_reads_with("/srv/a.png", reason);
+        let origin = crate::preview::Origin::Remote {
+            host: "web".into(),
+            fs: Arc::<crate::vfs::mem::MemFs>::clone(&fs),
+        };
+        let listed = crate::preview::Listed {
+            path: PathBuf::from("/srv/a.png"),
+            modified: None,
+            len: 1,
+        };
+        app.preview.show_from(origin, listed, vec![]);
+        app.preview.wait_idle();
+        app.report_fetch_error();
+        let msg = app.message.as_ref().unwrap();
+        assert_eq!(msg.text, "Cannot fetch over ssh: lost ?[2J?gnp.exe: a.png");
+        assert_eq!(msg.en, format!("Cannot fetch over ssh: {reason}: a.png"));
     }
 }

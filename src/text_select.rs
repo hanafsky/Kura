@@ -18,7 +18,9 @@
 //!   cell on the screen (a tab: the text views do not expand tabs) are
 //!   copied when they lie inside the choice.
 //! - What is copied is the text as it is (not made harmless); the reversed
-//!   cells are the cells as drawn.
+//!   cells are the cells as drawn. A control or direction character is
+//!   drawn as a mark ([`text_view::mark`]): its cells choose the character
+//!   itself, and the characters after it are chosen where they are drawn.
 //! - A choice belongs to one view of one document ([`TextView`]: where it
 //!   was drawn, how far it was scrolled and [`TextDoc::id`]). When the view
 //!   changes (scrolled, the next entry, read again, `m`, a resize), the
@@ -118,9 +120,10 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// Columns a character takes, as the text views count them.
+/// Columns a character takes, as the text views draw it (a mark for a
+/// control or direction character: [`text_view::mark`]).
 fn width(ch: char) -> usize {
-    ch.width().unwrap_or(0)
+    text_view::cell_width(ch)
 }
 
 /// Where the text of a row starts on the screen.
@@ -177,7 +180,10 @@ fn cell_bounds(
         if w > 0 && x < col + w {
             // Combining marks after it go with it.
             let mut end = k + 1;
-            while chars.get(end).is_some_and(|c| c.width() == Some(0)) {
+            while chars
+                .get(end)
+                .is_some_and(|&c| c.width() == Some(0) && width(c) == 0)
+            {
                 end += 1;
             }
             return Some((
@@ -467,6 +473,43 @@ mod tests {
             }
             assert!(on_text > 20, "{}: {on_text}", doc.title);
         }
+    }
+
+    #[test]
+    fn a_mark_chooses_the_character_it_stands_for() {
+        // Drawn `a⟨U+202E⟩b^[c`: a mark for the override and for ESC.
+        let line = "a\u{202e}b\u{1b}c";
+        let doc = TextDoc::plain("t".into(), &format!("{line}\n"));
+        let (view, buf) = drawn(&doc, 30, 5, None);
+        let (x, y) = (tx(&view), view.inner.y);
+        let at = |dx: u16| chosen(&doc, view, (x + dx, y), (x + dx, y));
+        // Every cell of a mark chooses the character itself.
+        assert_eq!(at(0), "a");
+        for dx in 1..9 {
+            assert_eq!(at(dx), "\u{202e}", "cell {dx}");
+        }
+        // The characters after a mark are chosen where they are drawn.
+        assert_eq!(buf[(x + 9, y)].symbol(), "b");
+        assert_eq!(at(9), "b");
+        assert_eq!(at(10), "\u{1b}");
+        assert_eq!(at(11), "\u{1b}");
+        assert_eq!(buf[(x + 12, y)].symbol(), "c");
+        assert_eq!(at(12), "c");
+        // What is copied is the text as it is, not the marks.
+        assert_eq!(chosen(&doc, view, (x, y), (x + 12, y)), line);
+        // The choice is reversed over the whole mark, and only there.
+        let sel = Selection {
+            view,
+            anchor: (x + 3, y),
+            head: (x + 3, y),
+            moved: true,
+        };
+        let (_, buf) = drawn(&doc, 30, 5, Some(&sel));
+        let reversed: Vec<u16> = (x..x + 14)
+            .filter(|&c| buf[(c, y)].modifier.contains(Modifier::REVERSED))
+            .map(|c| c - x)
+            .collect();
+        assert_eq!(reversed, (1..9).collect::<Vec<_>>());
     }
 
     #[test]

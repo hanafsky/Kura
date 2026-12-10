@@ -1075,24 +1075,29 @@ pub fn decode_name(raw: &[u8]) -> String {
 pub fn shown(name: &str) -> String {
     name.chars()
         .map(|c| {
-            // Writing direction, and line / paragraph separators.
-            let bidi = matches!(
-                c,
-                '\u{200e}'
-                    | '\u{200f}'
-                    | '\u{061c}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2066}'..='\u{2069}'
-            );
-            if c.is_control() || bidi {
+            if c.is_control() || is_direction(c) {
                 '?'
             } else {
                 c
             }
         })
         .collect()
+}
+
+/// Whether `c` sets or marks the writing direction (or separates lines
+/// or paragraphs): drawn, it can show text in another order than it is
+/// read (Trojan Source).
+pub fn is_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200e}'
+            | '\u{200f}'
+            | '\u{061c}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// A zip time (local time, as MS-DOS kept it).

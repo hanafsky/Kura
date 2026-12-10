@@ -505,10 +505,13 @@ struct Entry {
     target: Target,
     stamp: Stamp,
     title: String,
+    /// As they came: made harmless where they are drawn
+    /// ([`Previewer::draw_body`]).
     info: Vec<String>,
     /// Number of pages of a document (see [`media::Loaded::pages`]).
     pages: Option<usize>,
-    /// Why the file could not be fetched from its host (also in `info`).
+    /// Why the file could not be fetched from its host (also in `info`),
+    /// as it came (the status line makes it harmless).
     fetch_error: Option<String>,
     /// The local file it was loaded from (the fetched copy of a file on a
     /// host), to decode again for the red pen.
@@ -1730,10 +1733,15 @@ impl Previewer {
             pic.render(centered, f.buffer_mut());
         }
 
+        // They carry what came from outside (an error from the host, the
+        // first line a converter wrote to stderr, a document's metadata).
         let lines: Vec<Line> = entry
             .info
             .iter()
-            .map(|l| Line::from(Span::styled(l.as_str(), Style::default().fg(Color::Gray))))
+            .map(|l| {
+                let l = crate::archive::shown(l);
+                Line::from(Span::styled(l, Style::default().fg(Color::Gray)))
+            })
             .collect();
         let parts = Layout::default()
             .direction(Direction::Vertical)
@@ -3327,5 +3335,75 @@ exit 1",
         p.evict();
         assert!(p.entries.iter().all(|e| e.bytes < CACHE_BYTES));
         assert!(p.entries.iter().any(|e| e.target.path == Path::new("0")));
+    }
+
+    /// What may not reach the screen as it is: ESC (an escape sequence)
+    /// and U+202E (turns the writing direction around).
+    fn assert_harmless(line: &str) {
+        assert!(
+            !line.contains('\u{1b}') && !line.contains('\u{202e}'),
+            "{line:?}"
+        );
+    }
+
+    #[test]
+    fn an_error_from_the_host_is_shown_harmless() {
+        let path = Path::new("/srv/a.png");
+        let fs = host_fs(&[(path, &png_bytes(4, 4))]);
+        let listing = listed(&fs, path);
+        fs.fail_reads_with("/srv/a.png", "lost \u{1b}[2J\u{202e}gnp.exe");
+        let mut p = Previewer::new(Picker::halfblocks());
+        p.show_from(on("web", &fs), listing, vec![]);
+        p.wait_idle();
+        let drawn = drawn_info(&mut p);
+        assert_harmless(&drawn);
+        assert!(
+            drawn.contains("Cannot fetch over ssh: lost ?[2J?gnp.exe"),
+            "{drawn:?}"
+        );
+        // Kept as it came, for the status line (which makes it harmless
+        // and gives it to `kura msg` as it is).
+        let raw = "Cannot fetch over ssh: lost \u{1b}[2J\u{202e}gnp.exe";
+        assert_eq!(p.shown_info().unwrap(), [raw]);
+        assert_eq!(p.take_fetch_error().as_deref(), Some(raw));
+    }
+
+    /// The rows the shown preview draws in 60 × 6 cells, one after
+    /// another.
+    fn drawn_info(p: &mut Previewer) -> String {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 6)).unwrap();
+        term.draw(|f| p.draw_body(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        (0..6)
+            .flat_map(|y| (0..60).map(move |x| (x, y)))
+            .map(|xy| buf[xy].symbol().to_string())
+            .collect()
+    }
+
+    /// Needs `sh`.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_converter_says_on_stderr_is_shown_harmless() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let soffice = d.join("soffice");
+        document::tests::write_script(
+            &soffice,
+            "printf 'bad \\033[31mred\\342\\200\\256fdp.exe\\n' >&2\nexit 1",
+        );
+        let tools = document::Tools {
+            soffice: Some(soffice.clone()),
+            pdftoppm: Some(soffice.clone()),
+            pdfinfo: Some(soffice),
+            ..Default::default()
+        };
+        let a = d.join("a.pptx");
+        std::fs::write(&a, b"a").unwrap();
+        let mut p = Previewer::with_tools(Picker::halfblocks(), tools);
+        p.show(a, vec![]);
+        p.wait_idle();
+        let drawn = drawn_info(&mut p);
+        assert_harmless(&drawn);
+        assert!(drawn.contains("bad ?[31mred?fdp.exe"), "{drawn:?}");
     }
 }
