@@ -413,7 +413,7 @@ mod tests {
         use crate::command::Command;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        let (alpha, beta, gone) = (root.join("alpha"), root.join("beta"), root.join("gone"));
+        let (alpha, beta, gone) = (root.join("_alpha"), root.join("_beta"), root.join("_gone"));
         std::fs::create_dir(&alpha).unwrap();
         std::fs::create_dir(&beta).unwrap();
         let fake = tempfile::tempdir().unwrap();
@@ -440,12 +440,13 @@ mod tests {
             [false, true, false]
         );
 
-        // Typing narrows the list down, from its top.
+        // Typing narrows the list down, from its top. The words start with
+        // `_`, which the random name of the temporary folder never has.
         let _ = app.apply(Command::MoveDown(1));
-        for c in "ALP".chars() {
+        for c in "_ALP".chars() {
             let _ = app.apply(Command::InsertChar(c));
         }
-        assert_eq!(app.zoxide.query, "ALP");
+        assert_eq!(app.zoxide.query, "_ALP");
         assert_eq!(shown(&app), std::slice::from_ref(&alpha));
         let _ = app.apply(Command::InsertChar('x'));
         assert!(shown(&app).is_empty());
@@ -462,7 +463,7 @@ mod tests {
         // A folder that is gone fails with an error, like in `H`.
         let _ = app.apply(Command::Zoxide);
         assert_eq!(app.zoxide.query, "");
-        for c in "gone".chars() {
+        for c in "_gone".chars() {
             let _ = app.apply(Command::InsertChar(c));
         }
         let _ = app.apply(Command::Open);
