@@ -1936,7 +1936,8 @@ fn diff_target(pane: &Pane) -> diff::Target {
     }
     diff::Target::File {
         path: std::fs::canonicalize(&path).unwrap_or(path),
-        in_repo: pane.git.is_some(),
+        // Not known yet: taken as in one (outside, git says so).
+        in_repo: pane.git.is_some() || pane.git_loading(),
     }
 }
 

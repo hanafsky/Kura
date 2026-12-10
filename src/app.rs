@@ -3,14 +3,15 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
-use crate::i18n::{tt, Tr};
+use crate::i18n::{tf, tt, Tr};
 use ratatui_image::picker::Picker;
 
 use crate::fs_utils::{sort_entries, SortBy};
-use crate::git::{self, FileStatus, GitStatus};
+use crate::git::{FileStatus, GitStatus};
+use crate::git_load::GitLoad;
 use crate::history::DirHistory;
 use crate::media;
 use crate::mode::{Mode, PaneType};
@@ -34,9 +35,24 @@ pub struct Pane {
     pub reverse: bool,
     /// List directories before files (on by default).
     pub dirs_first: bool,
-    /// Cached git status of the listed directory (`None` outside a repository).
-    /// Updated only when the directory is (re)loaded.
+    /// Cached git status of the listed directory (`None` outside a
+    /// repository, or not come yet). Read in the background when the
+    /// directory is (re)loaded ([`crate::git_load`]); a refresh keeps the
+    /// old one until the new one comes.
     pub git: Option<GitStatus>,
+    /// Reads [`Pane::git`] in the background.
+    pub git_load: GitLoad,
+    /// The folder shown before was in a repository: the git status column
+    /// is kept while the status of this one is read, so that the listing
+    /// does not move sideways and back.
+    git_expected: bool,
+    /// `M` / `i` were pressed while the status was read and not known:
+    /// their values before. Put back if it comes as none (not a
+    /// repository), so that they do not act in the next one.
+    filters_waiting: Option<(bool, bool)>,
+    /// `M` / `i` were put back so: `Some(out_of_time)`, for the status
+    /// line ([`App::poll_git`]).
+    pub git_refused: Option<bool>,
     /// Show only entries with git changes (toggled with `M`).
     pub git_filter: bool,
     /// What is hidden: the names of `[startup] hide` (default), nothing,
@@ -214,7 +230,12 @@ impl Pane {
     /// A pane listing `location` through `fs`.
     pub fn with_fs(fs: Arc<dyn Fs>, location: Location) -> io::Result<Self> {
         let entries = read_entries(&*fs, location.path(), None, false, true)?;
-        let git = location.local_path().and_then(git::read_status);
+        let git_load = GitLoad::default();
+        // In tests, on the spot; else in the background, below.
+        let git = location
+            .local_path()
+            .filter(|_| !git_load.threaded)
+            .and_then(|dir| git_load.read_now(dir));
         let mut pane = Self {
             items: Vec::new(),
             selected: 0,
@@ -223,6 +244,10 @@ impl Pane {
             reverse: false,
             dirs_first: true,
             git,
+            git_load,
+            git_expected: false,
+            filters_waiting: None,
+            git_refused: None,
             git_filter: false,
             hiding: Hiding::default(),
             // `[startup] hide` (the default before the config is read).
@@ -236,7 +261,87 @@ impl Pane {
             fs,
         };
         pane.items = pane.filtered(entries);
+        if pane.git_load.threaded {
+            pane.read_git();
+        }
         Ok(pane)
+    }
+
+    /// Read the git status of the listed directory: in the background
+    /// (kept as it is until it comes), or on the spot in tests. Outside
+    /// the local filesystem there is none.
+    fn read_git(&mut self) {
+        let Some(dir) = self.location.local_path() else {
+            self.git_load.forget();
+            self.git = None;
+            self.git_expected = false;
+            self.settle_filters(false);
+            return;
+        };
+        if self.git_load.threaded {
+            let dir = dir.to_path_buf();
+            self.git_load.request(&dir);
+        } else {
+            self.git = self.git_load.read_now(dir);
+        }
+    }
+
+    /// Whether the git status of the listed directory is being read.
+    pub fn git_loading(&self) -> bool {
+        self.git_load.pending()
+    }
+
+    /// Whether the git status column is shown: inside a repository, and
+    /// while the status of a folder entered from one is read.
+    pub fn git_column(&self) -> bool {
+        self.git.is_some() || (self.git_expected && self.git_loading())
+    }
+
+    /// Take the git status come in the background ([`GitLoad::poll`]).
+    /// `Some(relisted)` when it came: `relisted` when the listing was
+    /// filtered again (with `M` or `i`, the entries listed change), and
+    /// `Err` if the directory could not be read again for that.
+    pub fn poll_git(&mut self) -> Option<io::Result<bool>> {
+        let came = self.git_load.poll()?;
+        let before = self.list_filter();
+        // Out of time in the same folder: unknown, not changed; the marks
+        // it had stay.
+        if came.status.is_some() || !came.out_of_time {
+            self.git = came.status;
+        }
+        self.git_expected = false;
+        self.settle_filters(came.out_of_time);
+        let after = self.list_filter();
+        // The filters using git list other entries now.
+        if before == after && !after.changed_only && !after.hide_ignored {
+            return Some(Ok(false));
+        }
+        Some(self.reload().map(|()| true))
+    }
+
+    /// `M` / `i` are about to be pressed: if the status is not known,
+    /// they wait for it ([`Pane::filters_waiting`]).
+    pub fn note_filter_toggle(&mut self) {
+        if self.git.is_none() {
+            self.filters_waiting
+                .get_or_insert((self.git_filter, self.hide_ignored));
+        }
+    }
+
+    /// The git status is known now: `M` / `i` waiting for it are put back
+    /// if there is none (`out_of_time`: git took too long).
+    fn settle_filters(&mut self, out_of_time: bool) {
+        let Some((git_filter, hide_ignored)) = self.filters_waiting.take() else {
+            return;
+        };
+        if self.git.is_some() {
+            return;
+        }
+        if (git_filter, hide_ignored) != (self.git_filter, self.hide_ignored) {
+            self.git_filter = git_filter;
+            self.hide_ignored = hide_ignored;
+            self.git_refused = Some(out_of_time);
+        }
     }
 
     /// The entries of the listed folder the pane lists.
@@ -276,7 +381,7 @@ impl Pane {
     /// Re-read the directory. The cursor stays on the same file (or the
     /// same row if that file is gone) and marks on files that still exist.
     pub fn refresh(&mut self) -> io::Result<()> {
-        self.git = self.local_dir().and_then(git::read_status);
+        self.read_git();
         self.reload()
     }
 
@@ -439,8 +544,20 @@ impl Pane {
     /// Nothing changes if the directory cannot be read.
     pub fn open(&mut self, fs: Arc<dyn Fs>, location: Location) -> io::Result<()> {
         let entries = fs.read_dir(location.path())?;
-        let git = location.local_path().and_then(git::read_status);
-        self.show_read(fs, location, entries, git);
+        let in_repo = self.git_column();
+        // In tests, on the spot; else in the background, below.
+        let git = location
+            .local_path()
+            .filter(|_| !self.git_load.threaded)
+            .and_then(|dir| self.git_load.read_now(dir));
+        self.show_listing(fs, location, entries, git);
+        if !self.git_load.threaded {
+            self.settle_filters(false);
+        }
+        if self.git_load.threaded {
+            self.git_expected = in_repo;
+            self.read_git();
+        }
         Ok(())
     }
 
@@ -452,11 +569,26 @@ impl Pane {
         &mut self,
         fs: Arc<dyn Fs>,
         location: Location,
+        entries: Vec<Entry>,
+        git: Option<GitStatus>,
+    ) {
+        self.show_listing(fs, location, entries, git);
+        self.settle_filters(false);
+    }
+
+    /// [`Pane::show_read`], the git status left to come or not.
+    fn show_listing(
+        &mut self,
+        fs: Arc<dyn Fs>,
+        location: Location,
         mut entries: Vec<Entry>,
         git: Option<GitStatus>,
     ) {
         sort_entries(&mut entries, self.sort, self.reverse, self.dirs_first);
+        // What was asked for the folder shown before is not for this one.
+        self.git_load.forget();
         self.git = git;
+        self.git_expected = false;
         if let Some(dir) = location.local_path() {
             self.last_local = Some(dir.to_path_buf());
         }
@@ -1113,10 +1245,13 @@ impl App {
     /// Toggle the changed-only filter of the active pane (`M`).
     pub fn toggle_git_filter(&mut self) {
         let pane = self.current_pane_mut();
-        if pane.git.is_none() {
+        // While the status is read, the filter is set and works once it
+        // comes.
+        if pane.git.is_none() && !pane.git_loading() {
             self.notify_info(Tr::new("Not a git repository", "git のリポジトリではない"));
             return;
         }
+        pane.note_filter_toggle();
         if let Err(e) = pane.toggle_git_filter() {
             let dir = pane.current_dir().to_path_buf();
             self.notify_error(fs_error_message(&e, &dir));
@@ -1174,16 +1309,17 @@ impl App {
     /// Toggle hiding git-ignored entries in the active pane (`i`).
     pub fn toggle_ignored(&mut self) {
         let pane = self.current_pane_mut();
-        if pane.git.is_none() {
+        if pane.git.is_none() && !pane.git_loading() {
             self.notify_info(Tr::new("Not a git repository", "git のリポジトリではない"));
             return;
         }
+        pane.note_filter_toggle();
         if let Err(e) = pane.toggle_ignored() {
             let dir = pane.current_dir().to_path_buf();
             self.notify_error(fs_error_message(&e, &dir));
             return;
         }
-        let text = if pane.hide_ignored && !pane.ignore_filter_active() {
+        let text = if pane.hide_ignored && pane.git.is_some() && !pane.ignore_filter_active() {
             // Everything here is ignored, so the filter hides nothing.
             Tr::new(
                 "Already inside an ignored directory",
@@ -1352,6 +1488,122 @@ impl App {
         self.update_visual_marks();
         self.cancel_rename_if_target_gone();
         ok
+    }
+
+    /// Take the git status read in the background for each pane
+    /// ([`crate::git_load`]). Called in the event loop; whether the
+    /// screen changed.
+    pub fn poll_git(&mut self) -> bool {
+        let now = Instant::now();
+        let mut changed = false;
+        let mut relisted = false;
+        let mut first_err = None;
+        let mut refused = None;
+        for pane in [&mut self.left, &mut self.right] {
+            // The line of a git running long (or waiting) comes or goes.
+            changed |= pane.git_load.wait_changed(now);
+            let got = pane.poll_git();
+            if let Some(out_of_time) = pane.git_refused.take() {
+                refused = Some(out_of_time);
+                changed = true;
+            }
+            let Some(got) = got else {
+                continue;
+            };
+            changed = true;
+            match got {
+                Ok(true) => {
+                    relisted = true;
+                    self.sizes.listed(&pane.location, &pane.items);
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    first_err.get_or_insert_with(|| fs_error_message(&e, pane.current_dir()));
+                }
+            }
+        }
+        match refused {
+            Some(false) => {
+                self.notify_info(Tr::new("Not a git repository", "git のリポジトリではない"));
+            }
+            Some(true) => self.notify_info(Tr::new(
+                "The git status did not come in time",
+                "git の状態が時間内に届かなかった",
+            )),
+            None => {}
+        }
+        if let Some(msg) = first_err {
+            self.notify_error(msg);
+        }
+        if relisted {
+            self.update_visual_marks();
+            self.cancel_rename_if_target_gone();
+        }
+        changed
+    }
+
+    /// Whether a pane waits for its git status (the event loop then polls
+    /// often).
+    pub fn git_loading(&self) -> bool {
+        let now = Instant::now();
+        self.left.git_load.busy(now) || self.right.git_load.busy(now)
+    }
+
+    /// The status line while git runs long for a pane
+    /// ([`crate::git_load::SLOW`]), or waits for a thread.
+    pub fn git_line(&self) -> Option<String> {
+        use crate::git_load::Wait;
+        let now = Instant::now();
+        let wait = self
+            .left
+            .git_load
+            .wait(now)
+            .or_else(|| self.right.git_load.wait(now))?;
+        let (Wait::Slow(dir) | Wait::Queued(dir)) = wait;
+        let name = crate::archive::shown(&dir.file_name().map_or_else(
+            || dir.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        ));
+        Some(match wait {
+            Wait::Slow(_) => tf!(
+                "Reading the git status of {name}…  Esc: cancel",
+                "{name} の git の状態を読んでいる…  Esc: 止める"
+            ),
+            Wait::Queued(_) => tf!(
+                "Waiting for git to read {name}: too many are running…  Esc: cancel",
+                "{name} の git の状態を読む順番を待っている（git が多すぎる）…  Esc: 止める"
+            ),
+        })
+    }
+
+    /// `Esc`: stop the git running long (or waiting) for the panes;
+    /// whether one was.
+    /// The marks stay as they were (none in a folder just entered).
+    pub fn cancel_slow_git(&mut self) -> bool {
+        let now = Instant::now();
+        let mut stopped = false;
+        let mut put_back = false;
+        for pane in [&mut self.left, &mut self.right] {
+            if pane.git_load.wait(now).is_some() {
+                pane.git_load.stop();
+                stopped = true;
+                // `M` / `i` waiting for it: not known to be a repository.
+                pane.settle_filters(false);
+                put_back |= pane.git_refused.take().is_some();
+            }
+        }
+        if put_back {
+            self.notify_info(Tr::new(
+                "Stopped reading the git status: M and i are off again",
+                "git の状態を読むのを止めた（M と i は元に戻した）",
+            ));
+        } else if stopped {
+            self.notify_info(Tr::new(
+                "Stopped reading the git status",
+                "git の状態を読むのを止めた",
+            ));
+        }
+        stopped
     }
 
     /// Renaming acts on the entry under the cursor; if a refresh moved the

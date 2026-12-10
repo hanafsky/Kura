@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How long the git commands of [`read_status`] may take in all.
+/// How long the git commands of [`read_status_until`] may take in all.
 pub const STATUS_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long the output of a git that ended is waited for at least.
@@ -308,13 +308,8 @@ fn run_git(
 }
 
 /// Read the git status of `dir`. Returns `None` outside a work tree, when
-/// git is not available, or when it takes longer than [`STATUS_LIMIT`].
-pub fn read_status(dir: &Path) -> Option<GitStatus> {
-    read_status_until(dir, &|| false)
-}
-
-/// [`read_status`] that stops git (and gives `None`) once `cancelled`
-/// turns true.
+/// git is not available, when it takes longer than [`STATUS_LIMIT`], or
+/// once `cancelled` turns true (git is then stopped).
 pub fn read_status_until(dir: &Path, cancelled: &dyn Fn() -> bool) -> Option<GitStatus> {
     read_status_with(OsStr::new("git"), dir, STATUS_LIMIT, cancelled)
 }
@@ -465,7 +460,7 @@ mod tests {
             .output()
             .unwrap();
         if !out.status.success() {
-            assert_eq!(read_status(dir.path()), None);
+            assert_eq!(read_status_until(dir.path(), &|| false), None);
         }
     }
 

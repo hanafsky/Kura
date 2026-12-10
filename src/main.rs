@@ -53,6 +53,7 @@ mod free_space;
 mod fs_utils;
 mod fullscreen;
 mod git;
+mod git_load;
 mod graphics;
 mod guard;
 mod hints;

@@ -1533,6 +1533,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
         app.dir_open.line(),
         app.sizes.line(),
         app.tasks.line(),
+        app.git_line(),
     ]
     .into_iter()
     .flatten()
@@ -1723,7 +1724,7 @@ fn draw_pane(
     let first = line_numbers::first_row(cursor, height);
     // Cells left for the name: the borders, `>> `, the marker and the git
     // status column (inside a repository) are fixed.
-    let fixed = 2 + 3 + 2 + if pane.git.is_some() { 2 } else { 0 };
+    let fixed = 2 + 3 + 2 + if pane.git_column() { 2 } else { 0 };
     let avail = (area.width as usize).saturating_sub(fixed);
     // The line numbers (#228) go before the columns, but not when they
     // would leave the name hardly any room.
@@ -1770,8 +1771,9 @@ fn draw_pane(
             };
             let marker = if pane.marked.contains(path) { "*" } else { " " };
             let mut spans = vec![Span::raw(format!("{marker} "))];
-            // The status column only appears inside a repository.
-            if pane.git.is_some() {
+            // The status column only appears inside a repository (and
+            // while the status of a folder entered from one is read).
+            if pane.git_column() {
                 spans.push(match pane.git_status_of(e) {
                     Some(s) => Span::styled(format!("{} ", s.symbol()), git_status_style(s)),
                     None => Span::raw("  "),
