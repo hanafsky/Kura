@@ -17,6 +17,7 @@
 //! - A folder whose git ran out of time is not read again before as
 //!   long again has passed, so that a repository too large for the limit
 //!   does not keep git running back to back while the folder changes.
+//!   Entering the folder (again) reads it at once.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -150,9 +151,29 @@ impl GitLoad {
         }
     }
 
-    /// Whether a git status is waited for.
+    /// Whether a git status is waited for (also one put off for a
+    /// while after git ran out of time).
     pub fn pending(&self) -> bool {
         self.running.is_some() || self.want.is_some()
+    }
+
+    /// Whether a git status is waited for now: [`GitLoad::pending`], but
+    /// not one put off after git ran out of time (the event loop then
+    /// need not poll often: it starts at the next tick after).
+    pub fn busy(&self, now: Instant) -> bool {
+        self.running.is_some()
+            || self
+                .want
+                .as_ref()
+                .is_some_and(|want| !self.resting(want, now))
+    }
+
+    /// Whether `dir` is not read again yet at `now` (its git ran out of
+    /// time just now).
+    fn resting(&self, dir: &Path, now: Instant) -> bool {
+        self.rest
+            .as_ref()
+            .is_some_and(|(rested, until)| rested == dir && now < *until)
     }
 
     /// What the pane waits for at `now`, if it is to be shown: a git
@@ -186,6 +207,9 @@ impl GitLoad {
     /// waited for, and its git is stopped.
     pub fn forget(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        // Entering a folder (again) is asked for: read at once. The rest
+        // is only for refreshes of the same folder one after another.
+        self.rest = None;
         self.stop();
     }
 
@@ -231,14 +255,12 @@ impl GitLoad {
             return;
         };
         let now = Instant::now();
-        if let Some((rested, until)) = &self.rest {
-            if *rested == path && now < *until {
-                self.want = Some(path);
-                self.queued = false;
-                return;
-            }
-            self.rest = None;
+        if self.resting(&path, now) {
+            self.want = Some(path);
+            self.queued = false;
+            return;
         }
+        self.rest = None;
         // Taken before the thread starts, so that panes asking at the
         // same time do not pass the limit together.
         let mut n = self.live.load(Ordering::Acquire);

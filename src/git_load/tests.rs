@@ -667,3 +667,80 @@ fn a_git_waiting_for_a_thread_shows_and_esc_drops_it() {
     app.poll_git();
     assert!(held.calls().is_empty());
 }
+
+#[test]
+fn a_folder_put_off_after_git_ran_out_of_time_does_not_keep_the_loop_busy() {
+    let tmp = tree();
+    let a = tmp.path().join("a");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(AtomicUsize::new(0));
+    let read = too_slow(Duration::from_millis(350), &calls);
+    let mut app = app_with(&a, &read, &live);
+    app.left.git_load.limit = Duration::from_millis(300);
+    app.left.refresh().unwrap();
+    poll_app_until(&mut app, |app| !app.left.git_load.running_for_test());
+    app.left.refresh().unwrap();
+    // Put off: still waited for, but the loop need not wake often.
+    assert!(app.left.git_loading());
+    assert!(!app.git_loading(), "the loop is kept busy while put off");
+    // Polled only at the slow tick, it starts once the time is up.
+    let mut ticks = 0;
+    while !app.left.git_load.running_for_test() && ticks < 5 {
+        std::thread::sleep(Duration::from_millis(200));
+        app.poll_git();
+        ticks += 1;
+    }
+    assert!(app.left.git_load.running_for_test(), "never started");
+    assert!(ticks <= 2, "started late: {ticks} ticks");
+    app.left.git_load.stop();
+    assert!(threads_end(&live));
+}
+
+#[test]
+fn entering_a_folder_whose_git_ran_out_of_time_reads_it_at_once() {
+    let tmp = tree();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(AtomicUsize::new(0));
+    let mut pane = pane_in(&a, too_slow(Duration::from_millis(150), &calls), &live);
+    pane.git_load.limit = Duration::from_millis(100);
+    pane.refresh().unwrap();
+    poll_until(&mut pane, |p| !p.git_load.running_for_test());
+    // Gone to `b` read with its git status ([`crate::dir_check`]: no
+    // git of the pane runs there), and back.
+    let entries = LocalFs.read_dir(&b).unwrap();
+    pane.show_read(Arc::new(LocalFs), Location::Local(b), entries, None);
+    pane.change_dir(a).unwrap();
+    // Started on the spot, not put off.
+    assert!(pane.git_load.running_for_test());
+    assert!(threads_end(&live));
+}
+
+#[test]
+fn esc_puts_back_changed_only_waiting_for_the_git_it_stops() {
+    let tmp = tree();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    let held = Held::new(true);
+    let live = Arc::new(AtomicUsize::new(0));
+    let read = held.read(status_with_changes);
+    let mut app = app_with(&a, &read, &live);
+    app.left.refresh().unwrap();
+    let _ = app.apply(Command::ToggleGitFilter);
+    assert!(app.left.git_filter);
+    let until = Instant::now() + Duration::from_secs(5);
+    while app.git_line().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = app.apply(Command::CancelTask);
+    assert!(!app.left.git_filter, "M stays on after Esc");
+    assert_eq!(
+        message(&app),
+        Some("Stopped reading the git status: M and i are off again")
+    );
+    // The repository entered next lists everything.
+    app.left.change_dir(b.clone()).unwrap();
+    held.go(&b);
+    poll_app_until(&mut app, |app| app.left.git.is_some());
+    assert_eq!(names(&app.left), ["changed", "junk", "same"]);
+    assert!(threads_end(&live));
+}

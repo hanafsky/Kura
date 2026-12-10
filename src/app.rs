@@ -1545,7 +1545,8 @@ impl App {
     /// Whether a pane waits for its git status (the event loop then polls
     /// often).
     pub fn git_loading(&self) -> bool {
-        self.left.git_loading() || self.right.git_loading()
+        let now = Instant::now();
+        self.left.git_load.busy(now) || self.right.git_load.busy(now)
     }
 
     /// The status line while git runs long for a pane
@@ -1581,13 +1582,22 @@ impl App {
     pub fn cancel_slow_git(&mut self) -> bool {
         let now = Instant::now();
         let mut stopped = false;
+        let mut put_back = false;
         for pane in [&mut self.left, &mut self.right] {
             if pane.git_load.wait(now).is_some() {
                 pane.git_load.stop();
                 stopped = true;
+                // `M` / `i` waiting for it: not known to be a repository.
+                pane.settle_filters(false);
+                put_back |= pane.git_refused.take().is_some();
             }
         }
-        if stopped {
+        if put_back {
+            self.notify_info(Tr::new(
+                "Stopped reading the git status: M and i are off again",
+                "git の状態を読むのを止めた（M と i は元に戻した）",
+            ));
+        } else if stopped {
             self.notify_info(Tr::new(
                 "Stopped reading the git status",
                 "git の状態を読むのを止めた",
