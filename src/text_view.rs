@@ -73,7 +73,10 @@ pub struct TextDoc {
     /// Whether the text starts with a byte order mark (U+FEFF as the
     /// first character of the first line): that one is not drawn as a
     /// [`mark`], as it says nothing but how the file is encoded. Never
-    /// for a diff, whose first line is not the start of a file.
+    /// for a diff, whose first line is not the start of a file, nor for
+    /// rendered Markdown, which is rendered without it
+    /// ([`render_markdown`]): what its first line starts with need not
+    /// be the start of the file.
     bom: bool,
     /// Markdown source, kept to switch between the rendered and the source
     /// view (`m`). `None` for other files.
@@ -109,7 +112,7 @@ impl TextDoc {
     }
 
     fn new(title: String, renderer: Renderer, lines: Vec<Line<'static>>) -> Self {
-        let bom = renderer != Renderer::Diff && starts_with_bom(&lines);
+        let bom = has_bom(&renderer, &lines);
         Self {
             title,
             renderer,
@@ -150,7 +153,7 @@ impl TextDoc {
     /// Markdown shown rendered; [`TextDoc::toggle_markdown`] switches to
     /// the source.
     pub fn markdown(title: String, text: &str) -> Self {
-        let rendered = crate::markdown::render(text);
+        let rendered = render_markdown(text);
         let mut doc = Self::new(title, Renderer::Markdown, rendered.lines);
         doc.hangs = rendered.hangs;
         doc.markdown_source = Some(text.to_string());
@@ -199,12 +202,12 @@ impl TextDoc {
             }
             self.hangs = Vec::new();
         } else {
-            let rendered = crate::markdown::render(&text);
+            let rendered = render_markdown(&text);
             self.renderer = Renderer::Markdown;
             self.lines = rendered.lines;
             self.hangs = rendered.hangs;
         }
-        self.bom = starts_with_bom(&self.lines);
+        self.bom = has_bom(&self.renderer, &self.lines);
         self.marked = marks_of(&self.lines, self.bom);
         self.markdown_source = Some(text);
         self.id = next_id();
@@ -841,12 +844,22 @@ pub fn row_count_hanging(line: &Line, width: usize, hang: Option<&Line>) -> usiz
     rows_counted(line, width, hang, has_marks(line), false)
 }
 
-/// Whether the text of `lines` starts with a byte order mark.
-fn starts_with_bom(lines: &[Line]) -> bool {
-    lines
-        .first()
-        .and_then(|l| l.spans.iter().find_map(|s| s.content.chars().next()))
-        == Some('\u{feff}')
+/// Whether `lines`, made by `renderer`, start with the byte order mark of
+/// a file: the first character of a text shown line by line. Not of a
+/// diff or of rendered Markdown ([`TextDoc::bom_at`]).
+fn has_bom(renderer: &Renderer, lines: &[Line]) -> bool {
+    matches!(renderer, Renderer::Plain | Renderer::Syntax(_))
+        && lines
+            .first()
+            .and_then(|l| l.spans.iter().find_map(|s| s.content.chars().next()))
+            == Some('\u{feff}')
+}
+
+/// Markdown rendered without the byte order mark the file starts with:
+/// the parser would take it for text, and the first block (a heading, a
+/// table, a list, …) would be a paragraph. The source view keeps it.
+fn render_markdown(text: &str) -> crate::markdown::Rendered {
+    crate::markdown::render(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
 /// [`has_marks`] of each of `lines`; with `bom`, not counting the byte
@@ -1695,15 +1708,10 @@ mod tests {
         let text = "\u{feff}# abc\n\n\u{feff}de\n";
         let mut source = TextDoc::markdown("s".into(), text);
         source.show_markdown_source(true);
-        let mut rendered = TextDoc::markdown("m2".into(), text);
-        rendered.show_markdown_source(true);
-        rendered.show_markdown_source(false);
         let docs = [
             TextDoc::plain("p".into(), text),
             TextDoc::for_file("r".into(), Path::new("a.rs"), text),
-            TextDoc::markdown("m".into(), text),
             source,
-            rendered,
         ];
         let mark = "\u{27e8}U+FEFF\u{27e9}";
         for doc in &docs {
@@ -1750,6 +1758,85 @@ mod tests {
         let doc = TextDoc::diff("d".into(), "\u{feff}a\n");
         assert_eq!(doc.marked, [true]);
         assert!(drawn_unseen(&doc, 40, 2).0[0].contains(mark));
+    }
+
+    /// The style of the cell where `what` starts in the drawn `doc`.
+    fn style_of(doc: &TextDoc, what: &str) -> Style {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 8)).unwrap();
+        term.draw(|f| {
+            let _ = draw(f, f.area(), Block::default(), doc, 0, None);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        for y in 0..8 {
+            let row: Vec<&str> = (0..40).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(at) = row.concat().find(what) {
+                // Only ASCII before it in these rows: a byte is a cell.
+                return buf[(u16::try_from(at).unwrap(), y)].style();
+            }
+        }
+        panic!("{what} is not drawn");
+    }
+
+    #[test]
+    fn rendered_markdown_is_made_without_the_byte_order_mark() {
+        let mark = "\u{27e8}U+FEFF\u{27e9}";
+        // The first block is what it is without the mark: a heading (in
+        // its colour, as without the mark), a table, a list.
+        let with = TextDoc::markdown("m".into(), "\u{feff}# abc\n\ntext\n");
+        let without = TextDoc::markdown("m".into(), "# abc\n\ntext\n");
+        assert_ne!(style_of(&without, "abc"), style_of(&without, "text"));
+        assert_eq!(style_of(&with, "abc"), style_of(&without, "abc"));
+        for body in [
+            "# abc\n\ntext\n",
+            "| a | b |\n|---|---|\n| c | d |\n",
+            "- one\n- two\n",
+            "> quote\n",
+        ] {
+            let mut with = TextDoc::markdown("m".into(), &format!("\u{feff}{body}"));
+            let without = TextDoc::markdown("m".into(), body);
+            let texts = |d: &TextDoc| d.lines.iter().map(text_of).collect::<Vec<_>>();
+            assert_eq!(texts(&with), texts(&without), "{body:?}");
+            assert_eq!(with.hangs, without.hangs, "{body:?}");
+            let (rows, raw) = drawn_unseen(&with, 40, 6);
+            assert!(!raw && !rows.concat().contains("U+"), "{body:?}: {rows:?}");
+            assert_marks_kept(&with);
+            // The source keeps the mark, unmarked; and back again.
+            with.show_markdown_source(true);
+            assert!(text_of(&with.lines[0]).starts_with('\u{feff}'), "{body:?}");
+            assert!(with.bom_at(0) && !with.marked[0], "{body:?}");
+            assert!(!drawn_unseen(&with, 40, 6).0.concat().contains("U+"));
+            with.show_markdown_source(false);
+            assert_eq!(texts(&with), texts(&without), "{body:?}");
+            assert!(!with.bom_at(0), "{body:?}");
+            assert_marks_kept(&with);
+        }
+        // One that is not the start of the file is marked, also where it
+        // starts the first line drawn; as in the source.
+        for text in [
+            "\n\n\u{feff}hidden\n",
+            "[a]: http://x\n\n\u{feff}hidden\n",
+            "   \u{feff}hidden\n",
+            "*\u{feff}x* y\n",
+            "\u{feff}\u{feff}hidden\n",
+        ] {
+            let mut doc = TextDoc::markdown("m".into(), text);
+            for _ in 0..2 {
+                let (rows, raw) = drawn_unseen(&doc, 40, 6);
+                assert!(!raw, "{text:?}: {rows:?}");
+                assert_eq!(rows.concat().matches(mark).count(), 1, "{text:?}: {rows:?}");
+                for i in 0..doc.lines.len() {
+                    for width in [0, 3, 5, 9, 12, 40] {
+                        assert_eq!(
+                            doc.rows_of(i, width),
+                            wrapped(&doc.lines[i], width, doc.hangs.get(i), doc.bom_at(i)).len(),
+                            "{text:?} line {i} at {width}"
+                        );
+                    }
+                }
+                doc.show_markdown_source(true);
+            }
+        }
     }
 
     #[test]
