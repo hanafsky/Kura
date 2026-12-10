@@ -62,6 +62,15 @@ impl Held {
 
     /// Reading the status as `answer` makes it, once let go.
     fn read(&self, answer: fn(&str) -> GitStatus) -> ReadStatus {
+        self.read_maybe(move |name| Some(answer(name)))
+    }
+
+    /// Reading the status as `answer` makes it (`None`: outside a
+    /// repository), once let go.
+    fn read_maybe(
+        &self,
+        answer: impl Fn(&str) -> Option<GitStatus> + Send + Sync + 'static,
+    ) -> ReadStatus {
         let held = self.clone();
         Arc::new(move |dir: &Path, stopped: &dyn Fn() -> bool| {
             held.calls.lock().unwrap().push(dir.to_path_buf());
@@ -72,7 +81,7 @@ impl Held {
                 std::thread::sleep(Duration::from_millis(2));
             }
             let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-            Some(answer(&name))
+            answer(&name)
         })
     }
 }
@@ -495,4 +504,166 @@ fn the_git_of_a_folder_left_is_stopped_with_its_children() {
     poll_until(&mut pane, |p| p.git.is_some());
     assert_eq!(branch(&pane), Some("main"));
     assert!(threads_end(&live));
+}
+
+fn message(app: &App) -> Option<&str> {
+    app.message.as_ref().map(|m| m.text.as_str())
+}
+
+#[test]
+fn the_line_of_a_slow_git_is_drawn_once_it_is_slow() {
+    let tmp = tree();
+    let a = tmp.path().join("a");
+    let held = Held::new(true);
+    let live = Arc::new(AtomicUsize::new(0));
+    let read = held.read(status);
+    let mut app = app_with(&a, &read, &live);
+    let start = Instant::now();
+    app.left.refresh().unwrap();
+    // Quick: nothing to draw.
+    assert!(!app.poll_git());
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut drawn = 0;
+    while Instant::now() < until && start.elapsed() < SLOW + Duration::from_millis(300) {
+        if app.poll_git() {
+            assert!(start.elapsed() >= SLOW, "drawn early");
+            drawn += 1;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // With no answer, the screen is drawn again once, for its line.
+    assert_eq!(drawn, 1);
+    assert!(app.git_line().is_some());
+    app.left.git_load.stop();
+    assert!(threads_end(&live));
+}
+
+#[test]
+fn changed_only_pressed_outside_a_repository_is_put_back() {
+    let tmp = tree();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    let held = Held::new(true);
+    let live = Arc::new(AtomicUsize::new(0));
+    // `a` is outside a repository, `b` inside one.
+    let read = held.read_maybe(|name| (name == "b").then(|| status_with_changes(name)));
+    let mut app = app_with(&a, &read, &live);
+    app.left.refresh().unwrap();
+    let _ = app.apply(Command::ToggleGitFilter);
+    let _ = app.apply(Command::ToggleIgnored);
+    assert!(app.left.git_filter && app.left.hide_ignored);
+    held.go(&a);
+    poll_app_until(&mut app, |app| !app.left.git_loading());
+    assert!(!app.left.git_filter, "M stays on outside a repository");
+    assert!(!app.left.hide_ignored, "i stays on outside a repository");
+    assert_eq!(message(&app), Some("Not a git repository"));
+
+    // So the next repository lists everything.
+    app.left.change_dir(b.clone()).unwrap();
+    held.go(&b);
+    poll_app_until(&mut app, |app| app.left.git.is_some());
+    assert_eq!(names(&app.left), ["changed", "junk", "same"]);
+    assert!(threads_end(&live));
+}
+
+#[test]
+fn changed_only_pressed_and_moved_away_from_the_local_disk_is_put_back() {
+    let tmp = tree();
+    let a = tmp.path().join("a");
+    let held = Held::new(true);
+    let live = Arc::new(AtomicUsize::new(0));
+    let read = held.read(status_with_changes);
+    let mut app = app_with(&a, &read, &live);
+    app.left.refresh().unwrap();
+    let _ = app.apply(Command::ToggleGitFilter);
+    app.left
+        .open(
+            Arc::new(LocalFs),
+            Location::Remote {
+                host: "h".into(),
+                path: tmp.path().join("b"),
+            },
+        )
+        .unwrap();
+    app.poll_git();
+    assert!(!app.left.git_filter);
+    assert_eq!(message(&app), Some("Not a git repository"));
+    assert!(threads_end(&live));
+}
+
+/// A git status read that takes `took` and gives nothing (out of time
+/// past a limit shorter than `took`), counting its calls.
+fn too_slow(took: Duration, calls: &Arc<AtomicUsize>) -> ReadStatus {
+    let calls = Arc::clone(calls);
+    Arc::new(move |_: &Path, _: &dyn Fn() -> bool| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(took);
+        None
+    })
+}
+
+#[test]
+fn a_status_out_of_time_keeps_the_marks_of_the_folder() {
+    let tmp = tree();
+    let a = tmp.path().join("a");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(AtomicUsize::new(0));
+    let mut pane = pane_in(&a, too_slow(Duration::from_millis(150), &calls), &live);
+    pane.git_load.limit = Duration::from_millis(100);
+    pane.git = Some(status("old"));
+    pane.refresh().unwrap();
+    poll_until(&mut pane, |p| !p.git_load.running_for_test());
+    assert_eq!(
+        branch(&pane),
+        Some("old"),
+        "the marks went when git ran out of time"
+    );
+
+    // Read again only once as long again has passed.
+    let asked = Instant::now();
+    pane.refresh().unwrap();
+    while calls.load(Ordering::SeqCst) < 2 && asked.elapsed() < Duration::from_secs(5) {
+        let _ = pane.poll_git();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(
+        asked.elapsed() >= Duration::from_millis(50),
+        "read back to back"
+    );
+    pane.git_load.stop();
+    assert!(threads_end(&live));
+
+    // A quick "not a repository" does clear them.
+    let quick: ReadStatus = Arc::new(|_: &Path, _: &dyn Fn() -> bool| None);
+    let mut pane = pane_in(&a, quick, &live);
+    pane.git = Some(status("old"));
+    pane.refresh().unwrap();
+    poll_until(&mut pane, |p| p.git.is_none());
+    assert!(threads_end(&live));
+}
+
+#[test]
+fn a_git_waiting_for_a_thread_shows_and_esc_drops_it() {
+    let tmp = tree();
+    let a = tmp.path().join("a");
+    let held = Held::new(true);
+    // Every thread is taken.
+    let live = Arc::new(AtomicUsize::new(MAX_THREADS));
+    let read = held.read(status);
+    let mut app = app_with(&a, &read, &live);
+    app.left.refresh().unwrap();
+    assert!(app.left.git_loading());
+    assert!(app.poll_git(), "its line was not drawn");
+    assert_eq!(
+        app.git_line().as_deref(),
+        Some("Waiting for git to read a: too many are running…  Esc: cancel")
+    );
+    let _ = app.apply(Command::CancelTask);
+    assert_eq!(message(&app), Some("Stopped reading the git status"));
+    assert!(!app.left.git_loading());
+    assert_eq!(app.git_line(), None);
+    // A thread freed later starts nothing.
+    live.store(0, Ordering::SeqCst);
+    app.poll_git();
+    assert!(held.calls().is_empty());
 }

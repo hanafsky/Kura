@@ -14,7 +14,11 @@
 //! - Threads running git (those stopped but not ended included: a git
 //!   stuck on a dead NFS server may not die) are [`MAX_THREADS`] at
 //!   most, for all the panes; beyond, the read waits for one to end.
+//! - A folder whose git ran out of time is not read again before as
+//!   long again has passed, so that a repository too large for the limit
+//!   does not keep git running back to back while the folder changes.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -34,9 +38,23 @@ pub const SLOW: Duration = Duration::from_secs(1);
 /// git threads not ended, for all the panes.
 static LIVE: LazyLock<Arc<AtomicUsize>> = LazyLock::new(|| Arc::new(AtomicUsize::new(0)));
 
-/// A git status come for the folder a pane shows (`None`: it is not in
-/// a repository, or git failed or ran out of time).
-pub struct Came(pub Option<GitStatus>);
+/// A git status come for the folder a pane shows.
+pub struct Came {
+    /// `None`: not in a repository, git failed, or it ran out of time.
+    pub status: Option<GitStatus>,
+    /// git ran out of time ([`GitLoad::limit`]), so the status is
+    /// unknown, not "outside a repository".
+    pub out_of_time: bool,
+}
+
+/// What a pane waits for, shown in the status line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait<'a> {
+    /// Its git has run longer than [`SLOW`].
+    Slow(&'a Path),
+    /// Its git waits for a thread ([`MAX_THREADS`] are busy).
+    Queued(&'a Path),
+}
 
 /// The git running for a pane.
 struct Running {
@@ -44,7 +62,7 @@ struct Running {
     path: PathBuf,
     started: Instant,
     cancel: Arc<AtomicBool>,
-    rx: Receiver<Option<GitStatus>>,
+    rx: Receiver<Came>,
 }
 
 /// Lowers the count of live threads when a git thread ends.
@@ -65,8 +83,19 @@ pub struct GitLoad {
     /// A read wanted and not started (one runs for the same folder, or
     /// there are no threads to spare).
     want: Option<PathBuf>,
+    /// `want` waits because [`MAX_THREADS`] are busy.
+    queued: bool,
+    /// The folder whose git ran out of time, and when it may run again:
+    /// a repository that always does is not read back to back.
+    rest: Option<(PathBuf, Instant)>,
+    /// What [`GitLoad::wait`] gave when last asked by
+    /// [`GitLoad::wait_changed`].
+    shown: Option<(bool, PathBuf)>,
     /// Threads running git, for all the panes ([`MAX_THREADS`]).
     live: Arc<AtomicUsize>,
+    /// How long git may take ([`git::STATUS_LIMIT`]; tests make it
+    /// shorter).
+    pub limit: Duration,
     /// Reads the git status instead of `git` (tests use a fake one).
     pub read: Option<ReadStatus>,
     /// Read on a thread of its own (off in tests: on the spot).
@@ -79,7 +108,11 @@ impl Default for GitLoad {
             epoch: 0,
             running: None,
             want: None,
+            queued: false,
+            rest: None,
+            shown: None,
             live: Arc::clone(&LIVE),
+            limit: git::STATUS_LIMIT,
             read: None,
             threaded: !cfg!(test),
         }
@@ -102,6 +135,12 @@ impl GitLoad {
         load
     }
 
+    /// Whether a git runs for the pane.
+    #[cfg(test)]
+    pub fn running_for_test(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// Read the git status of `dir` on the spot (with no thread).
     pub fn read_now(&self, dir: &Path) -> Option<GitStatus> {
         let never = || false;
@@ -116,12 +155,31 @@ impl GitLoad {
         self.running.is_some() || self.want.is_some()
     }
 
-    /// The folder whose git has run longer than [`SLOW`] at `now`.
-    pub fn slow(&self, now: Instant) -> Option<&Path> {
-        self.running
-            .as_ref()
-            .filter(|r| now.saturating_duration_since(r.started) >= SLOW)
-            .map(|r| r.path.as_path())
+    /// What the pane waits for at `now`, if it is to be shown: a git
+    /// running longer than [`SLOW`], or one waiting for a thread.
+    pub fn wait(&self, now: Instant) -> Option<Wait<'_>> {
+        if let Some(r) = &self.running {
+            return (now.saturating_duration_since(r.started) >= SLOW)
+                .then_some(Wait::Slow(r.path.as_path()));
+        }
+        self.want
+            .as_deref()
+            .filter(|_| self.queued)
+            .map(Wait::Queued)
+    }
+
+    /// Whether what [`GitLoad::wait`] gives changed since last asked
+    /// (the status line is to be drawn again).
+    pub fn wait_changed(&mut self, now: Instant) -> bool {
+        let shown = self.wait(now).map(|w| match w {
+            Wait::Slow(p) => (false, p.to_path_buf()),
+            Wait::Queued(p) => (true, p.to_path_buf()),
+        });
+        if shown == self.shown {
+            return false;
+        }
+        self.shown = shown;
+        true
     }
 
     /// The pane shows another folder: what was asked for before is not
@@ -135,6 +193,7 @@ impl GitLoad {
     /// starts.
     pub fn stop(&mut self) {
         self.want = None;
+        self.queued = false;
         self.drop_running();
     }
 
@@ -171,6 +230,15 @@ impl GitLoad {
         let Some(path) = self.want.take() else {
             return;
         };
+        let now = Instant::now();
+        if let Some((rested, until)) = &self.rest {
+            if *rested == path && now < *until {
+                self.want = Some(path);
+                self.queued = false;
+                return;
+            }
+            self.rest = None;
+        }
         // Taken before the thread starts, so that panes asking at the
         // same time do not pass the limit together.
         let mut n = self.live.load(Ordering::Acquire);
@@ -186,6 +254,7 @@ impl GitLoad {
                 Err(now) => n = now,
             }
         };
+        self.queued = !taken;
         if !taken {
             self.want = Some(path);
             return;
@@ -196,17 +265,24 @@ impl GitLoad {
         let read = self.read.clone();
         let flag = Arc::clone(&cancel);
         let dir = path.clone();
+        let limit = self.limit;
         let spawned = std::thread::Builder::new()
             .name("kura-git".into())
             .spawn(move || {
                 let _live = live;
                 let stopped = || flag.load(Ordering::Acquire);
-                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &read {
-                    Some(read) => read(&dir, &stopped),
-                    None => git::read_status_until(&dir, &stopped),
-                }))
-                .unwrap_or(None);
-                let _ = tx.send(got);
+                let started = Instant::now();
+                let status =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &read {
+                        Some(read) => read(&dir, &stopped),
+                        None => git::read_status_with(OsStr::new("git"), &dir, limit, &stopped),
+                    }))
+                    .unwrap_or(None);
+                let out_of_time = status.is_none() && !stopped() && started.elapsed() >= limit;
+                let _ = tx.send(Came {
+                    status,
+                    out_of_time,
+                });
             });
         // Not started (the count was given back with the closure): the
         // status is unknown, as when git fails.
@@ -214,7 +290,7 @@ impl GitLoad {
             self.running = Some(Running {
                 epoch: self.epoch,
                 path,
-                started: Instant::now(),
+                started: now,
                 cancel,
                 rx,
             });
@@ -229,12 +305,19 @@ impl GitLoad {
             let answer = match r.rx.try_recv() {
                 Ok(answer) => Some(answer),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(None),
+                Err(TryRecvError::Disconnected) => Some(Came {
+                    status: None,
+                    out_of_time: false,
+                }),
             };
             if let Some(answer) = answer {
+                if answer.out_of_time {
+                    let until = Instant::now().checked_add(self.limit);
+                    self.rest = until.map(|until| (r.path.clone(), until));
+                }
                 // Asked before the pane went elsewhere: not its folder.
                 if r.epoch == self.epoch {
-                    got = Some(Came(answer));
+                    got = Some(answer);
                 }
                 self.running = None;
             }
