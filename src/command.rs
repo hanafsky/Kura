@@ -381,6 +381,10 @@ impl App {
     /// Carry out a command. Returns `Break` when kura should exit.
     ///
     /// Commands that make no sense in the current mode are ignored.
+    ///
+    /// This only hands the command to the function for its kind
+    /// (`apply_moves`, `apply_files`, …): every arm for one command is in
+    /// one of them, in the order they are tried.
     pub fn apply(&mut self, cmd: Command) -> ControlFlow<()> {
         // The approval screen of a plan takes its own keys only.
         // (`kura msg reveal` / `cd` are refused below while it is open.)
@@ -395,74 +399,143 @@ impl App {
             self.apply_annotate(cmd);
             return ControlFlow::Continue(());
         }
-        let filer = matches!(self.mode, Mode::Filer);
-        let changes = matches!(self.mode, Mode::Changes { .. });
-        let mine = matches!(self.mode, Mode::MyChanges { .. });
-        let worktrees = matches!(self.mode, Mode::Worktrees { .. });
-        let hosts = matches!(self.mode, Mode::Hosts { .. });
-        let dirs = matches!(self.mode, Mode::Dirs { .. });
-        let commands = matches!(self.mode, Mode::Commands { .. });
-        let compare = matches!(self.mode, Mode::Compare { .. });
-        let local = self.current_pane().local_dir().is_some();
-        let in_archive = self.current_pane().location.archive().is_some();
-        let both_local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
+        if self.refuse_here(&cmd) {
+            return ControlFlow::Continue(());
+        }
         match cmd {
-            Command::Quit if !matches!(self.mode, Mode::ConfirmQuit { .. }) => {
-                if self.ask_before_quit() {
-                    return ControlFlow::Break(());
-                }
-            }
-            Command::Quit | Command::ConfirmQuit
-                if matches!(self.mode, Mode::ConfirmQuit { .. }) =>
-            {
-                return ControlFlow::Break(())
-            }
-            // `Y` to Claude Code (#25): local files only, said as such.
-            Command::CopyAtPaths
-                if filer && !local && self.claude_ide_route() == crate::claude_ide::Route::Ide =>
-            {
-                self.notify_error(crate::claude_ide::LOCAL_ONLY);
-            }
-            // Inside an archive (#204): read-only, and its files are not
-            // files on the disk that a program could open.
-            Command::Delete(_)
-            | Command::RenameStart
-            | Command::BulkRename
-            | Command::MakeDirStart
-            | Command::MoveToOther
-            | Command::Paste
-                if filer && in_archive =>
-            {
-                self.notify_error(crate::archive_fs::READ_ONLY);
-            }
-            Command::OpenExternal
+            Command::Quit | Command::ConfirmQuit => return self.apply_quit(cmd),
+            Command::MoveDown(_)
+            | Command::MoveUp(_)
+            | Command::PageDown(_)
+            | Command::PageUp(_)
+            | Command::HalfPageDown(_)
+            | Command::HalfPageUp(_)
+            | Command::GoTop
+            | Command::GoBottom
+            | Command::MoveLeft
+            | Command::MoveRight
+            | Command::NarrowPane
+            | Command::WidenPane
+            | Command::EqualPanes
+            | Command::SetPaneRatio(_)
+            | Command::ClickPane { .. }
+            | Command::SelectRow(_)
+            | Command::ScrollPane { .. } => self.apply_moves(cmd),
+            Command::Open
+            | Command::OpenExternal
             | Command::OpenEditor
             | Command::PlayVideo
-            | Command::CopyAtPaths
-            | Command::CopyFiles
-            | Command::ToggleWorktrees
             | Command::CommandMenu
-            | Command::RunExternal(_)
-                if (filer || matches!(self.mode, Mode::Preview)) && in_archive =>
-            {
-                self.notify_info(crate::archive_fs::NOT_INSIDE);
-            }
-            Command::ToggleBookmark if filer && in_archive => {
-                self.notify_info(crate::archive_fs::NOT_BOOKMARKED);
-            }
-            // Features that work on local files only (`x` uses the OS trash).
-            Command::OpenEditor
-            | Command::CopyAtPaths
+            | Command::RunExternal(_) => self.apply_open(cmd),
+            Command::Annotate
+            | Command::ToggleFullscreen
+            | Command::RotateRight
+            | Command::RotateLeft
+            | Command::ZoomIn
+            | Command::ZoomOut
+            | Command::ZoomReset
+            | Command::PanLeft
+            | Command::PanDown
+            | Command::PanUp
+            | Command::PanRight
+            | Command::ToggleTextPreview
+            | Command::ToggleMarkdown => self.apply_view(cmd),
+            Command::ToggleMark
+            | Command::MarkPattern
+            | Command::UnmarkPattern
+            | Command::Mask
+            | Command::InvertMarks
+            | Command::CompareDirs
+            | Command::Compare(_)
+            | Command::PatternCommit
+            | Command::VisualStart => self.apply_marks(cmd),
+            Command::Yank
+            | Command::Paste
+            | Command::CopyToOther
+            | Command::MoveToOther
+            | Command::CancelTask
+            | Command::SyncFromOther
+            | Command::SyncToOther
+            | Command::Delete(_)
+            | Command::ConfirmDelete
+            | Command::ResolvePaste(_)
+            | Command::ConfirmTransfer
+            | Command::RenameStart
+            | Command::RenameCommit
+            | Command::BulkRename
+            | Command::ConfirmBulkRename
+            | Command::MakeDirStart
+            | Command::MakeDirCommit
+            | Command::Undo
+            | Command::ConfirmUndo => self.apply_files(cmd),
+            Command::CopyAtPaths
             | Command::CopyFiles
+            | Command::CopyNames
+            | Command::CopyNamesAs(_)
+            | Command::SendConfirm
+            | Command::SelectTextStart { .. }
+            | Command::SelectTextTo { .. }
+            | Command::SelectTextEnd => self.apply_copy(cmd),
+            Command::OfferDrop(_)
+            | Command::DragToPane { .. }
+            | Command::DragHover(_)
+            | Command::DropChoose(_)
+            | Command::DropInto(_) => self.apply_drops(cmd),
+            Command::SearchStart
+            | Command::SearchNext
+            | Command::SearchPrev
+            | Command::SearchConfirm => self.apply_search(cmd),
+            Command::SortMenu
+            | Command::SortConfirm
+            | Command::SortReverse
+            | Command::ToggleGitFilter
+            | Command::ToggleHidden
+            | Command::ToggleIgnored
+            | Command::ToggleColumns
+            | Command::CountSizes
+            | Command::Diff
+            | Command::Refresh => self.apply_listing(cmd),
+            Command::ToggleAgentChanges
+            | Command::ToggleMyChanges
+            | Command::TogglePrivate
             | Command::ToggleWorktrees
-                if filer && !local =>
-            {
-                self.notify_info(LOCAL_ONLY);
-            }
-            Command::OpenExternal if (filer || matches!(self.mode, Mode::Preview)) && !local => {
-                self.notify_info(LOCAL_ONLY);
-            }
-            Command::Diff if filer && !both_local => self.notify_info(LOCAL_ONLY),
+            | Command::ToggleHosts
+            | Command::HistoryBack(_)
+            | Command::HistoryForward(_)
+            | Command::ToggleHistory
+            | Command::ToggleBookmark
+            | Command::ToggleBookmarks
+            | Command::RemoveBookmark
+            | Command::Zoxide
+            | Command::Reveal(_)
+            | Command::ChangeDir(_) => self.apply_places(cmd),
+            Command::InsertChar(_)
+            | Command::DeleteChar
+            | Command::Back
+            | Command::Help
+            | Command::ReloadConfig
+            | Command::ConfirmReload
+            | Command::ConfirmAskEdit => self.apply_prompt(cmd),
+            // Keys of the plan's approval screen and of the red pen: taken
+            // above, nothing in another mode.
+            Command::ConfirmPlan
+            | Command::ResizeFrame(_)
+            | Command::ToggleShape
+            | Command::AnnotateConfirm
+            | Command::AnnotateSave
+            | Command::AnnotateClear
+            | Command::DiscardAnnotation
+            | Command::PenDown { .. }
+            | Command::PenDrag { .. }
+            | Command::PenUp => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// The cursor, the pages and the widths of the panes.
+    fn apply_moves(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        match cmd {
             Command::MoveDown(n) => self.move_by(n, true),
             Command::MoveUp(n) => self.move_by(n, false),
             Command::NarrowPane | Command::WidenPane => {
@@ -569,6 +642,22 @@ impl App {
                 PaneType::Left => self.switch_pane(),
                 PaneType::Right => self.on_left(),
             },
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// Opening what is under the cursor: in kura, in a program, from a menu.
+    fn apply_open(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        let changes = matches!(self.mode, Mode::Changes { .. });
+        let mine = matches!(self.mode, Mode::MyChanges { .. });
+        let worktrees = matches!(self.mode, Mode::Worktrees { .. });
+        let hosts = matches!(self.mode, Mode::Hosts { .. });
+        let dirs = matches!(self.mode, Mode::Dirs { .. });
+        let commands = matches!(self.mode, Mode::Commands { .. });
+        let compare = matches!(self.mode, Mode::Compare { .. });
+        match cmd {
             Command::Open if filer => self.open_selected(),
             Command::Open if changes => self.jump_to_change(),
             Command::Open if mine => self.jump_to_my_change(),
@@ -583,6 +672,40 @@ impl App {
                     }
                 }
             }
+            Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
+                if let Some(p) = self.selected_path() {
+                    if let Err(e) = (self.open_external)(&p) {
+                        self.notify_error(fs_error_message(&e, &p));
+                    }
+                }
+            }
+            Command::PlayVideo if filer || matches!(self.mode, Mode::Preview) => {
+                self.play_selected();
+            }
+            Command::OpenEditor if filer => self.edit_selected(),
+            Command::OpenEditor if changes => self.edit_change(),
+            Command::Open if matches!(self.mode, Mode::CopyNames { .. }) => {
+                self.choose_copy_names_row();
+            }
+            Command::Open if matches!(self.mode, Mode::Drop { .. }) => {
+                if let Mode::Drop { offer, selected } = &self.mode {
+                    let choices = offer.choices();
+                    let choice = choices[(*selected).min(choices.len() - 1)];
+                    crate::actions::choose_drop(self, choice);
+                }
+            }
+            Command::CommandMenu if filer => self.open_externals(),
+            Command::CommandMenu if commands => self.mode = Mode::Filer,
+            Command::RunExternal(i) if filer => self.run_external(Origin::User, i),
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// The preview and the viewer: zoom, turn, pan, the red pen, Markdown.
+    fn apply_view(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        match cmd {
             Command::Annotate if matches!(self.mode, Mode::Preview) => self.start_annotation(),
             Command::ToggleFullscreen if matches!(self.mode, Mode::Preview) => {
                 self.toggle_fullscreen();
@@ -606,18 +729,18 @@ impl App {
             Command::PanDown if matches!(self.mode, Mode::Preview) => self.pan_preview(Pan::Down),
             Command::PanUp if matches!(self.mode, Mode::Preview) => self.pan_preview(Pan::Up),
             Command::PanRight if matches!(self.mode, Mode::Preview) => self.pan_preview(Pan::Right),
-            Command::OpenExternal if filer || matches!(self.mode, Mode::Preview) => {
-                if let Some(p) = self.selected_path() {
-                    if let Err(e) = (self.open_external)(&p) {
-                        self.notify_error(fs_error_message(&e, &p));
-                    }
-                }
-            }
-            Command::PlayVideo if filer || matches!(self.mode, Mode::Preview) => {
-                self.play_selected();
-            }
-            Command::OpenEditor if filer => self.edit_selected(),
-            Command::OpenEditor if changes => self.edit_change(),
+            Command::ToggleTextPreview if filer => self.toggle_text_preview(),
+            Command::ToggleMarkdown => self.toggle_markdown(),
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// Marks: one entry, by pattern, by comparing the folders, a range.
+    fn apply_marks(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        let compare = matches!(self.mode, Mode::Compare { .. });
+        match cmd {
             Command::ToggleMark if filer => toggle_mark(self.current_pane_mut()),
             Command::MarkPattern if filer => self.start_pattern(PatternKind::Mark),
             Command::UnmarkPattern if filer => self.start_pattern(PatternKind::Unmark),
@@ -646,6 +769,16 @@ impl App {
                     self.update_visual_marks();
                 }
             }
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// What changes files: copy, move, delete, rename, new folder, undo.
+    fn apply_files(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        let local = self.current_pane().local_dir().is_some();
+        match cmd {
             Command::Yank if filer => copy_selection(self),
             Command::Paste if filer => paste(self),
             Command::CopyToOther if filer => transfer_to_other_pane(self, false),
@@ -653,14 +786,6 @@ impl App {
             Command::CancelTask if filer => self.cancel_task(),
             Command::SyncFromOther if filer => self.sync_panes(false),
             Command::SyncToOther if filer => self.sync_panes(true),
-            Command::CopyAtPaths if filer || changes => crate::ade::send_at_paths(self),
-            Command::CopyFiles if filer => self.copy_files_to_clipboard(),
-            Command::CopyNames if filer => self.open_copy_names(),
-            Command::CopyNamesAs(how) => self.choose_copy_names(Some(how)),
-            Command::Open if matches!(self.mode, Mode::CopyNames { .. }) => {
-                self.choose_copy_names_row();
-            }
-            Command::SendConfirm => crate::ade::confirm_send_target(self),
             Command::Delete(kind) if filer => {
                 // An ssh host has no Trash: `x` asks like `X` there.
                 let kind = if local { kind } else { DeleteKind::Permanent };
@@ -679,78 +804,10 @@ impl App {
             }
             Command::ResolvePaste(choice) => resolve_paste_conflict(self, choice),
             Command::ConfirmTransfer => crate::actions::confirm_transfer(self, false),
-            Command::OfferDrop(paths) if filer && !paths.is_empty() => {
-                self.drag_hover = None;
-                let to = self.active;
-                self.mode = Mode::Drop {
-                    offer: DropOffer {
-                        paths,
-                        from: DropFrom::Outside,
-                        to,
-                    },
-                    selected: 0,
-                };
-            }
-            Command::DragToPane { from } if filer => {
-                self.drag_hover = None;
-                // The preview hides the other pane, the destination.
-                if self.text_preview.is_some() {
-                    return ControlFlow::Continue(());
-                }
-                if self.active != from {
-                    self.switch_pane();
-                }
-                let paths = target_paths(self);
-                if !paths.is_empty() {
-                    let to = match from {
-                        PaneType::Left => PaneType::Right,
-                        PaneType::Right => PaneType::Left,
-                    };
-                    self.mode = Mode::Drop {
-                        offer: DropOffer {
-                            paths,
-                            from: DropFrom::Pane(from),
-                            to,
-                        },
-                        selected: 0,
-                    };
-                }
-            }
-            Command::DragToPane { .. } => self.drag_hover = None,
-            Command::DragHover(pane) => self.drag_hover = pane.filter(|_| filer),
-            Command::SelectTextStart { col, row } => self.select_text_start(col, row),
-            Command::SelectTextTo { col, row } => self.select_text_to(col, row),
-            Command::SelectTextEnd => self.select_text_end(),
-            Command::DropChoose(choice) => {
-                // A key for a row this menu does not show does nothing.
-                let shown = match &self.mode {
-                    Mode::Drop { offer, .. } => offer.choices().contains(&choice),
-                    _ => false,
-                };
-                if shown {
-                    crate::actions::choose_drop(self, choice);
-                }
-            }
-            Command::DropInto(pane) => {
-                // The text preview hides the other pane.
-                let hidden = self.text_preview.is_some() && pane != self.active;
-                if let Mode::Drop { offer, .. } = &mut self.mode {
-                    if offer.from == DropFrom::Outside && !hidden {
-                        offer.to = pane;
-                    }
-                }
-            }
-            Command::Open if matches!(self.mode, Mode::Drop { .. }) => {
-                if let Mode::Drop { offer, selected } = &self.mode {
-                    let choices = offer.choices();
-                    let choice = choices[(*selected).min(choices.len() - 1)];
-                    crate::actions::choose_drop(self, choice);
-                }
-            }
             Command::RenameStart if filer => {
                 let busy = self.selected_path().into_iter().collect::<Vec<_>>();
                 if crate::actions::refuse_busy(self, &busy, true) {
-                    return ControlFlow::Continue(());
+                    return;
                 }
                 let pane = self.current_pane();
                 if let Some(entry) = pane.items.get(pane.selected) {
@@ -776,67 +833,6 @@ impl App {
                 }
             }
             Command::ConfirmBulkRename => self.confirm_bulk_rename(),
-            Command::SearchStart if filer => {
-                self.mode = Mode::Search {
-                    query: String::new(),
-                };
-                // Load cmigemo's dictionary while the query is typed.
-                if has_japanese(&entry_names(self.current_pane())) {
-                    if let Some(note) = self.migemo.warm_up() {
-                        self.notify_error(note);
-                    }
-                }
-            }
-            Command::SearchNext if filer => self.repeat_search(SearchFrom::Next),
-            Command::SearchPrev if filer => self.repeat_search(SearchFrom::Prev),
-            Command::SearchNext => self.search_step(SearchFrom::Next),
-            Command::SearchConfirm => {
-                if matches!(self.mode, Mode::Search { .. }) {
-                    self.end_search();
-                    self.open_selected();
-                }
-            }
-            Command::SortMenu if filer => self.mode = Mode::Sort { selected: 0 },
-            Command::ToggleGitFilter if filer => self.toggle_git_filter(),
-            Command::ToggleHidden if filer => self.toggle_hidden(),
-            Command::ToggleIgnored if filer => self.toggle_ignored(),
-            Command::ToggleColumns if filer => self.toggle_columns(),
-            Command::CountSizes if filer => self.count_sizes(),
-            // The preview hides the other pane's cursor, so diffing against
-            // it would be a surprise.
-            Command::Diff if filer && self.text_preview.is_some() => {
-                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
-            }
-            Command::Diff if filer => self.show_diff(),
-            Command::Refresh if filer => self.refresh_all(),
-            Command::Refresh if changes => {
-                self.reload_agent_changes();
-                self.refresh_all();
-            }
-            Command::ToggleAgentChanges if filer || mine => self.open_agent_changes(),
-            Command::ToggleAgentChanges if changes => self.mode = Mode::Filer,
-            Command::ToggleMyChanges if changes => self.open_my_changes(),
-            Command::ToggleMyChanges if mine => self.open_agent_changes(),
-            Command::Refresh if mine => self.reload_my_changes(),
-            Command::TogglePrivate if mine => self.toggle_private(),
-            Command::Refresh if worktrees => self.reload_worktrees(),
-            Command::ToggleWorktrees if filer => self.open_worktrees(),
-            Command::ToggleWorktrees if worktrees => self.mode = Mode::Filer,
-            Command::ToggleHosts if filer => self.open_hosts(),
-            Command::ToggleHosts if hosts => self.mode = Mode::Filer,
-            Command::HistoryBack(n) if filer => self.history_step(n, true),
-            Command::HistoryForward(n) if filer => self.history_step(n, false),
-            Command::ToggleHistory if filer => self.open_history(),
-            Command::ToggleHistory if dirs => self.mode = Mode::Filer,
-            Command::ToggleBookmark if filer => self.toggle_bookmark(),
-            Command::ToggleBookmarks if filer => self.open_bookmarks(),
-            Command::ToggleBookmarks if dirs => self.mode = Mode::Filer,
-            Command::RemoveBookmark if dirs => self.remove_selected_bookmark(),
-            Command::Zoxide if filer => self.open_zoxide(),
-            Command::CommandMenu if filer => self.open_externals(),
-            Command::CommandMenu if commands => self.mode = Mode::Filer,
-            Command::RunExternal(i) if filer => self.run_external(Origin::User, i),
-            Command::ReloadConfig if filer => self.reload_config(),
             // What undo checks may be changing meanwhile.
             // Errors: an info would be hidden by the copy's progress.
             Command::Undo if filer && self.tasks.active() => {
@@ -867,8 +863,6 @@ impl App {
                     }
                 }
             }
-            Command::ConfirmReload => self.confirm_reload(),
-            Command::ConfirmAskEdit => self.confirm_ask_edit(),
             Command::MakeDirStart if filer => self.start_make_dir(),
             Command::MakeDirCommit => {
                 if let Mode::MakeDir { buffer } = &mut self.mode {
@@ -877,8 +871,151 @@ impl App {
                     self.make_dir(&name);
                 }
             }
-            Command::ToggleTextPreview if filer => self.toggle_text_preview(),
-            Command::ToggleMarkdown => self.toggle_markdown(),
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// What is handed over as text: to the agent, to the clipboard.
+    fn apply_copy(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        let changes = matches!(self.mode, Mode::Changes { .. });
+        match cmd {
+            Command::CopyAtPaths if filer || changes => crate::ade::send_at_paths(self),
+            Command::CopyFiles if filer => self.copy_files_to_clipboard(),
+            Command::CopyNames if filer => self.open_copy_names(),
+            Command::CopyNamesAs(how) => self.choose_copy_names(Some(how)),
+            Command::SendConfirm => crate::ade::confirm_send_target(self),
+            Command::SelectTextStart { col, row } => self.select_text_start(col, row),
+            Command::SelectTextTo { col, row } => self.select_text_to(col, row),
+            Command::SelectTextEnd => self.select_text_end(),
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// Files dropped on kura and dragged between the panes.
+    fn apply_drops(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        match cmd {
+            Command::OfferDrop(paths) if filer && !paths.is_empty() => {
+                self.drag_hover = None;
+                let to = self.active;
+                self.mode = Mode::Drop {
+                    offer: DropOffer {
+                        paths,
+                        from: DropFrom::Outside,
+                        to,
+                    },
+                    selected: 0,
+                };
+            }
+            Command::DragToPane { from } if filer => {
+                self.drag_hover = None;
+                // The preview hides the other pane, the destination.
+                if self.text_preview.is_some() {
+                    return;
+                }
+                if self.active != from {
+                    self.switch_pane();
+                }
+                let paths = target_paths(self);
+                if !paths.is_empty() {
+                    let to = match from {
+                        PaneType::Left => PaneType::Right,
+                        PaneType::Right => PaneType::Left,
+                    };
+                    self.mode = Mode::Drop {
+                        offer: DropOffer {
+                            paths,
+                            from: DropFrom::Pane(from),
+                            to,
+                        },
+                        selected: 0,
+                    };
+                }
+            }
+            Command::DragToPane { .. } => self.drag_hover = None,
+            Command::DragHover(pane) => self.drag_hover = pane.filter(|_| filer),
+            Command::DropChoose(choice) => {
+                // A key for a row this menu does not show does nothing.
+                let shown = match &self.mode {
+                    Mode::Drop { offer, .. } => offer.choices().contains(&choice),
+                    _ => false,
+                };
+                if shown {
+                    crate::actions::choose_drop(self, choice);
+                }
+            }
+            Command::DropInto(pane) => {
+                // The text preview hides the other pane.
+                let hidden = self.text_preview.is_some() && pane != self.active;
+                if let Mode::Drop { offer, .. } = &mut self.mode {
+                    if offer.from == DropFrom::Outside && !hidden {
+                        offer.to = pane;
+                    }
+                }
+            }
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// Search in the file list.
+    fn apply_search(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        match cmd {
+            Command::SearchStart if filer => {
+                self.mode = Mode::Search {
+                    query: String::new(),
+                };
+                // Load cmigemo's dictionary while the query is typed.
+                if has_japanese(&entry_names(self.current_pane())) {
+                    if let Some(note) = self.migemo.warm_up() {
+                        self.notify_error(note);
+                    }
+                }
+            }
+            Command::SearchNext if filer => self.repeat_search(SearchFrom::Next),
+            Command::SearchPrev if filer => self.repeat_search(SearchFrom::Prev),
+            Command::SearchNext => self.search_step(SearchFrom::Next),
+            Command::SearchConfirm => {
+                if matches!(self.mode, Mode::Search { .. }) {
+                    self.end_search();
+                    self.open_selected();
+                }
+            }
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// How the list is shown: sort, filters, columns, sizes, diff, refresh.
+    fn apply_listing(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        let changes = matches!(self.mode, Mode::Changes { .. });
+        let mine = matches!(self.mode, Mode::MyChanges { .. });
+        let worktrees = matches!(self.mode, Mode::Worktrees { .. });
+        match cmd {
+            Command::SortMenu if filer => self.mode = Mode::Sort { selected: 0 },
+            Command::ToggleGitFilter if filer => self.toggle_git_filter(),
+            Command::ToggleHidden if filer => self.toggle_hidden(),
+            Command::ToggleIgnored if filer => self.toggle_ignored(),
+            Command::ToggleColumns if filer => self.toggle_columns(),
+            Command::CountSizes if filer => self.count_sizes(),
+            // The preview hides the other pane's cursor, so diffing against
+            // it would be a surprise.
+            Command::Diff if filer && self.text_preview.is_some() => {
+                self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
+            }
+            Command::Diff if filer => self.show_diff(),
+            Command::Refresh if filer => self.refresh_all(),
+            Command::Refresh if changes => {
+                self.reload_agent_changes();
+                self.refresh_all();
+            }
+            Command::Refresh if mine => self.reload_my_changes(),
+            Command::Refresh if worktrees => self.reload_worktrees(),
             Command::SortConfirm => {
                 if let Mode::Sort { selected } = self.mode {
                     self.mode = Mode::Filer;
@@ -902,6 +1039,56 @@ impl App {
                     pane.resort();
                 }
             }
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// Other places: the lists that lead there, history, bookmarks, `kura msg`.
+    fn apply_places(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        let changes = matches!(self.mode, Mode::Changes { .. });
+        let mine = matches!(self.mode, Mode::MyChanges { .. });
+        let worktrees = matches!(self.mode, Mode::Worktrees { .. });
+        let hosts = matches!(self.mode, Mode::Hosts { .. });
+        let dirs = matches!(self.mode, Mode::Dirs { .. });
+        match cmd {
+            Command::ToggleAgentChanges if filer || mine => self.open_agent_changes(),
+            Command::ToggleAgentChanges if changes => self.mode = Mode::Filer,
+            Command::ToggleMyChanges if changes => self.open_my_changes(),
+            Command::ToggleMyChanges if mine => self.open_agent_changes(),
+            Command::TogglePrivate if mine => self.toggle_private(),
+            Command::ToggleWorktrees if filer => self.open_worktrees(),
+            Command::ToggleWorktrees if worktrees => self.mode = Mode::Filer,
+            Command::ToggleHosts if filer => self.open_hosts(),
+            Command::ToggleHosts if hosts => self.mode = Mode::Filer,
+            Command::HistoryBack(n) if filer => self.history_step(n, true),
+            Command::HistoryForward(n) if filer => self.history_step(n, false),
+            Command::ToggleHistory if filer => self.open_history(),
+            Command::ToggleHistory if dirs => self.mode = Mode::Filer,
+            Command::ToggleBookmark if filer => self.toggle_bookmark(),
+            Command::ToggleBookmarks if filer => self.open_bookmarks(),
+            Command::ToggleBookmarks if dirs => self.mode = Mode::Filer,
+            Command::RemoveBookmark if dirs => self.remove_selected_bookmark(),
+            Command::Zoxide if filer => self.open_zoxide(),
+            // Sent from outside (`kura msg`); refused (with a message) while
+            // a prompt or dialog is open.
+            Command::Reveal(path) if self.leave_for_external("reveal") => {
+                self.reveal(&path);
+            }
+            Command::ChangeDir(path) if self.leave_for_external("cd") => self.change_dir_to(&path),
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// Prompts and dialogs: typing, going back, help, reloading the settings.
+    fn apply_prompt(&mut self, cmd: Command) {
+        let filer = matches!(self.mode, Mode::Filer);
+        match cmd {
+            Command::ReloadConfig if filer => self.reload_config(),
+            Command::ConfirmReload => self.confirm_reload(),
+            Command::ConfirmAskEdit => self.confirm_ask_edit(),
             Command::InsertChar(c) => match &mut self.mode {
                 Mode::Search { query } => {
                     query.push(c);
@@ -969,16 +1156,86 @@ impl App {
                 _ => self.mode = Mode::Filer,
             },
             Command::Help => self.open_help(),
-            // Sent from outside (`kura msg`); refused (with a message) while
-            // a prompt or dialog is open.
-            Command::Reveal(path) if self.leave_for_external("reveal") => {
-                self.reveal(&path);
+            // In a mode where the command does nothing.
+            _ => {}
+        }
+    }
+
+    /// `q`, and the answer to its question. `Break` when kura should exit.
+    fn apply_quit(&mut self, cmd: Command) -> ControlFlow<()> {
+        match cmd {
+            Command::Quit if !matches!(self.mode, Mode::ConfirmQuit { .. }) => {
+                if self.ask_before_quit() {
+                    return ControlFlow::Break(());
+                }
             }
-            Command::ChangeDir(path) if self.leave_for_external("cd") => self.change_dir_to(&path),
-            // Filer-only commands issued in another mode.
+            Command::Quit | Command::ConfirmQuit
+                if matches!(self.mode, Mode::ConfirmQuit { .. }) =>
+            {
+                return ControlFlow::Break(())
+            }
             _ => {}
         }
         ControlFlow::Continue(())
+    }
+
+    /// Say why `cmd` cannot work where the cursor is: inside an archive,
+    /// on an ssh host. Whether it was refused.
+    fn refuse_here(&mut self, cmd: &Command) -> bool {
+        let filer = matches!(self.mode, Mode::Filer);
+        let local = self.current_pane().local_dir().is_some();
+        let in_archive = self.current_pane().location.archive().is_some();
+        let both_local = self.left.local_dir().is_some() && self.right.local_dir().is_some();
+        match cmd {
+            // `Y` to Claude Code (#25): local files only, said as such.
+            Command::CopyAtPaths
+                if filer && !local && self.claude_ide_route() == crate::claude_ide::Route::Ide =>
+            {
+                self.notify_error(crate::claude_ide::LOCAL_ONLY);
+            }
+            // Inside an archive (#204): read-only, and its files are not
+            // files on the disk that a program could open.
+            Command::Delete(_)
+            | Command::RenameStart
+            | Command::BulkRename
+            | Command::MakeDirStart
+            | Command::MoveToOther
+            | Command::Paste
+                if filer && in_archive =>
+            {
+                self.notify_error(crate::archive_fs::READ_ONLY);
+            }
+            Command::OpenExternal
+            | Command::OpenEditor
+            | Command::PlayVideo
+            | Command::CopyAtPaths
+            | Command::CopyFiles
+            | Command::ToggleWorktrees
+            | Command::CommandMenu
+            | Command::RunExternal(_)
+                if (filer || matches!(self.mode, Mode::Preview)) && in_archive =>
+            {
+                self.notify_info(crate::archive_fs::NOT_INSIDE);
+            }
+            Command::ToggleBookmark if filer && in_archive => {
+                self.notify_info(crate::archive_fs::NOT_BOOKMARKED);
+            }
+            // Features that work on local files only (`x` uses the OS trash).
+            Command::OpenEditor
+            | Command::CopyAtPaths
+            | Command::CopyFiles
+            | Command::ToggleWorktrees
+                if filer && !local =>
+            {
+                self.notify_info(LOCAL_ONLY);
+            }
+            Command::OpenExternal if (filer || matches!(self.mode, Mode::Preview)) && !local => {
+                self.notify_info(LOCAL_ONLY);
+            }
+            Command::Diff if filer && !both_local => self.notify_info(LOCAL_ONLY),
+            _ => return false,
+        }
+        true
     }
 
     /// Carry out a command sent from outside (`kura msg`) and tell the
