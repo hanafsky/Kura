@@ -67,7 +67,7 @@ impl App {
     /// `e` on the file list: Office documents and PDFs (see
     /// [`opens_in_default_app`]) open with the default application like
     /// `o`; anything else, directories included, in `$EDITOR`.
-    pub(super) fn edit_selected(&mut self) {
+    fn edit_selected(&mut self) {
         let pane = self.current_pane();
         let Some(entry) = pane.items.get(pane.selected) else {
             return;

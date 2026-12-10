@@ -110,7 +110,7 @@ impl App {
 
     /// `q`: whether to quit now. With external commands still running in
     /// the background, the quit dialog opens instead.
-    pub(super) fn ask_before_quit(&mut self) -> bool {
+    fn ask_before_quit(&mut self) -> bool {
         self.collect_external();
         self.collect_tasks();
         let running = self.jobs.running;
@@ -129,7 +129,7 @@ impl App {
 
     /// `?`: list the keys of the current mode, with the config file's
     /// changes. Dialogs and prompts have no key help.
-    pub(super) fn open_help(&mut self) {
+    fn open_help(&mut self) {
         let Some(of) = crate::keymap::KeyMode::of(&self.mode) else {
             return;
         };

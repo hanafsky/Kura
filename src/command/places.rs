@@ -81,7 +81,7 @@ impl App {
     }
 
     /// [`Command::ChangeDir`]: move the active pane to the directory `path`.
-    pub(super) fn change_dir_to(&mut self, path: &Path) {
+    fn change_dir_to(&mut self, path: &Path) {
         let pane = self.current_pane_mut();
         if pane.local_dir() == Some(path) {
             return;

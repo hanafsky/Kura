@@ -65,7 +65,7 @@ impl App {
 
     /// `D`: diff the entries under the cursors of both panes and show it in
     /// the viewer, or report why there is nothing to diff.
-    pub(super) fn show_diff(&mut self) {
+    fn show_diff(&mut self) {
         let active_is_left = self.active == PaneType::Left;
         let (active, other) = if active_is_left {
             (&self.left, &self.right)

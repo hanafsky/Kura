@@ -52,7 +52,7 @@ impl App {
 
     /// The search for `query` among `names` (with migemo, see
     /// [`crate::migemo`]); says so when cmigemo's dictionary is missing.
-    pub(super) fn migemo_search(&mut self, query: &str, names: &[String]) -> crate::migemo::Search {
+    fn migemo_search(&mut self, query: &str, names: &[String]) -> crate::migemo::Search {
         let (search, note) = self.migemo.search(query, has_japanese(names));
         if let Some(note) = note {
             self.notify_error(note);
@@ -70,7 +70,7 @@ impl App {
     }
 
     /// `n` / `N`: jump to the next / previous match of the last search.
-    pub(super) fn repeat_search(&mut self, from: SearchFrom) {
+    fn repeat_search(&mut self, from: SearchFrom) {
         let Some(q) = self.last_search.clone() else {
             self.notify_info(Tr::new("No previous search", "前の検索がない"));
             return;

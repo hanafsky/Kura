@@ -72,7 +72,7 @@ impl App {
     }
 
     /// Tell how far `+` / `-` zoomed the preview, or why it did not.
-    pub(super) fn zoomed(&mut self, done: Result<Zoom, ZoomStop>) {
+    fn zoomed(&mut self, done: Result<Zoom, ZoomStop>) {
         match done {
             Ok(z) if z.is_whole() => self.notify_info(Tr::new("Whole image", "全体を表示")),
             Ok(z) => {
@@ -94,7 +94,7 @@ impl App {
     }
 
     /// `H` / `J` / `K` / `L` in the preview.
-    pub(super) fn pan_preview(&mut self, dir: Pan) {
+    fn pan_preview(&mut self, dir: Pan) {
         match self.preview.pan(dir) {
             Ok(_) => {}
             Err(ZoomStop::NotZoomed) => {
@@ -106,7 +106,7 @@ impl App {
 
     /// `r` / `R` in the preview: turn the shown image a quarter turn
     /// clockwise / counterclockwise (the file is not changed).
-    pub(super) fn rotate_preview(&mut self, clockwise: bool) {
+    fn rotate_preview(&mut self, clockwise: bool) {
         if !self.preview.rotate(clockwise) {
             self.notify_info(Tr::new("Only images can be rotated", "回せるのは画像だけ"));
         }
@@ -119,7 +119,7 @@ impl App {
     }
 
     /// Move the preview up to `n` images or videos; returns the steps taken.
-    pub(super) fn preview_step_quiet(&mut self, n: usize, down: bool) -> usize {
+    fn preview_step_quiet(&mut self, n: usize, down: bool) -> usize {
         let pane = self.current_pane_mut();
         let flags = media_flags(pane);
         let (idx, steps) = step_media(&flags, pane.selected, n, down);
@@ -137,7 +137,7 @@ impl App {
     /// `m` in the text viewer, `T` in the file list (for the text
     /// preview): rendered / source Markdown. For an HTML file (`T` in the
     /// preview too): drawn as an image / its text.
-    pub(super) fn toggle_markdown(&mut self) {
+    fn toggle_markdown(&mut self) {
         if self.toggle_html() {
             return;
         }
@@ -172,7 +172,7 @@ impl App {
     /// `T` (file list with the `P` preview, preview) and `m` (viewer) on
     /// an HTML file a browser can draw: switch between the image and the
     /// text. False when no HTML file is shown there.
-    pub(super) fn toggle_html(&mut self) -> bool {
+    fn toggle_html(&mut self) -> bool {
         let Some(path) = self.selected_path() else {
             return false;
         };

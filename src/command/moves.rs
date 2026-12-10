@@ -127,7 +127,7 @@ impl App {
     /// `MoveDown` / `MoveUp` in the current mode.
     /// [`Command::SelectRow`]: put the cursor of the current list on
     /// `row` (the last row if there are fewer).
-    pub(super) fn select_row(&mut self, row: usize) {
+    fn select_row(&mut self, row: usize) {
         match &mut self.mode {
             Mode::Changes { selected, .. }
             | Mode::MyChanges { selected, .. }
@@ -145,7 +145,7 @@ impl App {
         self.move_by(row, true);
     }
 
-    pub(super) fn move_by(&mut self, n: usize, down: bool) {
+    fn move_by(&mut self, n: usize, down: bool) {
         match &mut self.mode {
             Mode::Filer | Mode::Visual { .. } => {
                 for _ in 0..n {
@@ -254,7 +254,7 @@ impl App {
     /// screens) of the text area at the last draw, stopping at the end.
     /// In the file list and the agent changes list the cursor moves by `n`
     /// screens of rows.
-    pub(super) fn scroll_pages(&mut self, n: usize, half: bool, down: bool) {
+    fn scroll_pages(&mut self, n: usize, half: bool, down: bool) {
         let height = match self.mode {
             Mode::Viewer { .. } => self.viewer_size.map(|(_, h)| h),
             Mode::Filer | Mode::Changes { .. } | Mode::MyChanges { .. } | Mode::Help { .. } => {

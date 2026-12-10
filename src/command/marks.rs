@@ -51,7 +51,7 @@ impl App {
 
     /// Open the pattern prompt for `kind`; the mask prompt starts with
     /// the mask in effect, to edit it.
-    pub(super) fn start_pattern(&mut self, kind: PatternKind) {
+    fn start_pattern(&mut self, kind: PatternKind) {
         let buffer = match kind {
             PatternKind::Mask => self
                 .current_pane()
@@ -67,7 +67,7 @@ impl App {
     /// Carry out the pattern `text` typed for `kind` on the active pane.
     /// Marks act on the listed entries only, never on ones a filter hides,
     /// and on files only unless the pattern ends in `/` ([`Pattern`]).
-    pub(super) fn apply_pattern(&mut self, kind: PatternKind, text: &str) {
+    fn apply_pattern(&mut self, kind: PatternKind, text: &str) {
         let pattern = Pattern::parse(text);
         if kind == PatternKind::Mask {
             self.set_mask(pattern);
@@ -104,7 +104,7 @@ impl App {
     }
 
     /// `*`: mark every listed entry that is not marked and unmark the rest.
-    pub(super) fn invert_marks(&mut self) {
+    fn invert_marks(&mut self) {
         let pane = self.current_pane_mut();
         let listed: Vec<PathBuf> = pane.items.iter().map(|e| e.path().to_path_buf()).collect();
         for path in listed {
@@ -179,7 +179,7 @@ impl App {
 
     /// Comparing contents is done: mark what differs, if both panes still
     /// show the folders compared.
-    pub(super) fn finish_compare(
+    fn finish_compare(
         &mut self,
         out: crate::compare::Outcome,
         res: Result<(), crate::compare::ContentsError>,
@@ -227,12 +227,7 @@ impl App {
 
     /// Mark what [`crate::compare`] found to differ in both panes and say
     /// how many.
-    pub(super) fn mark_compared(
-        &mut self,
-        mut out: crate::compare::Outcome,
-        by: CompareBy,
-        origin: Origin,
-    ) {
+    fn mark_compared(&mut self, mut out: crate::compare::Outcome, by: CompareBy, origin: Origin) {
         let ignore_case = self.left.ignores_case() && self.right.ignores_case();
         self.left.marked = out.left.iter().cloned().collect();
         self.right.marked = out.right.iter().cloned().collect();
@@ -256,7 +251,7 @@ impl App {
 
     /// `|`: list only the entries matching `mask` (and the folders) in
     /// the active pane, or all again with `None`.
-    pub(super) fn set_mask(&mut self, mask: Option<Pattern>) {
+    fn set_mask(&mut self, mask: Option<Pattern>) {
         let pane = self.current_pane_mut();
         if let Err(e) = pane.set_mask(mask) {
             let dir = pane.current_dir().to_path_buf();
