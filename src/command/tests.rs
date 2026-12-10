@@ -1,7 +1,9 @@
 use super::*;
-use crate::app::{Hiding, MessageLevel};
-use crate::fs_utils::SortBy;
-use crate::text_view::{PreviewContent, Renderer};
+use crate::app::{media_flags, prefetch_paths, Hiding, MessageLevel, Pane};
+use crate::diff;
+use crate::drop::{DropChoice, DropFrom};
+use crate::fs_utils::{SortBy, DIRS_FIRST_ROW, REVERSE_ROW};
+use crate::text_view::{self, PreviewContent, Renderer, TextDoc};
 use ratatui_image::picker::Picker;
 use std::fs;
 use std::path::Path;
