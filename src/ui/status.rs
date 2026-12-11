@@ -103,10 +103,10 @@ pub(super) fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
     // Reading an archive to enter it (`Esc` stops it before the rest).
     // Reading a folder to go there, likewise.
     let task = [
-        app.archives.line(),
-        app.dir_open.line(),
-        app.sizes.line(),
-        app.tasks.line(),
+        app.background.archives.line(),
+        app.background.dir_open.line(),
+        app.background.sizes.line(),
+        app.background.tasks.line(),
         app.git_line(),
     ]
     .into_iter()

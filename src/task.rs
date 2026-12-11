@@ -322,7 +322,7 @@ struct Running {
     handle: Option<JoinHandle<()>>,
 }
 
-/// The running task and those waiting ([`App::tasks`]).
+/// The running task and those waiting ([`crate::app::Background::tasks`]).
 pub struct Tasks {
     queue: VecDeque<Task>,
     running: Option<Running>,
@@ -619,14 +619,14 @@ impl App {
     /// Queue `task` and start it if none runs. Refused (with a message)
     /// when too many wait; whether it was queued.
     pub fn queue_task(&mut self, task: Task) -> bool {
-        if self.tasks.queue.len() >= MAX_QUEUED {
+        if self.background.tasks.queue.len() >= MAX_QUEUED {
             self.notify_error(Tr::new(
                 "Too many copies waiting; try again when some are done",
                 "待っているコピーが多すぎる。いくつか終わってからもう一度",
             ));
             return false;
         }
-        self.tasks.queue.push_back(task);
+        self.background.tasks.queue.push_back(task);
         self.start_tasks();
         true
     }
@@ -634,15 +634,15 @@ impl App {
     /// Start the next waiting task while none runs. Without threads (tests)
     /// each runs to its end at once.
     fn start_tasks(&mut self) {
-        while self.tasks.running.is_none() {
-            let Some(mut task) = self.tasks.queue.pop_front() else {
+        while self.background.tasks.running.is_none() {
+            let Some(mut task) = self.background.tasks.queue.pop_front() else {
                 return;
             };
             let Some(work) = task.work.take() else {
                 continue;
             };
             task.started.store(true, Ordering::SeqCst);
-            if !self.tasks.threaded {
+            if !self.background.tasks.threaded {
                 let outcome = work(&mut *self.progress);
                 self.finish_task(task, outcome);
                 continue;
@@ -653,7 +653,11 @@ impl App {
                 now: Arc::clone(&now),
                 cancel: Arc::clone(&cancel),
             };
-            let (tx, id, flag) = (self.tasks.tx.clone(), task.id, Arc::clone(&cancel));
+            let (tx, id, flag) = (
+                self.background.tasks.tx.clone(),
+                task.id,
+                Arc::clone(&cancel),
+            );
             let spawned = std::thread::Builder::new()
                 .name(format!("kura-task-{id}"))
                 .spawn(move || {
@@ -665,7 +669,7 @@ impl App {
                 });
             match spawned {
                 Ok(handle) => {
-                    self.tasks.running = Some(Running {
+                    self.background.tasks.running = Some(Running {
                         task,
                         now,
                         cancel,
@@ -685,8 +689,8 @@ impl App {
     /// whose time is up. Whether the screen needs drawing (always while a
     /// task runs: its progress).
     pub fn collect_tasks(&mut self) -> bool {
-        let mut changed = self.tasks.running.is_some();
-        while let Ok((id, outcome)) = self.tasks.rx.try_recv() {
+        let mut changed = self.background.tasks.running.is_some();
+        while let Ok((id, outcome)) = self.background.tasks.rx.try_recv() {
             self.end_running(id, outcome);
             changed = true;
         }
@@ -695,10 +699,10 @@ impl App {
 
     /// The running task `id` gave `outcome`: finish it, start the next.
     fn end_running(&mut self, id: u64, outcome: Outcome) {
-        let running = match self.tasks.running.take() {
+        let running = match self.background.tasks.running.take() {
             Some(r) if r.task.id == id => r,
             other => {
-                self.tasks.running = other;
+                self.background.tasks.running = other;
                 return;
             }
         };
@@ -714,10 +718,10 @@ impl App {
     fn finish_task(&mut self, mut task: Task, outcome: Outcome) {
         // The folder totals (`I`) holding what it wrote are out of date.
         for place in &task.touches.writes {
-            self.sizes.invalidate(place);
+            self.background.sizes.invalidate(place);
         }
         // And the free space of the disks.
-        self.free_space.forget();
+        self.background.free_space.forget();
         let mut entry = json!({ "id": task.id, "job": job_name(task.job), "items": task.items });
         match outcome {
             Outcome::Done(finish) => {
@@ -738,7 +742,7 @@ impl App {
                 ));
             }
         }
-        self.tasks.remember(entry);
+        self.background.tasks.remember(entry);
         let responder = task
             .reply
             .take()
@@ -751,8 +755,8 @@ impl App {
         // A preview held while the copy used its host.
         self.sync_text_preview();
         // Hidden by the progress of the next task, so shown after it.
-        let more = !self.tasks.queue.is_empty();
-        self.tasks.last_done = self
+        let more = !self.background.tasks.queue.is_empty();
+        self.background.tasks.last_done = self
             .message
             .as_ref()
             .filter(|m| more && m.level == MessageLevel::Info)
@@ -767,15 +771,15 @@ impl App {
         if self.cancel_archive() || self.cancel_dir_open() {
             return;
         }
-        if self.sizes.cancel() {
+        if self.background.sizes.cancel() {
             self.notify_info(crate::dir_size::STOPPED);
             return;
         }
         // A copy or the like first: its line comes first.
-        if !self.tasks.active() && self.cancel_slow_git() {
+        if !self.background.tasks.active() && self.cancel_slow_git() {
             return;
         }
-        self.tasks.cancel();
+        self.background.tasks.cancel();
     }
 
     /// kura quits: drop the tasks waiting, cancel the running one and
@@ -786,11 +790,11 @@ impl App {
     }
 
     fn shutdown_within(&mut self, wait: Duration) -> Option<String> {
-        self.tasks.queue.clear();
-        let running = self.tasks.running.as_ref()?;
+        self.background.tasks.queue.clear();
+        let running = self.background.tasks.running.as_ref()?;
         running.cancel.store(true, Ordering::SeqCst);
         let id = running.task.id;
-        if let Ok((done, outcome)) = self.tasks.rx.recv_timeout(wait) {
+        if let Ok((done, outcome)) = self.background.tasks.rx.recv_timeout(wait) {
             if done == id {
                 self.end_running(id, outcome);
                 return None;
@@ -798,7 +802,7 @@ impl App {
         }
         // Still in a file (a large local one cannot be cut short): its
         // part file is left under its own name, never the real one.
-        let running = self.tasks.running.as_ref()?;
+        let running = self.background.tasks.running.as_ref()?;
         let partial = running.now.lock().ok().and_then(|s| s.partial.clone());
         let dst_host = running.task.dst_host.as_deref();
         Some(left_over(
@@ -1191,7 +1195,7 @@ mod threaded {
         let mut app = App::with_panes(picker, src.clone(), dst.clone(), root.clone()).unwrap();
         app.left = Pane::with_fs(Arc::clone(&fs), Location::Local(src.clone())).unwrap();
         app.right = Pane::with_fs(fs, Location::Local(dst.clone())).unwrap();
-        app.tasks.threaded = true;
+        app.background.tasks.threaded = true;
         World {
             _tmp: tmp,
             src,
@@ -1217,7 +1221,7 @@ mod threaded {
     /// Collect until no task runs or waits (at most 10 s).
     fn finish(app: &mut App) {
         let start = Instant::now();
-        while app.tasks.active() {
+        while app.background.tasks.active() {
             assert!(start.elapsed() < Duration::from_secs(10), "still running");
             app.collect_tasks();
             std::thread::sleep(Duration::from_millis(5));
@@ -1229,6 +1233,7 @@ mod threaded {
         let start = Instant::now();
         loop {
             let now = app
+                .background
                 .tasks
                 .running
                 .as_ref()
@@ -1256,9 +1261,12 @@ mod threaded {
         let _ = app.apply(Command::CopyToOther);
         // Queued: the marks are gone at once, the copy is held at `a`.
         assert!(app.left.marked.is_empty());
-        assert!(app.tasks.active());
+        assert!(app.background.tasks.active());
         reported(app);
-        assert_eq!(app.tasks.line().unwrap(), "Copying 1/2 a  Esc: cancel");
+        assert_eq!(
+            app.background.tasks.line().unwrap(),
+            "Copying 1/2 a  Esc: cancel"
+        );
 
         // kura answers meanwhile.
         let (responder, answer) = Responder::channel();
@@ -1283,8 +1291,13 @@ mod threaded {
         // `c` is untouched, and copying from what is read is fine: queued.
         select(app, "c");
         let _ = app.apply(Command::CopyToOther);
-        assert_eq!(app.tasks.count(), 2);
-        assert!(app.tasks.line().unwrap().ends_with("(+1 queued)"));
+        assert_eq!(app.background.tasks.count(), 2);
+        assert!(app
+            .background
+            .tasks
+            .line()
+            .unwrap()
+            .ends_with("(+1 queued)"));
 
         // `Esc` in the file list cancels the running copy at its next
         // file; `a` is done by then, `b` is not copied. The one waiting
@@ -1295,6 +1308,7 @@ mod threaded {
         assert_eq!(cmd, Command::CancelTask);
         let _ = app.apply(cmd);
         assert!(app
+            .background
             .tasks
             .line()
             .unwrap()
@@ -1325,7 +1339,7 @@ mod threaded {
             action: "copy_to_other".into(),
             count: 1,
         };
-        app.tasks.reply_after = Duration::from_millis(100);
+        app.background.tasks.reply_after = Duration::from_millis(100);
         app.handle_incoming(request.clone(), responder);
         // Answered by the timer although the event loop does not run.
         let data = answer
@@ -1342,13 +1356,13 @@ mod threaded {
         assert!(w.dst.join("a").exists());
         // How it ended is in the state afterwards.
         assert_eq!(
-            app.tasks.finished(),
+            app.background.tasks.finished(),
             json!([{"id": 1, "job": "copy", "items": 1, "result": "ok",
                     "done": 1, "failed": 0, "skipped": 0}])
         );
 
         // Done within the time: the answer is the result, as before.
-        app.tasks.reply_after = Duration::from_secs(60);
+        app.background.tasks.reply_after = Duration::from_secs(60);
         select(app, "b");
         let (responder, answer) = Responder::channel();
         app.handle_incoming(request, responder);
@@ -1389,7 +1403,7 @@ mod threaded {
         });
         assert_eq!(app.shutdown_tasks(), None);
         opener.join().unwrap();
-        assert!(!app.tasks.active());
+        assert!(!app.background.tasks.active());
         assert!(w.dst.join("a").exists());
         assert!(!w.dst.join("b").exists());
         assert_eq!(app.undo.len(), 1);
@@ -1405,7 +1419,7 @@ mod threaded {
         // disk): it is written under a part name, never as `a`.
         let start = Instant::now();
         let partial = loop {
-            let now = Arc::clone(&app.tasks.running.as_ref().unwrap().now);
+            let now = Arc::clone(&app.background.tasks.running.as_ref().unwrap().now);
             if let Some(p) = now.lock().unwrap().partial.clone() {
                 break p;
             }
@@ -1424,7 +1438,11 @@ mod threaded {
         assert!(!w.dst.join("a").exists());
         // Let the thread end before the folders go.
         fs::write(&w.gate, "").unwrap();
-        let _ = app.tasks.rx.recv_timeout(Duration::from_secs(10));
+        let _ = app
+            .background
+            .tasks
+            .rx
+            .recv_timeout(Duration::from_secs(10));
     }
 
     #[test]
@@ -1434,9 +1452,12 @@ mod threaded {
         app.switch_pane();
         let _ = app.apply(Command::OfferDrop(vec![w.src.join("a")]));
         let _ = app.apply(Command::DropChoose(crate::drop::DropChoice::Copy));
-        assert!(app.tasks.active());
+        assert!(app.background.tasks.active());
         reported(app);
-        assert_eq!(app.tasks.line().unwrap(), "Copying 1/1 a  Esc: cancel");
+        assert_eq!(
+            app.background.tasks.line().unwrap(),
+            "Copying 1/1 a  Esc: cancel"
+        );
         fs::write(&w.gate, "").unwrap();
         finish(app);
         assert!(w.dst.join("a").exists());
@@ -1453,7 +1474,8 @@ mod threaded {
         let app = &mut w.app;
         // A move of `src` to elsewhere: what is put in it could go with
         // the move's clean-up.
-        app.tasks
+        app.background
+            .tasks
             .hold_for_tests(vec![Location::Local(w.src.clone())]);
         let _ = app.apply(Command::MakeDirStart);
         for c in "new".chars() {
@@ -1469,14 +1491,15 @@ mod threaded {
         // Nor pasted into: a folder being copied into `dst`.
         fs::create_dir(w.dst.join("sub")).unwrap();
         app.right = Pane::new(w.dst.join("sub")).unwrap();
-        app.tasks = Tasks::default();
-        app.tasks
+        app.background.tasks = Tasks::default();
+        app.background
+            .tasks
             .hold_for_tests(vec![Location::Local(w.dst.join("sub"))]);
         let _ = app.apply(Command::CopyToOther);
-        assert_eq!(app.tasks.count(), 1, "not queued");
+        assert_eq!(app.background.tasks.count(), 1, "not queued");
         assert_eq!(text(app), "Busy: sub is being copied, moved or deleted");
         // Elsewhere both work.
-        app.tasks = Tasks::default();
+        app.background.tasks = Tasks::default();
         let _ = app.apply(Command::OpenEditor);
         assert_eq!(app.pending.edit.as_deref(), Some(w.src.join("a").as_path()));
     }
@@ -1493,7 +1516,10 @@ mod threaded {
         app.right = Pane::with_fs(Arc::new(busy), Location::Local(w.dst.clone())).unwrap();
         select(app, "a");
         let _ = app.apply(Command::CopyToOther);
-        assert!(!app.tasks.active(), "not planned as if `a` were free");
+        assert!(
+            !app.background.tasks.active(),
+            "not planned as if `a` were free"
+        );
         assert!(!matches!(app.mode, crate::mode::Mode::PasteConflict { .. }));
         assert_eq!(
             text(app),
@@ -1539,13 +1565,13 @@ mod threaded {
         mark(app, &["a", "b"]);
         let _ = app.apply(Command::Delete(crate::delete_confirm::DeleteKind::Normal));
         let _ = app.apply(Command::ConfirmDelete);
-        assert!(app.tasks.active());
+        assert!(app.background.tasks.active());
         let start = Instant::now();
-        while app.tasks.line().unwrap() != "Moving to Trash 1/2 a  Esc: cancel" {
+        while app.background.tasks.line().unwrap() != "Moving to Trash 1/2 a  Esc: cancel" {
             assert!(
                 start.elapsed() < Duration::from_secs(10),
                 "{:?}",
-                app.tasks.line()
+                app.background.tasks.line()
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1562,8 +1588,8 @@ mod threaded {
         assert_eq!(text(app), "Move to Trash cancelled (moved 1, failed 0)");
         // What went is recorded, to be put back with `u`.
         assert_eq!(app.undo.len(), 1);
-        assert_eq!(app.tasks.finished()[0]["job"], "trash");
-        assert_eq!(app.tasks.finished()[0]["result"], "cancelled");
+        assert_eq!(app.background.tasks.finished()[0]["job"], "trash");
+        assert_eq!(app.background.tasks.finished()[0]["result"], "cancelled");
     }
 
     #[test]
@@ -1577,7 +1603,7 @@ mod threaded {
         mark(app, &["a", "b"]);
         let _ = app.apply(Command::Delete(crate::delete_confirm::DeleteKind::Normal));
         let _ = app.apply(Command::ConfirmDelete);
-        assert!(app.tasks.active());
+        assert!(app.background.tasks.active());
         let shown = |app: &App, name: &str| app.left.items.iter().any(|e| e.file_name() == name);
         let event = |app: &mut App, name: &str| {
             fs::write(w.src.join(name), "").unwrap();
@@ -1646,16 +1672,22 @@ mod threaded {
         ));
         let _ = app.apply(Command::ConfirmDelete);
         let start = Instant::now();
-        while !app.tasks.line().unwrap().starts_with("Deleting ") {
+        while !app
+            .background
+            .tasks
+            .line()
+            .unwrap()
+            .starts_with("Deleting ")
+        {
             assert!(
                 start.elapsed() < Duration::from_secs(10),
                 "{:?}",
-                app.tasks.line()
+                app.background.tasks.line()
             );
             std::thread::sleep(Duration::from_millis(5));
         }
         // The event loop goes on: `kura msg state` lists it.
-        let state = app.tasks.state(&|_| true);
+        let state = app.background.tasks.state(&|_| true);
         assert_eq!(state[0]["job"], "delete");
         // Not moved away meanwhile.
         app.right = Pane::new(w.dst.clone()).unwrap();
@@ -1676,13 +1708,19 @@ mod threaded {
         fs::write(w.dst.join("b"), "b").unwrap();
         app.right.refresh().unwrap();
         let _ = app.apply(Command::Compare(crate::compare::CompareBy::Contents));
-        assert!(app.tasks.active());
+        assert!(app.background.tasks.active());
         let start = Instant::now();
-        while !app.tasks.line().unwrap().starts_with("Comparing 1/2 a") {
+        while !app
+            .background
+            .tasks
+            .line()
+            .unwrap()
+            .starts_with("Comparing 1/2 a")
+        {
             assert!(
                 start.elapsed() < Duration::from_secs(10),
                 "{:?}",
-                app.tasks.line()
+                app.background.tasks.line()
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1722,7 +1760,7 @@ mod threaded {
         fs::write(w.dst.join("a"), "A").unwrap();
         app.right.refresh().unwrap();
         let _ = app.apply(Command::Compare(crate::compare::CompareBy::Contents));
-        assert!(app.tasks.active());
+        assert!(app.background.tasks.active());
         // Deleting from a folder being compared is refused as before, and
         // says why.
         select(app, "a");
@@ -1735,7 +1773,8 @@ mod threaded {
         let _ = app.apply(Command::Undo);
         assert_eq!(text(app), "Wait until the comparison (=) finishes");
         // A copy waiting there too: its message, which says more.
-        app.tasks
+        app.background
+            .tasks
             .hold_for_tests(vec![Location::Local(w.src.clone())]);
         let _ = app.apply(Command::MoveToOther);
         assert_eq!(text(app), "Busy: a is being copied, moved or deleted");
@@ -1752,9 +1791,10 @@ mod threaded {
         fs::write(w.dst.join("a"), "A").unwrap();
         app.right.refresh().unwrap();
         let _ = app.apply(Command::Compare(crate::compare::CompareBy::Contents));
-        assert!(app.tasks.active());
+        assert!(app.background.tasks.active());
         // `b` is copied too, `a` only compared.
-        app.tasks
+        app.background
+            .tasks
             .hold_for_tests(vec![Location::Local(w.src.join("b"))]);
         for name in ["a", "b"] {
             select(app, name);
@@ -1784,7 +1824,7 @@ mod threaded {
         let mut w = world();
         let app = &mut w.app;
         for _ in 0..MAX_QUEUED {
-            app.tasks.hold_for_tests(Vec::new());
+            app.background.tasks.hold_for_tests(Vec::new());
         }
         select(app, "a");
         let _ = app.apply(Command::ToggleMark);
@@ -1796,7 +1836,7 @@ mod threaded {
             "Too many copies waiting; try again when some are done"
         );
         assert_eq!(app.left.marked.len(), 2, "kept for another try");
-        assert_eq!(app.tasks.count(), MAX_QUEUED);
+        assert_eq!(app.background.tasks.count(), MAX_QUEUED);
     }
 
     #[test]

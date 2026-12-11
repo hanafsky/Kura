@@ -219,7 +219,8 @@ impl App {
             .map(DirRow::new)
             .collect();
         let now = std::time::Instant::now();
-        self.dir_checks
+        self.background
+            .dir_checks
             .ask_all(items.iter().map(|r| &r.location), now);
         if items.is_empty() {
             let text = match crate::hints::filer_key(&self.keymap, "toggle_bookmark", 'b') {
@@ -268,7 +269,8 @@ impl App {
             .map(DirRow::new)
             .collect();
         let now = std::time::Instant::now();
-        self.dir_checks
+        self.background
+            .dir_checks
             .ask_all(fresh.iter().map(|r| &r.location), now);
         if let Mode::Dirs {
             items, selected, ..

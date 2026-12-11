@@ -72,14 +72,15 @@ impl App {
             Command::ConfirmBulkRename => self.confirm_bulk_rename(),
             // What undo checks may be changing meanwhile.
             // Errors: an info would be hidden by the copy's progress.
-            Command::Undo if filer && self.tasks.active() => {
-                self.notify_error(self.tasks.wait_text());
+            Command::Undo if filer && self.background.tasks.active() => {
+                self.notify_error(self.background.tasks.wait_text());
             }
             Command::ConfirmUndo
-                if matches!(self.mode, Mode::ConfirmUndo { .. }) && self.tasks.active() =>
+                if matches!(self.mode, Mode::ConfirmUndo { .. })
+                    && self.background.tasks.active() =>
             {
                 self.mode = Mode::Filer;
-                self.notify_error(self.tasks.wait_text());
+                self.notify_error(self.background.tasks.wait_text());
             }
             Command::Undo if filer => match self.undo.last() {
                 Some(record) => {

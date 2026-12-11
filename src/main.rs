@@ -223,7 +223,7 @@ fn run(
     let res = run_app(&mut terminal, &mut app, detected.typeahead, &ipc_rx);
     // A copy still running is cancelled (said in the status line while
     // it stops); what it did is recorded.
-    if app.tasks.cancel() {
+    if app.background.tasks.cancel() {
         let _ = terminal.draw(|f| ui::ui(f, &mut app));
     }
     let left_over = app.shutdown_tasks();

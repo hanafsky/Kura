@@ -144,7 +144,7 @@ impl App {
         let (left, right) = (self.left.location.clone(), self.right.location.clone());
         let written = [&left, &right]
             .into_iter()
-            .find(|p| self.tasks.busy(p, false));
+            .find(|p| self.background.tasks.busy(p, false));
         if let Some(place) = written {
             let name = crate::actions::display_name(place.path());
             self.notify_error(tt!(
@@ -172,6 +172,7 @@ impl App {
             }))
         });
         let task = self
+            .background
             .tasks
             .task(crate::progress::Job::Compare, files, touches, work);
         self.queue_task(task);

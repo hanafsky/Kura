@@ -956,8 +956,8 @@ pub struct Opening {
     name: String,
 }
 
-/// The archives entered ([`App::archives`]): the one being read, and the
-/// tables of contents kept.
+/// The archives entered ([`crate::app::Background::archives`]): the one
+/// being read, and the tables of contents kept.
 pub struct Archives {
     opening: Option<Opening>,
     /// Most recent last: the archive, its stamp and its tree.
@@ -1060,18 +1060,18 @@ impl crate::app::App {
         let left = self.active == crate::mode::PaneType::Left;
         // Kept when the listing says the archive is the same; opening a
         // member checks it again ([`CHANGED`]).
-        if let Some((stamp, tree)) = self.archives.cached(&outer, stamp) {
+        if let Some((stamp, tree)) = self.background.archives.cached(&outer, stamp) {
             self.open_archive(base, outer, stamp, tree);
             return true;
         }
         // A copy holds the host's only connection.
         if let Some(host) = outer.host() {
-            if self.tasks.uses_host(host) {
+            if self.background.tasks.uses_host(host) {
                 self.notify_error(crate::sftp::BUSY);
                 return true;
             }
         }
-        self.archives.cancel();
+        self.background.archives.cancel();
         let stream_max = outer.host().map(|_| self.preview.remote_max());
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1079,7 +1079,7 @@ impl crate::app::App {
             .file_name()
             .map(|n| archive::shown(&n.to_string_lossy()))
             .unwrap_or_default();
-        self.archives.opening = Some(Opening {
+        self.background.archives.opening = Some(Opening {
             left,
             from,
             outer,
@@ -1107,12 +1107,12 @@ impl crate::app::App {
             });
             let _ = tx.send(read);
         };
-        if self.archives.threaded {
+        if self.background.archives.threaded {
             let spawned = std::thread::Builder::new()
                 .name("kura-archive".into())
                 .spawn(work);
             if let Err(e) = spawned {
-                self.archives.opening = None;
+                self.background.archives.opening = None;
                 let place = self.current_pane().location.path().to_path_buf();
                 self.notify_error(crate::app::fs_error_message(&e, &place));
             }
@@ -1147,7 +1147,7 @@ impl crate::app::App {
     /// the pane still shows the folder it is in. Called in the event loop;
     /// whether the screen changed.
     pub fn poll_archive(&mut self) -> bool {
-        let Some(opening) = self.archives.opening.as_ref() else {
+        let Some(opening) = self.background.archives.opening.as_ref() else {
             return false;
         };
         let read = match opening.rx.try_recv() {
@@ -1155,7 +1155,7 @@ impl crate::app::App {
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => None,
         };
-        let Some(opening) = self.archives.opening.take() else {
+        let Some(opening) = self.background.archives.opening.take() else {
             return false;
         };
         let tree = match read {
@@ -1172,7 +1172,8 @@ impl crate::app::App {
             Some(Ok((stamp, tree))) => (stamp, Arc::new(tree)),
         };
         let (stamp, tree) = tree;
-        self.archives
+        self.background
+            .archives
             .keep(opening.outer.clone(), stamp, Arc::clone(&tree));
         // The pane moved on meanwhile: kept for the next time only.
         let left = self.active == crate::mode::PaneType::Left;
@@ -1195,7 +1196,7 @@ impl crate::app::App {
 
     /// `Esc`: stop reading an archive; whether one was read.
     pub fn cancel_archive(&mut self) -> bool {
-        if self.archives.cancel() {
+        if self.background.archives.cancel() {
             self.notify_info(STOPPED);
             return true;
         }

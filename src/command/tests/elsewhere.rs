@@ -200,7 +200,7 @@ fn local_only_features_refuse() {
         assert!(matches!(app.mode, Mode::Filer));
     }
     // `C` handed nothing to a clipboard tool.
-    assert!(!app.clip_files.running);
+    assert!(!app.background.clip_files.running);
     assert_eq!(app.pending.edit, None);
     // Diff needs both panes local, whichever is active.
     app.switch_pane();
@@ -1160,7 +1160,7 @@ fn cancel_task_without_a_task_does_nothing() {
     assert!(app.message.is_none());
     assert!(matches!(app.mode, Mode::Filer));
     assert_eq!(app.current_pane().selected, before);
-    assert!(!app.tasks.active());
+    assert!(!app.background.tasks.active());
 }
 
 #[test]

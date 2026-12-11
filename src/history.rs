@@ -229,17 +229,17 @@ impl App {
     pub fn history_step(&mut self, n: usize, back: bool) {
         let now = Instant::now();
         let entries = self.current_pane().history.entries().to_vec();
-        self.dir_checks.ask_all(&entries, now);
+        self.background.dir_checks.ask_all(&entries, now);
         match self.history_target(n, back, now) {
             Some(index) => {
-                if let Some(mut agent) = self.dir_open.agent.clone() {
+                if let Some(mut agent) = self.background.dir_open.agent.clone() {
                     let to = &entries[index];
                     if !agent.checked.contains(to) {
                         if !self.agent_may_go(&agent.op, to) {
                             return;
                         }
                         agent.checked.push(to.clone());
-                        self.dir_open.agent = Some(agent);
+                        self.background.dir_open.agent = Some(agent);
                     }
                 }
                 self.go_to_history(index, Some((n, back)));
@@ -259,6 +259,7 @@ impl App {
     pub fn history_target(&self, n: usize, back: bool, now: Instant) -> Option<usize> {
         let history = &self.current_pane().history;
         let from = self
+            .background
             .dir_open
             .history_target(self.active == crate::mode::PaneType::Left)
             .unwrap_or(history.index());
@@ -269,7 +270,7 @@ impl App {
     /// current directory.
     pub fn open_history(&mut self) {
         let entries = self.current_pane().history.entries().to_vec();
-        self.dir_checks.ask_all(&entries, Instant::now());
+        self.background.dir_checks.ask_all(&entries, Instant::now());
         let history = &self.current_pane().history;
         let items: Vec<DirRow> = entries.into_iter().rev().map(DirRow::new).collect();
         let selected = items.len() - 1 - history.index();

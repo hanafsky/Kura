@@ -578,7 +578,7 @@ fn taken<'a>(
             busy.set(Some(e));
             true
         });
-        on_disk || app.tasks.writes(&place(host.as_deref(), p))
+        on_disk || app.background.tasks.writes(&place(host.as_deref(), p))
     }
 }
 
@@ -622,6 +622,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
     // what it would put there could be removed with that copy.
     let dst_dir = pending.planner.dst_dir().to_path_buf();
     if app
+        .background
         .tasks
         .inside_writes(&place(pending.hosts.dst.as_deref(), &dst_dir))
     {
@@ -707,7 +708,7 @@ fn continue_paste(app: &mut App, mut pending: PendingPaste) {
         true => crate::progress::Job::Move,
         false => crate::progress::Job::Copy,
     };
-    let mut task = app.tasks.task(job, items, touches, work);
+    let mut task = app.background.tasks.task(job, items, touches, work);
     task.dst_host = dst_host;
     // Refused when too many wait: the marks stay for another try.
     if app.queue_task(task) && clear_marks {
@@ -808,7 +809,7 @@ pub fn refuse_inside_writes(app: &mut App, path: &Path) -> bool {
 /// [`refuse_inside_writes`] for a place on any host.
 pub fn refuse_inside_writes_at(app: &mut App, place: &Location) -> bool {
     let path = place.path().to_path_buf();
-    if !app.tasks.inside_writes(place) {
+    if !app.background.tasks.inside_writes(place) {
         return false;
     }
     refuse_inside(app, &path);
@@ -828,7 +829,8 @@ fn refuse_busy_at(app: &mut App, location: &Location, paths: &[PathBuf], writing
     let busy: Vec<_> = paths
         .iter()
         .filter_map(|p| {
-            app.tasks
+            app.background
+                .tasks
                 .busy_with(&location.with_path(p.clone()), writing)
                 .map(|job| (p, job))
         })
@@ -898,7 +900,7 @@ pub fn delete_items(app: &mut App, items: &[PathBuf], kind: DeleteKind) {
             }),
         ),
     };
-    let mut task = app.tasks.task(job, items.len(), touches, work);
+    let mut task = app.background.tasks.task(job, items.len(), touches, work);
     task.dst_host = location.host().map(str::to_string);
     app.queue_task(task);
 }

@@ -742,6 +742,37 @@ impl TaskReloads {
     pub const EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 }
 
+/// What runs behind the event loop, and what it brought back: each of
+/// these starts work on a thread of its own (or a process), and the loop
+/// asks it every turn whether something came (`run_app` in
+/// [`crate::input`]). What is kept of the answers (folder totals, tables
+/// of contents, free space, folders that are there) lives with the work
+/// that brought it.
+pub struct Background {
+    /// Copies to the clipboard as files (`C`, see [`crate::clip_files`]).
+    pub clip_files: crate::clip_files::ClipFiles,
+    /// Copies and moves running in the background, and those waiting
+    /// ([`crate::task`]).
+    pub tasks: crate::task::Tasks,
+    /// Folder totals (`I`) and the walk adding one up ([`crate::dir_size`]).
+    pub sizes: crate::dir_size::Sizes,
+    /// The archive being read to enter it, and the tables of contents
+    /// kept ([`crate::archive_fs`]).
+    pub archives: crate::archive_fs::Archives,
+    /// The free space of the panes' disks ([`crate::free_space`]).
+    pub free_space: crate::free_space::FreeSpace,
+    /// Whether the folders of the lists (`H`, `B`, `z`) and of `Ctrl-o` /
+    /// `Ctrl-i` are there, asked in the background ([`crate::dir_check`]).
+    pub dir_checks: crate::dir_check::DirChecks,
+    /// A local folder from those being read in the background to show it.
+    pub dir_open: crate::dir_check::DirOpen,
+    /// Watcher reloads of the panes a task writes in ([`TaskReloads`]):
+    /// what the loop puts off while [`Background::tasks`] is busy.
+    pub task_reloads: TaskReloads,
+    /// Commands running in the background ([`crate::external`]).
+    pub external_jobs: crate::external::Jobs,
+}
+
 /// What [`App::apply`] asks the event loop to do once it gets control back:
 /// the loop owns the terminal, which an editor, a player, a command or `ssh`
 /// needs meanwhile. The loop takes each (`run_command` in [`crate::input`]);
@@ -984,8 +1015,6 @@ pub struct App {
     /// `PATH` the video player is looked up in (the environment's; tests
     /// set their own).
     pub video_path_var: Option<std::ffi::OsString>,
-    /// Copies to the clipboard as files (`C`, see [`crate::clip_files`]).
-    pub clip_files: crate::clip_files::ClipFiles,
     /// Opens a file with the default application (`o`, and `e` on Office
     /// documents / PDF). [`crate::media::open_external`]; tests swap it so
     /// that no application is launched.
@@ -1017,23 +1046,9 @@ pub struct App {
     /// [`crate::task::Tasks::threaded`] off); a task on its thread reports
     /// to the status line instead.
     pub progress: Box<dyn crate::progress::Progress>,
-    /// Copies and moves running in the background, and those waiting
-    /// ([`crate::task`]).
-    pub tasks: crate::task::Tasks,
-    /// Folder totals (`I`) and the walk adding one up ([`crate::dir_size`]).
-    pub sizes: crate::dir_size::Sizes,
-    /// The archive being read to enter it, and the tables of contents
-    /// kept ([`crate::archive_fs`]).
-    pub archives: crate::archive_fs::Archives,
-    /// The free space of the panes' disks ([`crate::free_space`]).
-    pub free_space: crate::free_space::FreeSpace,
-    /// Whether the folders of the lists (`H`, `B`, `z`) and of `Ctrl-o` /
-    /// `Ctrl-i` are there, asked in the background ([`crate::dir_check`]).
-    pub dir_checks: crate::dir_check::DirChecks,
-    /// A local folder from those being read in the background to show it.
-    pub dir_open: crate::dir_check::DirOpen,
-    /// Watcher reloads of the panes a task writes in ([`TaskReloads`]).
-    pub task_reloads: TaskReloads,
+    /// What runs behind the event loop, and what it brought back
+    /// ([`Background`]).
+    pub background: Background,
     /// Keys changed by the config file, shown by the key help (`?`); the
     /// key translation has its own copy. Empty (the defaults) in tests.
     pub keymap: crate::keymap::Keymap,
@@ -1043,8 +1058,6 @@ pub struct App {
     /// External commands of the config file (`[[commands]]`); none in
     /// tests unless they set their own.
     pub externals: Vec<crate::external::External>,
-    /// Commands running in the background.
-    pub jobs: crate::external::Jobs,
     /// The config file, read again by `Ctrl-r` ([`crate::reload`]); no
     /// file in tests unless they set one.
     pub config_file: crate::config::InUse,
@@ -1102,7 +1115,6 @@ impl App {
             last_search: None,
             pending: Pending::default(),
             video_path_var: std::env::var_os("PATH"),
-            clip_files: crate::clip_files::ClipFiles::default(),
             open_external: crate::media::open_external,
             session_start: SystemTime::now(),
             text: TextViews {
@@ -1142,13 +1154,17 @@ impl App {
             connections: Vec::new(),
             ssh_config: SshConfig::from_env(),
             progress: Box::new(crate::progress::Silent),
-            tasks: crate::task::Tasks::default(),
-            sizes: crate::dir_size::Sizes::default(),
-            archives: crate::archive_fs::Archives::default(),
-            free_space: crate::free_space::FreeSpace::default(),
-            dir_checks: crate::dir_check::DirChecks::default(),
-            dir_open: crate::dir_check::DirOpen::default(),
-            task_reloads: TaskReloads::default(),
+            background: Background {
+                clip_files: crate::clip_files::ClipFiles::default(),
+                tasks: crate::task::Tasks::default(),
+                sizes: crate::dir_size::Sizes::default(),
+                archives: crate::archive_fs::Archives::default(),
+                free_space: crate::free_space::FreeSpace::default(),
+                dir_checks: crate::dir_check::DirChecks::default(),
+                dir_open: crate::dir_check::DirOpen::default(),
+                task_reloads: TaskReloads::default(),
+                external_jobs: crate::external::Jobs::default(),
+            },
             keymap: crate::keymap::Keymap::default(),
             guard: AiGuard {
                 policy: crate::guard::Policy::only(&launch_dir),
@@ -1160,7 +1176,6 @@ impl App {
                 last_refusal: None,
             },
             externals: Vec::new(),
-            jobs: crate::external::Jobs::default(),
             config_file: crate::config::InUse::default(),
             undo: crate::undo::UndoLog::default(),
             journal: crate::human_log::Journal::off(),
@@ -1445,13 +1460,13 @@ impl App {
                         .iter()
                         .any(|pane| pane.location == place)
                     {
-                        self.sizes.touched(&place);
+                        self.background.sizes.touched(&place);
                     } else {
-                        self.sizes.invalidate(&place);
+                        self.background.sizes.invalidate(&place);
                     }
                 }
             }
-            _ => self.sizes.clear(),
+            _ => self.background.sizes.clear(),
         }
         let log = match event {
             FsEvent::Changed(paths) => self.agent.touches_changes_log(paths),
@@ -1471,10 +1486,10 @@ impl App {
     /// less than [`TaskReloads::EVERY`] ago. Whether it was handled so.
     fn reload_under_task(&mut self, i: usize, now: std::time::Instant) -> bool {
         let pane = if i == 0 { &self.left } else { &self.right };
-        if !self.tasks.busy(&pane.location, false) {
+        if !self.background.tasks.busy(&pane.location, false) {
             return false;
         }
-        let r = &mut self.task_reloads;
+        let r = &mut self.background.task_reloads;
         if r.last[i].is_some_and(|t| now.duration_since(t) < TaskReloads::EVERY) {
             r.pending[i] = true;
             return true;
@@ -1487,7 +1502,7 @@ impl App {
             &mut self.right
         };
         let reloaded = pane.reload();
-        self.sizes.listed(&pane.location, &pane.items);
+        self.background.sizes.listed(&pane.location, &pane.items);
         if let Err(e) = reloaded {
             let msg = fs_error_message(&e, pane.current_dir());
             self.notify_error(msg);
@@ -1502,13 +1517,13 @@ impl App {
     pub fn reload_put_off(&mut self, now: std::time::Instant) -> bool {
         let mut any = false;
         for i in 0..2 {
-            let r = &self.task_reloads;
+            let r = &self.background.task_reloads;
             let due = r.pending[i]
                 && r.last[i].is_none_or(|t| now.duration_since(t) >= TaskReloads::EVERY);
             if !due {
                 continue;
             }
-            self.task_reloads.pending[i] = false;
+            self.background.task_reloads.pending[i] = false;
             any = true;
             if !self.reload_under_task(i, now) {
                 // The task ended meanwhile: as usual, git too.
@@ -1521,8 +1536,8 @@ impl App {
     /// Re-read both panes by hand (`R`), e.g. with `KURA_WATCH=off`.
     pub fn refresh_all(&mut self) {
         self.draw_cache.clear();
-        self.sizes.clear();
-        self.free_space.forget();
+        self.background.sizes.clear();
+        self.background.free_space.forget();
         if self.refresh_panes(true, true) {
             self.notify_info(Tr::new("Refreshed", "読み直した"));
         }
@@ -1538,7 +1553,7 @@ impl App {
                 if let Err(e) = pane.refresh() {
                     first_err.get_or_insert_with(|| fs_error_message(&e, pane.current_dir()));
                 }
-                self.sizes.listed(&pane.location, &pane.items);
+                self.background.sizes.listed(&pane.location, &pane.items);
             }
         }
         let ok = first_err.is_none();
@@ -1574,7 +1589,7 @@ impl App {
             match got {
                 Ok(true) => {
                     relisted = true;
-                    self.sizes.listed(&pane.location, &pane.items);
+                    self.background.sizes.listed(&pane.location, &pane.items);
                 }
                 Ok(false) => {}
                 Err(e) => {
@@ -1838,7 +1853,10 @@ impl App {
         let listed_mtime = pane.items.get(pane.selected).and_then(Entry::modified);
         // A copy holds the host's only connection: reading it here would
         // keep kura waiting ([`crate::task`]). Read once the copy is done.
-        if host.as_deref().is_some_and(|h| self.tasks.uses_host(h)) {
+        if host
+            .as_deref()
+            .is_some_and(|h| self.background.tasks.uses_host(h))
+        {
             self.hold_text_preview();
             return;
         }

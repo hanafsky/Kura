@@ -113,8 +113,8 @@ impl App {
     fn ask_before_quit(&mut self) -> bool {
         self.collect_external();
         self.collect_tasks();
-        let running = self.jobs.running;
-        let tasks = self.tasks.count();
+        let running = self.background.external_jobs.running;
+        let tasks = self.background.tasks.count();
         if running == 0 && tasks == 0 {
             return true;
         }

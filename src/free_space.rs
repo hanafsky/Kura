@@ -25,7 +25,7 @@ pub const REMOTE_EVERY: Duration = Duration::from_secs(120);
 /// (`None`: the backend cannot tell), or that asking failed.
 type Answer = (usize, Location, io::Result<Option<u64>>);
 
-/// The free space of both panes ([`crate::app::App::free_space`]).
+/// The free space of both panes ([`crate::app::Background::free_space`]).
 pub struct FreeSpace {
     /// Per pane: the place last answered for and its free space.
     known: [Option<(Location, Option<u64>)>; 2],
@@ -145,16 +145,16 @@ impl crate::app::App {
     /// With `[general] free_space = false` nothing is asked.
     pub fn poll_free_space(&mut self) -> bool {
         if !self.config_file.settings.free_space() {
-            return self.free_space.poll();
+            return self.background.free_space.poll();
         }
         let now = Instant::now();
         for (i, pane) in [&self.left, &self.right].into_iter().enumerate() {
-            if self.free_space.due(i, &pane.location, now) {
+            if self.background.free_space.due(i, &pane.location, now) {
                 let (fs, place) = (Arc::clone(&pane.fs), pane.location.clone());
-                self.free_space.ask(i, fs, place, now);
+                self.background.free_space.ask(i, fs, place, now);
             }
         }
-        self.free_space.poll()
+        self.background.free_space.poll()
     }
 }
 
