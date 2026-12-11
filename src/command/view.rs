@@ -14,7 +14,7 @@ impl App {
         match cmd {
             Command::Annotate if matches!(self.mode, Mode::Preview) => self.start_annotation(),
             Command::ToggleFullscreen if matches!(self.mode, Mode::Preview) => {
-                self.toggle_fullscreen();
+                self.layout.toggle_fullscreen();
             }
             Command::RotateRight if matches!(self.mode, Mode::Preview) => self.rotate_preview(true),
             Command::RotateLeft if matches!(self.mode, Mode::Preview) => self.rotate_preview(false),

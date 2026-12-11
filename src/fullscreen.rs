@@ -26,7 +26,7 @@
 use serde_json::{json, Value};
 
 use crate::ade::{Ade, HerdrClient};
-use crate::app::App;
+use crate::app::{App, ScreenLayout};
 use crate::i18n::tt;
 use crate::mode::Mode;
 
@@ -99,13 +99,15 @@ fn zoom_changed(result: &Value) -> bool {
         .unwrap_or(false)
 }
 
-impl App {
+impl ScreenLayout {
     /// `f` in the preview: over the whole screen, or back in the pane.
     pub fn toggle_fullscreen(&mut self) {
-        self.layout.preview_fullscreen = !self.layout.preview_fullscreen;
-        self.layout.clear_screen = true;
+        self.preview_fullscreen = !self.preview_fullscreen;
+        self.clear_screen = true;
     }
+}
 
+impl App {
     /// Zoom or unzoom kura's pane in herdr to follow the full-screen
     /// preview (see the module doc). Called once per turn of the event
     /// loop; cheap when nothing changes.

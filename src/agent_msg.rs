@@ -641,7 +641,7 @@ impl App {
             // For this preview only: closing it gives the user's back.
             if fullscreen && !self.layout.preview_fullscreen {
                 self.layout.fullscreen_after_preview = Some(false);
-                self.toggle_fullscreen();
+                self.layout.toggle_fullscreen();
             }
             return Ok(());
         }
@@ -873,11 +873,11 @@ mod tests {
         assert!(!s.app.layout.preview_fullscreen);
         let _ = s.app.apply(Command::Back);
         // The user's own full screen is kept.
-        s.app.toggle_fullscreen();
+        s.app.layout.toggle_fullscreen();
         assert!(show(&mut s.app, &pdf, None, true).is_ok());
         let _ = s.app.apply(Command::Back);
         assert!(s.app.layout.preview_fullscreen);
-        s.app.toggle_fullscreen();
+        s.app.layout.toggle_fullscreen();
         assert!(show(&mut s.app, &pdf, None, false).is_ok());
         // Another file closes the preview and moves the cursor.
         assert!(show(&mut s.app, &s.proj.join("a.txt"), None, false).is_ok());
