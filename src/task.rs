@@ -1464,7 +1464,7 @@ mod threaded {
         assert_eq!(text(app), "Busy: new is being copied, moved or deleted");
         select(app, "a");
         let _ = app.apply(Command::OpenEditor);
-        assert!(app.pending_edit.is_none());
+        assert!(app.pending.edit.is_none());
         assert_eq!(text(app), "Busy: a is being copied, moved or deleted");
         // Nor pasted into: a folder being copied into `dst`.
         fs::create_dir(w.dst.join("sub")).unwrap();
@@ -1478,7 +1478,7 @@ mod threaded {
         // Elsewhere both work.
         app.tasks = Tasks::default();
         let _ = app.apply(Command::OpenEditor);
-        assert_eq!(app.pending_edit.as_deref(), Some(w.src.join("a").as_path()));
+        assert_eq!(app.pending.edit.as_deref(), Some(w.src.join("a").as_path()));
     }
 
     #[test]

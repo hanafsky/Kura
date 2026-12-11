@@ -582,7 +582,7 @@ mod tests {
         let _ = app.apply(Command::Open);
         let _ = app.apply(Command::OpenEditor);
         assert!(matches!(app.mode, Mode::Changes { .. }));
-        assert_eq!(app.pending_edit, None);
+        assert_eq!(app.pending.edit, None);
     }
 
     #[test]
@@ -651,7 +651,7 @@ mod tests {
         let _ = app.apply(Command::ToggleAgentChanges);
         assert_eq!(listed(&app), [proj.path().join("src/gone.rs")]);
         let _ = app.apply(Command::OpenEditor);
-        assert_eq!(app.pending_edit, None);
+        assert_eq!(app.pending.edit, None);
         assert_eq!(
             message(&app),
             Some((MessageLevel::Error, "No longer exists: gone.rs".into()))
@@ -684,7 +684,7 @@ mod tests {
             .insert(proj.path().join("b.md"));
         let _ = app.apply(Command::ToggleAgentChanges);
         let _ = app.apply(Command::OpenEditor);
-        assert_eq!(app.pending_edit, Some(proj.path().join("src/a.rs")));
+        assert_eq!(app.pending.edit, Some(proj.path().join("src/a.rs")));
         let _ = app.apply(Command::CopyAtPaths);
         let copied = crate::clipboard::LAST_COPY.with(|c| c.borrow_mut().take());
         assert_eq!(copied.as_deref(), Some("@src/a.rs"));
@@ -706,7 +706,7 @@ mod tests {
         };
         let _ = app.apply(Command::ToggleAgentChanges);
         let _ = app.apply(Command::OpenEditor);
-        assert_eq!(app.pending_edit, None);
+        assert_eq!(app.pending.edit, None);
         let opened = OPENED.with(|o| o.borrow_mut().drain(..).collect::<Vec<_>>());
         assert_eq!(opened, [proj.path().join("deck.pptx")]);
         assert_eq!(

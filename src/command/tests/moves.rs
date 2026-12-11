@@ -114,11 +114,11 @@ fn open_editor_requests_the_entry_under_the_cursor() {
     // Directories are listed first: the cursor starts on "dir", which
     // is opened in the editor too (e.g. Vim's netrw).
     assert!(app.apply(Command::OpenEditor).is_continue());
-    assert_eq!(app.pending_edit, Some(tmp.path().join("dir")));
-    app.pending_edit = None;
+    assert_eq!(app.pending.edit, Some(tmp.path().join("dir")));
+    app.pending.edit = None;
     let _ = app.apply(Command::MoveDown(1));
     let _ = app.apply(Command::OpenEditor);
-    assert_eq!(app.pending_edit, Some(tmp.path().join("a")));
+    assert_eq!(app.pending.edit, Some(tmp.path().join("a")));
 }
 
 #[test]

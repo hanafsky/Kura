@@ -31,7 +31,7 @@ fn open_editor_opens_office_documents_and_pdf_with_the_default_app() {
         let _ = app.apply(Command::OpenEditor);
         cases.push((
             selected_name(&app),
-            app.pending_edit.take().is_some(),
+            app.pending.edit.take().is_some(),
             app.message.as_ref().map(|m| (m.level, m.text.clone())),
             opened().len(),
         ));
@@ -56,7 +56,7 @@ fn open_editor_reports_a_failing_default_app() {
     let mut app = app_in(tmp.path());
     app.open_external = |_| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
     let _ = app.apply(Command::OpenEditor);
-    assert_eq!(app.pending_edit, None);
+    assert_eq!(app.pending.edit, None);
     let msg = app.message.as_ref().unwrap();
     assert_eq!(msg.level, MessageLevel::Error);
     assert!(msg.text.contains("a.xlsx"), "{}", msg.text);
@@ -68,5 +68,5 @@ fn open_editor_is_ignored_outside_the_file_list() {
     let mut app = app_in(tmp.path());
     let _ = app.apply(Command::SearchStart);
     let _ = app.apply(Command::OpenEditor);
-    assert_eq!(app.pending_edit, None);
+    assert_eq!(app.pending.edit, None);
 }

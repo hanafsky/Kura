@@ -780,7 +780,7 @@ mod tests {
                             let before = crate::ask_edit::stamp(&path);
                             fs::write(&path, text).unwrap();
                             let after = crate::ask_edit::stamp(&path);
-                            app.pending_ask_edit = false;
+                            app.pending.ask_edit = false;
                             app.finish_ask_edit(crate::ask_edit::finished(true, &before, &after));
                         }
                         None => {

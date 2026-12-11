@@ -79,11 +79,11 @@ impl App {
 
     /// Open `host` in the active pane: on the session another pane (or
     /// the clipboard) still uses, or else through `ssh` once the event
-    /// loop gets the terminal back ([`App::pending_connect`]).
+    /// loop gets the terminal back ([`crate::app::Pending::connect`]).
     pub fn connect_host(&mut self, host: &str) {
         match self.live_session(host) {
             Some((fs, home)) => self.open_remote(host, fs, home),
-            None => self.pending_connect = Some(host.to_string()),
+            None => self.pending.connect = Some(host.to_string()),
         }
     }
 
@@ -101,7 +101,7 @@ impl App {
 
     /// List `home` of the connected `host` in the active pane, or the
     /// directory of the folder history it was connected for
-    /// ([`App::pending_dir`]).
+    /// ([`crate::app::Pending::dir`]).
     pub fn open_remote(&mut self, host: &str, fs: Arc<dyn Fs>, home: PathBuf) {
         self.connections.retain(|c| c.host != host);
         self.connections.push(Connection {
@@ -109,7 +109,7 @@ impl App {
             fs: Arc::downgrade(&fs),
             home: home.clone(),
         });
-        if let Some(dir) = self.pending_dir.take() {
+        if let Some(dir) = self.pending.dir.take() {
             if self.open_pending_dir(fs, host, &dir) {
                 self.notify_info(tt!("Connected to {host}", "{host} に接続"));
             }
@@ -222,8 +222,8 @@ pub fn connect<B: Backend<Error = io::Error>>(
     match result {
         Ok((fs, home)) => app.open_remote(host, Arc::new(fs), home),
         Err(msg) => {
-            app.pending_dir = None;
-            app.pending_history = None;
+            app.pending.dir = None;
+            app.pending.history = None;
             app.notify_error(msg);
         }
     }

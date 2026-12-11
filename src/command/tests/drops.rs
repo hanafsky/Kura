@@ -315,7 +315,7 @@ fn reveal_on_an_ssh_host_switches_the_pane_to_the_local_files() {
     // Ctrl-o goes back to the host, on the open session.
     let _ = app.apply(Command::HistoryBack(1));
     assert_eq!(app.left.location, remote);
-    assert_eq!(app.pending_connect, None);
+    assert_eq!(app.pending.connect, None);
     assert_eq!(app.left.items[0].file_name(), "a.txt");
 }
 

@@ -490,7 +490,7 @@ impl crate::app::App {
                     crate::mode::PaneType::Right => right,
                 };
                 // An entry waiting for its host to connect is where it was.
-                if let Some(i) = &mut self.pending_history {
+                if let Some(i) = &mut self.pending.history {
                     *i = i.saturating_add(moved);
                 }
                 // The `H` list open meanwhile: the older ones go below
@@ -989,7 +989,7 @@ mod tests {
         app.left.history.record(&remote("web", "/srv"));
         app.left.history.record(&Location::Local(start.clone()));
         // Going back to `web:/srv` (entry 1) waits for the connection.
-        app.pending_history = Some(1);
+        app.pending.history = Some(1);
         events
             .send(Event::Loaded(Ok(Saved {
                 left: vec![local("/old1"), local("/old2")],
@@ -997,7 +997,7 @@ mod tests {
             })))
             .unwrap();
         app.poll_history();
-        let i = app.pending_history.unwrap();
+        let i = app.pending.history.unwrap();
         assert_eq!(app.left.history.entries()[i], remote("web", "/srv"));
     }
 
