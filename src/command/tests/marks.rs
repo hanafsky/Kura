@@ -30,7 +30,7 @@ fn viewer_remembers_being_at_the_end_until_moving_up() {
     fs::write(tmp.path().join("t.txt"), "1\n2\n3\n4\n5\n").unwrap();
     let mut app = app_in(tmp.path());
     let _ = app.apply(Command::Open);
-    app.viewer_size = Some((20, 3));
+    app.text.viewer_size = Some((20, 3));
     assert!(!viewer_at_end(&app));
     let _ = app.apply(Command::GoBottom);
     assert!(viewer_at_end(&app));
@@ -394,7 +394,7 @@ fn comparing_waits_for_the_preview_to_close() {
     let (_tmp, mut app) = two_folders();
     let _ = app.apply(Command::MoveDown(1));
     let _ = app.apply(Command::ToggleTextPreview);
-    assert!(app.text_preview.is_some());
+    assert!(app.text.preview.is_some());
     for cmd in [Command::CompareDirs, Command::Compare(CompareBy::Name)] {
         app.message = None;
         let _ = app.apply(cmd);

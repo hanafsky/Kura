@@ -775,6 +775,33 @@ pub struct Pending {
     pub ask_edit: bool,
 }
 
+/// The two places kura shows a file's text, the pane preview (`P`) and the
+/// viewer (`Enter`): what is shown, the background reads that bring it
+/// ([`crate::text_load`]), and what the mouse chose in it
+/// ([`crate::text_select`]). The viewer's text itself is in
+/// [`Mode::Viewer`].
+pub struct TextViews {
+    /// Text preview of the entry under the cursor in the opposite pane
+    /// (`P`); `None` while it is off.
+    pub preview: Option<PanePreview>,
+    /// Reads (and highlights) the files of the pane preview off the event
+    /// loop; the entry is still looked up on it ([`crate::text_load`]).
+    pub loads: crate::text_load::TextLoader,
+    /// Reads (and highlights) the file of the text viewer (`Enter`) off
+    /// the event loop; the entry is still looked up on it.
+    pub viewer_load: crate::text_load::TextLoader,
+    /// What [`TextViews::viewer_load`] brought while a view over the viewer
+    /// (`?`) was open; shown when back in the viewer.
+    pub viewer_ready: Option<crate::text_load::Loaded>,
+    /// Width × height of the text viewer's text area at the last draw, so
+    /// that scrolling can stop at the last wrapped row (`G`, `j`). `None`
+    /// before the viewer was first drawn.
+    pub viewer_size: Option<(u16, u16)>,
+    /// Text chosen with the mouse in the text preview or viewer
+    /// ([`crate::text_select`]).
+    pub selection: Option<crate::text_select::Selection>,
+}
+
 /// Entries copied with `y`, and the filesystem they are on (a paste on
 /// another one copies across, e.g. from an ssh host to the local disk).
 pub struct Clipboard {
@@ -884,22 +911,9 @@ pub struct App {
     pub open_external: fn(&Path) -> io::Result<()>,
     /// When kura started; files changed after it are highlighted.
     pub session_start: SystemTime,
-    /// Text preview of the entry under the cursor in the opposite pane
-    /// (`P`); `None` while it is off.
-    pub text_preview: Option<PanePreview>,
-    /// Reads (and highlights) the files of the pane preview off the event
-    /// loop; the entry is still looked up on it ([`crate::text_load`]).
-    pub text_loads: crate::text_load::TextLoader,
-    /// Reads (and highlights) the file of the text viewer (`Enter`) off
-    /// the event loop; the entry is still looked up on it.
-    pub viewer_load: crate::text_load::TextLoader,
-    /// What [`App::viewer_load`] brought while a view over the viewer
-    /// (`?`) was open; shown when back in the viewer.
-    pub viewer_ready: Option<crate::text_load::Loaded>,
-    /// Width × height of the text viewer's text area at the last draw, so
-    /// that scrolling can stop at the last wrapped row (`G`, `j`). `None`
-    /// before the viewer was first drawn.
-    pub viewer_size: Option<(u16, u16)>,
+    /// The text of the pane preview (`P`) and of the viewer (`Enter`)
+    /// ([`TextViews`]).
+    pub text: TextViews,
     /// Rows of entries a file list shows at the last draw, for `PageDown`
     /// / `PageUp` there. `None` before the file list was first drawn.
     pub list_height: Option<u16>,
@@ -997,9 +1011,6 @@ pub struct App {
     /// Where the last draw put the panes and lists, for the mouse
     /// ([`crate::mouse`]).
     pub screen: crate::mouse::ScreenMap,
-    /// Text chosen with the mouse in the text preview or viewer
-    /// ([`crate::text_select`]).
-    pub text_selection: Option<crate::text_select::Selection>,
     /// The `Enter` preview covers the whole screen (`f`); kept for the
     /// next preview ([`crate::fullscreen`]).
     pub preview_fullscreen: bool,
@@ -1058,11 +1069,14 @@ impl App {
             clip_files: crate::clip_files::ClipFiles::default(),
             open_external: crate::media::open_external,
             session_start: SystemTime::now(),
-            text_preview: None,
-            text_loads: crate::text_load::TextLoader::new(),
-            viewer_load: crate::text_load::TextLoader::new(),
-            viewer_ready: None,
-            viewer_size: None,
+            text: TextViews {
+                preview: None,
+                loads: crate::text_load::TextLoader::new(),
+                viewer_load: crate::text_load::TextLoader::new(),
+                viewer_ready: None,
+                viewer_size: None,
+                selection: None,
+            },
             list_height: None,
             ade: crate::ade::Ade::None,
             agent_log: crate::agent_changes::log_path_from_env(),
@@ -1110,7 +1124,6 @@ impl App {
             pane_zoom: crate::fullscreen::PaneZoom::default(),
             clear_screen: false,
             screen: crate::mouse::ScreenMap::default(),
-            text_selection: None,
             ask: None,
             annotations_sent: Vec::new(),
             wanted_page: None,
@@ -1187,7 +1200,7 @@ impl App {
     /// listed). The focus stays.
     pub fn sync_panes(&mut self, send: bool) {
         // The preview hides the opposite pane (like `D` and `c` / `m`).
-        if self.text_preview.is_some() {
+        if self.text.preview.is_some() {
             self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
             return;
         }
@@ -1741,11 +1754,11 @@ impl App {
 
     /// `P`: turn the pane preview in the opposite pane on or off.
     pub fn toggle_text_preview(&mut self) {
-        self.text_preview = match self.text_preview {
+        self.text.preview = match self.text.preview {
             Some(_) => {
                 // Turned off from the file list, so the gallery is not open.
                 self.preview.close();
-                self.text_loads.cancel();
+                self.text.loads.cancel();
                 None
             }
             None => Some(PanePreview::new()),
@@ -1756,21 +1769,21 @@ impl App {
     /// Whether the `P` pane preview shows an image / video (drawn by
     /// [`App::preview`]) rather than text.
     pub fn pane_preview_shows_media(&self) -> bool {
-        self.text_preview.is_some() && self.preview.current().is_some()
+        self.text.preview.is_some() && self.preview.current().is_some()
     }
 
     /// Load the entry under the cursor into the pane preview, if it is on
     /// and the entry changed. Called before every draw. Images / videos
     /// load in the background in [`App::preview`] (shared with the `Enter`
     /// gallery); other entries are read as text in the background too
-    /// ([`App::text_loads`]), shown by [`App::poll_text_loads`] ("Loading…"
+    /// ([`TextViews::loads`]), shown by [`App::poll_text_loads`] ("Loading…"
     /// meanwhile, unless they are read within [`crate::text_load::GRACE`]).
     pub fn sync_text_preview(&mut self) {
-        if self.text_preview.is_none() || matches!(self.mode, Mode::Preview) {
+        if self.text.preview.is_none() || matches!(self.mode, Mode::Preview) {
             return;
         }
         let path = self.selected_path();
-        let html_source = self.text_preview.as_ref().is_some_and(|p| p.html_source);
+        let html_source = self.text.preview.as_ref().is_some_and(|p| p.html_source);
         let is_media = path
             .as_deref()
             .is_some_and(|p| !(html_source && crate::html::is_html(p)) && self.show_media(p));
@@ -1788,8 +1801,8 @@ impl App {
             return;
         }
         let Some(path) = path else {
-            self.text_loads.cancel();
-            if let Some(preview) = self.text_preview.as_mut() {
+            self.text.loads.cancel();
+            if let Some(preview) = self.text.preview.as_mut() {
                 preview.show(None, PreviewContent::Message(String::new()));
             }
             return;
@@ -1805,7 +1818,7 @@ impl App {
             },
         };
         let key = (host, path.clone(), mtime);
-        let Some(preview) = self.text_preview.as_ref() else {
+        let Some(preview) = self.text.preview.as_ref() else {
             return;
         };
         if preview.has(&key) {
@@ -1822,8 +1835,8 @@ impl App {
             self.missing_preview_hint(&path)
         };
         if let Some(text) = instead {
-            self.text_loads.cancel();
-            if let Some(preview) = self.text_preview.as_mut() {
+            self.text.loads.cancel();
+            if let Some(preview) = self.text.preview.as_mut() {
                 preview.show(Some(key), PreviewContent::Message(text));
             }
             return;
@@ -1835,10 +1848,10 @@ impl App {
             limit: Some(text_view::PREVIEW_MAX_BYTES),
             markdown_source,
         };
-        if let Some(preview) = self.text_preview.as_mut() {
+        if let Some(preview) = self.text.preview.as_mut() {
             preview.wait_for(key, crate::text_load::LOADING.get());
         }
-        if let Some(loaded) = self.text_loads.start(request) {
+        if let Some(loaded) = self.text.loads.start(request) {
             self.show_text_preview(loaded);
         }
     }
@@ -1854,8 +1867,8 @@ impl App {
 
     /// The pane preview waits for a copy using its ssh host.
     fn hold_text_preview(&mut self) {
-        self.text_loads.cancel();
-        if let Some(preview) = self.text_preview.as_mut() {
+        self.text.loads.cancel();
+        if let Some(preview) = self.text.preview.as_mut() {
             let busy = Tr::new(
                 "Busy: a copy is using this host; the preview follows when it is done",
                 "使用中: この接続先はコピーに使っている。終わったらプレビューする",
@@ -1867,7 +1880,7 @@ impl App {
     /// Show what was read for the pane preview's wanted entry.
     fn show_text_preview(&mut self, loaded: crate::text_load::Loaded) {
         use crate::text_load::Loaded;
-        let Some(preview) = self.text_preview.as_mut() else {
+        let Some(preview) = self.text.preview.as_mut() else {
             return;
         };
         let Some(key) = preview.wanted().cloned() else {
@@ -1898,24 +1911,24 @@ impl App {
     /// the screen changed.
     pub fn poll_text_loads(&mut self) -> bool {
         let mut changed = false;
-        if self.text_preview.is_none() {
-            self.text_loads.cancel();
-        } else if let Some(loaded) = self.text_loads.poll() {
+        if self.text.preview.is_none() {
+            self.text.loads.cancel();
+        } else if let Some(loaded) = self.text.loads.poll() {
             self.show_text_preview(loaded);
             changed = true;
         }
         // Left (or another viewer opened) before the file was read. Over
         // the viewer (`?`) it is kept and shown once back.
         if !returns_to_viewer(&self.mode) {
-            self.viewer_load.cancel();
-            self.viewer_ready = None;
+            self.text.viewer_load.cancel();
+            self.text.viewer_ready = None;
             return changed;
         }
-        if let Some(loaded) = self.viewer_load.poll() {
-            self.viewer_ready = Some(loaded);
+        if let Some(loaded) = self.text.viewer_load.poll() {
+            self.text.viewer_ready = Some(loaded);
         }
         if matches!(self.mode, Mode::Viewer { .. }) {
-            if let Some(loaded) = self.viewer_ready.take() {
+            if let Some(loaded) = self.text.viewer_ready.take() {
                 self.show_in_viewer(loaded);
                 changed = true;
             }
@@ -1925,7 +1938,7 @@ impl App {
 
     /// Whether a text is being read (the event loop then polls often).
     pub fn text_loading(&self) -> bool {
-        self.text_loads.busy() || self.viewer_load.busy()
+        self.text.loads.busy() || self.text.viewer_load.busy()
     }
 
     /// Put why the shown file on an ssh host could not be fetched for the
@@ -1948,7 +1961,7 @@ impl App {
     /// Leave the `Enter` gallery. With `P` on, the pane preview keeps the
     /// loader and cache and goes on showing the entry under the cursor.
     pub fn close_preview(&mut self) {
-        if self.text_preview.is_none() {
+        if self.text.preview.is_none() {
             self.preview.close();
         } else {
             // Turned and zoomed for this preview only (`r` / `R`, `+`).
@@ -2024,8 +2037,8 @@ impl App {
             limit: None,
             markdown_source: false,
         };
-        self.viewer_ready = None;
-        match self.viewer_load.start(request) {
+        self.text.viewer_ready = None;
+        match self.text.viewer_load.start(request) {
             Some(loaded) => {
                 // Read at once: no "Loading…" first.
                 self.mode = Mode::Viewer {
@@ -2451,14 +2464,14 @@ mod tests {
         let mut preview = PanePreview::new();
         let key: crate::text_view::PreviewKey = (Some("web".into()), PathBuf::from("/a"), None);
         preview.wait_for(key, "");
-        app.text_preview = Some(preview);
+        app.text.preview = Some(preview);
         let reason = "no\u{1b}[2J\u{202e}way";
         app.show_text_preview(crate::text_load::Loaded::Failed(io::Error::other(reason)));
         // Made harmless where it is drawn: the status line and the preview.
         let msg = app.message.as_ref().unwrap();
         assert!(msg.text.contains("no?[2J?way"), "{:?}", msg.text);
         assert!(msg.en.contains(reason), "{:?}", msg.en);
-        match &app.text_preview.as_ref().unwrap().content {
+        match &app.text.preview.as_ref().unwrap().content {
             PreviewContent::Message(m) => assert!(m.contains(reason), "{m:?}"),
             PreviewContent::Text(_) => panic!("not a message"),
         }

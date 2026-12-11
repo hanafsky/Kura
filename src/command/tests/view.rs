@@ -6,7 +6,7 @@ fn viewer_scrolls_past_65535_lines() {
     fs::write(tmp.path().join("big.txt"), "x\n".repeat(70_000)).unwrap();
     let mut app = app_in(tmp.path());
     let _ = app.apply(Command::Open);
-    app.viewer_size = Some((20, 1));
+    app.text.viewer_size = Some((20, 1));
     let _ = app.apply(Command::GoBottom);
     assert!(matches!(app.mode, Mode::Viewer { offset: 69_999, .. }));
     let _ = app.apply(Command::MoveUp(10));
@@ -30,7 +30,7 @@ fn viewer_go_bottom_and_scrolling_stop_at_the_last_wrapped_row() {
     fs::write(tmp.path().join("p.md"), &text).unwrap();
     let mut app = app_in(tmp.path());
     let _ = app.apply(Command::Open);
-    app.viewer_size = Some((22, 4));
+    app.text.viewer_size = Some((22, 4));
     let max = text_view::max_offset(viewer_doc(&app), 22, 4);
     assert!(max >= viewer_doc(&app).line_count(), "{max}");
     let _ = app.apply(Command::GoBottom);
@@ -57,7 +57,7 @@ fn viewer_pages_stop_at_the_end() {
     let _ = app.apply(Command::PageDown(1));
     assert_eq!(viewer_offset(&app), 0);
     // 20 rows on a screen of 6: the last page starts at row 14.
-    app.viewer_size = Some((20, 6));
+    app.text.viewer_size = Some((20, 6));
     let _ = app.apply(Command::PageDown(1));
     assert_eq!(viewer_offset(&app), 6);
     let _ = app.apply(Command::HalfPageDown(1));
@@ -75,7 +75,7 @@ fn viewer_pages_stop_at_the_end() {
     let _ = app.apply(Command::PageUp(5));
     assert_eq!(viewer_offset(&app), 0);
     // Half a screen of 1 row is still one row.
-    app.viewer_size = Some((20, 1));
+    app.text.viewer_size = Some((20, 1));
     let _ = app.apply(Command::HalfPageDown(1));
     assert_eq!(viewer_offset(&app), 1);
 }
@@ -204,7 +204,7 @@ fn pane_preview_switches_html_to_text_across_files() {
     fs::write(tmp.path().join("a.html"), "<p>a</p>\n").unwrap();
     fs::write(tmp.path().join("b.htm"), "<p>b</p>\n").unwrap();
     let mut app = app_in(tmp.path());
-    let first_line = |app: &App| match app.text_preview.as_ref().map(|p| &p.content) {
+    let first_line = |app: &App| match app.text.preview.as_ref().map(|p| &p.content) {
         Some(PreviewContent::Text(doc)) => doc.lines[0].to_string(),
         _ => panic!("no text preview"),
     };
@@ -245,7 +245,7 @@ fn text_preview_keeps_the_markdown_view_across_files() {
     fs::write(tmp.path().join("b.txt"), "b\n").unwrap();
     fs::write(tmp.path().join("c.markdown"), "- c\n").unwrap();
     let mut app = app_in(tmp.path());
-    let first_line = |app: &App| match app.text_preview.as_ref().map(|p| &p.content) {
+    let first_line = |app: &App| match app.text.preview.as_ref().map(|p| &p.content) {
         Some(PreviewContent::Text(doc)) => doc.lines[0].to_string(),
         _ => panic!("no text preview"),
     };
@@ -272,7 +272,7 @@ fn text_preview_keeps_the_markdown_view_across_files() {
 fn text_preview_toggles_and_follows_the_cursor() {
     let tmp = abcd();
     let mut app = app_in(tmp.path());
-    let preview_title = |app: &App| match app.text_preview.as_ref().map(|p| &p.content) {
+    let preview_title = |app: &App| match app.text.preview.as_ref().map(|p| &p.content) {
         Some(PreviewContent::Text(doc)) => doc.title.clone(),
         _ => panic!("no text preview"),
     };
@@ -283,7 +283,7 @@ fn text_preview_toggles_and_follows_the_cursor() {
     app.sync_text_preview(); // done before every draw
     assert_eq!(preview_title(&app), "c");
     let _ = app.apply(Command::ToggleTextPreview);
-    assert!(app.text_preview.is_none());
+    assert!(app.text.preview.is_none());
     // D needs the other pane's cursor, which the preview hides.
     let _ = app.apply(Command::ToggleTextPreview);
     let _ = app.apply(Command::Diff);
@@ -305,7 +305,7 @@ fn text_preview_toggles_and_follows_the_cursor() {
     // Only from the file list.
     let _ = app.apply(Command::Open);
     let _ = app.apply(Command::ToggleTextPreview);
-    assert!(app.text_preview.is_none());
+    assert!(app.text.preview.is_none());
 }
 
 /// An app on `dir` whose files named `slow…` open only once the
@@ -316,8 +316,8 @@ fn slow_app(dir: &Path) -> (App, Arc<std::sync::atomic::AtomicBool>) {
     let fs: Arc<dyn crate::vfs::Fs> = Arc::new(slow);
     let mut app = app_in(dir);
     app.left = Pane::with_fs(fs, crate::vfs::Location::Local(dir.to_path_buf())).unwrap();
-    app.text_loads.threaded = true;
-    app.viewer_load.threaded = true;
+    app.text.loads.threaded = true;
+    app.text.viewer_load.threaded = true;
     (app, open)
 }
 
@@ -331,7 +331,7 @@ fn select_name(app: &mut App, name: &str) {
 }
 
 fn preview_text(app: &App) -> String {
-    match app.text_preview.as_ref().map(|p| &p.content) {
+    match app.text.preview.as_ref().map(|p| &p.content) {
         Some(PreviewContent::Text(doc)) => format!("{}: {}", doc.title, doc.lines[0]),
         Some(PreviewContent::Message(m)) => m.clone(),
         None => "off".into(),
@@ -432,7 +432,7 @@ fn a_host_in_use_by_a_copy_holds_the_preview() {
     let fs: Arc<dyn crate::vfs::Fs> = Arc::new(busy);
     let mut app = app_in(tmp.path());
     app.left = Pane::with_fs(fs, crate::vfs::Location::Local(tmp.path().to_path_buf())).unwrap();
-    app.text_loads.threaded = true;
+    app.text.loads.threaded = true;
     let _ = app.apply(Command::ToggleTextPreview);
     poll_until(&mut app, |app| !app.text_loading());
     assert_eq!(
@@ -470,7 +470,7 @@ fn archives_are_listed_in_the_pane_preview_and_the_viewer() {
         "{}",
         preview_text(&app)
     );
-    let Some(PreviewContent::Text(doc)) = app.text_preview.as_ref().map(|p| &p.content) else {
+    let Some(PreviewContent::Text(doc)) = app.text.preview.as_ref().map(|p| &p.content) else {
         panic!("a listing expected");
     };
     assert!(lines(doc).iter().any(|l| l.ends_with("  dir/f.txt")));
@@ -552,7 +552,7 @@ fn the_viewer_read_goes_on_under_the_key_help() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert!(!app.poll_text_loads(), "not shown under the help");
     assert!(!app.text_loading(), "kept, so the loop need not wake");
-    assert!(app.viewer_ready.is_some());
+    assert!(app.text.viewer_ready.is_some());
     let _ = app.apply(Command::Back);
     assert!(app.poll_text_loads());
     assert!(matches!(
@@ -598,8 +598,8 @@ fn a_fifo_is_not_read() {
         return; // no mkfifo here
     }
     let mut app = app_in(tmp.path());
-    app.text_loads.threaded = true;
-    app.viewer_load.threaded = true;
+    app.text.loads.threaded = true;
+    app.text.viewer_load.threaded = true;
     let _ = app.apply(Command::ToggleTextPreview);
     assert_eq!(preview_text(&app), "Not a regular file");
     assert!(!app.text_loading());

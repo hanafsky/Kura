@@ -333,7 +333,7 @@ impl App {
         match cmd {
             // The counts leave out what the AI may not see.
             Command::Compare(by)
-                if matches!(self.mode, Mode::Filer) && self.text_preview.is_none() =>
+                if matches!(self.mode, Mode::Filer) && self.text.preview.is_none() =>
             {
                 self.compare_dirs(by, crate::guard::Origin::Agent);
             }
@@ -385,7 +385,7 @@ impl App {
     /// would show next must be one an AI may use, or the preview is closed
     /// before it is drawn.
     pub(crate) fn check_shown(&mut self, op: &str) -> Result<(), Failure> {
-        if self.text_preview.is_none() || matches!(self.mode, Mode::Preview) {
+        if self.text.preview.is_none() || matches!(self.mode, Mode::Preview) {
             return Ok(());
         }
         let pane = self.current_pane();
@@ -432,7 +432,7 @@ impl App {
                 .into_iter()
                 .collect()
         };
-        let preview = self.text_preview.is_some();
+        let preview = self.text.preview.is_some();
         match cmd {
             Command::MoveLeft if self.active == PaneType::Left => parent(current),
             Command::MoveRight if self.active == PaneType::Right => parent(current),
@@ -550,7 +550,7 @@ impl App {
         let state = json!({
             "mode": mode_name(&self.mode),
             "active": active,
-            "preview": self.text_preview.is_some(),
+            "preview": self.text.preview.is_some(),
             // A folder being read to go there (`history_back`).
             "opening": self.dir_open.active(),
             "left": self.pane_state(&self.left),
@@ -645,7 +645,7 @@ impl App {
             }
             return Ok(());
         }
-        if self.text_preview.is_none() {
+        if self.text.preview.is_none() {
             self.toggle_text_preview();
         }
         self.check_shown(OP)
@@ -882,12 +882,12 @@ mod tests {
         // Another file closes the preview and moves the cursor.
         assert!(show(&mut s.app, &s.proj.join("a.txt"), None, false).is_ok());
         assert!(matches!(s.app.mode, Mode::Filer));
-        assert!(s.app.text_preview.is_some());
+        assert!(s.app.text.preview.is_some());
         assert!(!s.app.turn_to_wanted_page());
         // A folder is only revealed.
         s.app.toggle_text_preview();
         assert!(show(&mut s.app, &s.proj.join("sub"), None, false).is_ok());
-        assert!(s.app.text_preview.is_none());
+        assert!(s.app.text.preview.is_none());
         // Logged as the AI's.
         let ops: Vec<String> = log_lines(&s.log)
             .iter()
@@ -982,13 +982,13 @@ mod tests {
         s.app.left.change_dir_local(s.proj.clone()).unwrap();
         select(&mut s.app, "a.txt");
         s.app.toggle_text_preview();
-        assert!(s.app.text_preview.is_some());
+        assert!(s.app.text.preview.is_some());
         s.app.dir_checks.threaded = true;
         s.app.dir_open.threaded = true;
         assert!(act(&mut s.app, "history_back").is_ok());
         until_shown(&mut s.app);
         assert_eq!(s.app.left.current_dir(), boxed);
-        assert!(s.app.text_preview.is_none());
+        assert!(s.app.text.preview.is_none());
         let env = boxed.join(".env").to_string_lossy().to_string();
         assert!(log_lines(&s.log)
             .iter()
@@ -1019,7 +1019,7 @@ mod tests {
         .unwrap();
         assert!(show(&mut s.app, &s.proj.join("b.txt"), None, false).is_ok());
         assert_eq!(s.app.current_pane().local_dir(), Some(s.proj.as_path()));
-        assert!(s.app.text_preview.is_some());
+        assert!(s.app.text.preview.is_some());
         // Refused while a prompt is open.
         s.app.mode = Mode::MakeDir {
             buffer: String::new(),
@@ -1331,10 +1331,10 @@ mod tests {
         let mut s = setup();
         select(&mut s.app, ".env");
         assert_eq!(reason(act(&mut s.app, "toggle_text_preview")), "denied");
-        assert!(s.app.text_preview.is_none());
+        assert!(s.app.text.preview.is_none());
         select(&mut s.app, "a.txt");
         assert_eq!(act(&mut s.app, "toggle_text_preview"), Ok(Map::new()));
-        assert!(s.app.text_preview.is_some());
+        assert!(s.app.text.preview.is_some());
         // Moving onto a denied entry closes the preview before it is drawn.
         let err = act(&mut s.app, "move_up").unwrap_err();
         assert_eq!(err.reason, "denied");
@@ -1343,7 +1343,7 @@ mod tests {
             "{}",
             err.error
         );
-        assert!(s.app.text_preview.is_none());
+        assert!(s.app.text.preview.is_none());
         // `cd` lands the cursor on the first entry, which the preview
         // would show.
         s.app.left.change_dir_local(s.proj.join("sub")).unwrap();
@@ -1352,7 +1352,7 @@ mod tests {
             path: s.proj.join("box"),
         };
         assert_eq!(reason(s.app.handle_request(cd)), "denied");
-        assert!(s.app.text_preview.is_none());
+        assert!(s.app.text.preview.is_none());
         // In the gallery and the text viewer an AI may only close them.
         s.app.mode = Mode::Preview;
         assert_eq!(reason(act(&mut s.app, "move_down")), "viewer");

@@ -22,7 +22,7 @@ impl App {
             Command::Mask if filer => self.start_pattern(PatternKind::Mask),
             Command::InvertMarks if filer => self.invert_marks(),
             // The preview hides the other pane, whose marks would change.
-            Command::CompareDirs | Command::Compare(_) if filer && self.text_preview.is_some() => {
+            Command::CompareDirs | Command::Compare(_) if filer && self.text.preview.is_some() => {
                 self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
             }
             Command::CompareDirs if filer => self.mode = Mode::Compare { selected: 0 },

@@ -323,7 +323,7 @@ impl App {
                 return Some(doc);
             }
         }
-        match self.text_preview.as_ref().map(|p| &p.content) {
+        match self.text.preview.as_ref().map(|p| &p.content) {
             Some(PreviewContent::Text(doc)) if doc.id == id && matches!(self.mode, Mode::Filer) => {
                 Some(doc)
             }
@@ -333,18 +333,18 @@ impl App {
 
     /// The choice, if it still belongs to what is drawn.
     fn live_selection(&mut self) -> Option<Selection> {
-        let sel = self.text_selection?;
+        let sel = self.text.selection?;
         if Some(sel.view) == self.screen.text && self.shown_text(sel.view.doc).is_some() {
             Some(sel)
         } else {
-            self.text_selection = None;
+            self.text.selection = None;
             None
         }
     }
 
     /// The left button went down at `(col, row)` on the text.
     pub fn select_text_start(&mut self, col: u16, row: u16) {
-        self.text_selection = self
+        self.text.selection = self
             .screen
             .text
             .filter(|v| crate::mouse::contains(v.inner, col, row))
@@ -364,7 +364,7 @@ impl App {
                 sel.head = (col, row);
                 sel.moved = true;
             }
-            self.text_selection = Some(sel);
+            self.text.selection = Some(sel);
         }
     }
 
@@ -375,7 +375,7 @@ impl App {
             return;
         };
         if !sel.moved {
-            self.text_selection = None;
+            self.text.selection = None;
             return;
         }
         let text = match self.shown_text(sel.view.doc) {
@@ -391,7 +391,7 @@ impl App {
                 }
             }
             Err(TooLong) => {
-                self.text_selection = None;
+                self.text.selection = None;
                 self.notify_error(tt!(
                     "Not copied: more than {} KiB chosen",
                     "コピーしない：選んだ文字が {} KiB を超える",
@@ -404,7 +404,7 @@ impl App {
     /// Drop the choice (a key was pressed, or the button went down
     /// elsewhere). Returns whether one was shown.
     pub fn clear_text_selection(&mut self) -> bool {
-        self.text_selection.take().is_some()
+        self.text.selection.take().is_some()
     }
 }
 
@@ -757,7 +757,7 @@ mod tests {
             row: y + 1,
         });
         draw(&mut app);
-        assert!(app.text_selection.is_some(), "kept while drawn the same");
+        assert!(app.text.selection.is_some(), "kept while drawn the same");
         let _ = app.apply(Command::SelectTextEnd);
         assert_eq!(last_copy().as_deref(), Some("cdef\n日本"));
         assert_eq!(message(&app), "Copied 7 character(s)");
@@ -806,10 +806,10 @@ mod tests {
         let _ = app.apply(Command::SelectTextTo { col: x, row: y });
         let _ = app.apply(Command::SelectTextEnd);
         assert_eq!(last_copy(), None);
-        assert!(app.text_selection.is_none());
+        assert!(app.text.selection.is_none());
         // Off the text: no choice starts.
         let _ = app.apply(Command::SelectTextStart { col: 0, row: 0 });
-        assert!(app.text_selection.is_none());
+        assert!(app.text.selection.is_none());
     }
 
     #[test]
@@ -827,7 +827,7 @@ mod tests {
         start(&mut app);
         let _ = app.apply(Command::MoveDown(3));
         draw(&mut app);
-        assert!(app.text_selection.is_none(), "dropped when drawn");
+        assert!(app.text.selection.is_none(), "dropped when drawn");
         let _ = app.apply(Command::SelectTextEnd);
         assert_eq!(last_copy(), None);
         // Another document (read again) in its place, not drawn yet.
@@ -838,7 +838,7 @@ mod tests {
         }
         let _ = app.apply(Command::SelectTextEnd);
         assert_eq!(last_copy(), None);
-        assert!(app.text_selection.is_none());
+        assert!(app.text.selection.is_none());
         // Drawn at another size.
         view_doc(&mut app, &text);
         start(&mut app);
@@ -871,6 +871,6 @@ mod tests {
         let _ = app.apply(Command::SelectTextEnd);
         assert_eq!(last_copy(), None);
         assert_eq!(message(&app), "Not copied: more than 64 KiB chosen");
-        assert!(app.text_selection.is_none());
+        assert!(app.text.selection.is_none());
     }
 }

@@ -191,7 +191,7 @@ pub fn paste(app: &mut App) {
 /// to the directory the entries are in, is refused.
 pub fn transfer_to_other_pane(app: &mut App, moving: bool) {
     // The preview hides the other pane, the destination (like `D`).
-    if app.text_preview.is_some() {
+    if app.text.preview.is_some() {
         app.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
         return;
     }

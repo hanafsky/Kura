@@ -206,7 +206,7 @@ fn cursor_to(app: &mut App, name: &str) {
 }
 
 fn pane_text_title(app: &App) -> Option<String> {
-    match app.text_preview.as_ref().map(|p| &p.content) {
+    match app.text.preview.as_ref().map(|p| &p.content) {
         Some(PreviewContent::Text(doc)) => Some(doc.title.clone()),
         _ => None,
     }
@@ -265,7 +265,7 @@ fn gallery_from_the_pane_preview_returns_to_it() {
     assert!(app.pane_preview_shows_media());
     assert_eq!(shown(&app), "c.mp4");
     let _ = app.apply(Command::ToggleTextPreview);
-    assert!(app.text_preview.is_none());
+    assert!(app.text.preview.is_none());
     assert_eq!(app.preview.current(), None);
 }
 

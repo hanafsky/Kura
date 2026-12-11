@@ -34,10 +34,10 @@ pub(super) fn draw_viewer(f: &mut Frame, area: Rect, app: &mut App, screen: &mut
     // follows a terminal resize; at the end it stays at the end.
     let wanted = if *at_end { usize::MAX } else { *offset };
     let (size, clamped, view) =
-        text_view::draw(f, area, block, doc, wanted, app.text_selection.as_ref());
+        text_view::draw(f, area, block, doc, wanted, app.text.selection.as_ref());
     *offset = clamped;
     screen.text = Some(view);
-    app.viewer_size = Some(size);
+    app.text.viewer_size = Some(size);
 }
 
 /// The `P` preview of the entry under the cursor, in `area`: an image
@@ -46,13 +46,13 @@ pub(super) fn draw_pane_preview(f: &mut Frame, area: Rect, app: &mut App, screen
     screen.preview = Some(area);
     if app.pane_preview_shows_media() {
         draw_media_preview(f, area, app);
-    } else if let Some(preview) = &app.text_preview {
+    } else if let Some(preview) = &app.text.preview {
         screen.text = draw_text_preview(
             f,
             area,
             &preview.content,
             &app.keymap,
-            app.text_selection.as_ref(),
+            app.text.selection.as_ref(),
         );
     }
 }

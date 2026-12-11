@@ -365,7 +365,7 @@ fn archives_on_a_host_are_listed_even_when_large() {
     app.preview.set_remote_max(10);
     let _ = app.apply(Command::MoveDown(1)); // c.tgz
     let _ = app.apply(Command::ToggleTextPreview);
-    let text = match app.text_preview.as_ref().map(|p| &p.content) {
+    let text = match app.text.preview.as_ref().map(|p| &p.content) {
         Some(PreviewContent::Message(m)) => m.clone(),
         _ => "no message".into(),
     };
@@ -376,7 +376,7 @@ fn archives_on_a_host_are_listed_even_when_large() {
     app.preview.set_remote_max(1 << 20);
     let _ = app.apply(Command::ToggleTextPreview);
     let _ = app.apply(Command::ToggleTextPreview);
-    let Some(PreviewContent::Text(doc)) = app.text_preview.as_ref().map(|p| &p.content) else {
+    let Some(PreviewContent::Text(doc)) = app.text.preview.as_ref().map(|p| &p.content) else {
         panic!("a listing expected");
     };
     assert!(doc.lines[0]

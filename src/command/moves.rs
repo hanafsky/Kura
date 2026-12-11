@@ -104,7 +104,7 @@ impl App {
                     *at_end = true;
                     // The last wrapped row at the bottom of the screen; the
                     // draw limits the offset when the size is not known yet.
-                    *offset = match self.viewer_size {
+                    *offset = match self.text.viewer_size {
                         Some((w, h)) => text_view::max_offset(doc, w, h),
                         None => usize::MAX,
                     };
@@ -168,13 +168,13 @@ impl App {
                 } else {
                     offset.saturating_sub(n)
                 };
-                if let Some((w, h)) = self.viewer_size {
+                if let Some((w, h)) = self.text.viewer_size {
                     *offset = text_view::clamp_offset(doc, w, h, *offset);
                 }
                 // At the end when one more row down would not move; only
                 // counts the rows up to the screen (see `clamp_offset`).
                 *at_end = down
-                    && self.viewer_size.is_some_and(|(w, h)| {
+                    && self.text.viewer_size.is_some_and(|(w, h)| {
                         text_view::clamp_offset(doc, w, h, offset.saturating_add(1)) == *offset
                     });
             }
@@ -256,7 +256,7 @@ impl App {
     /// screens of rows.
     fn scroll_pages(&mut self, n: usize, half: bool, down: bool) {
         let height = match self.mode {
-            Mode::Viewer { .. } => self.viewer_size.map(|(_, h)| h),
+            Mode::Viewer { .. } => self.text.viewer_size.map(|(_, h)| h),
             Mode::Filer | Mode::Changes { .. } | Mode::MyChanges { .. } | Mode::Help { .. } => {
                 self.list_height
             }
