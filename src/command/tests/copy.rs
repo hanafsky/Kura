@@ -37,7 +37,7 @@ fn copy_at_paths_is_ignored_outside_the_file_list() {
 fn copying_a_path_denied_to_ai_warns() {
     let tmp = abcd();
     let mut app = app_in(tmp.path());
-    app.guard = deny_policy(tmp.path(), &["a"]);
+    app.guard.policy = deny_policy(tmp.path(), &["a"]);
     let _ = app.apply(Command::CopyAtPaths);
     assert_eq!(last_copy().as_deref(), Some("@a"));
     assert!(message(&app).contains(crate::ade::DENIED_WARNING.en));
@@ -50,7 +50,7 @@ fn copying_a_path_denied_to_ai_warns() {
 fn copy_at_paths_in_herdr_core_uses_the_clipboard() {
     let tmp = abcd();
     let mut app = app_in(tmp.path());
-    app.ade = crate::ade::Ade::HerdrCore {
+    app.agent.ade = crate::ade::Ade::HerdrCore {
         terminal_id: "t7".into(),
     };
     let _ = app.apply(Command::CopyAtPaths);

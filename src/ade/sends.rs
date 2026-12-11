@@ -30,7 +30,7 @@ pub(super) enum Reply {
     Failed,
 }
 
-/// The background jobs of `Y` ([`App::ade_sends`]).
+/// The background jobs of `Y` ([`crate::app::AgentLinks::ade_sends`]).
 pub struct Sends {
     /// The generation of the newest job.
     generation: u64,
@@ -73,7 +73,7 @@ impl Sends {
 
 /// Run `job` on a background thread as the newest job of `Y`.
 pub(super) fn spawn(app: &mut App, job: impl FnOnce() -> Reply + Send + 'static) {
-    let sends = &mut app.ade_sends;
+    let sends = &mut app.agent.ade_sends;
     sends.generation = sends.generation.wrapping_add(1);
     sends.waiting = true;
     let (generation, tx) = (sends.generation, sends.tx.clone());
@@ -86,7 +86,7 @@ pub(super) fn spawn(app: &mut App, job: impl FnOnce() -> Reply + Send + 'static)
             let _ = tx.send((generation, reply));
         });
     if let Err(e) = started {
-        app.ade_sends.waiting = false;
+        app.agent.ade_sends.waiting = false;
         app.notify_error(tt!("Send failed: {e}", "送れなかった: {e}"));
     }
 }
@@ -95,7 +95,7 @@ impl App {
     /// Act on the reply of `Y`'s background job, if it came. Called in the
     /// event loop; whether the screen changed.
     pub fn poll_ade_sends(&mut self) -> bool {
-        let Some(reply) = self.ade_sends.take() else {
+        let Some(reply) = self.agent.ade_sends.take() else {
             return false;
         };
         match reply {

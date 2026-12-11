@@ -835,6 +835,54 @@ pub struct ScreenLayout {
     pub list_height: Option<u16>,
 }
 
+/// What kura keeps to work with coding agents: the agent terminal it runs
+/// in and what `Y` sends there, the agents' own channels to kura (`kura
+/// msg`, `kura mcp`, Claude Code's `/ide`), and what a request left to be
+/// done or fetched later. Whether a request may touch a file is not here
+/// but in [`AiGuard`].
+pub struct AgentLinks {
+    /// The agent terminal kura runs in (`Y` sends `@path` to its agents).
+    pub ade: crate::ade::Ade,
+    /// Log of the files the coding agent changed (`A`); `None` if no
+    /// location could be worked out.
+    pub changes_log: Option<PathBuf>,
+    /// What `kura msg list` is told about this kura; its start folder is
+    /// set when the AI guard allows it ([`App::publish_dir`]).
+    pub ipc_info: Option<std::sync::Arc<crate::ipc::Info>>,
+    /// Agents that finished their work, in herdr / Herdr.app
+    /// ([`crate::agent_events`]); `None` elsewhere and in tests.
+    pub events: Option<crate::agent_events::Watch>,
+    /// `Y`'s background jobs in an ADE such as tmux ([`crate::ade::Sends`]).
+    pub ade_sends: crate::ade::Sends,
+    /// The red pen's requests saved since an AI last asked for them
+    /// (`kura mcp` `get_annotations`), oldest first.
+    pub annotations_sent: Vec<crate::agent_msg::SentAnnotation>,
+    /// The page (0-based) of the shown document to turn to once its pages
+    /// are known (`kura mcp` `show`).
+    pub wanted_page: Option<(PathBuf, usize)>,
+    /// Claude Code's IDE connection (`[agent] claude_ide`, see
+    /// [`crate::claude_ide`]); started by `main` only, never in tests
+    /// unless they start one.
+    pub claude_ide: Option<crate::claude_ide::Ide>,
+}
+
+/// The AI guard: what requests from an AI may touch, and the record of
+/// what they asked for. Every way to an agent asks
+/// [`AiGuard::policy`] first; a request is then written to
+/// [`AiGuard::log`], and a refusal remembered for the answer.
+pub struct AiGuard {
+    /// What requests from an AI may touch ([`crate::guard`]). Only the
+    /// start folder until `main` builds it from the config file and
+    /// Claude Code's settings (never in tests).
+    pub policy: crate::guard::Policy,
+    /// Log of the requests from an AI (`ai-actions.log`); `None` if no
+    /// location could be worked out (and in tests, which set their own).
+    pub log: Option<PathBuf>,
+    /// Why the AI guard last refused a request (a word of
+    /// [`crate::guard::Refusal::reason`]), for the answer to `kura msg`.
+    pub last_refusal: Option<&'static str>,
+}
+
 /// Entries copied with `y`, and the filesystem they are on (a paste on
 /// another one copies across, e.g. from an ssh host to the local disk).
 pub struct Clipboard {
@@ -950,11 +998,8 @@ pub struct App {
     /// How the screen is laid out, and where the last draw put things
     /// ([`ScreenLayout`]).
     pub layout: ScreenLayout,
-    /// The agent terminal kura runs in (`Y` sends `@path` to its agents).
-    pub ade: crate::ade::Ade,
-    /// Log of the files the coding agent changed (`A`); `None` if no
-    /// location could be worked out.
-    pub agent_log: Option<PathBuf>,
+    /// What kura keeps to work with coding agents ([`AgentLinks`]).
+    pub agent: AgentLinks,
     /// Home directory, for showing paths in titles as `~/...`; see
     /// [`crate::home::home_dirs`].
     pub homes: Vec<PathBuf>,
@@ -992,19 +1037,9 @@ pub struct App {
     /// Keys changed by the config file, shown by the key help (`?`); the
     /// key translation has its own copy. Empty (the defaults) in tests.
     pub keymap: crate::keymap::Keymap,
-    /// What requests from an AI may touch ([`crate::guard`]). Only the
-    /// start folder until `main` builds it from the config file and
-    /// Claude Code's settings (never in tests).
-    pub guard: crate::guard::Policy,
-    /// Log of the requests from an AI (`ai-actions.log`); `None` if no
-    /// location could be worked out (and in tests, which set their own).
-    pub ai_log: Option<PathBuf>,
-    /// Why the AI guard last refused a request (a word of
-    /// [`crate::guard::Refusal::reason`]), for the answer to `kura msg`.
-    pub last_refusal: Option<&'static str>,
-    /// What `kura msg list` is told about this kura; its start folder is
-    /// set when the AI guard allows it ([`App::publish_dir`]).
-    pub ipc_info: Option<std::sync::Arc<crate::ipc::Info>>,
+    /// What an AI may touch, and the record of what it asked for
+    /// ([`AiGuard`]).
+    pub guard: AiGuard,
     /// External commands of the config file (`[[commands]]`); none in
     /// tests unless they set their own.
     pub externals: Vec<crate::external::External>,
@@ -1030,26 +1065,11 @@ pub struct App {
     pub zoxide: crate::zoxide::Zoxide,
     /// Romaji search of Japanese names, see [`crate::migemo`].
     pub migemo: crate::migemo::Migemo,
-    /// Agents that finished their work, in herdr / Herdr.app
-    /// ([`crate::agent_events`]); `None` elsewhere and in tests.
-    pub agent_watch: Option<crate::agent_events::Watch>,
-    /// `Y`'s background jobs in an ADE such as tmux ([`crate::ade::Sends`]).
-    pub ade_sends: crate::ade::Sends,
     /// The pane an entry dragged with the mouse would be dropped on, shown
     /// with a highlighted border ([`crate::command::Command::DragHover`]).
     pub drag_hover: Option<PaneType>,
     /// The file an AI asks the user to fill in ([`crate::ask_edit`]).
     pub ask: Option<Box<crate::ask_edit::Ask>>,
-    /// The red pen's requests saved since an AI last asked for them
-    /// (`kura mcp` `get_annotations`), oldest first.
-    pub annotations_sent: Vec<crate::agent_msg::SentAnnotation>,
-    /// The page (0-based) of the shown document to turn to once its pages
-    /// are known (`kura mcp` `show`).
-    pub wanted_page: Option<(PathBuf, usize)>,
-    /// Claude Code's IDE connection (`[agent] claude_ide`, see
-    /// [`crate::claude_ide`]); started by `main` only, never in tests
-    /// unless they start one.
-    pub claude_ide: Option<crate::claude_ide::Ide>,
 }
 
 impl App {
@@ -1102,8 +1122,16 @@ impl App {
                 screen: crate::mouse::ScreenMap::default(),
                 list_height: None,
             },
-            ade: crate::ade::Ade::None,
-            agent_log: crate::agent_changes::log_path_from_env(),
+            agent: AgentLinks {
+                ade: crate::ade::Ade::None,
+                changes_log: crate::agent_changes::log_path_from_env(),
+                ipc_info: None,
+                events: None,
+                ade_sends: crate::ade::Sends::default(),
+                annotations_sent: Vec::new(),
+                wanted_page: None,
+                claude_ide: None,
+            },
             homes: crate::home::home_dirs_from_env(),
             bookmarks_file: if cfg!(test) {
                 None
@@ -1122,14 +1150,15 @@ impl App {
             dir_open: crate::dir_check::DirOpen::default(),
             task_reloads: TaskReloads::default(),
             keymap: crate::keymap::Keymap::default(),
-            guard: crate::guard::Policy::only(&launch_dir),
-            ai_log: if cfg!(test) {
-                None
-            } else {
-                crate::guard::log_path_from_env()
+            guard: AiGuard {
+                policy: crate::guard::Policy::only(&launch_dir),
+                log: if cfg!(test) {
+                    None
+                } else {
+                    crate::guard::log_path_from_env()
+                },
+                last_refusal: None,
             },
-            last_refusal: None,
-            ipc_info: None,
             externals: Vec::new(),
             jobs: crate::external::Jobs::default(),
             config_file: crate::config::InUse::default(),
@@ -1140,13 +1169,8 @@ impl App {
             draw_cache: crate::draw_cache::DrawCache::default(),
             zoxide: crate::zoxide::Zoxide::default(),
             migemo: crate::migemo::Migemo::default(),
-            agent_watch: None,
-            ade_sends: crate::ade::Sends::default(),
             drag_hover: None,
             ask: None,
-            annotations_sent: Vec::new(),
-            wanted_page: None,
-            claude_ide: None,
         })
     }
 

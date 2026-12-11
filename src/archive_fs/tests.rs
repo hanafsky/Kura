@@ -1092,7 +1092,7 @@ fn a_red_pen_copy_inside_a_denied_archive_warns() {
     fs::write(secret.join("s.zip"), zip(&[z("a.png", 0, &png)])).unwrap();
     let mut app = app_in(&secret);
     app.launch_dir = project.clone();
-    app.guard = crate::guard::Policy::build(&crate::guard::Sources {
+    app.guard.policy = crate::guard::Policy::build(&crate::guard::Sources {
         launch_dir: project.clone(),
         deny: vec![secret.display().to_string()],
         ..Default::default()

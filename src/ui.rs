@@ -348,7 +348,7 @@ fn fill_draw_cache(app: &mut App) {
     let Some(dir) = review.shown_dir() else {
         return;
     };
-    let guard = &app.guard;
+    let guard = &app.guard.policy;
     // What is in it now, without what the AI guard keeps from AI (the
     // screen can be read by an agent in the same terminal).
     app.draw_cache.after(dir, review.selected, || {

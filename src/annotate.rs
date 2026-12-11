@@ -900,8 +900,10 @@ impl App {
             .location
             .archive()
             .is_some_and(|outer| match outer {
-                crate::vfs::Location::Local(p) => self.guard.denied(p).is_some(),
-                crate::vfs::Location::Remote { host, path } => self.guard.denied_remote(host, path),
+                crate::vfs::Location::Local(p) => self.guard.policy.denied(p).is_some(),
+                crate::vfs::Location::Remote { host, path } => {
+                    self.guard.policy.denied_remote(host, path)
+                }
                 crate::vfs::Location::Archive { .. } => true,
             });
         // An HTML file's page is named when it has several (slides).
@@ -996,8 +998,8 @@ impl App {
         let notes = notes(&session.marks);
         // A copy of a file denied to AI is asked about like the file,
         // wherever it is saved (`.kura/annotations/` may be allowed).
-        let denied =
-            session.denied || (!session.remote && self.guard.denied(&session.path).is_some());
+        let denied = session.denied
+            || (!session.remote && self.guard.policy.denied(&session.path).is_some());
         let saved = save(
             &img,
             &session.path,
@@ -1673,13 +1675,13 @@ mod tests {
         white(16, 16).save(secret.join("a.png")).unwrap();
         let mut app = App::with_dir(Picker::halfblocks(), secret.clone()).unwrap();
         app.launch_dir = project.clone();
-        app.guard = crate::guard::Policy::build(&crate::guard::Sources {
+        app.guard.policy = crate::guard::Policy::build(&crate::guard::Sources {
             launch_dir: project.clone(),
             deny: vec![secret.display().to_string()],
             ..Default::default()
         })
         .0;
-        assert!(app.guard.denied(&secret.join("a.png")).is_some());
+        assert!(app.guard.policy.denied(&secret.join("a.png")).is_some());
         let _ = app.apply(Command::Open);
         app.preview.wait_idle();
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o555)).unwrap();
@@ -1737,7 +1739,7 @@ mod tests {
             let Some(fake) = FakeHerdr::with_agents(json!([agent("w1:p2", tmp.path())])) else {
                 return;
             };
-            app.ade = Ade::Herdr(fake.env());
+            app.agent.ade = Ade::Herdr(fake.env());
             apply(
                 &mut app,
                 &[
@@ -1765,7 +1767,7 @@ mod tests {
             ])) else {
                 return;
             };
-            app.ade = Ade::Herdr(fake.env());
+            app.agent.ade = Ade::Herdr(fake.env());
             apply(
                 &mut app,
                 &[Command::Annotate, Command::AnnotateConfirm, Command::Back],

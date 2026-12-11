@@ -153,7 +153,7 @@ impl App {
 
     /// Read the log again. `None` (after reporting why) if it cannot be read.
     fn read_changes(&mut self) -> Option<Vec<PathBuf>> {
-        let Some(log) = self.agent_log.clone() else {
+        let Some(log) = self.agent.changes_log.clone() else {
             self.notify_error(tt!(
                 "Cannot find the agent log: set {LOG_ENV}",
                 "エージェントのログが見つからない: {LOG_ENV} を設定する"
@@ -209,7 +209,8 @@ impl App {
     /// loop; whether there was one.
     pub fn poll_agent_done(&mut self) -> bool {
         let Some(done) = self
-            .agent_watch
+            .agent
+            .events
             .as_ref()
             .map(crate::agent_events::Watch::drain)
         else {
@@ -379,13 +380,14 @@ impl App {
         if !matches!(self.mode, Mode::Changes { .. }) {
             return None;
         }
-        let dir = self.agent_log.as_deref()?.parent()?;
+        let dir = self.agent.changes_log.as_deref()?.parent()?;
         dir.is_dir().then(|| dir.to_path_buf())
     }
 
     /// Whether a watcher batch touched the log.
     pub fn touches_agent_log(&self, changed: &[PathBuf]) -> bool {
-        self.agent_log
+        self.agent
+            .changes_log
             .as_deref()
             .is_some_and(|log| touches_file(changed, log))
     }
@@ -535,7 +537,7 @@ mod tests {
             .collect();
         fs::write(&log, text).unwrap();
         let mut app = App::with_dir(Picker::halfblocks(), proj.path().to_path_buf()).unwrap();
-        app.agent_log = Some(log);
+        app.agent.changes_log = Some(log);
         (proj, state, app)
     }
 
@@ -765,7 +767,7 @@ mod tests {
             let Some(fake) = FakeHerdr::with_agents(json!([agent("w1:p2", proj.path())])) else {
                 return;
             };
-            app.ade = Ade::Herdr(fake.env());
+            app.agent.ade = Ade::Herdr(fake.env());
             app.current_pane_mut()
                 .marked
                 .insert(proj.path().join("b.md"));
@@ -785,7 +787,7 @@ mod tests {
             ])) else {
                 return;
             };
-            app.ade = Ade::Herdr(fake.env());
+            app.agent.ade = Ade::Herdr(fake.env());
             let _ = app.apply(Command::ToggleAgentChanges);
             let _ = app.apply(Command::MoveDown(1)); // b.md
             let _ = app.apply(Command::CopyAtPaths);
@@ -926,7 +928,7 @@ mod tests {
         let (_proj, _state, mut app) = setup(&["b.md"]);
         assert!(!app.poll_agent_done());
         let (tx, rx) = std::sync::mpsc::channel();
-        app.agent_watch = Some(crate::agent_events::Watch::from_channel(rx));
+        app.agent.events = Some(crate::agent_events::Watch::from_channel(rx));
         assert!(!app.poll_agent_done());
         tx.send(done("a")).unwrap();
         tx.send(done("b")).unwrap();

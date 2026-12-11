@@ -183,7 +183,7 @@ impl App {
             return Ok(Map::new());
         }
         self.message = None;
-        self.last_refusal = None;
+        self.guard.last_refusal = None;
         match request {
             Request::Annotations => return self.agent_annotations(),
             Request::Show {
@@ -227,7 +227,7 @@ impl App {
         match &self.message {
             Some(m) if m.level == MessageLevel::Error => Err(Failure::new(
                 m.en.clone(),
-                self.last_refusal.unwrap_or("error"),
+                self.guard.last_refusal.unwrap_or("error"),
             )),
             Some(m) => {
                 data.insert("message".into(), Value::String(m.en.clone()));
@@ -393,7 +393,7 @@ impl App {
             return Ok(());
         };
         let place = pane.location.with_path(path.clone());
-        let Err(refusal) = self.guard.check(&place) else {
+        let Err(refusal) = self.guard.policy.check(&place) else {
             return Ok(());
         };
         self.toggle_text_preview();
@@ -488,9 +488,9 @@ impl App {
     /// or hold a denied place (a folder too large to look through counts
     /// as holding one).
     pub fn check_touch(&self, touch: &Touch) -> Result<(), Refusal> {
-        self.guard.check(touch.location())?;
+        self.guard.policy.check(touch.location())?;
         if let Touch::Source(Location::Local(p)) = touch {
-            match self.guard.denied_inside(p) {
+            match self.guard.policy.denied_inside(p) {
                 Ok(None) => {}
                 Ok(Some(rule)) => return Err(Refusal::Denied(rule.clone())),
                 Err(()) => return Err(Refusal::Unresolvable),
@@ -546,7 +546,7 @@ impl App {
             PaneType::Left => "left",
             PaneType::Right => "right",
         };
-        let visible = |place: &crate::vfs::Location| self.guard.check(place).is_ok();
+        let visible = |place: &crate::vfs::Location| self.guard.policy.check(place).is_ok();
         let state = json!({
             "mode": mode_name(&self.mode),
             "active": active,
@@ -567,11 +567,12 @@ impl App {
     /// may not use; else its folder, the entry under the cursor and the
     /// marked entries, without those an AI may not use.
     fn pane_state(&self, pane: &Pane) -> Value {
-        if self.guard.check(&pane.location).is_err() {
+        if self.guard.policy.check(&pane.location).is_err() {
             return json!({ "hidden": true });
         }
         let visible = |p: &Path| {
             self.guard
+                .policy
                 .check(&pane.location.with_path(p.to_path_buf()))
                 .is_ok()
         };
@@ -626,7 +627,7 @@ impl App {
             let text = self.message.as_ref().map(|m| m.en.clone());
             return Err(Failure::new(
                 text.unwrap_or_default(),
-                self.last_refusal.unwrap_or("error"),
+                self.guard.last_refusal.unwrap_or("error"),
             ));
         }
         let Some(shown) = self.selected_path() else {
@@ -637,7 +638,7 @@ impl App {
             return Ok(());
         }
         if self.open_preview(&shown) {
-            self.wanted_page = page.filter(|&p| p > 1).map(|p| (shown, p - 1));
+            self.agent.wanted_page = page.filter(|&p| p > 1).map(|p| (shown, p - 1));
             // For this preview only: closing it gives the user's back.
             if fullscreen && !self.layout.preview_fullscreen {
                 self.layout.fullscreen_after_preview = Some(false);
@@ -654,18 +655,18 @@ impl App {
     /// Turn the shown document to the page `show` asked for, once its
     /// pages are known. Returns whether it turned.
     pub fn turn_to_wanted_page(&mut self) -> bool {
-        let Some((path, want)) = &self.wanted_page else {
+        let Some((path, want)) = &self.agent.wanted_page else {
             return false;
         };
         if !matches!(self.mode, Mode::Preview) || self.preview.current() != Some(path.as_path()) {
-            self.wanted_page = None;
+            self.agent.wanted_page = None;
             return false;
         }
         let Some((page, total)) = self.preview.page() else {
             return false;
         };
         let want = (*want).min(total.saturating_sub(1));
-        self.wanted_page = None;
+        self.agent.wanted_page = None;
         if want == page {
             return false;
         }
@@ -685,7 +686,7 @@ impl App {
         }
         let logged = self.log_agent("get_annotations", Path::new(""), &Ok(()));
         self.logged_or_refuse("get_annotations", logged)?;
-        let sent = std::mem::take(&mut self.annotations_sent);
+        let sent = std::mem::take(&mut self.agent.annotations_sent);
         let mut given = Vec::new();
         let mut withheld = 0;
         for a in sent {
@@ -694,15 +695,16 @@ impl App {
             let file_ok = match (&a.host, a.remote) {
                 (Some(host), true) => self
                     .guard
+                    .policy
                     .check(&Location::Remote {
                         host: host.clone(),
                         path: a.file.clone(),
                     })
                     .is_ok(),
                 (None, true) => false,
-                (_, false) => self.guard.check_local(&a.file).is_ok(),
+                (_, false) => self.guard.policy.check_local(&a.file).is_ok(),
             };
-            if a.denied || !file_ok || self.guard.check_local(&a.image).is_err() {
+            if a.denied || !file_ok || self.guard.policy.check_local(&a.image).is_err() {
                 withheld += 1;
                 continue;
             }
@@ -724,15 +726,19 @@ impl App {
     /// Keep a request the red pen saved for `get_annotations` (the
     /// newest [`KEEP_ANNOTATIONS`]).
     pub fn keep_annotation(&mut self, sent: SentAnnotation) {
-        self.annotations_sent.push(sent);
-        let over = self.annotations_sent.len().saturating_sub(KEEP_ANNOTATIONS);
-        self.annotations_sent.drain(..over);
+        self.agent.annotations_sent.push(sent);
+        let over = self
+            .agent
+            .annotations_sent
+            .len()
+            .saturating_sub(KEEP_ANNOTATIONS);
+        self.agent.annotations_sent.drain(..over);
     }
 
     /// The user pressed a key or used the mouse (`kura mcp` picks the
     /// kura last used).
     pub fn touched(&self) {
-        if let Some(info) = &self.ipc_info {
+        if let Some(info) = &self.agent.ipc_info {
             info.touched();
         }
     }
@@ -740,15 +746,15 @@ impl App {
     /// Tell `kura mcp` whether private mode is on (it may change at any
     /// key; called once per turn of the event loop).
     pub fn publish_private(&self) {
-        if let Some(info) = &self.ipc_info {
+        if let Some(info) = &self.agent.ipc_info {
             info.set_private(self.journal.is_private());
         }
     }
 
     /// Tell `kura msg list` the start folder when the AI guard allows it.
     pub fn publish_dir(&self) {
-        if let Some(info) = &self.ipc_info {
-            let dir = self.guard.check_local(&self.launch_dir).ok();
+        if let Some(info) = &self.agent.ipc_info {
+            let dir = self.guard.policy.check_local(&self.launch_dir).ok();
             info.set_dir(dir.map(|r| r.apparent));
         }
     }
@@ -801,9 +807,9 @@ mod tests {
             deny: vec![".env".into(), "secrets".into()],
             ..Default::default()
         };
-        app.guard = crate::guard::Policy::build(&src).0;
+        app.guard.policy = crate::guard::Policy::build(&src).0;
         let log = root.join("state/ai-actions.log");
-        app.ai_log = Some(log.clone());
+        app.guard.log = Some(log.clone());
         Setup {
             _tmp: tmp,
             proj,
@@ -859,7 +865,7 @@ mod tests {
         fs::write(&pdf, "not really").unwrap();
         assert!(show(&mut s.app, &pdf, Some(3), true).is_ok());
         assert!(matches!(s.app.mode, Mode::Preview));
-        assert_eq!(s.app.wanted_page, Some((pdf.clone(), 2)));
+        assert_eq!(s.app.agent.wanted_page, Some((pdf.clone(), 2)));
         assert!(s.app.layout.preview_fullscreen);
         // Closed by the user: the full screen goes back to what it was.
         let _ = s.app.apply(Command::Back);
@@ -868,7 +874,7 @@ mod tests {
         // Shown again over the full screen, then without asking for it.
         assert!(show(&mut s.app, &pdf, None, true).is_ok());
         assert!(s.app.layout.preview_fullscreen);
-        assert_eq!(s.app.wanted_page, None);
+        assert_eq!(s.app.agent.wanted_page, None);
         assert!(show(&mut s.app, &pdf, None, false).is_ok());
         assert!(!s.app.layout.preview_fullscreen);
         let _ = s.app.apply(Command::Back);
@@ -1254,7 +1260,7 @@ mod tests {
         assert_eq!(data["state"]["left"]["cursor"], Value::Null);
         assert_eq!(log_lines(&s.log)[0]["op"], "state");
         // Rules that cannot be read hide everything.
-        s.app.guard = crate::guard::Policy::build(&crate::guard::Sources {
+        s.app.guard.policy = crate::guard::Policy::build(&crate::guard::Sources {
             launch_dir: s.proj.clone(),
             config_unsure: Some("x".into()),
             ..Default::default()

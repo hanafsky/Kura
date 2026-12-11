@@ -869,7 +869,7 @@ fn loading(app: &App) -> bool {
         || app.dir_open.active()
         || app.dir_checks.busy(Instant::now())
         || app.clip_files.running
-        || app.ade_sends.busy()
+        || app.agent.ade_sends.busy()
         || app.git_loading()
 }
 

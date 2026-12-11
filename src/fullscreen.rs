@@ -132,8 +132,8 @@ impl App {
     }
 
     fn zoom_pane(&mut self, want: bool, enabled: bool) {
-        let pane = herdr_pane(&self.ade)
-            .filter(|_| self.ade.supports(crate::ade::Feature::PaneZoom))
+        let pane = herdr_pane(&self.agent.ade)
+            .filter(|_| self.agent.ade.supports(crate::ade::Feature::PaneZoom))
             .map(|(s, p)| (s.to_path_buf(), p.to_string()));
         let Some(mode) = zoom_request(pane.is_some(), enabled, want, self.layout.pane_zoom) else {
             if !(want && enabled) {
@@ -409,7 +409,7 @@ mod tests {
             return;
         };
         let (_dir, mut app) = app();
-        app.ade = Ade::Herdr(fake.env());
+        app.agent.ade = Ade::Herdr(fake.env());
         app.mode = Mode::Preview;
         app.sync_pane_zoom();
         assert!(sent(&fake).is_empty(), "half the screen: no zoom");
@@ -437,7 +437,7 @@ mod tests {
             return;
         };
         let (_dir, mut app) = app();
-        app.ade = Ade::Herdr(fake.env());
+        app.agent.ade = Ade::Herdr(fake.env());
         app.layout.preview_fullscreen = true;
         app.mode = Mode::Preview;
         app.sync_pane_zoom();
@@ -455,7 +455,7 @@ mod tests {
             return;
         };
         let (_dir, mut app) = app();
-        app.ade = Ade::Herdr(fake.env());
+        app.agent.ade = Ade::Herdr(fake.env());
         let on = json!(["pane.zoom", {"pane_id": "w1:p1", "mode": "on"}]);
         let off = json!(["pane.zoom", {"pane_id": "w1:p1", "mode": "off"}]);
         // From the file list (or the half-screen preview): zoomed while
@@ -490,7 +490,7 @@ mod tests {
             return;
         };
         let (_dir, mut app) = app();
-        app.ade = Ade::Herdr(fake.env());
+        app.agent.ade = Ade::Herdr(fake.env());
         app.zoom_for_video();
         app.sync_pane_zoom();
         let on = json!(["pane.zoom", {"pane_id": "w1:p1", "mode": "on"}]);
@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn no_zoom_for_a_video_outside_the_tui_herdr() {
         let (_dir, mut app) = app();
-        app.ade = Ade::HerdrCore {
+        app.agent.ade = Ade::HerdrCore {
             terminal_id: "t1".into(),
         };
         app.zoom_for_video();
@@ -511,7 +511,7 @@ mod tests {
     #[test]
     fn no_zoom_outside_the_tui_herdr() {
         let (_dir, mut app) = app();
-        app.ade = Ade::HerdrCore {
+        app.agent.ade = Ade::HerdrCore {
             terminal_id: "t1".into(),
         };
         app.layout.preview_fullscreen = true;

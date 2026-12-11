@@ -135,8 +135,8 @@ fn run(
     let mut app = App::with_panes(detected.picker, left, right, launch_dir)?;
     app.graphics_info = detected.info;
     app.graphics_retry = detected.retry;
-    app.ade = ade::Ade::from_env();
-    app.agent_watch = agent_events::start(&app.ade, &app.launch_dir);
+    app.agent.ade = ade::Ade::from_env();
+    app.agent.events = agent_events::start(&app.agent.ade, &app.launch_dir);
     let mut errors: Vec<i18n::Text> = ipc_error
         .into_iter()
         .chain(config.errors)
@@ -186,7 +186,7 @@ fn run(
         ),
         app.config_file.settings.log_keep(),
     );
-    app.guard = policy;
+    app.guard.policy = policy;
     // The folder history of the last kura, put before this one's.
     app.history_store = history_file::HistoryStore::from_settings(
         &app.config_file.settings,
@@ -206,7 +206,7 @@ fn run(
                 let mut ide = claude_ide::Ide::start(dir, folders);
                 ide.confirm =
                     ade::send_confirm_always(ade::AdeVars::current().send_confirm.as_deref());
-                app.claude_ide = Some(ide);
+                app.agent.claude_ide = Some(ide);
             }
             None => errors.push(i18n::tt!(
                 "Claude Code connection (claude_ide) off: no HOME",
@@ -214,7 +214,7 @@ fn run(
             )),
         }
     }
-    app.ipc_info = Some(ipc_info);
+    app.agent.ipc_info = Some(ipc_info);
     app.publish_dir();
     errors.extend(guard_errors);
     if !errors.is_empty() {

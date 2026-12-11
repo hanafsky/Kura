@@ -175,7 +175,7 @@ impl App {
     /// included (filling in a secret is the point, and nothing of it goes
     /// back to the AI).
     fn may_ask(&self, path: &Path) -> Result<crate::guard::Resolved, Refusal> {
-        match self.guard.check_local(path) {
+        match self.guard.policy.check_local(path) {
             Err(Refusal::Denied(_)) => crate::guard::resolve(path),
             other => other,
         }
@@ -405,8 +405,8 @@ mod tests {
             deny: vec![".env".into()],
             ..Default::default()
         };
-        app.guard = crate::guard::Policy::build(&src).0;
-        app.ai_log = Some(root.join("state/ai-actions.log"));
+        app.guard.policy = crate::guard::Policy::build(&src).0;
+        app.guard.log = Some(root.join("state/ai-actions.log"));
         Setup {
             _tmp: tmp,
             proj,
@@ -541,7 +541,7 @@ mod tests {
             &s.proj,
             true,
             true,
-            crate::guard::Sensitive::new(&s.app.guard, &[], None, false),
+            crate::guard::Sensitive::new(&s.app.guard.policy, &[], None, false),
             crate::human_log::Instance::new(1, 0, String::new(), &crate::ade::AdeVars::default()),
             crate::human_log::Keep::default(),
         );

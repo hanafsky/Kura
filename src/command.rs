@@ -626,8 +626,9 @@ impl App {
         }
     }
 
-    /// Check a command from an AI against [`App::guard`] and log it. On
-    /// success, the command to run, with the checked (resolved) path.
+    /// Check a command from an AI against [`crate::app::AiGuard::policy`]
+    /// and log it. On success, the command to run, with the checked
+    /// (resolved) path.
     fn authorize_agent(&mut self, cmd: Command) -> Result<Command, crate::i18n::Text> {
         let (op, path) = match &cmd {
             Command::Reveal(p) => ("reveal", p.clone()),
@@ -643,10 +644,10 @@ impl App {
                 .into());
             }
         };
-        let result = self.guard.check_local(&path).and_then(|r| {
+        let result = self.guard.policy.check_local(&path).and_then(|r| {
             // `reveal` lists the folder the entry is in: it must be allowed too.
             match (&cmd, r.apparent.parent()) {
-                (Command::Reveal(_), Some(parent)) if !self.guard.allowed(parent) => {
+                (Command::Reveal(_), Some(parent)) if !self.guard.policy.allowed(parent) => {
                     Err(crate::guard::Refusal::Outside)
                 }
                 (Command::Reveal(_), None) => Err(crate::guard::Refusal::Outside),
@@ -674,8 +675,8 @@ impl App {
         }
     }
 
-    /// Append a request from an AI to [`App::ai_log`] (nothing without
-    /// one). The error says why the log could not be written.
+    /// Append a request from an AI to [`crate::app::AiGuard::log`] (nothing
+    /// without one). The error says why the log could not be written.
     pub(crate) fn log_agent(
         &mut self,
         op: &str,
@@ -684,9 +685,9 @@ impl App {
     ) -> Result<(), String> {
         if let Err(r) = result {
             // For `kura msg` to say why ([`crate::ipc::Failure`]).
-            self.last_refusal = Some(r.reason());
+            self.guard.last_refusal = Some(r.reason());
         }
-        let Some(log) = &self.ai_log else {
+        let Some(log) = &self.guard.log else {
             return Ok(());
         };
         let secs = std::time::SystemTime::now()

@@ -90,7 +90,7 @@ pub(super) fn draw_changes(
         ))
         .title_bottom(hint_footer(
             &changes_footer(
-                &app.ade,
+                &app.agent.ade,
                 app.claude_ide_route() == crate::claude_ide::Route::Ide,
                 &app.keymap,
             ),

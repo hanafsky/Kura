@@ -17,7 +17,7 @@ fn setup(dir: &Path, connect: bool) -> Setup {
     let (ide, path, lock) = start(locks.path(), vec![dir.to_path_buf()]);
     let ws = connect.then(|| connect_ready(&ide, &lock, &path));
     let mut app = app_in(dir);
-    app.claude_ide = Some(ide);
+    app.agent.claude_ide = Some(ide);
     Setup {
         app,
         ws,
@@ -125,7 +125,7 @@ fn y_refuses_entries_on_an_ssh_host_or_in_an_archive() {
 fn y_refuses_paths_denied_to_ai() {
     let tmp = abcd();
     let mut s = setup(tmp.path(), true);
-    s.app.guard = deny_policy(tmp.path(), &["a"]);
+    s.app.guard.policy = deny_policy(tmp.path(), &["a"]);
     let _ = s.app.apply(Command::CopyAtPaths);
     assert!(message(&s.app).starts_with("Not sent to Claude Code"));
     assert!(message(&s.app).contains(crate::ade::DENIED_WARNING.en));
@@ -271,7 +271,7 @@ fn a_diff_cut_short_says_so_in_its_title() {
 fn hanging_reader(app: &mut App) -> std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
     let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let g = std::sync::Arc::clone(&gate);
-    app.claude_ide.as_mut().unwrap().diffs.read = std::sync::Arc::new(move |p| {
+    app.agent.claude_ide.as_mut().unwrap().diffs.read = std::sync::Arc::new(move |p| {
         assert!(!p.ends_with("boom"), "boom");
         let (open, cv) = &*g;
         let mut o = open.lock().unwrap();
@@ -284,7 +284,7 @@ fn hanging_reader(app: &mut App) -> std::sync::Arc<(std::sync::Mutex<bool>, std:
 }
 
 fn running(app: &App) -> usize {
-    app.claude_ide.as_ref().unwrap().diffs.running()
+    app.agent.claude_ide.as_ref().unwrap().diffs.running()
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_diff_thread_that_panics_is_no_longer_counted() {
 fn paths_denied_to_ai_are_shown_to_the_user() {
     let tmp = abcd();
     let mut s = setup(tmp.path(), true);
-    s.app.guard = deny_policy(tmp.path(), &["a"]);
+    s.app.guard.policy = deny_policy(tmp.path(), &["a"]);
     let ws = s.ws.as_mut().unwrap();
     let a = tmp.path().join("a").to_str().unwrap().to_string();
     send(ws, &open_diff(5, &a, "A\n", "t1"));
@@ -364,14 +364,14 @@ fn past_the_limit_the_oldest_diff_goes_unanswered() {
         // One at a time: not past [`MAX_RUNNING`] being made.
         let tab = format!("t{i}");
         assert!(until(&mut s.app, |app| running(app) == 0
-            && app.claude_ide.as_ref().unwrap().diffs.tabs().last()
+            && app.agent.claude_ide.as_ref().unwrap().diffs.tabs().last()
                 == Some(&tab)));
     }
     assert!(until(&mut s.app, |app| message(app)
         .contains("opens back in the file list")
-        && app.claude_ide.as_ref().unwrap().diffs.tabs().last()
+        && app.agent.claude_ide.as_ref().unwrap().diffs.tabs().last()
             == Some(&format!("t{max}"))));
-    let tabs = s.app.claude_ide.as_ref().unwrap().diffs.tabs();
+    let tabs = s.app.agent.claude_ide.as_ref().unwrap().diffs.tabs();
     assert_eq!(tabs.len(), max);
     assert_eq!(tabs[0], "t1");
     // None answered, not even the one dropped.
@@ -386,7 +386,7 @@ fn past_the_limit_the_oldest_diff_goes_unanswered() {
 fn send_confirm_asks_before_y_sends_to_claude_code() {
     let tmp = abcd();
     let mut s = setup(tmp.path(), true);
-    s.app.claude_ide.as_mut().unwrap().confirm = true;
+    s.app.agent.claude_ide.as_mut().unwrap().confirm = true;
     let _ = s.app.apply(Command::CopyAtPaths);
     match &s.app.mode {
         Mode::SendTarget { targets, .. } => {
@@ -430,6 +430,6 @@ fn the_lock_file_lists_the_start_folders_but_never_root_or_home() {
     assert_eq!(folders(&app, tmp.path()), Vec::<PathBuf>::new());
     // Nor a folder denied to AI.
     app.right = Pane::new(tmp.path().join("sub")).unwrap();
-    app.guard = deny_policy(tmp.path(), &["sub"]);
+    app.guard.policy = deny_policy(tmp.path(), &["sub"]);
     assert_eq!(folders(&app, elsewhere), [tmp.path().to_path_buf()]);
 }

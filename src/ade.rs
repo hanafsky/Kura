@@ -18,8 +18,8 @@
 //! [`Sink`]; `Y`, the red pen and `W` then work with it.
 //!
 //! The environment is read once at start ([`Ade::from_env`]) and kept in
-//! [`App::ade`]; tests build apps with [`Ade::None`], so they never reach a
-//! real terminal.
+//! [`crate::app::AgentLinks::ade`]; tests build apps with [`Ade::None`],
+//! so they never reach a real terminal.
 
 mod sends;
 pub mod tmux;
@@ -564,7 +564,7 @@ pub fn send_at_paths(app: &mut App) {
     match app.claude_ide_route() {
         // `send_confirm = "always"`: asked first, like an agent pane.
         crate::claude_ide::Route::Ide
-            if !paths.is_empty() && app.claude_ide.as_ref().is_some_and(|i| i.confirm) =>
+            if !paths.is_empty() && app.agent.claude_ide.as_ref().is_some_and(|i| i.confirm) =>
         {
             let back = Box::new(std::mem::replace(&mut app.mode, Mode::Filer));
             app.mode = Mode::SendTarget {
@@ -632,9 +632,14 @@ fn copy_payload(app: &mut App, paths: &[PathBuf], request: Option<&[String]>) ->
 }
 
 fn send_or_copy(app: &mut App, paths: Vec<PathBuf>, request: Option<Vec<String>>, denied: bool) {
-    let denied = denied || paths.iter().any(|p| app.guard.denied(p).is_some());
+    let denied = denied || paths.iter().any(|p| app.guard.policy.denied(p).is_some());
     let (w_en, w_ja) = (DENIED_WARNING.en, DENIED_WARNING.ja);
-    let Some(sink) = app.ade.sink().filter(|s| s.supports(Feature::SendText)) else {
+    let Some(sink) = app
+        .agent
+        .ade
+        .sink()
+        .filter(|s| s.supports(Feature::SendText))
+    else {
         if !paths.is_empty() && copy_payload(app, &paths, request.as_deref()) && denied {
             let n = paths.len();
             app.notify_error(tt!(
@@ -649,7 +654,7 @@ fn send_or_copy(app: &mut App, paths: Vec<PathBuf>, request: Option<Vec<String>>
     }
     // One at a time: a second `Y` while the first is still typing would
     // type the paths twice (the first one's reply is not waited for).
-    if sink.background() && app.ade_sends.busy() {
+    if sink.background() && app.agent.ade_sends.busy() {
         app.notify_info(Tr::new(
             "Still sending to the agent: try again when it is done",
             "エージェントへ送っている: 終わってからもう一度",
@@ -763,7 +768,7 @@ fn on_targets(
                 ));
             }
         }
-    } else if let Some(sink) = app.ade.sink() {
+    } else if let Some(sink) = app.agent.ade.sink() {
         send_to(app, sink, targets.remove(0), paths, request, pane);
     }
 }
@@ -789,7 +794,7 @@ pub fn confirm_send_target(app: &mut App) {
         return;
     }
     let agent = targets.swap_remove(selected);
-    let Some(sink) = app.ade.sink() else {
+    let Some(sink) = app.agent.ade.sink() else {
         return;
     };
     // The dialog came up in the pane `Y` was pressed in.

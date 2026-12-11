@@ -760,8 +760,8 @@ mod tests {
                 deny: vec![".env".into()],
                 ..Default::default()
             };
-            app.guard = crate::guard::Policy::build(&src).0;
-            app.ai_log = Some(log);
+            app.guard.policy = crate::guard::Policy::build(&src).0;
+            app.guard.log = Some(log);
             seed(&mut app, &thread_proj);
             while !thread_stop.load(Ordering::SeqCst) {
                 let Ok(incoming) = rx.recv_timeout(Duration::from_millis(20)) else {

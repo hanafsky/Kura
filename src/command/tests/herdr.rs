@@ -29,7 +29,7 @@ fn sends_marked_entries_to_the_only_agent() {
         return;
     };
     let mut app = app_in(tmp.path());
-    app.ade = Ade::Herdr(fake.env());
+    app.agent.ade = Ade::Herdr(fake.env());
     let _ = app.apply(Command::MoveDown(1));
     let _ = app.apply(Command::ToggleMark);
     let _ = app.apply(Command::MoveDown(1));
@@ -56,7 +56,7 @@ fn paths_are_relative_to_the_agent_cwd() {
         return;
     };
     let mut app = app_in(tmp.path());
-    app.ade = Ade::Herdr(fake.env());
+    app.agent.ade = Ade::Herdr(fake.env());
     while selected_name(&app) != "a" {
         let _ = app.apply(Command::MoveDown(1));
     }
@@ -76,7 +76,7 @@ fn several_agents_open_the_target_dialog() {
         return;
     };
     let mut app = app_in(tmp.path());
-    app.ade = Ade::Herdr(fake.env());
+    app.agent.ade = Ade::Herdr(fake.env());
     let _ = app.apply(Command::CopyAtPaths);
     assert!(matches!(app.mode, Mode::SendTarget { selected: 0, .. }));
     assert!(sent_texts(&fake).is_empty());
@@ -100,7 +100,7 @@ fn confirm_always_asks_even_for_the_only_agent() {
     let mut app = app_in(tmp.path());
     let mut env = fake.env();
     env.send_confirm_always = true;
-    app.ade = Ade::Herdr(env.clone());
+    app.agent.ade = Ade::Herdr(env.clone());
     let _ = app.apply(Command::CopyAtPaths);
     assert!(matches!(
         &app.mode,
@@ -127,8 +127,8 @@ fn a_path_denied_to_ai_asks_even_for_the_only_agent() {
         return;
     };
     let mut app = app_in(tmp.path());
-    app.guard = deny_policy(tmp.path(), &["a"]);
-    app.ade = Ade::Herdr(fake.env());
+    app.guard.policy = deny_policy(tmp.path(), &["a"]);
+    app.agent.ade = Ade::Herdr(fake.env());
     // `a` (the cursor) is denied: the dialog opens with a warning.
     let _ = app.apply(Command::CopyAtPaths);
     assert!(matches!(
@@ -158,7 +158,7 @@ fn target_dialog_cancel_sends_nothing() {
         return;
     };
     let mut app = app_in(tmp.path());
-    app.ade = Ade::Herdr(fake.env());
+    app.agent.ade = Ade::Herdr(fake.env());
     let _ = app.apply(Command::CopyAtPaths);
     let _ = app.apply(Command::Back);
     assert!(matches!(app.mode, Mode::Filer));
@@ -177,7 +177,7 @@ fn q_in_the_target_dialog_cancels_without_quitting() {
         return;
     };
     let mut app = app_in(tmp.path());
-    app.ade = Ade::Herdr(fake.env());
+    app.agent.ade = Ade::Herdr(fake.env());
     let _ = app.apply(Command::ToggleMark);
     let _ = app.apply(Command::CopyAtPaths);
     let cmd = crate::input::KeyState::default()
@@ -196,7 +196,7 @@ fn no_agent_falls_back_to_the_clipboard() {
         return;
     };
     let mut app = app_in(tmp.path());
-    app.ade = Ade::Herdr(fake.env());
+    app.agent.ade = Ade::Herdr(fake.env());
     let _ = app.apply(Command::CopyAtPaths);
     assert_eq!(last_copy().as_deref(), Some("@a"));
     assert_eq!(
@@ -210,7 +210,7 @@ fn unreachable_herdr_reports_an_error() {
     let tmp = abcd();
     let mut app = app_in(tmp.path());
     let _ = app.apply(Command::ToggleMark);
-    app.ade = Ade::Herdr(crate::ade::HerdrEnv {
+    app.agent.ade = Ade::Herdr(crate::ade::HerdrEnv {
         socket: tmp.path().join("missing.sock"),
         pane_id: None,
         workspace_id: None,
@@ -240,7 +240,7 @@ fn failed_send_keeps_the_marks() {
         return;
     };
     let mut app = app_in(tmp.path());
-    app.ade = Ade::Herdr(fake.env());
+    app.agent.ade = Ade::Herdr(fake.env());
     let _ = app.apply(Command::ToggleMark);
     let _ = app.apply(Command::CopyAtPaths);
     assert_eq!(
