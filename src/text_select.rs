@@ -400,11 +400,13 @@ impl App {
             }
         }
     }
+}
 
+impl crate::app::TextViews {
     /// Drop the choice (a key was pressed, or the button went down
     /// elsewhere). Returns whether one was shown.
-    pub fn clear_text_selection(&mut self) -> bool {
-        self.text.selection.take().is_some()
+    pub fn clear_selection(&mut self) -> bool {
+        self.selection.take().is_some()
     }
 }
 

@@ -360,7 +360,7 @@ fn a_slow_file_does_not_hold_up_the_preview_and_a_late_one_is_dropped() {
     app.sync_text_preview();
     assert!(start.elapsed() < std::time::Duration::from_secs(1));
     assert_eq!(preview_text(&app), "Loading…");
-    assert!(app.text_loading());
+    assert!(app.text.loading());
     // Drawn again meanwhile: not asked for again.
     app.sync_text_preview();
     assert!(!app.poll_text_loads());
@@ -368,7 +368,7 @@ fn a_slow_file_does_not_hold_up_the_preview_and_a_late_one_is_dropped() {
     select_name(&mut app, "fast.txt");
     app.sync_text_preview();
     open.store(true, std::sync::atomic::Ordering::SeqCst);
-    poll_until(&mut app, |app| !app.text_loading());
+    poll_until(&mut app, |app| !app.text.loading());
     assert_eq!(preview_text(&app), "fast.txt: fast");
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert!(!app.poll_text_loads());
@@ -382,15 +382,15 @@ fn closing_the_preview_cancels_its_read() {
     let (mut app, open) = slow_app(tmp.path());
     let _ = app.apply(Command::ToggleTextPreview);
     app.sync_text_preview();
-    assert!(app.text_loading());
+    assert!(app.text.loading());
     let _ = app.apply(Command::ToggleTextPreview);
-    assert!(!app.text_loading());
+    assert!(!app.text.loading());
     open.store(true, std::sync::atomic::Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert!(!app.poll_text_loads());
     // Opened again: read again.
     let _ = app.apply(Command::ToggleTextPreview);
-    poll_until(&mut app, |app| !app.text_loading());
+    poll_until(&mut app, |app| !app.text.loading());
     assert_eq!(preview_text(&app), "slow.txt: slow");
 }
 
@@ -402,7 +402,7 @@ fn a_changed_file_keeps_its_old_contents_until_read_again() {
     let (mut app, open) = slow_app(tmp.path());
     open.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = app.apply(Command::ToggleTextPreview);
-    poll_until(&mut app, |app| !app.text_loading());
+    poll_until(&mut app, |app| !app.text.loading());
     assert_eq!(preview_text(&app), "slow.txt: old");
     open.store(false, std::sync::atomic::Ordering::SeqCst);
     fs::write(&file, "new\n").unwrap();
@@ -414,10 +414,10 @@ fn a_changed_file_keeps_its_old_contents_until_read_again() {
         .set_modified(later)
         .unwrap();
     app.sync_text_preview();
-    assert!(app.text_loading());
+    assert!(app.text.loading());
     assert_eq!(preview_text(&app), "slow.txt: old", "no Loading… flash");
     open.store(true, std::sync::atomic::Ordering::SeqCst);
-    poll_until(&mut app, |app| !app.text_loading());
+    poll_until(&mut app, |app| !app.text.loading());
     assert_eq!(preview_text(&app), "slow.txt: new");
 }
 
@@ -434,7 +434,7 @@ fn a_host_in_use_by_a_copy_holds_the_preview() {
     app.left = Pane::with_fs(fs, crate::vfs::Location::Local(tmp.path().to_path_buf())).unwrap();
     app.text.loads.threaded = true;
     let _ = app.apply(Command::ToggleTextPreview);
-    poll_until(&mut app, |app| !app.text_loading());
+    poll_until(&mut app, |app| !app.text.loading());
     assert_eq!(
         preview_text(&app),
         "Busy: a copy is using this host; the preview follows when it is done"
@@ -443,7 +443,7 @@ fn a_host_in_use_by_a_copy_holds_the_preview() {
     // Read at the next sync (after the copy).
     app.left = Pane::new(tmp.path().to_path_buf()).unwrap();
     app.sync_text_preview();
-    poll_until(&mut app, |app| !app.text_loading());
+    poll_until(&mut app, |app| !app.text.loading());
     assert_eq!(preview_text(&app), "a.txt: a");
 }
 
@@ -517,7 +517,7 @@ fn the_viewer_opens_at_once_and_shows_a_slow_file_when_read() {
     assert_eq!(doc(&app), "slow.rs: Loading…");
     let _ = app.apply(Command::MoveDown(3));
     open.store(true, std::sync::atomic::Ordering::SeqCst);
-    poll_until(&mut app, |app| !app.text_loading());
+    poll_until(&mut app, |app| !app.text.loading());
     assert_eq!(doc(&app), "slow.rs: fn slow() {}");
     assert!(matches!(
         &app.mode,
@@ -533,7 +533,7 @@ fn the_viewer_opens_at_once_and_shows_a_slow_file_when_read() {
     let _ = app.apply(Command::Back);
     assert!(matches!(app.mode, Mode::Filer));
     app.poll_text_loads();
-    assert!(!app.text_loading());
+    assert!(!app.text.loading());
     open.store(true, std::sync::atomic::Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert!(!app.poll_text_loads());
@@ -551,7 +551,7 @@ fn the_viewer_read_goes_on_under_the_key_help() {
     open.store(true, std::sync::atomic::Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert!(!app.poll_text_loads(), "not shown under the help");
-    assert!(!app.text_loading(), "kept, so the loop need not wake");
+    assert!(!app.text.loading(), "kept, so the loop need not wake");
     assert!(app.text.viewer_ready.is_some());
     let _ = app.apply(Command::Back);
     assert!(app.poll_text_loads());
@@ -602,12 +602,12 @@ fn a_fifo_is_not_read() {
     app.text.viewer_load.threaded = true;
     let _ = app.apply(Command::ToggleTextPreview);
     assert_eq!(preview_text(&app), "Not a regular file");
-    assert!(!app.text_loading());
+    assert!(!app.text.loading());
     let _ = app.apply(Command::ToggleTextPreview);
     let _ = app.apply(Command::Open);
     assert!(matches!(app.mode, Mode::Filer));
     assert_eq!(message(&app), "Not a regular file: pipe");
-    assert!(!app.text_loading());
+    assert!(!app.text.loading());
 }
 
 #[test]
@@ -617,7 +617,7 @@ fn a_viewer_read_error_goes_back_to_the_list() {
     let (mut app, open) = slow_app(tmp.path());
     let _ = app.apply(Command::Open);
     open.store(true, std::sync::atomic::Ordering::SeqCst);
-    poll_until(&mut app, |app| !app.text_loading());
+    poll_until(&mut app, |app| !app.text.loading());
     assert!(matches!(app.mode, Mode::Filer));
     assert_eq!(
         message(&app),

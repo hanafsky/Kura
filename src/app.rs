@@ -802,6 +802,13 @@ pub struct TextViews {
     pub selection: Option<crate::text_select::Selection>,
 }
 
+impl TextViews {
+    /// Whether a text is being read (the event loop then polls often).
+    pub fn loading(&self) -> bool {
+        self.loads.busy() || self.viewer_load.busy()
+    }
+}
+
 /// Entries copied with `y`, and the filesystem they are on (a paste on
 /// another one copies across, e.g. from an ssh host to the local disk).
 pub struct Clipboard {
@@ -1934,11 +1941,6 @@ impl App {
             }
         }
         changed
-    }
-
-    /// Whether a text is being read (the event loop then polls often).
-    pub fn text_loading(&self) -> bool {
-        self.text.loads.busy() || self.text.viewer_load.busy()
     }
 
     /// Put why the shown file on an ssh host could not be fetched for the
