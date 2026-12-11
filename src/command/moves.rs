@@ -19,14 +19,20 @@ impl App {
                 // The left pane's share grows when the right one narrows.
                 let grow_left =
                     matches!(cmd, Command::WidenPane) == (self.active == PaneType::Left);
-                self.pane_ratio = crate::mouse::clamp_ratio(if grow_left {
-                    self.pane_ratio.saturating_add(crate::mouse::RATIO_STEP)
+                self.layout.pane_ratio = crate::mouse::clamp_ratio(if grow_left {
+                    self.layout
+                        .pane_ratio
+                        .saturating_add(crate::mouse::RATIO_STEP)
                 } else {
-                    self.pane_ratio.saturating_sub(crate::mouse::RATIO_STEP)
+                    self.layout
+                        .pane_ratio
+                        .saturating_sub(crate::mouse::RATIO_STEP)
                 });
             }
-            Command::EqualPanes => self.pane_ratio = crate::mouse::EQUAL_RATIO,
-            Command::SetPaneRatio(ratio) => self.pane_ratio = crate::mouse::clamp_ratio(ratio),
+            Command::EqualPanes => self.layout.pane_ratio = crate::mouse::EQUAL_RATIO,
+            Command::SetPaneRatio(ratio) => {
+                self.layout.pane_ratio = crate::mouse::clamp_ratio(ratio);
+            }
             Command::ClickPane { pane, row } if filer => {
                 if self.active != pane {
                     self.switch_pane();
@@ -258,7 +264,7 @@ impl App {
         let height = match self.mode {
             Mode::Viewer { .. } => self.text.viewer_size.map(|(_, h)| h),
             Mode::Filer | Mode::Changes { .. } | Mode::MyChanges { .. } | Mode::Help { .. } => {
-                self.list_height
+                self.layout.list_height
             }
             _ => None,
         };

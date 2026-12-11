@@ -149,8 +149,8 @@ fn run(
     }
     app.keymap = config.keys;
     app.externals = config.commands;
-    app.pane_ratio = config.settings.pane_ratio();
-    app.preview_fullscreen = config.settings.preview_fullscreen();
+    app.layout.pane_ratio = config.settings.pane_ratio();
+    app.layout.preview_fullscreen = config.settings.preview_fullscreen();
     // After `graphics::detect`, which reads what the terminal answers:
     // a click meanwhile would not be read as keys.
     if mouse::mouse_enabled(config::env_or(mouse::MOUSE_ENV).as_deref()) {

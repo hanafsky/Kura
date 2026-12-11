@@ -1113,9 +1113,9 @@ fn handle_mouse<B: Backend<Error = io::Error> + Write>(
     // Read each time: the config file may have been read again.
     mouse.set_wheel_rows(crate::config::settings().wheel_rows());
     let action = mouse.translate(
-        &app.screen,
+        &app.layout.screen,
         &app.mode,
-        app.pane_ratio,
+        app.layout.pane_ratio,
         pages,
         ev,
         Instant::now(),
@@ -1202,7 +1202,7 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
         crate::remote::connect(terminal, app, &host)?;
     }
     // The preview changed its size (`f`).
-    if std::mem::take(&mut app.clear_screen) {
+    if std::mem::take(&mut app.layout.clear_screen) {
         terminal.clear()?;
     }
     Ok(ControlFlow::Continue(()))

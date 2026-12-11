@@ -80,29 +80,29 @@ fn marked(app: &App) -> Vec<usize> {
 fn pane_width_keys_change_the_ratio_of_the_active_pane() {
     let tmp = abcd();
     let mut app = app_in(tmp.path());
-    assert_eq!(app.pane_ratio, 500);
+    assert_eq!(app.layout.pane_ratio, 500);
     let _ = app.apply(Command::NarrowPane);
-    assert_eq!(app.pane_ratio, 450);
+    assert_eq!(app.layout.pane_ratio, 450);
     let _ = app.apply(Command::WidenPane);
     let _ = app.apply(Command::WidenPane);
-    assert_eq!(app.pane_ratio, 550);
+    assert_eq!(app.layout.pane_ratio, 550);
     // The right pane narrows by giving the left one more.
     app.switch_pane();
     let _ = app.apply(Command::NarrowPane);
-    assert_eq!(app.pane_ratio, 600);
+    assert_eq!(app.layout.pane_ratio, 600);
     let _ = app.apply(Command::WidenPane);
-    assert_eq!(app.pane_ratio, 550);
+    assert_eq!(app.layout.pane_ratio, 550);
     // Never past the limits.
     for _ in 0..30 {
         let _ = app.apply(Command::NarrowPane);
     }
-    assert_eq!(app.pane_ratio, crate::mouse::MAX_RATIO);
+    assert_eq!(app.layout.pane_ratio, crate::mouse::MAX_RATIO);
     let _ = app.apply(Command::EqualPanes);
-    assert_eq!(app.pane_ratio, 500);
+    assert_eq!(app.layout.pane_ratio, 500);
     let _ = app.apply(Command::SetPaneRatio(5));
-    assert_eq!(app.pane_ratio, crate::mouse::MIN_RATIO);
+    assert_eq!(app.layout.pane_ratio, crate::mouse::MIN_RATIO);
     let _ = app.apply(Command::SetPaneRatio(333));
-    assert_eq!(app.pane_ratio, 333);
+    assert_eq!(app.layout.pane_ratio, 333);
 }
 
 /// A name with an escape sequence and a right-to-left override.

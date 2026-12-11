@@ -334,7 +334,7 @@ impl App {
     /// The choice, if it still belongs to what is drawn.
     fn live_selection(&mut self) -> Option<Selection> {
         let sel = self.text.selection?;
-        if Some(sel.view) == self.screen.text && self.shown_text(sel.view.doc).is_some() {
+        if Some(sel.view) == self.layout.screen.text && self.shown_text(sel.view.doc).is_some() {
             Some(sel)
         } else {
             self.text.selection = None;
@@ -345,6 +345,7 @@ impl App {
     /// The left button went down at `(col, row)` on the text.
     pub fn select_text_start(&mut self, col: u16, row: u16) {
         self.text.selection = self
+            .layout
             .screen
             .text
             .filter(|v| crate::mouse::contains(v.inner, col, row))
@@ -736,7 +737,7 @@ mod tests {
 
     /// Where the text starts on the screen.
     fn origin(app: &App) -> (u16, u16) {
-        let view = app.screen.text.expect("text on the screen");
+        let view = app.layout.screen.text.expect("text on the screen");
         (tx(&view), view.inner.y)
     }
 
@@ -860,7 +861,7 @@ mod tests {
     fn too_long_a_choice_is_not_copied_and_says_so() {
         let (_dir, mut app) = app();
         view_doc(&mut app, &format!("{}a\n", "\u{200D}".repeat(MAX_BYTES)));
-        let view = app.screen.text.unwrap();
+        let view = app.layout.screen.text.unwrap();
         let _ = last_copy();
         let _ = app.apply(Command::SelectTextStart {
             col: view.inner.x,

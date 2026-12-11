@@ -91,7 +91,7 @@ fn file_list_pages_move_the_cursor_by_a_screen() {
     // Before the first draw the page size is unknown.
     let _ = app.apply(Command::PageDown(1));
     assert_eq!(selected(&app), 0);
-    app.list_height = Some(6);
+    app.layout.list_height = Some(6);
     let _ = app.apply(Command::PageDown(1));
     assert_eq!(selected(&app), 6);
     // A count moves that many screens.
@@ -105,7 +105,7 @@ fn file_list_pages_move_the_cursor_by_a_screen() {
     let _ = app.apply(Command::PageUp(5));
     assert_eq!(selected(&app), 0);
     // A pane too low for any entry still moves by one.
-    app.list_height = Some(0);
+    app.layout.list_height = Some(0);
     let _ = app.apply(Command::PageDown(1));
     assert_eq!(selected(&app), 1);
 }
