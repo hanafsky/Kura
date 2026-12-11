@@ -286,7 +286,7 @@ impl App {
                 return None;
             }
         };
-        match ade_agents(&self.ade) {
+        match ade_agents(&self.agent.ade) {
             Ok(agents) => assign_agents(&mut list, &agents),
             // The list is still useful without the agents.
             Err(e) => self.notify_error(tt!(
@@ -637,7 +637,7 @@ prunable gitdir file points to non-existent location
             return;
         };
         let mut app = App::with_dir(Picker::halfblocks(), repo.clone()).unwrap();
-        app.ade = Ade::Herdr(fake.env());
+        app.agent.ade = Ade::Herdr(fake.env());
         let _ = app.apply(Cmd::ToggleWorktrees);
         let Mode::Worktrees { items, .. } = &app.mode else {
             panic!("not listing worktrees");
@@ -652,7 +652,7 @@ prunable gitdir file points to non-existent location
     fn worktrees_are_listed_when_herdr_fails() {
         let (_tmp, repo, _wt) = repo_with_worktree();
         let mut app = App::with_dir(Picker::halfblocks(), repo.clone()).unwrap();
-        app.ade = Ade::Herdr(crate::ade::HerdrEnv {
+        app.agent.ade = Ade::Herdr(crate::ade::HerdrEnv {
             socket: PathBuf::from("/nonexistent/kura-test.sock"),
             pane_id: None,
             workspace_id: None,

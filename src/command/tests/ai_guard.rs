@@ -23,9 +23,9 @@ fn setup() -> Setup {
     fs::write(out.join("o.txt"), "o").unwrap();
     fs::write(out.join("id.pem"), "p").unwrap();
     let mut app = app_in(&proj);
-    app.guard = deny_policy(&proj, &[".env", "secrets", "*.pem"]);
+    app.guard.policy = deny_policy(&proj, &[".env", "secrets", "*.pem"]);
     let log = root.join("state/ai-actions.log");
-    app.ai_log = Some(log.clone());
+    app.guard.log = Some(log.clone());
     Setup {
         _tmp: tmp,
         proj,

@@ -5,7 +5,7 @@ use crate::ade::Ade;
 /// Let the event loop pick up `Y`'s background job.
 fn wait_for_send(app: &mut App) {
     let start = std::time::Instant::now();
-    while app.ade_sends.busy() {
+    while app.agent.ade_sends.busy() {
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
         app.poll_ade_sends();
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -24,14 +24,14 @@ fn sends_marked_entries_to_the_agent_pane() {
         return;
     };
     let mut app = app_in(&dir);
-    app.ade = Ade::Tmux(w.env.clone());
+    app.agent.ade = Ade::Tmux(w.env.clone());
     let _ = app.apply(Command::MoveDown(1));
     let _ = app.apply(Command::ToggleMark);
     let _ = app.apply(Command::MoveDown(1));
     let _ = app.apply(Command::ToggleMark);
     let _ = app.apply(Command::CopyAtPaths);
     // Off the event loop: the key returns before tmux is asked.
-    assert!(app.ade_sends.busy());
+    assert!(app.agent.ade_sends.busy());
     wait_for_send(&mut app); // the agents
     wait_for_send(&mut app); // the typing
     assert_eq!(message(&app), "Sent 2 path(s) to codex");
@@ -53,7 +53,7 @@ fn unmarks_the_pane_it_sent_from_after_tab() {
         return;
     };
     let mut app = app_in(&dir);
-    app.ade = Ade::Tmux(w.env.clone());
+    app.agent.ade = Ade::Tmux(w.env.clone());
     let _ = app.apply(Command::ToggleMark);
     assert_eq!(app.active, PaneType::Left);
     let _ = app.apply(Command::CopyAtPaths);
@@ -77,7 +77,7 @@ fn a_second_y_waits_for_the_first() {
         return;
     };
     let mut app = app_in(&dir);
-    app.ade = Ade::Tmux(w.env.clone());
+    app.agent.ade = Ade::Tmux(w.env.clone());
     let _ = app.apply(Command::CopyAtPaths);
     // The agents came back; the typing is on its way.
     let start = std::time::Instant::now();
@@ -85,7 +85,7 @@ fn a_second_y_waits_for_the_first() {
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert!(app.ade_sends.busy());
+    assert!(app.agent.ade_sends.busy());
     let _ = app.apply(Command::CopyAtPaths);
     assert_eq!(
         message(&app),
@@ -111,7 +111,7 @@ fn copies_instead_while_the_panes_are_synchronized() {
     };
     server.synchronize(true);
     let mut app = app_in(&dir);
-    app.ade = Ade::Tmux(w.env.clone());
+    app.agent.ade = Ade::Tmux(w.env.clone());
     let _ = app.apply(Command::CopyAtPaths);
     wait_for_send(&mut app);
     assert_eq!(

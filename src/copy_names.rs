@@ -484,7 +484,7 @@ mod tests {
         ])) else {
             return;
         };
-        app.ade = crate::ade::Ade::Herdr(fake.env());
+        app.agent.ade = crate::ade::Ade::Herdr(fake.env());
         let _ = app.apply(Command::CopyNames);
         let _ = app.apply(Command::CopyNamesAs(CopyAs::Name));
         assert_eq!(last_copy().as_deref(), Some("a b.txt"));

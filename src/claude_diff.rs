@@ -345,6 +345,7 @@ impl App {
         } else if req.contents.len() as u64 > MAX_DIFF_BYTES {
             Some(Problem::TooLarge)
         } else if self
+            .agent
             .claude_ide
             .as_ref()
             .is_some_and(|ide| ide.diffs.running.load(Ordering::SeqCst) >= MAX_RUNNING)
@@ -353,7 +354,7 @@ impl App {
         } else {
             None
         };
-        let Some(ide) = self.claude_ide.as_mut() else {
+        let Some(ide) = self.agent.claude_ide.as_mut() else {
             return;
         };
         if let Some(problem) = problem {
@@ -432,7 +433,7 @@ impl App {
     /// Claude Code closed the diff `tab` of `conn` (every diff of `conn`
     /// when None): the user answered there.
     pub(crate) fn close_claude_diffs(&mut self, conn: u64, tab: Option<&str>) {
-        let Some(ide) = self.claude_ide.as_mut() else {
+        let Some(ide) = self.agent.claude_ide.as_mut() else {
             return;
         };
         let gone = |c: u64, t: &str| c == conn && tab.is_none_or(|tab| tab == t);
@@ -450,7 +451,7 @@ impl App {
     /// Take the diffs made, and open one that waits when the file list is
     /// shown. Whether the screen changed.
     pub(crate) fn poll_claude_diffs(&mut self) -> bool {
-        let Some(ide) = self.claude_ide.as_mut() else {
+        let Some(ide) = self.agent.claude_ide.as_mut() else {
             return false;
         };
         let mut changed = false;

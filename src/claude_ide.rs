@@ -156,7 +156,7 @@ pub fn workspace_folders(app: &App, home: Option<&Path>) -> Vec<PathBuf> {
         .flatten()
     {
         let too_wide = dir.parent().is_none() || Some(dir.as_path()) == home;
-        if !too_wide && !folders.contains(&dir) && app.guard.denied(&dir).is_none() {
+        if !too_wide && !folders.contains(&dir) && app.guard.policy.denied(&dir).is_none() {
             folders.push(dir);
         }
     }
@@ -325,7 +325,7 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The server, owned by [`App::claude_ide`].
+/// The server, owned by [`crate::app::AgentLinks::claude_ide`].
 pub struct Ide {
     shared: Arc<Shared>,
     events: Receiver<Event>,
@@ -963,7 +963,7 @@ pub fn send_paths(app: &mut App, paths: &[PathBuf]) {
         ));
         return;
     }
-    if paths.iter().any(|p| app.guard.denied(p).is_some()) {
+    if paths.iter().any(|p| app.guard.policy.denied(p).is_some()) {
         let (w_en, w_ja) = (crate::ade::DENIED_WARNING.en, crate::ade::DENIED_WARNING.ja);
         app.notify_error(tt!(
             "Not sent to Claude Code: {w_en}",
@@ -981,7 +981,7 @@ pub fn send_paths(app: &mut App, paths: &[PathBuf]) {
             _ => skipped = skipped.saturating_add(1),
         }
     }
-    let Some(ide) = app.claude_ide.as_ref() else {
+    let Some(ide) = app.agent.claude_ide.as_ref() else {
         return;
     };
     if sendable.is_empty() {
@@ -1031,20 +1031,22 @@ pub fn send_paths(app: &mut App, paths: &[PathBuf]) {
     }
 }
 
-impl App {
+impl crate::app::AgentLinks {
     /// Whether `Y` should go to Claude Code: [`route`] with the state of
-    /// [`App::claude_ide`].
+    /// [`crate::app::AgentLinks::claude_ide`].
     pub fn claude_ide_route(&self) -> Route {
         match &self.claude_ide {
             Some(ide) if !ide.failed => route(true, ide.connected()),
             _ => route(false, false),
         }
     }
+}
 
+impl App {
     /// The event loop's turn: say what the server did. Whether something
     /// was said.
     pub fn poll_claude_ide(&mut self) -> bool {
-        let Some(ide) = self.claude_ide.as_mut() else {
+        let Some(ide) = self.agent.claude_ide.as_mut() else {
             return false;
         };
         let events = ide.poll();

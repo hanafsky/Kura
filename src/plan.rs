@@ -704,7 +704,7 @@ impl App {
     /// answer says how many steps the guard refused.
     pub(crate) fn open_plan(&mut self, plan: Value, sender: Option<String>) -> Outcome {
         let plan = parse(plan, &self.launch_dir).map_err(|e| Failure::new(e, "invalid"))?;
-        let review = Review::new(plan, sender, &self.guard);
+        let review = Review::new(plan, sender, &self.guard.policy);
         // Every step is logged; a log that cannot be written refuses it all.
         for row in &review.rows {
             let op = format!("plan {}", row.step.op.name());
@@ -713,7 +713,7 @@ impl App {
                     Some(r) => Err(r.clone()),
                     None => Ok(()),
                 };
-                if let Err(e) = self.log_agent(&op, path, &result) {
+                if let Err(e) = self.guard.record(&op, path, &result) {
                     let text = tt!(
                         "AI guard refused the plan: cannot write the AI log ({e})",
                         "AI ガードが計画を拒否: AI のログを書けない ({e})"
@@ -833,10 +833,10 @@ impl App {
         let chosen = row.chosen && row.refusal.is_none();
         let outcome = if chosen {
             let op = format!("plan {}", step.op.name());
-            let checked = guard_check(&self.guard, &step);
+            let checked = guard_check(&self.guard.policy, &step);
             let mut logged = Ok(());
             for path in step.src.iter().chain(step.dst.iter()) {
-                logged = logged.and(self.log_agent(&op, path, &checked));
+                logged = logged.and(self.guard.record(&op, path, &checked));
             }
             match (checked, logged) {
                 (Err(r), _) => Outcome2::Refused(r.reason(), r.message(&op)),
@@ -1211,8 +1211,8 @@ mod tests {
             deny: vec![".env".into()],
             ..Default::default()
         };
-        app.guard = Policy::build(&src).0;
-        app.ai_log = Some(root.join("state/ai-actions.log"));
+        app.guard.policy = Policy::build(&src).0;
+        app.guard.log = Some(root.join("state/ai-actions.log"));
         let bin = Arc::new(FakeBin::new(&root.join("bin")));
         app.bin = Arc::<FakeBin>::clone(&bin);
         Setup {
@@ -1514,11 +1514,11 @@ mod tests {
         let mut s = setup();
         send(&mut s.app, json!([{"op": "trash", "path": "a.txt"}])).unwrap();
         // The rules change before `y` (here: nothing allowed any more).
-        s.app.guard = Policy::only(Path::new("/nowhere"));
+        s.app.guard.policy = Policy::only(Path::new("/nowhere"));
         keys(&mut s.app, &[Command::ConfirmPlan]);
         s.app.run_plan();
         assert!(s.proj.join("a.txt").exists());
-        let log = fs::read_to_string(s.app.ai_log.as_ref().unwrap()).unwrap();
+        let log = fs::read_to_string(s.app.guard.log.as_ref().unwrap()).unwrap();
         let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         assert_eq!(last["op"], "plan trash");
         assert_eq!(last["result"], "refused");

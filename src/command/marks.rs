@@ -238,7 +238,7 @@ impl App {
                     .iter()
                     .filter(|e| {
                         let place = pane.location.with_path(e.path().to_path_buf());
-                        self.guard.check(&place).is_ok()
+                        self.guard.policy.check(&place).is_ok()
                     })
                     .cloned()
                     .collect()

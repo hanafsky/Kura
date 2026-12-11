@@ -107,7 +107,7 @@ impl App {
                 None,
             );
             let (policy, guard_errors) = crate::guard::Policy::build(&sources);
-            self.guard = policy;
+            self.guard.policy = policy;
             self.publish_dir();
             self.config_file.ai_unsure = false;
             errors.extend(guard_errors);
@@ -121,7 +121,7 @@ impl App {
         };
         // The log's private places, from the (maybe rebuilt) guard.
         let sensitive = crate::human_log::sensitive(
-            &self.guard,
+            &self.guard.policy,
             &config.settings,
             self.config_file.home.as_deref(),
         );
@@ -432,14 +432,14 @@ mod tests {
         let (tmp, mut app) = setup("[ai]\ndeny = [\"*.pem\"]\n");
         let secret = app.launch_dir.join("key.pem");
         // The guard of the test app was not built from the file.
-        app.guard = crate::guard::Policy::build(&crate::guard::Sources::new(
+        app.guard.policy = crate::guard::Policy::build(&crate::guard::Sources::new(
             &app.launch_dir,
             app.config_file.home.clone(),
             &app.config_file.settings,
             None,
         ))
         .0;
-        assert!(app.guard.denied(&secret).is_some());
+        assert!(app.guard.policy.denied(&secret).is_some());
         write(
             &tmp,
             "[ai]\ndeny = [\".env\"]\nallow = [\"/srv\"]\nclaude_settings = false\n",
@@ -454,10 +454,14 @@ mod tests {
                 "[ai] claude_settings: true -> false",
             ]
         );
-        assert!(app.guard.denied(&secret).is_some());
+        assert!(app.guard.policy.denied(&secret).is_some());
         let _ = app.apply(Command::ConfirmReload);
-        assert!(app.guard.denied(&secret).is_none());
-        assert!(app.guard.denied(&app.launch_dir.join(".env")).is_some());
+        assert!(app.guard.policy.denied(&secret).is_none());
+        assert!(app
+            .guard
+            .policy
+            .denied(&app.launch_dir.join(".env"))
+            .is_some());
         assert!(!app.config_file.settings.ai_claude_settings());
     }
 

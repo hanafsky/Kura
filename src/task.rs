@@ -745,7 +745,7 @@ impl App {
             .and_then(|slot| slot.lock().ok().and_then(|mut s| s.take()));
         if let Some(responder) = responder {
             // A refusal of another request meanwhile is not this one's.
-            self.last_refusal = None;
+            self.guard.last_refusal = None;
             responder.send(self.message_outcome());
         }
         // A preview held while the copy used its host.

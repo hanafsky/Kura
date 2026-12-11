@@ -820,6 +820,7 @@ impl App {
     fn authorize_external(&mut self, ctx: &Context) -> Result<(), crate::i18n::Text> {
         let refused = ctx.paths().into_iter().find_map(|p| {
             self.guard
+                .policy
                 .check_local(p)
                 .err()
                 .map(|r| (p.to_path_buf(), r))
@@ -828,7 +829,7 @@ impl App {
             Some((p, r)) => (p, Err(r)),
             None => (ctx.dir.clone(), Ok(())),
         };
-        let logged = self.log_agent("run", &path, &result);
+        let logged = self.guard.record("run", &path, &result);
         match result {
             Err(r) => Err(r.message("run")),
             Ok(()) => logged.map_err(|e| {
@@ -1563,8 +1564,8 @@ pub(crate) mod tests {
         let ext = external("Copy", "cp {file} {other_dir}", RunMode::Terminal);
         let (tmp, mut app) = setup(vec![ext]);
         let log = tmp.path().join("ai.log");
-        app.ai_log = Some(log.clone());
-        app.guard = deny_policy(tmp.path(), &["*.txt"]);
+        app.guard.log = Some(log.clone());
+        app.guard.policy = deny_policy(tmp.path(), &["*.txt"]);
 
         // The entry under the cursor is denied.
         app.run_external(Origin::Agent, 0);

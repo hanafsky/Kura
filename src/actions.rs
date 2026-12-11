@@ -445,31 +445,33 @@ fn drop_from_outside(app: &mut App, paths: &[PathBuf], to: PaneType, moving: boo
 fn denied_transfer(app: &App, paths: &[PathBuf], src: &Location, dst: &Location) -> Option<String> {
     // Only local entries are matched against the deny rules.
     src.local_path()?;
-    if !app.guard.allows(dst) {
+    if !app.guard.policy.allows(dst) {
         return None;
     }
     // A destination that is denied itself stays out of the agent's reach.
     if dst
         .local_path()
-        .is_some_and(|d| app.guard.denied(d).is_some())
+        .is_some_and(|d| app.guard.policy.denied(d).is_some())
     {
         return None;
     }
-    paths.iter().find_map(|p| match app.guard.denied_inside(p) {
-        Ok(Some(rule)) => Some(tf!(
-            "{} is denied to AI by {} ({})",
-            "{} は AI に禁じられている: {} ({})",
-            display_name(p),
-            rule.text,
-            rule.source.label()
-        )),
-        Ok(None) => None,
-        Err(()) => Some(tf!(
-            "{} is too large to check for places denied to AI",
-            "{} は大きすぎて AI に禁じられた場所を確かめられない",
-            display_name(p)
-        )),
-    })
+    paths
+        .iter()
+        .find_map(|p| match app.guard.policy.denied_inside(p) {
+            Ok(Some(rule)) => Some(tf!(
+                "{} is denied to AI by {} ({})",
+                "{} は AI に禁じられている: {} ({})",
+                display_name(p),
+                rule.text,
+                rule.source.label()
+            )),
+            Ok(None) => None,
+            Err(()) => Some(tf!(
+                "{} is too large to check for places denied to AI",
+                "{} は大きすぎて AI に禁じられた場所を確かめられない",
+                display_name(p)
+            )),
+        })
 }
 
 /// Go on with a planned copy, after asking when `reason` says it brings a
