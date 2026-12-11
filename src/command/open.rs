@@ -83,7 +83,7 @@ impl App {
     /// PDF with the default application right away.
     pub(crate) fn edit_or_open(&mut self, path: PathBuf, is_dir: bool) {
         if is_dir || !opens_in_default_app(&path) {
-            self.pending_edit = Some(path);
+            self.pending.edit = Some(path);
             return;
         }
         match (self.open_external)(&path) {

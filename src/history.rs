@@ -366,7 +366,7 @@ impl App {
             self.current_pane_mut().history.set_index(before);
         }
         if result == GoTo::Connecting {
-            self.pending_history = Some(index);
+            self.pending.history = Some(index);
         }
     }
 
@@ -388,8 +388,8 @@ impl App {
                     self.live_session(host).map(|(fs, _)| fs)
                 };
                 let Some(fs) = session else {
-                    self.pending_connect = Some(host.clone());
-                    self.pending_dir = Some(path.clone());
+                    self.pending.connect = Some(host.clone());
+                    self.pending.dir = Some(path.clone());
                     return GoTo::Connecting;
                 };
                 self.current_pane_mut().open(fs, location.clone())
@@ -412,7 +412,7 @@ impl App {
     /// After connecting for [`App::go_to_location`]: list `dir` on the new
     /// session. Returns `false` (with the error shown) if it cannot be read.
     pub fn open_pending_dir(&mut self, fs: Arc<dyn Fs>, host: &str, dir: &Path) -> bool {
-        let index = self.pending_history.take();
+        let index = self.pending.history.take();
         let pane = self.current_pane_mut();
         let before = pane.history.index();
         if let Some(i) = index {

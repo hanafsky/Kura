@@ -1307,7 +1307,7 @@ mod tests {
         let run =
             |app: &mut App, name: &str| app.handle_request(Request::Run { name: name.into() });
         assert_eq!(reason(run(&mut s.app, "Mine")), "not_exposed");
-        assert!(s.app.pending_run.is_none());
+        assert!(s.app.pending.run.is_none());
         assert_eq!(reason(run(&mut s.app, "Nope")), "unknown");
         assert_eq!(reason(run(&mut s.app, "Twice")), "ambiguous");
         let data = run(&mut s.app, "Shared").unwrap();
@@ -1323,7 +1323,7 @@ mod tests {
         terminal.mode = RunMode::Terminal;
         s.app.externals.push(terminal);
         assert_eq!(reason(run(&mut s.app, "Screen")), "not_exposed");
-        assert!(s.app.pending_run.is_none());
+        assert!(s.app.pending.run.is_none());
     }
 
     #[test]

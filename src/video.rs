@@ -235,7 +235,7 @@ impl App {
             &path,
             self.video_path_var.as_deref(),
         ) {
-            Ok(play) => self.pending_play = Some(play),
+            Ok(play) => self.pending.play = Some(play),
             Err(text) => self.notify_error(text),
         }
     }
@@ -620,7 +620,7 @@ mod tests {
         app.video_path_var = Some(bin.path().as_os_str().to_os_string());
         select(&mut app, "-clip.MP4");
         assert!(app.apply(Command::PlayVideo).is_continue());
-        let play = app.pending_play.take().expect("queued");
+        let play = app.pending.play.take().expect("queued");
         assert_eq!(play.program, bin.path().join("mpv"));
         let video = app.current_pane().selected_path().unwrap();
         // Halfblocks: drawn with text.
@@ -646,7 +646,7 @@ mod tests {
         for name in ["a.png", "d.mp4"] {
             select(&mut app, name);
             let _ = app.apply(Command::PlayVideo);
-            assert!(app.pending_play.is_none());
+            assert!(app.pending.play.is_none());
             let msg = app.message.take().unwrap();
             assert_eq!(msg.level, MessageLevel::Info);
             assert_eq!(msg.text, ONLY_VIDEOS.en);
@@ -662,7 +662,7 @@ mod tests {
         app.video_path_var = Some(empty.path().as_os_str().to_os_string());
         select(&mut app, "a.webm");
         let _ = app.apply(Command::PlayVideo);
-        assert!(app.pending_play.is_none());
+        assert!(app.pending.play.is_none());
         let msg = app.message.take().unwrap();
         assert_eq!(msg.level, MessageLevel::Error);
         assert!(msg.text.contains("brew install mpv"));
@@ -704,7 +704,7 @@ mod tests {
         app.left = crate::app::Pane::with_fs(fs, remote).unwrap();
         select(&mut app, "a.mp4");
         let _ = app.apply(Command::PlayVideo);
-        assert!(app.pending_play.is_none());
+        assert!(app.pending.play.is_none());
         assert_eq!(app.message.take().unwrap().text, REMOTE_REFUSED.en);
     }
 }

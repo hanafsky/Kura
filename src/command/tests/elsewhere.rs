@@ -174,7 +174,7 @@ fn open_editor_on_a_remote_document_is_refused() {
     app.open_external = |_| panic!("must not open a remote file");
     let _ = app.apply(Command::OpenEditor);
     assert_eq!(info(&app), LOCAL_ONLY.en);
-    assert_eq!(app.pending_edit, None);
+    assert_eq!(app.pending.edit, None);
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn local_only_features_refuse() {
     }
     // `C` handed nothing to a clipboard tool.
     assert!(!app.clip_files.running);
-    assert_eq!(app.pending_edit, None);
+    assert_eq!(app.pending.edit, None);
     // Diff needs both panes local, whichever is active.
     app.switch_pane();
     app.message = None;
@@ -539,11 +539,11 @@ fn the_host_list_connects_and_goes_back_to_the_local_disk() {
     let _ = app.apply(Command::MoveUp(1));
     let _ = app.apply(Command::Open); // web
     assert!(matches!(app.mode, Mode::Filer));
-    assert_eq!(app.pending_connect.as_deref(), Some("web"));
+    assert_eq!(app.pending.connect.as_deref(), Some("web"));
 
     // What `remote::connect` does once ssh is up.
     let fs = fake();
-    app.pending_connect = None;
+    app.pending.connect = None;
     app.open_remote("web", Arc::<MemFs>::clone(&fs), "/r".into());
     assert_eq!(app.left.location, remote("/r"));
     assert_eq!(info(&app), "Connected to web");
@@ -554,7 +554,7 @@ fn the_host_list_connects_and_goes_back_to_the_local_disk() {
     let _ = app.apply(Command::ToggleHosts);
     let _ = app.apply(Command::MoveDown(1));
     let _ = app.apply(Command::Open);
-    assert_eq!(app.pending_connect, None);
+    assert_eq!(app.pending.connect, None);
     assert_eq!(app.right.location, remote("/r"));
 
     // "Local" takes it back to where it was.
@@ -586,15 +586,15 @@ fn a_broken_session_is_not_reused() {
     fs.kill();
     app.switch_pane();
     app.connect_host("web");
-    assert_eq!(app.pending_connect.as_deref(), Some("web"));
+    assert_eq!(app.pending.connect.as_deref(), Some("web"));
     assert_eq!(app.right.local_dir(), Some(tmp.path()));
     // The new session replaces the broken one.
     let fresh = fake();
     app.open_remote("web", Arc::<MemFs>::clone(&fresh), "/r".into());
     assert_eq!(app.connections.len(), 1);
-    app.pending_connect = None;
+    app.pending.connect = None;
     app.connect_host("web");
-    assert_eq!(app.pending_connect, None);
+    assert_eq!(app.pending.connect, None);
 }
 
 #[test]
@@ -612,7 +612,7 @@ fn the_history_goes_back_to_a_host_and_reconnects() {
     // On the open session.
     let _ = app.apply(Command::HistoryBack(1));
     assert_eq!(app.left.location, remote("/r/sub"));
-    assert_eq!(app.pending_connect, None);
+    assert_eq!(app.pending.connect, None);
     let _ = app.apply(Command::HistoryBack(1));
     assert_eq!(app.left.location, remote("/r"));
     let _ = app.apply(Command::HistoryForward(2));
@@ -640,18 +640,18 @@ fn the_history_goes_back_to_a_host_and_reconnects() {
     fs.kill();
     let _ = app.apply(Command::MoveDown(1));
     let _ = app.apply(Command::Open);
-    assert_eq!(app.pending_connect.as_deref(), Some("web"));
+    assert_eq!(app.pending.connect.as_deref(), Some("web"));
     assert_eq!(app.left.local_dir(), Some(tmp.path()));
     assert_eq!(app.left.history.index(), 3);
-    app.pending_connect = None;
+    app.pending.connect = None;
     app.open_remote("web", fake(), "/r".into());
     assert_eq!(app.left.location, remote("/r/sub"));
     assert_eq!(info(&app), "Connected to web");
     assert_eq!(app.left.history.index(), 2);
     assert_eq!(app.left.history.entries().len(), 4);
     // The next connection from the host list opens the home again.
-    assert_eq!(app.pending_dir, None);
-    assert_eq!(app.pending_history, None);
+    assert_eq!(app.pending.dir, None);
+    assert_eq!(app.pending.history, None);
 }
 
 #[test]
@@ -692,7 +692,7 @@ fn a_bookmark_on_a_host_is_host_path_and_reconnects() {
     assert_eq!(bookmark_rows(&app), [(PathBuf::from("/r/sub"), false)]);
     let _ = app.apply(Command::Open);
     assert_eq!(app.left.location, remote("/r/sub"));
-    assert_eq!(app.pending_connect, None);
+    assert_eq!(app.pending.connect, None);
     let _ = app.apply(Command::ToggleHosts);
     let _ = app.apply(Command::Open); // Local
 
@@ -700,13 +700,13 @@ fn a_bookmark_on_a_host_is_host_path_and_reconnects() {
     fs.kill();
     let _ = app.apply(Command::ToggleBookmarks);
     let _ = app.apply(Command::Open);
-    assert_eq!(app.pending_connect.as_deref(), Some("web"));
+    assert_eq!(app.pending.connect.as_deref(), Some("web"));
     assert_eq!(app.left.local_dir(), Some(tmp.path()));
-    app.pending_connect = None;
+    app.pending.connect = None;
     app.open_remote("web", fake(), "/r".into());
     assert_eq!(app.left.location, remote("/r/sub"));
     assert_eq!(info(&app), "Connected to web");
-    assert_eq!(app.pending_dir, None);
+    assert_eq!(app.pending.dir, None);
 
     // b on the host again removes it.
     let _ = app.apply(Command::ToggleBookmark);

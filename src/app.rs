@@ -742,6 +742,39 @@ impl TaskReloads {
     pub const EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 }
 
+/// What [`App::apply`] asks the event loop to do once it gets control back:
+/// the loop owns the terminal, which an editor, a player, a command or `ssh`
+/// needs meanwhile. The loop takes each (`run_command` in [`crate::input`]);
+/// `dir` and `history` say where `connect` goes, and are taken once the
+/// host is connected.
+#[derive(Default)]
+pub struct Pending {
+    /// File to open in `$EDITOR` once the event loop gets control back
+    /// (set by `e`; the loop owns the terminal, so it runs the editor).
+    pub edit: Option<PathBuf>,
+    /// Video to play once the event loop gets control back (set by `w`,
+    /// see [`crate::video`]; the loop owns the terminal).
+    pub play: Option<crate::video::Play>,
+    /// Names to edit in `$EDITOR` once the event loop gets control back
+    /// (set by `E`, see [`crate::bulk_rename`]).
+    pub bulk_rename: Option<crate::bulk_rename::Request>,
+    /// Host to connect the active pane to once the event loop gets control
+    /// back (the loop owns the terminal, which `ssh` needs meanwhile).
+    pub connect: Option<String>,
+    /// Directory to list on [`Pending::connect`] instead of the home:
+    /// a folder history entry on a host that was not connected.
+    pub dir: Option<PathBuf>,
+    /// History entry that [`Pending::dir`] is, made the current one
+    /// once it is listed.
+    pub history: Option<usize>,
+    /// Command to run in the terminal once the event loop gets control
+    /// back (the loop owns the terminal, like [`Pending::edit`]).
+    pub run: Option<crate::external::Prepared>,
+    /// The user said yes to [`App::ask`]: the event loop opens the editor
+    /// (it owns the terminal, like [`Pending::edit`]).
+    pub ask_edit: bool,
+}
+
 /// Entries copied with `y`, and the filesystem they are on (a paste on
 /// another one copies across, e.g. from an ssh host to the local disk).
 pub struct Clipboard {
@@ -837,20 +870,14 @@ pub struct App {
     pub launch_dir: PathBuf,
     /// Query of the last search, repeated by `n` / `N`.
     pub last_search: Option<String>,
-    /// File to open in `$EDITOR` once the event loop gets control back
-    /// (set by `e`; the loop owns the terminal, so it runs the editor).
-    pub pending_edit: Option<PathBuf>,
-    /// Video to play once the event loop gets control back (set by `w`,
-    /// see [`crate::video`]; the loop owns the terminal).
-    pub pending_play: Option<crate::video::Play>,
+    /// What the event loop is asked to do once it gets control back
+    /// ([`Pending`]).
+    pub pending: Pending,
     /// `PATH` the video player is looked up in (the environment's; tests
     /// set their own).
     pub video_path_var: Option<std::ffi::OsString>,
     /// Copies to the clipboard as files (`C`, see [`crate::clip_files`]).
     pub clip_files: crate::clip_files::ClipFiles,
-    /// Names to edit in `$EDITOR` once the event loop gets control back
-    /// (set by `E`, see [`crate::bulk_rename`]).
-    pub pending_bulk_rename: Option<crate::bulk_rename::Request>,
     /// Opens a file with the default application (`o`, and `e` on Office
     /// documents / PDF). [`crate::media::open_external`]; tests swap it so
     /// that no application is launched.
@@ -884,15 +911,6 @@ pub struct App {
     /// Home directory, for showing paths in titles as `~/...`; see
     /// [`crate::home::home_dirs`].
     pub homes: Vec<PathBuf>,
-    /// Host to connect the active pane to once the event loop gets control
-    /// back (the loop owns the terminal, which `ssh` needs meanwhile).
-    pub pending_connect: Option<String>,
-    /// Directory to list on [`App::pending_connect`] instead of the home:
-    /// a folder history entry on a host that was not connected.
-    pub pending_dir: Option<PathBuf>,
-    /// History entry that [`App::pending_dir`] is, made the current one
-    /// once it is listed.
-    pub pending_history: Option<usize>,
     /// File of the bookmarked folders (`b`, `B`); `None` if no location
     /// could be worked out (and always in tests, which set their own).
     pub bookmarks_file: Option<PathBuf>,
@@ -943,9 +961,6 @@ pub struct App {
     /// External commands of the config file (`[[commands]]`); none in
     /// tests unless they set their own.
     pub externals: Vec<crate::external::External>,
-    /// Command to run in the terminal once the event loop gets control
-    /// back (the loop owns the terminal, like [`App::pending_edit`]).
-    pub pending_run: Option<crate::external::Prepared>,
     /// Commands running in the background.
     pub jobs: crate::external::Jobs,
     /// The config file, read again by `Ctrl-r` ([`crate::reload`]); no
@@ -995,9 +1010,6 @@ pub struct App {
     pub clear_screen: bool,
     /// The file an AI asks the user to fill in ([`crate::ask_edit`]).
     pub ask: Option<Box<crate::ask_edit::Ask>>,
-    /// The user said yes to [`App::ask`]: the event loop opens the editor
-    /// (it owns the terminal, like [`App::pending_edit`]).
-    pub pending_ask_edit: bool,
     /// The red pen's requests saved since an AI last asked for them
     /// (`kura mcp` `get_annotations`), oldest first.
     pub annotations_sent: Vec<crate::agent_msg::SentAnnotation>,
@@ -1041,11 +1053,9 @@ impl App {
             message: None,
             launch_dir: launch_dir.clone(),
             last_search: None,
-            pending_edit: None,
-            pending_play: None,
+            pending: Pending::default(),
             video_path_var: std::env::var_os("PATH"),
             clip_files: crate::clip_files::ClipFiles::default(),
-            pending_bulk_rename: None,
             open_external: crate::media::open_external,
             session_start: SystemTime::now(),
             text_preview: None,
@@ -1057,9 +1067,6 @@ impl App {
             ade: crate::ade::Ade::None,
             agent_log: crate::agent_changes::log_path_from_env(),
             homes: crate::home::home_dirs_from_env(),
-            pending_connect: None,
-            pending_dir: None,
-            pending_history: None,
             bookmarks_file: if cfg!(test) {
                 None
             } else {
@@ -1086,7 +1093,6 @@ impl App {
             last_refusal: None,
             ipc_info: None,
             externals: Vec::new(),
-            pending_run: None,
             jobs: crate::external::Jobs::default(),
             config_file: crate::config::InUse::default(),
             undo: crate::undo::UndoLog::default(),
@@ -1106,7 +1112,6 @@ impl App {
             screen: crate::mouse::ScreenMap::default(),
             text_selection: None,
             ask: None,
-            pending_ask_edit: false,
             annotations_sent: Vec::new(),
             wanted_page: None,
             fullscreen_after_preview: None,

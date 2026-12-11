@@ -435,7 +435,7 @@ impl App {
         });
         match written {
             Ok(file) => {
-                self.pending_bulk_rename = Some(Request {
+                self.pending.bulk_rename = Some(Request {
                     dir,
                     fs,
                     names,
@@ -903,7 +903,8 @@ mod tests {
     fn edit_names(app: &mut App, edit: impl FnOnce(&str) -> String) {
         let _ = app.apply(Command::BulkRename);
         let req = app
-            .pending_bulk_rename
+            .pending
+            .bulk_rename
             .take()
             .expect("names for the editor");
         let written = std::fs::read_to_string(&req.file).unwrap();
@@ -1006,7 +1007,7 @@ mod tests {
         std::fs::write(tmp.path().join("a"), "a").unwrap();
         let mut app = app_in(tmp.path());
         let _ = app.apply(Command::BulkRename);
-        let req = app.pending_bulk_rename.take().unwrap();
+        let req = app.pending.bulk_rename.take().unwrap();
         let file = req.file.clone();
         app.finish_bulk_rename(req, Err(io::Error::from(io::ErrorKind::NotFound)));
         assert!(matches!(app.mode, Mode::Filer));
@@ -1019,7 +1020,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = app_in(tmp.path());
         let _ = app.apply(Command::BulkRename);
-        assert!(app.pending_bulk_rename.is_none());
+        assert!(app.pending.bulk_rename.is_none());
         assert_eq!(message(&app), "Nothing to rename");
     }
 
@@ -1029,7 +1030,7 @@ mod tests {
         std::fs::write(tmp.path().join("two\nlines"), "").unwrap();
         let mut app = app_in(tmp.path());
         let _ = app.apply(Command::BulkRename);
-        assert!(app.pending_bulk_rename.is_none());
+        assert!(app.pending.bulk_rename.is_none());
         assert!(message(&app).starts_with("Cannot rename in the editor"));
     }
 
@@ -1077,6 +1078,6 @@ mod tests {
         std::fs::write(tmp.path().join("a"), "a").unwrap();
         let mut app = app_in(tmp.path());
         let _ = app.apply_from(crate::guard::Origin::Agent, Command::BulkRename);
-        assert!(app.pending_bulk_rename.is_none());
+        assert!(app.pending.bulk_rename.is_none());
     }
 }

@@ -312,7 +312,7 @@ impl App {
             Some(ask) => ask.editing = true,
             None => return,
         }
-        self.pending_ask_edit = true;
+        self.pending.ask_edit = true;
     }
 
     /// Any other key in the question: tell the AI the user declined.
@@ -439,7 +439,7 @@ mod tests {
         // The escape sequence cannot reach the terminal.
         assert!(!shown.message.contains('\x1b'));
         let _ = s.app.apply(Command::ConfirmAskEdit);
-        assert!(s.app.pending_ask_edit);
+        assert!(s.app.pending.ask_edit);
         assert!(matches!(s.app.mode, Mode::Filer));
         // The editor changed it.
         let before = stamp(&env);
@@ -473,7 +473,7 @@ mod tests {
         fs::remove_file(&a).unwrap();
         std::os::unix::fs::symlink(s.out.join("o.txt"), &a).unwrap();
         let _ = s.app.apply(Command::ConfirmAskEdit);
-        assert!(s.app.pending_ask_edit);
+        assert!(s.app.pending.ask_edit);
         assert!(!s.app.recheck_ask_edit());
         assert_eq!(rx.recv().unwrap().unwrap(), Answer::Cancelled.outcome());
         assert!(s.app.ask.is_none());

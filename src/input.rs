@@ -1182,23 +1182,23 @@ fn run_command<B: Backend<Error = io::Error> + Write>(
     }
     // The config file may have been read again (`Ctrl-r`).
     keys.follow(&app.keymap);
-    if let Some(path) = app.pending_edit.take() {
+    if let Some(path) = app.pending.edit.take() {
         // Changes made meanwhile are queued and handled in the loop.
         crate::editor::edit(terminal, app, &path)?;
     }
-    if let Some(play) = app.pending_play.take() {
+    if let Some(play) = app.pending.play.take() {
         crate::video::play(terminal, app, &play)?;
     }
-    if let Some(req) = app.pending_bulk_rename.take() {
+    if let Some(req) = app.pending.bulk_rename.take() {
         crate::bulk_rename::edit(terminal, app, req)?;
     }
-    if std::mem::take(&mut app.pending_ask_edit) {
+    if std::mem::take(&mut app.pending.ask_edit) {
         crate::ask_edit::edit(terminal, app)?;
     }
-    if let Some(run) = app.pending_run.take() {
+    if let Some(run) = app.pending.run.take() {
         crate::external::run_in_terminal(terminal, app, &run)?;
     }
-    if let Some(host) = app.pending_connect.take() {
+    if let Some(host) = app.pending.connect.take() {
         crate::remote::connect(terminal, app, &host)?;
     }
     // The preview changed its size (`f`).

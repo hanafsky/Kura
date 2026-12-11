@@ -692,7 +692,7 @@ impl App {
             return;
         };
         match self.prepare_external(origin, &ext) {
-            Ok(p) if p.mode == RunMode::Terminal => self.pending_run = Some(p),
+            Ok(p) if p.mode == RunMode::Terminal => self.pending.run = Some(p),
             Ok(p) => self.spawn_background(p),
             Err((text, error)) => {
                 if error {
@@ -1307,7 +1307,7 @@ pub(crate) mod tests {
         let ext = external("Copy", "cp {file} {other_dir}", RunMode::Terminal);
         let (tmp, mut app) = setup(vec![ext]);
         let _ = app.apply(Command::RunExternal(0));
-        let run = app.pending_run.take().expect("queued");
+        let run = app.pending.run.take().expect("queued");
         let left = tmp.path().join("left");
         assert_eq!(run.name, "Copy");
         assert_eq!(
@@ -1322,7 +1322,7 @@ pub(crate) mod tests {
         assert_eq!(run.mode, RunMode::Terminal);
         // An index without a command does nothing.
         let _ = app.apply(Command::RunExternal(7));
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert!(app.message.is_none());
     }
 
@@ -1334,7 +1334,7 @@ pub(crate) mod tests {
         let _ = app.apply(Command::MoveDown(1));
         let _ = app.apply(Command::ToggleMark);
         let _ = app.apply(Command::RunExternal(0));
-        let run = app.pending_run.take().unwrap();
+        let run = app.pending.run.take().unwrap();
         let left = tmp.path().join("left");
         assert_eq!(
             run.argv,
@@ -1370,7 +1370,7 @@ pub(crate) mod tests {
         assert!(app.right.location.archive().is_some());
         // Not even by its own command from inside.
         app.run_external(Origin::User, 1);
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert_eq!(
             message(&app),
             (
@@ -1381,7 +1381,7 @@ pub(crate) mod tests {
         // The other pane inside one: a command that uses it is refused.
         app.switch_pane();
         let _ = app.apply(Command::RunExternal(0));
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert_eq!(
             message(&app),
             (
@@ -1390,7 +1390,7 @@ pub(crate) mod tests {
             )
         );
         let _ = app.apply(Command::RunExternal(1));
-        assert!(app.pending_run.is_some());
+        assert!(app.pending.run.is_some());
     }
 
     #[test]
@@ -1412,7 +1412,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let _ = app.apply(Command::RunExternal(0));
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert_eq!(
             message(&app),
             (MessageLevel::Info, "Copy: not run on an ssh host")
@@ -1421,7 +1421,7 @@ pub(crate) mod tests {
         // The other pane on a host: only a command that uses it is refused.
         app.switch_pane();
         let _ = app.apply(Command::RunExternal(0));
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert_eq!(
             message(&app),
             (MessageLevel::Info, "Copy: the other pane is on an ssh host")
@@ -1441,13 +1441,13 @@ pub(crate) mod tests {
         let _ = app.apply(Command::ToggleTextPreview);
         assert!(app.text_preview.is_some());
         let _ = app.apply(Command::RunExternal(0));
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert_eq!(
             message(&app),
             (MessageLevel::Info, "Close the preview first")
         );
         let _ = app.apply(Command::RunExternal(1));
-        assert!(app.pending_run.is_some());
+        assert!(app.pending.run.is_some());
     }
 
     #[test]
@@ -1456,7 +1456,7 @@ pub(crate) mod tests {
         let (_tmp, mut app) = setup(vec![ext]);
         app.switch_pane();
         let _ = app.apply(Command::RunExternal(0));
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert_eq!(
             message(&app),
             (MessageLevel::Info, "List: No entry under the cursor")
@@ -1471,7 +1471,7 @@ pub(crate) mod tests {
         let _ = app.apply(Command::CommandMenu);
         assert!(matches!(app.mode, Mode::Commands { selected: 0 }));
         let _ = app.apply(Command::Open);
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert!(matches!(app.mode, Mode::CopyNames { .. }));
         let _ = app.apply(Command::Back);
 
@@ -1490,17 +1490,17 @@ pub(crate) mod tests {
         let _ = app.apply(Command::MoveDown(1));
         // A command's key does nothing in the menu.
         let _ = app.apply(Command::RunExternal(0));
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         let _ = app.apply(Command::Open);
         assert!(matches!(app.mode, Mode::Filer));
-        let run = app.pending_run.take().unwrap();
+        let run = app.pending.run.take().unwrap();
         assert_eq!(run.argv, os(&["echo", "a b.txt"]));
 
         for close in [Command::Back, Command::CommandMenu] {
             let _ = app.apply(Command::CommandMenu);
             let _ = app.apply(close);
             assert!(matches!(app.mode, Mode::Filer));
-            assert!(app.pending_run.is_none());
+            assert!(app.pending.run.is_none());
         }
     }
 
@@ -1511,7 +1511,7 @@ pub(crate) mod tests {
         let _ = app.apply(Command::CommandMenu);
         let _ = app.apply(Command::MoveDown(1));
         let _ = app.apply(Command::Open);
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         // Copy names / paths: its menu opens, as `t` would.
         assert!(matches!(app.mode, Mode::CopyNames { .. }));
         // Every one of kura's own is an action with a key in the file list.
@@ -1568,7 +1568,7 @@ pub(crate) mod tests {
 
         // The entry under the cursor is denied.
         app.run_external(Origin::Agent, 0);
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         let (level, text) = message(&app);
         assert_eq!(level, MessageLevel::Error);
         assert!(text.starts_with("AI guard refused run"), "{text}");
@@ -1582,12 +1582,12 @@ pub(crate) mod tests {
         // The same request from the user's key runs.
         app.message = None;
         app.run_external(Origin::User, 0);
-        assert!(app.pending_run.take().is_some());
+        assert!(app.pending.run.take().is_some());
 
         // Allowed paths run, and are logged.
         let _ = app.apply(Command::MoveDown(1));
         app.run_external(Origin::Agent, 0);
-        assert!(app.pending_run.take().is_some());
+        assert!(app.pending.run.take().is_some());
         assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
 
         // The other pane outside the allowed folders: a command from an AI
@@ -1596,17 +1596,17 @@ pub(crate) mod tests {
         app.right = Pane::new(outside.path().to_path_buf()).unwrap();
         app.externals = vec![external("Cat", "cat {file}", RunMode::Terminal)];
         app.run_external(Origin::Agent, 0);
-        let p = app.pending_run.take().expect("runs");
+        let p = app.pending.run.take().expect("runs");
         let keys: Vec<&str> = p.env.iter().map(|(k, _)| *k).collect();
         assert_eq!(keys, ["KURA_FILE"]);
         // From the user's key, every variable is there.
         app.run_external(Origin::User, 0);
-        let p = app.pending_run.take().unwrap();
+        let p = app.pending.run.take().unwrap();
         assert!(p.env.iter().any(|(k, _)| *k == "KURA_OTHER_DIR"));
         // One that uses it is refused.
         app.externals = vec![external("Ls", "ls {other_dir}", RunMode::Terminal)];
         app.run_external(Origin::Agent, 0);
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert_eq!(message(&app).0, MessageLevel::Error);
     }
 
@@ -1620,13 +1620,13 @@ pub(crate) mod tests {
         let selected = app.selected_path().unwrap();
         assert!(selected.ends_with("a b.txt"), "{}", selected.display());
         app.run_external(Origin::User, 0);
-        assert!(app.pending_run.take().is_some(), "elsewhere it runs");
+        assert!(app.pending.run.take().is_some(), "elsewhere it runs");
         // A folder being copied into (or moved away) is in use, and so is
         // everything in it.
         app.tasks = crate::task::Tasks::default();
         app.tasks.hold_for_tests(vec![Location::Local(left)]);
         app.run_external(Origin::User, 0);
-        assert!(app.pending_run.is_none());
+        assert!(app.pending.run.is_none());
         assert_eq!(
             message(&app),
             (
