@@ -416,8 +416,8 @@ fn draw_records_the_file_list_height_for_page_keys() {
         tmp.path().to_path_buf(),
     )
     .unwrap();
-    assert_eq!(app.list_height, None);
+    assert_eq!(app.layout.list_height, None);
     // Header, pane border, 4 entry rows, border, status line.
     full_screen(&mut app, 24, 8);
-    assert_eq!(app.list_height, Some(4));
+    assert_eq!(app.layout.list_height, Some(4));
 }

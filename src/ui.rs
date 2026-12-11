@@ -41,7 +41,7 @@ use self::{
 /// Draws the whole screen. The order matters: the screen of the mode,
 /// the dialog or menu over it, the status line, then the prompt line.
 /// What the mouse can point at is noted on the way and kept in
-/// [`App::screen`].
+/// [`crate::app::ScreenLayout::screen`].
 pub fn ui(f: &mut Frame, app: &mut App) {
     app.sync_text_preview();
     app.report_fetch_error();
@@ -90,7 +90,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     {
         app.text.selection = None;
     }
-    app.screen = screen;
+    app.layout.screen = screen;
 
     if let Some(footer) = footer_area {
         draw_footer(f, footer, app);
@@ -119,16 +119,16 @@ fn draw_header(f: &mut Frame, area: Rect) {
 fn draw_content(f: &mut Frame, area: Rect, app: &mut App, screen: &mut ScreenMap) {
     match &app.mode {
         Mode::Plan => {
-            app.list_height = Some(area.height.saturating_sub(4));
+            app.layout.list_height = Some(area.height.saturating_sub(4));
             screen.list = draw_plan(f, area, app);
         }
         // The preview over the whole screen (`f`): no file list, so the
         // mouse finds no list or border to act on.
-        Mode::Preview if app.preview_fullscreen => {
+        Mode::Preview if app.layout.preview_fullscreen => {
             app.preview.draw(f, area);
             screen.preview = Some(area);
         }
-        Mode::Annotate { .. } if app.preview_fullscreen => {
+        Mode::Annotate { .. } if app.layout.preview_fullscreen => {
             screen.annotate = draw_annotation(f, area, app);
         }
         Mode::Viewer { .. } => draw_viewer(f, area, app, screen),
@@ -140,11 +140,11 @@ fn draw_content(f: &mut Frame, area: Rect, app: &mut App, screen: &mut ScreenMap
 /// takes the place of a pane: a list of the mode replaces the active
 /// one, a preview the other one.
 fn draw_panes(f: &mut Frame, content_area: Rect, app: &mut App, screen: &mut ScreenMap) {
-    let (left_area, right_area) = mouse::split_panes(content_area, app.pane_ratio);
+    let (left_area, right_area) = mouse::split_panes(content_area, app.layout.pane_ratio);
     let panes = [left_area, right_area];
     screen.split = Some(content_area);
     // Inside the borders; both panes are equally high.
-    app.list_height = Some(panes[0].height.saturating_sub(2));
+    app.layout.list_height = Some(panes[0].height.saturating_sub(2));
     // Where the active pane is, and the other one.
     let (active_area, other_area) = if app.active == PaneType::Left {
         (panes[0], panes[1])

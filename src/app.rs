@@ -809,6 +809,32 @@ impl TextViews {
     }
 }
 
+/// How the screen is laid out: what the user chose (the share of the
+/// panes, the preview over the whole screen), and where the last draw
+/// put things, for the keys and the mouse that come after it.
+pub struct ScreenLayout {
+    /// Share of the width the left pane takes, in thousandths (`{`, `}`,
+    /// `_`, dragging the border); kept while kura runs.
+    pub pane_ratio: u16,
+    /// The `Enter` preview covers the whole screen (`f`); kept for the
+    /// next preview ([`crate::fullscreen`]).
+    pub preview_fullscreen: bool,
+    /// What [`ScreenLayout::preview_fullscreen`] was before `show` turned
+    /// it on, given back when that preview closes.
+    pub fullscreen_after_preview: Option<bool>,
+    /// kura's pane zoom in herdr for the full-screen preview.
+    pub pane_zoom: crate::fullscreen::PaneZoom,
+    /// Clear the screen before the next draw (an image drawn at another
+    /// size must not stay behind).
+    pub clear_screen: bool,
+    /// Where the last draw put the panes and lists, for the mouse
+    /// ([`crate::mouse`]).
+    pub screen: crate::mouse::ScreenMap,
+    /// Rows of entries a file list shows at the last draw, for `PageDown`
+    /// / `PageUp` there. `None` before the file list was first drawn.
+    pub list_height: Option<u16>,
+}
+
 /// Entries copied with `y`, and the filesystem they are on (a paste on
 /// another one copies across, e.g. from an ssh host to the local disk).
 pub struct Clipboard {
@@ -921,9 +947,9 @@ pub struct App {
     /// The text of the pane preview (`P`) and of the viewer (`Enter`)
     /// ([`TextViews`]).
     pub text: TextViews,
-    /// Rows of entries a file list shows at the last draw, for `PageDown`
-    /// / `PageUp` there. `None` before the file list was first drawn.
-    pub list_height: Option<u16>,
+    /// How the screen is laid out, and where the last draw put things
+    /// ([`ScreenLayout`]).
+    pub layout: ScreenLayout,
     /// The agent terminal kura runs in (`Y` sends `@path` to its agents).
     pub ade: crate::ade::Ade,
     /// Log of the files the coding agent changed (`A`); `None` if no
@@ -1009,23 +1035,9 @@ pub struct App {
     pub agent_watch: Option<crate::agent_events::Watch>,
     /// `Y`'s background jobs in an ADE such as tmux ([`crate::ade::Sends`]).
     pub ade_sends: crate::ade::Sends,
-    /// Share of the width the left pane takes, in thousandths (`{`, `}`,
-    /// `_`, dragging the border); kept while kura runs.
-    pub pane_ratio: u16,
     /// The pane an entry dragged with the mouse would be dropped on, shown
     /// with a highlighted border ([`crate::command::Command::DragHover`]).
     pub drag_hover: Option<PaneType>,
-    /// Where the last draw put the panes and lists, for the mouse
-    /// ([`crate::mouse`]).
-    pub screen: crate::mouse::ScreenMap,
-    /// The `Enter` preview covers the whole screen (`f`); kept for the
-    /// next preview ([`crate::fullscreen`]).
-    pub preview_fullscreen: bool,
-    /// kura's pane zoom in herdr for the full-screen preview.
-    pub pane_zoom: crate::fullscreen::PaneZoom,
-    /// Clear the screen before the next draw (an image drawn at another
-    /// size must not stay behind).
-    pub clear_screen: bool,
     /// The file an AI asks the user to fill in ([`crate::ask_edit`]).
     pub ask: Option<Box<crate::ask_edit::Ask>>,
     /// The red pen's requests saved since an AI last asked for them
@@ -1034,9 +1046,6 @@ pub struct App {
     /// The page (0-based) of the shown document to turn to once its pages
     /// are known (`kura mcp` `show`).
     pub wanted_page: Option<(PathBuf, usize)>,
-    /// What [`App::preview_fullscreen`] was before `show` turned it on,
-    /// given back when that preview closes.
-    pub fullscreen_after_preview: Option<bool>,
     /// Claude Code's IDE connection (`[agent] claude_ide`, see
     /// [`crate::claude_ide`]); started by `main` only, never in tests
     /// unless they start one.
@@ -1084,7 +1093,15 @@ impl App {
                 viewer_size: None,
                 selection: None,
             },
-            list_height: None,
+            layout: ScreenLayout {
+                pane_ratio: crate::mouse::EQUAL_RATIO,
+                preview_fullscreen: false,
+                fullscreen_after_preview: None,
+                pane_zoom: crate::fullscreen::PaneZoom::default(),
+                clear_screen: false,
+                screen: crate::mouse::ScreenMap::default(),
+                list_height: None,
+            },
             ade: crate::ade::Ade::None,
             agent_log: crate::agent_changes::log_path_from_env(),
             homes: crate::home::home_dirs_from_env(),
@@ -1125,16 +1142,10 @@ impl App {
             migemo: crate::migemo::Migemo::default(),
             agent_watch: None,
             ade_sends: crate::ade::Sends::default(),
-            pane_ratio: crate::mouse::EQUAL_RATIO,
             drag_hover: None,
-            preview_fullscreen: false,
-            pane_zoom: crate::fullscreen::PaneZoom::default(),
-            clear_screen: false,
-            screen: crate::mouse::ScreenMap::default(),
             ask: None,
             annotations_sent: Vec::new(),
             wanted_page: None,
-            fullscreen_after_preview: None,
             claude_ide: None,
         })
     }
@@ -1972,10 +1983,10 @@ impl App {
         }
         self.mode = Mode::Filer;
         // `show` of `kura mcp` asked for the full screen for this preview only.
-        if let Some(before) = self.fullscreen_after_preview.take() {
-            if self.preview_fullscreen != before {
-                self.preview_fullscreen = before;
-                self.clear_screen = true;
+        if let Some(before) = self.layout.fullscreen_after_preview.take() {
+            if self.layout.preview_fullscreen != before {
+                self.layout.preview_fullscreen = before;
+                self.layout.clear_screen = true;
             }
         }
     }

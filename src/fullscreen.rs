@@ -1,11 +1,11 @@
 //! The `Enter` preview over the whole screen (`f`, #180).
 //!
-//! - [`App::preview_fullscreen`] says whether the preview of images,
-//!   videos and documents (`Mode::Preview`, and the red pen started from
-//!   it) covers kura's whole screen instead of the pane opposite to the
-//!   active one. It starts as `[preview] fullscreen` (default false) and
-//!   is kept when the preview is closed, so the next preview opens the way
-//!   the last one was left.
+//! - [`crate::app::ScreenLayout::preview_fullscreen`] says whether the
+//!   preview of images, videos and documents (`Mode::Preview`, and the red
+//!   pen started from it) covers kura's whole screen instead of the pane
+//!   opposite to the active one. It starts as `[preview] fullscreen`
+//!   (default false) and is kept when the preview is closed, so the next
+//!   preview opens the way the last one was left.
 //! - Switching it clears the screen before the next draw: the image is
 //!   drawn again at the new size, and a terminal graphics image (Kitty,
 //!   ...) must not stay behind where the old one was.
@@ -102,15 +102,15 @@ fn zoom_changed(result: &Value) -> bool {
 impl App {
     /// `f` in the preview: over the whole screen, or back in the pane.
     pub fn toggle_fullscreen(&mut self) {
-        self.preview_fullscreen = !self.preview_fullscreen;
-        self.clear_screen = true;
+        self.layout.preview_fullscreen = !self.layout.preview_fullscreen;
+        self.layout.clear_screen = true;
     }
 
     /// Zoom or unzoom kura's pane in herdr to follow the full-screen
     /// preview (see the module doc). Called once per turn of the event
     /// loop; cheap when nothing changes.
     pub fn sync_pane_zoom(&mut self) {
-        let want = self.preview_fullscreen && shows_preview(&self.mode);
+        let want = self.layout.preview_fullscreen && shows_preview(&self.mode);
         let enabled = crate::config::settings().preview_pane_zoom();
         self.zoom_pane(want, enabled);
     }
@@ -133,9 +133,9 @@ impl App {
         let pane = herdr_pane(&self.ade)
             .filter(|_| self.ade.supports(crate::ade::Feature::PaneZoom))
             .map(|(s, p)| (s.to_path_buf(), p.to_string()));
-        let Some(mode) = zoom_request(pane.is_some(), enabled, want, self.pane_zoom) else {
+        let Some(mode) = zoom_request(pane.is_some(), enabled, want, self.layout.pane_zoom) else {
             if !(want && enabled) {
-                self.pane_zoom = PaneZoom::default();
+                self.layout.pane_zoom = PaneZoom::default();
             }
             return;
         };
@@ -146,7 +146,7 @@ impl App {
             "pane.zoom",
             json!({ "pane_id": pane_id, "mode": mode.name() }),
         );
-        self.pane_zoom = match mode {
+        self.layout.pane_zoom = match mode {
             ZoomMode::On => PaneZoom {
                 asked: true,
                 zoomed: result.as_ref().is_ok_and(zoom_changed),
@@ -269,18 +269,18 @@ mod tests {
         let (_dir, mut app) = app();
         // Only in the preview.
         let _ = app.apply(Command::ToggleFullscreen);
-        assert!(!app.preview_fullscreen);
+        assert!(!app.layout.preview_fullscreen);
         app.mode = Mode::Preview;
         let _ = app.apply(Command::ToggleFullscreen);
-        assert!(app.preview_fullscreen);
-        assert!(app.clear_screen, "the old image is cleared");
+        assert!(app.layout.preview_fullscreen);
+        assert!(app.layout.clear_screen, "the old image is cleared");
         // Closed and opened again: still over the whole screen.
         let _ = app.apply(Command::Back);
         assert!(matches!(app.mode, Mode::Filer));
-        assert!(app.preview_fullscreen);
+        assert!(app.layout.preview_fullscreen);
         app.mode = Mode::Preview;
         let _ = app.apply(Command::ToggleFullscreen);
-        assert!(!app.preview_fullscreen);
+        assert!(!app.layout.preview_fullscreen);
     }
 
     /// Draw the whole screen; the map of what the mouse can point at.
@@ -293,7 +293,7 @@ mod tests {
             .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
-        (text, app.screen.clone())
+        (text, app.layout.screen.clone())
     }
 
     /// An app showing the preview of `a.png` (64 × 32 pixels).
@@ -337,7 +337,7 @@ mod tests {
             .translate(
                 &map,
                 &app.mode,
-                app.pane_ratio,
+                app.layout.pane_ratio,
                 false,
                 ev,
                 std::time::Instant::now(),
@@ -353,7 +353,7 @@ mod tests {
         // and in the full-screen preview.
         let mut centres = Vec::new();
         for full in [false, true] {
-            app.preview_fullscreen = full;
+            app.layout.preview_fullscreen = full;
             let _ = app.apply(Command::Annotate);
             assert!(matches!(app.mode, Mode::Annotate { .. }));
             let (_, map) = draw(&mut app, 120, 30);
@@ -436,7 +436,7 @@ mod tests {
         };
         let (_dir, mut app) = app();
         app.ade = Ade::Herdr(fake.env());
-        app.preview_fullscreen = true;
+        app.layout.preview_fullscreen = true;
         app.mode = Mode::Preview;
         app.sync_pane_zoom();
         let _ = app.apply(Command::ToggleFullscreen);
@@ -469,7 +469,7 @@ mod tests {
         );
         fake.requests.lock().unwrap().clear();
         // From the full-screen preview: it stays zoomed for the preview.
-        app.preview_fullscreen = true;
+        app.layout.preview_fullscreen = true;
         app.sync_pane_zoom();
         app.zoom_for_video();
         app.sync_pane_zoom();
@@ -502,7 +502,7 @@ mod tests {
             terminal_id: "t1".into(),
         };
         app.zoom_for_video();
-        assert_eq!(app.pane_zoom, PaneZoom::default());
+        assert_eq!(app.layout.pane_zoom, PaneZoom::default());
         assert!(app.message.is_none());
     }
 
@@ -512,10 +512,10 @@ mod tests {
         app.ade = Ade::HerdrCore {
             terminal_id: "t1".into(),
         };
-        app.preview_fullscreen = true;
+        app.layout.preview_fullscreen = true;
         app.mode = Mode::Preview;
         app.sync_pane_zoom();
-        assert_eq!(app.pane_zoom, PaneZoom::default());
+        assert_eq!(app.layout.pane_zoom, PaneZoom::default());
         assert!(app.message.is_none());
     }
 }

@@ -136,7 +136,7 @@ fn agent_changes_list_pages_and_ends() {
     // Before the first draw the page size is unknown.
     let _ = app.apply(Command::PageDown(1));
     assert_eq!(selected(&app), 0);
-    app.list_height = Some(6);
+    app.layout.list_height = Some(6);
     let _ = app.apply(Command::PageDown(2));
     assert_eq!(selected(&app), 12);
     let _ = app.apply(Command::PageDown(1));

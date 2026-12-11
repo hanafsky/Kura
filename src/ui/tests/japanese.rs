@@ -172,11 +172,11 @@ fn the_drop_menu_is_in_japanese_and_a_drag_lights_the_pane() {
     assert!(rows.iter().any(|r| r.contains("o   その場所をここで開く")));
     assert!(rows.iter().any(|r| r.contains("やめる")));
     assert!(rows.iter().any(|r| r.contains("h/l: ペインを選ぶ")));
-    let list = app.screen.list.expect("the menu is clickable");
+    let list = app.layout.screen.list.expect("the menu is clickable");
     assert_eq!(list.len, 4);
     // The pane they go into is lit; `l` makes it the right one,
     // named in the title.
-    let (left, right) = crate::mouse::split_panes(Rect::new(0, 1, 80, 22), app.pane_ratio);
+    let (left, right) = crate::mouse::split_panes(Rect::new(0, 1, 80, 22), app.layout.pane_ratio);
     let lit = |app: &mut App, r: Rect| {
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         term.draw(|f| ui(f, app)).unwrap();
@@ -200,7 +200,7 @@ fn the_drop_menu_is_in_japanese_and_a_drag_lights_the_pane() {
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
     term.draw(|f| ui(f, &mut app)).unwrap();
     let buf = term.backend().buffer();
-    let (_, right) = crate::mouse::split_panes(Rect::new(0, 1, 80, 22), app.pane_ratio);
+    let (_, right) = crate::mouse::split_panes(Rect::new(0, 1, 80, 22), app.layout.pane_ratio);
     let corner = &buf[(right.x, right.y)];
     assert_eq!(corner.symbol(), "┌");
     assert_eq!(corner.fg, Color::Cyan);

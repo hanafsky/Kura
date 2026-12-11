@@ -141,7 +141,7 @@ fn a_shown_number_with_j_or_k_goes_to_its_row() {
         }
         // Header, border, 12 rows, border, status line.
         let rows = full_screen(&mut app, 60, 16);
-        let first = app.screen.left.unwrap().offset;
+        let first = app.layout.screen.left.unwrap().offset;
         assert_eq!(first, cursor - 11, "scrolled only to show the cursor");
         let numbers = left_numbers(&rows);
         assert_eq!(numbers.len(), 12);
@@ -180,7 +180,7 @@ fn the_number_column_keeps_its_width_as_the_cursor_moves() {
     for cursor in [0, 8, 9, 50, 98, 99, 100, 149] {
         app.left.selected = cursor;
         let rows = full_screen(&mut app, 60, 16);
-        let first = app.screen.left.unwrap().offset;
+        let first = app.layout.screen.left.unwrap().offset;
         // Where the cursor row's `>>` starts, in characters.
         let row = &rows[2 + cursor - first];
         let start = row.find(">>").unwrap_or_else(|| panic!("{rows:#?}"));
@@ -201,7 +201,7 @@ fn absolute_numbers_are_the_rows_from_one() {
     let (_tmp, mut app) = numbered_app(40, "[general]\nline_numbers = \"absolute\"\n");
     app.left.selected = 23;
     let rows = full_screen(&mut app, 60, 16);
-    let first = app.screen.left.unwrap().offset;
+    let first = app.layout.screen.left.unwrap().offset;
     let want: Vec<Option<usize>> = (first + 1..=first + 12).map(Some).collect();
     assert_eq!(left_numbers(&rows), want, "{rows:#?}");
 }
@@ -212,7 +212,7 @@ fn a_click_on_the_number_or_the_name_picks_the_row_shown_there() {
     let (_tmp, mut app) = numbered_app(40, "");
     app.left.selected = 23;
     let rows = full_screen(&mut app, 60, 16);
-    let first = app.screen.left.unwrap().offset;
+    let first = app.layout.screen.left.unwrap().offset;
     let y = 6u16;
     let row = first + usize::from(y) - 2;
     assert!(rows[usize::from(y)].contains(&format!("f{row:02}")));
@@ -225,9 +225,9 @@ fn a_click_on_the_number_or_the_name_picks_the_row_shown_there() {
         };
         let action = crate::mouse::MouseState::default()
             .translate(
-                &app.screen,
+                &app.layout.screen,
                 &app.mode,
-                app.pane_ratio,
+                app.layout.pane_ratio,
                 false,
                 ev,
                 std::time::Instant::now(),

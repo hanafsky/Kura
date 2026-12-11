@@ -754,11 +754,11 @@ impl App {
             Command::MoveDown(n) => review.selected = review.selected.saturating_add(n).min(last),
             Command::MoveUp(n) => review.selected = review.selected.saturating_sub(n),
             Command::PageDown(n) => {
-                let page = self.list_height.unwrap_or(10).max(1) as usize;
+                let page = self.layout.list_height.unwrap_or(10).max(1) as usize;
                 review.selected = review.selected.saturating_add(n * page).min(last);
             }
             Command::PageUp(n) => {
-                let page = self.list_height.unwrap_or(10).max(1) as usize;
+                let page = self.layout.list_height.unwrap_or(10).max(1) as usize;
                 review.selected = review.selected.saturating_sub(n * page);
             }
             Command::GoTop => review.selected = 0,
