@@ -718,7 +718,7 @@ impl App {
         let name = &ext.name;
         let uses_other = ext.run.uses(Var::OtherDir) || ext.run.uses(Var::OtherFile);
         // The preview hides the other pane (like `D` and `c` / `m`).
-        if self.text_preview.is_some() && uses_other {
+        if self.text.preview.is_some() && uses_other {
             return Err((
                 Tr::new("Close the preview first", "先にプレビューを閉じる").into(),
                 false,
@@ -1439,7 +1439,7 @@ pub(crate) mod tests {
         ];
         let (_tmp, mut app) = setup(exts);
         let _ = app.apply(Command::ToggleTextPreview);
-        assert!(app.text_preview.is_some());
+        assert!(app.text.preview.is_some());
         let _ = app.apply(Command::RunExternal(0));
         assert!(app.pending.run.is_none());
         assert_eq!(

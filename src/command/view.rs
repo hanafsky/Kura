@@ -157,7 +157,8 @@ impl App {
                 switched.then(|| doc.shows_markdown_source())
             }
             Mode::Filer => self
-                .text_preview
+                .text
+                .preview
                 .as_mut()
                 .and_then(crate::text_view::PanePreview::toggle_markdown),
             _ => return,
@@ -185,7 +186,7 @@ impl App {
             .unwrap_or_default();
         let to_text = match &self.mode {
             Mode::Filer => {
-                let Some(preview) = self.text_preview.as_mut() else {
+                let Some(preview) = self.text.preview.as_mut() else {
                     return false;
                 };
                 preview.html_source = !preview.html_source;

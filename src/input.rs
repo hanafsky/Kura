@@ -864,7 +864,7 @@ fn poll_timeout(highlight_expiry: Option<Duration>, loading: bool) -> Duration {
 /// waits for an ADE.
 fn loading(app: &App) -> bool {
     app.preview.busy()
-        || app.text_loading()
+        || app.text.loading()
         || app.archives.active()
         || app.dir_open.active()
         || app.dir_checks.busy(Instant::now())
@@ -1044,7 +1044,7 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
     app.message = None;
     app.touched();
     // So does text chosen with the mouse.
-    app.clear_text_selection();
+    app.text.clear_selection();
     if let Some(cmd) = keys.translate(&app.mode, key) {
         return run_command(terminal, app, keys, cmd);
     }
@@ -1121,7 +1121,7 @@ fn handle_mouse<B: Backend<Error = io::Error> + Write>(
         Instant::now(),
     );
     // Text chosen with the mouse stays until the button goes down again.
-    let cleared = matches!(ev.kind, MouseEventKind::Down(_)) && app.clear_text_selection();
+    let cleared = matches!(ev.kind, MouseEventKind::Down(_)) && app.text.clear_selection();
     let Some(action) = action else {
         return Ok(ControlFlow::Continue(cleared));
     };

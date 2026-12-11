@@ -20,7 +20,7 @@ fn viewer_go_bottom_puts_the_last_wrapped_row_at_the_bottom() {
         panic!("not in the viewer");
     };
     // The draw kept the offset it showed, for `k` to start from.
-    assert_eq!(app.viewer_size, Some((22, 4)));
+    assert_eq!(app.text.viewer_size, Some((22, 4)));
     assert_eq!(*offset, text_view::max_offset(doc, 22, 4));
     // A wider terminal has fewer rows: the offset follows it.
     let rows = full_screen(&mut app, 60, 8);

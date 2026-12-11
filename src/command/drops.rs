@@ -26,7 +26,7 @@ impl App {
             Command::DragToPane { from } if filer => {
                 self.drag_hover = None;
                 // The preview hides the other pane, the destination.
-                if self.text_preview.is_some() {
+                if self.text.preview.is_some() {
                     return;
                 }
                 if self.active != from {
@@ -62,7 +62,7 @@ impl App {
             }
             Command::DropInto(pane) => {
                 // The text preview hides the other pane.
-                let hidden = self.text_preview.is_some() && pane != self.active;
+                let hidden = self.text.preview.is_some() && pane != self.active;
                 if let Mode::Drop { offer, .. } = &mut self.mode {
                     if offer.from == DropFrom::Outside && !hidden {
                         offer.to = pane;

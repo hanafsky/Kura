@@ -548,7 +548,7 @@ fn the_pane_preview_reads_a_file_inside() {
     let _ = app.apply(Command::ToggleTextPreview);
     select(&mut app, "top.txt");
     app.sync_text_preview();
-    let preview = app.text_preview.as_ref().unwrap();
+    let preview = app.text.preview.as_ref().unwrap();
     match &preview.content {
         crate::text_view::PreviewContent::Text(doc) => assert_eq!(doc.lines[0].to_string(), "top"),
         crate::text_view::PreviewContent::Message(m) => panic!("not text: {m}"),

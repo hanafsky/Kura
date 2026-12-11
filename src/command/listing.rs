@@ -24,7 +24,7 @@ impl App {
             Command::CountSizes if filer => self.count_sizes(),
             // The preview hides the other pane's cursor, so diffing against
             // it would be a surprise.
-            Command::Diff if filer && self.text_preview.is_some() => {
+            Command::Diff if filer && self.text.preview.is_some() => {
                 self.notify_info(Tr::new("Close the preview first", "先にプレビューを閉じる"));
             }
             Command::Diff if filer => self.show_diff(),

@@ -84,10 +84,11 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     draw_status_line(f, chunks[2], app);
     // A choice made in a view that is no longer drawn is dropped.
     if app
-        .text_selection
+        .text
+        .selection
         .is_some_and(|s| Some(s.view) != screen.text)
     {
-        app.text_selection = None;
+        app.text.selection = None;
     }
     app.screen = screen;
 
@@ -219,7 +220,7 @@ fn draw_panes(f: &mut Frame, content_area: Rect, app: &mut App, screen: &mut Scr
             draw_one_pane(f, app, panes, false, screen);
         }
         // Text preview (`P`) of the entry under the cursor.
-        _ if app.text_preview.is_some() => {
+        _ if app.text.preview.is_some() => {
             draw_one_pane(f, app, panes, true, screen);
             draw_pane_preview(f, other_area, app, screen);
         }

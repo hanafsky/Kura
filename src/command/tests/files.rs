@@ -306,7 +306,7 @@ fn viewer_scrolls_and_closes() {
         }
     ));
     // 5 rows on a screen of 3: the last page starts at row 2.
-    app.viewer_size = Some((20, 3));
+    app.text.viewer_size = Some((20, 3));
     let _ = app.apply(Command::GoBottom);
     assert!(matches!(app.mode, Mode::Viewer { offset: 2, .. }));
     let _ = app.apply(Command::GoTop);

@@ -419,7 +419,7 @@ fn the_pane_of_a_drag_and_one_hidden_by_the_preview_stay() {
     fs::write(dst.path().join("t.txt"), "t").unwrap();
     app.left.refresh().unwrap();
     let _ = app.apply(Command::ToggleTextPreview);
-    assert!(app.text_preview.is_some());
+    assert!(app.text.preview.is_some());
     let _ = app.apply(Command::OfferDrop(dropped(outside.path())));
     let _ = app.apply(Command::DropInto(PaneType::Right));
     assert!(matches!(
