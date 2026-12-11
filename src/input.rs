@@ -1042,7 +1042,7 @@ fn handle_key<B: Backend<Error = io::Error> + Write>(
 ) -> io::Result<ControlFlow<()>> {
     // A status message stays until the next key press.
     app.message = None;
-    app.touched();
+    app.agent.touched();
     // So does text chosen with the mouse.
     app.text.clear_selection();
     if let Some(cmd) = keys.translate(&app.mode, key) {
@@ -1061,7 +1061,7 @@ fn handle_paste<B: Backend<Error = io::Error> + Write>(
     text: &str,
 ) -> io::Result<ControlFlow<()>> {
     app.message = None;
-    app.touched();
+    app.agent.touched();
     // Files dropped on the terminal are on this machine, also when the
     // pane shows an ssh host.
     let exists = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok();
@@ -1126,7 +1126,7 @@ fn handle_mouse<B: Backend<Error = io::Error> + Write>(
         return Ok(ControlFlow::Continue(cleared));
     };
     app.message = None;
-    app.touched();
+    app.agent.touched();
     for cmd in action.commands {
         if run_command(terminal, app, keys, cmd)?.is_break() {
             return Ok(ControlFlow::Break(()));

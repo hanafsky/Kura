@@ -1031,16 +1031,18 @@ pub fn send_paths(app: &mut App, paths: &[PathBuf]) {
     }
 }
 
-impl App {
+impl crate::app::AgentLinks {
     /// Whether `Y` should go to Claude Code: [`route`] with the state of
     /// [`crate::app::AgentLinks::claude_ide`].
     pub fn claude_ide_route(&self) -> Route {
-        match &self.agent.claude_ide {
+        match &self.claude_ide {
             Some(ide) if !ide.failed => route(true, ide.connected()),
             _ => route(false, false),
         }
     }
+}
 
+impl App {
     /// The event loop's turn: say what the server did. Whether something
     /// was said.
     pub fn poll_claude_ide(&mut self) -> bool {

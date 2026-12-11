@@ -536,7 +536,9 @@ impl App {
         match cmd {
             // `Y` to Claude Code (#25): local files only, said as such.
             Command::CopyAtPaths
-                if filer && !local && self.claude_ide_route() == crate::claude_ide::Route::Ide =>
+                if filer
+                    && !local
+                    && self.agent.claude_ide_route() == crate::claude_ide::Route::Ide =>
             {
                 self.notify_error(crate::claude_ide::LOCAL_ONLY);
             }
@@ -636,7 +638,7 @@ impl App {
             // Nothing else comes from an AI yet; refuse what is not checked.
             _ => {
                 let refused = Err(crate::guard::Refusal::Unresolvable);
-                let _ = self.log_agent("other", Path::new(""), &refused);
+                let _ = self.guard.record("other", Path::new(""), &refused);
                 return Err(crate::i18n::Tr::new(
                     "AI guard refused the request: not an operation AI may use",
                     "AI ガードが依頼を拒否: AI が使える操作ではない",
@@ -654,7 +656,7 @@ impl App {
                 _ => Ok(r),
             }
         });
-        let logged = self.log_agent(
+        let logged = self.guard.record(
             op,
             &path,
             &result.as_ref().map(|_| ()).map_err(Clone::clone),
@@ -673,33 +675,6 @@ impl App {
             }),
             Err(refusal) => Err(refusal.message(op)),
         }
-    }
-
-    /// Append a request from an AI to [`crate::app::AiGuard::log`] (nothing
-    /// without one). The error says why the log could not be written.
-    pub(crate) fn log_agent(
-        &mut self,
-        op: &str,
-        path: &Path,
-        result: &Result<(), crate::guard::Refusal>,
-    ) -> Result<(), String> {
-        if let Err(r) = result {
-            // For `kura msg` to say why ([`crate::ipc::Failure`]).
-            self.guard.last_refusal = Some(r.reason());
-        }
-        let Some(log) = &self.guard.log else {
-            return Ok(());
-        };
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let line = crate::guard::log_line(
-            &crate::guard::utc_timestamp(secs),
-            op,
-            &path.to_string_lossy(),
-            result,
-        );
-        crate::guard::append_log(log, &line).map_err(|e| e.to_string())
     }
 
     /// Get back to the file list for a command sent from outside
@@ -753,6 +728,35 @@ impl App {
                 false
             }
         }
+    }
+}
+
+impl crate::app::AiGuard {
+    /// Append a request from an AI to [`crate::app::AiGuard::log`] (nothing
+    /// without one). The error says why the log could not be written.
+    pub(crate) fn record(
+        &mut self,
+        op: &str,
+        path: &Path,
+        result: &Result<(), crate::guard::Refusal>,
+    ) -> Result<(), String> {
+        if let Err(r) = result {
+            // For `kura msg` to say why ([`crate::ipc::Failure`]).
+            self.last_refusal = Some(r.reason());
+        }
+        let Some(log) = &self.log else {
+            return Ok(());
+        };
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let line = crate::guard::log_line(
+            &crate::guard::utc_timestamp(secs),
+            op,
+            &path.to_string_lossy(),
+            result,
+        );
+        crate::guard::append_log(log, &line).map_err(|e| e.to_string())
     }
 }
 

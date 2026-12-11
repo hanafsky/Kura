@@ -713,7 +713,7 @@ impl App {
                     Some(r) => Err(r.clone()),
                     None => Ok(()),
                 };
-                if let Err(e) = self.log_agent(&op, path, &result) {
+                if let Err(e) = self.guard.record(&op, path, &result) {
                     let text = tt!(
                         "AI guard refused the plan: cannot write the AI log ({e})",
                         "AI ガードが計画を拒否: AI のログを書けない ({e})"
@@ -836,7 +836,7 @@ impl App {
             let checked = guard_check(&self.guard.policy, &step);
             let mut logged = Ok(());
             for path in step.src.iter().chain(step.dst.iter()) {
-                logged = logged.and(self.log_agent(&op, path, &checked));
+                logged = logged.and(self.guard.record(&op, path, &checked));
             }
             match (checked, logged) {
                 (Err(r), _) => Outcome2::Refused(r.reason(), r.message(&op)),

@@ -829,7 +829,7 @@ impl App {
             Some((p, r)) => (p, Err(r)),
             None => (ctx.dir.clone(), Ok(())),
         };
-        let logged = self.log_agent("run", &path, &result);
+        let logged = self.guard.record("run", &path, &result);
         match result {
             Err(r) => Err(r.message("run")),
             Ok(()) => logged.map_err(|e| {

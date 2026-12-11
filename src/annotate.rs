@@ -1019,7 +1019,7 @@ impl App {
                     denied,
                     time: crate::guard::utc_timestamp_ms(crate::human_log::now_ms()),
                 };
-                self.keep_annotation(sent);
+                self.agent.keep_annotation(sent);
                 self.end_annotation();
                 crate::ade::send_request(self, path, notes, denied);
             }

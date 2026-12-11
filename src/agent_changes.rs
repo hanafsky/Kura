@@ -384,14 +384,6 @@ impl App {
         dir.is_dir().then(|| dir.to_path_buf())
     }
 
-    /// Whether a watcher batch touched the log.
-    pub fn touches_agent_log(&self, changed: &[PathBuf]) -> bool {
-        self.agent
-            .changes_log
-            .as_deref()
-            .is_some_and(|log| touches_file(changed, log))
-    }
-
     /// Modification times of the listed files, for the "just changed"
     /// highlight to expire on time.
     pub fn change_mtimes(&self) -> Vec<SystemTime> {
@@ -402,6 +394,15 @@ impl App {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+}
+
+impl crate::app::AgentLinks {
+    /// Whether a watcher batch touched the log.
+    pub fn touches_changes_log(&self, changed: &[PathBuf]) -> bool {
+        self.changes_log
+            .as_deref()
+            .is_some_and(|log| touches_file(changed, log))
     }
 }
 

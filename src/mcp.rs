@@ -968,10 +968,10 @@ mod tests {
             denied,
             time: "2026-12-03T00:00:00.000Z".into(),
         };
-        app.keep_annotation(sent("a-1.png", "a.txt", false));
-        app.keep_annotation(sent(".env-1.png", ".env", true));
+        app.agent.keep_annotation(sent("a-1.png", "a.txt", false));
+        app.agent.keep_annotation(sent(".env-1.png", ".env", true));
         // On an ssh host `[ai] allow` does not name: withheld too.
-        app.keep_annotation(SentAnnotation {
+        app.agent.keep_annotation(SentAnnotation {
             host: Some("web".into()),
             remote: true,
             file: PathBuf::from("/srv/secret.pdf"),

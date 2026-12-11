@@ -282,7 +282,7 @@ impl App {
 
     /// Log a refusal of `op` that is not about a path and fail with it.
     fn refuse_agent(&mut self, op: &str, refusal: Refusal) -> Failure {
-        let _ = self.log_agent(op, Path::new(""), &Err(refusal.clone()));
+        let _ = self.guard.record(op, Path::new(""), &Err(refusal.clone()));
         let text = refusal.message(op);
         self.agent_failure(text, refusal.reason())
     }
@@ -319,7 +319,7 @@ impl App {
         for touch in &touches {
             let result = self.check_touch(touch);
             let path = touch.location().path().to_path_buf();
-            let logged = self.log_agent(&op, &path, &result);
+            let logged = self.guard.record(&op, &path, &result);
             if let Err(refusal) = result {
                 let text = refusal.message(&op);
                 return Err(self.agent_failure(text, refusal.reason()));
@@ -327,7 +327,7 @@ impl App {
             self.logged_or_refuse(&op, logged)?;
         }
         if touches.is_empty() {
-            let logged = self.log_agent(&op, Path::new(""), &Ok(()));
+            let logged = self.guard.record(&op, Path::new(""), &Ok(()));
             self.logged_or_refuse(&op, logged)?;
         }
         match cmd {
@@ -372,7 +372,7 @@ impl App {
     /// checked by the AI guard and logged; refused, with the error shown.
     pub(crate) fn agent_may_go(&mut self, op: &str, location: &Location) -> bool {
         let result = self.check_touch(&Touch::Folder(location.clone()));
-        let logged = self.log_agent(op, location.path(), &result);
+        let logged = self.guard.record(op, location.path(), &result);
         if let Err(refusal) = result {
             let text = refusal.message(op);
             let _ = self.agent_failure(text, refusal.reason());
@@ -397,7 +397,7 @@ impl App {
             return Ok(());
         };
         self.toggle_text_preview();
-        let _ = self.log_agent(op, &path, &Err(refusal.clone()));
+        let _ = self.guard.record(op, &path, &Err(refusal.clone()));
         let Text { en, ja } = refusal.message(op);
         let text = tt!("{en}; the preview was closed", "{ja}。プレビューを閉じた");
         Err(self.agent_failure(text, refusal.reason()))
@@ -537,7 +537,7 @@ impl App {
     /// `kura msg state`: the mode, the active pane and what each pane
     /// shows, as far as the AI guard allows. Logged.
     fn agent_state(&mut self) -> Outcome {
-        let logged = self.log_agent("state", Path::new(""), &Ok(()));
+        let logged = self.guard.record("state", Path::new(""), &Ok(()));
         if let Err(e) = logged {
             let text = format!("AI guard refused state: cannot write the AI log ({e})");
             return Err(Failure::new(text, "log"));
@@ -684,7 +684,7 @@ impl App {
         if self.journal.is_private() {
             return Err(private_failure());
         }
-        let logged = self.log_agent("get_annotations", Path::new(""), &Ok(()));
+        let logged = self.guard.record("get_annotations", Path::new(""), &Ok(()));
         self.logged_or_refuse("get_annotations", logged)?;
         let sent = std::mem::take(&mut self.agent.annotations_sent);
         let mut given = Vec::new();
@@ -723,26 +723,6 @@ impl App {
         Ok(data)
     }
 
-    /// Keep a request the red pen saved for `get_annotations` (the
-    /// newest [`KEEP_ANNOTATIONS`]).
-    pub fn keep_annotation(&mut self, sent: SentAnnotation) {
-        self.agent.annotations_sent.push(sent);
-        let over = self
-            .agent
-            .annotations_sent
-            .len()
-            .saturating_sub(KEEP_ANNOTATIONS);
-        self.agent.annotations_sent.drain(..over);
-    }
-
-    /// The user pressed a key or used the mouse (`kura mcp` picks the
-    /// kura last used).
-    pub fn touched(&self) {
-        if let Some(info) = &self.agent.ipc_info {
-            info.touched();
-        }
-    }
-
     /// Tell `kura mcp` whether private mode is on (it may change at any
     /// key; called once per turn of the event loop).
     pub fn publish_private(&self) {
@@ -756,6 +736,24 @@ impl App {
         if let Some(info) = &self.agent.ipc_info {
             let dir = self.guard.policy.check_local(&self.launch_dir).ok();
             info.set_dir(dir.map(|r| r.apparent));
+        }
+    }
+}
+
+impl crate::app::AgentLinks {
+    /// Keep a request the red pen saved for `get_annotations` (the
+    /// newest [`KEEP_ANNOTATIONS`]).
+    pub fn keep_annotation(&mut self, sent: SentAnnotation) {
+        self.annotations_sent.push(sent);
+        let over = self.annotations_sent.len().saturating_sub(KEEP_ANNOTATIONS);
+        self.annotations_sent.drain(..over);
+    }
+
+    /// The user pressed a key or used the mouse (`kura mcp` picks the
+    /// kura last used).
+    pub fn touched(&self) {
+        if let Some(info) = &self.ipc_info {
+            info.touched();
         }
     }
 }

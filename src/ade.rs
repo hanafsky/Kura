@@ -561,7 +561,7 @@ const CLAUDE_IDE_TARGET: &str = "(claude-ide)";
 /// `@` mentions instead ([`crate::claude_ide`]).
 pub fn send_at_paths(app: &mut App) {
     let paths = target_paths(app);
-    match app.claude_ide_route() {
+    match app.agent.claude_ide_route() {
         // `send_confirm = "always"`: asked first, like an agent pane.
         crate::claude_ide::Route::Ide
             if !paths.is_empty() && app.agent.claude_ide.as_ref().is_some_and(|i| i.confirm) =>

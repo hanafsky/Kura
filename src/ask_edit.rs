@@ -198,7 +198,7 @@ impl App {
         let Err(refusal) = result else {
             return true;
         };
-        let _ = self.log_agent("ask_edit", &path, &Err(refusal.clone()));
+        let _ = self.guard.record("ask_edit", &path, &Err(refusal.clone()));
         if let Some(mut ask) = self.ask.take() {
             ask.answer(Answer::Cancelled);
         }
@@ -223,7 +223,7 @@ impl App {
             ));
         }
         let checked = self.may_ask(path);
-        let logged = self.log_agent(
+        let logged = self.guard.record(
             OP,
             path,
             &checked.as_ref().map(|_| ()).map_err(Clone::clone),

@@ -1454,7 +1454,7 @@ impl App {
             _ => self.sizes.clear(),
         }
         let log = match event {
-            FsEvent::Changed(paths) => self.touches_agent_log(paths),
+            FsEvent::Changed(paths) => self.agent.touches_changes_log(paths),
             _ => true,
         };
         if log {
