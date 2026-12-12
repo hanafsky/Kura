@@ -260,9 +260,9 @@ fn visited() -> (tempfile::TempDir, App) {
 
 /// Both the checks and the reading held by `gate`, on threads.
 fn slow(app: &mut App, gate: &Gate) {
-    app.dir_checks = threaded(gate.stat());
-    app.dir_open.read = Some(gate.read());
-    app.dir_open.threaded = true;
+    app.background.dir_checks = threaded(gate.stat());
+    app.background.dir_open.read = Some(gate.read());
+    app.background.dir_open.threaded = true;
 }
 
 fn poll_app_until(app: &mut App, done: impl Fn(&App) -> bool) {
@@ -284,16 +284,16 @@ fn ctrl_o_does_not_wait_for_a_slow_folder() {
     assert!(started.elapsed() < QUICK, "waited {:?}", started.elapsed());
     // Still where it was, reading `a`.
     assert_eq!(app.left.current_dir(), tmp.path().join("b"));
-    assert!(app.dir_open.active());
-    assert!(app.dir_open.line().unwrap().contains("Opening"));
+    assert!(app.background.dir_open.active());
+    assert!(app.background.dir_open.line().unwrap().contains("Opening"));
 
     gate.go();
-    poll_app_until(&mut app, |a| !a.dir_open.active());
+    poll_app_until(&mut app, |a| !a.background.dir_open.active());
     assert_eq!(app.left.current_dir(), tmp.path().join("a"));
     assert_eq!(app.left.history.index(), 1);
     // Forward again: `b` was not dropped.
     let _ = app.apply(Command::HistoryForward(1));
-    poll_app_until(&mut app, |a| !a.dir_open.active());
+    poll_app_until(&mut app, |a| !a.background.dir_open.active());
     assert_eq!(app.left.current_dir(), tmp.path().join("b"));
 }
 
@@ -311,7 +311,7 @@ fn the_history_list_does_not_wait_for_a_slow_folder() {
 
     fs::remove_dir(tmp.path().join("a")).unwrap();
     gate.go();
-    poll_app_until(&mut app, |a| !a.dir_checks.busy(Instant::now()));
+    poll_app_until(&mut app, |a| !a.background.dir_checks.busy(Instant::now()));
     assert_eq!(app.dir_presence(&a, Instant::now()), Presence::Gone);
     let b = Location::Local(tmp.path().join("b"));
     assert_eq!(app.dir_presence(&b, Instant::now()), Presence::Here);
@@ -323,14 +323,14 @@ fn a_folder_read_after_the_pane_moved_is_not_shown() {
     let gate = Gate::new();
     slow(&mut app, &gate);
     let _ = app.apply(Command::HistoryBack(1));
-    assert!(app.dir_open.active());
+    assert!(app.background.dir_open.active());
     // Elsewhere meanwhile (read at once: not from the history).
     let _ = app.apply(Command::ChangeDir(tmp.path().join("c")));
     assert_eq!(app.left.current_dir(), tmp.path().join("c"));
     // Dropped at once, before `a` is read, saying so.
     app.message = None;
     assert!(app.poll_dirs());
-    assert!(!app.dir_open.active());
+    assert!(!app.background.dir_open.active());
     let msg = app.message.as_ref().unwrap();
     assert!(msg.text.contains("the pane moved"), "{}", msg.text);
     gate.go();
@@ -345,9 +345,9 @@ fn esc_stops_waiting_for_a_folder() {
     let gate = Gate::new();
     slow(&mut app, &gate);
     let _ = app.apply(Command::HistoryBack(1));
-    assert!(app.dir_open.active());
+    assert!(app.background.dir_open.active());
     app.cancel_task();
-    assert!(!app.dir_open.active());
+    assert!(!app.background.dir_open.active());
     assert!(app
         .message
         .as_ref()
@@ -389,16 +389,16 @@ fn ctrl_o_goes_past_a_folder_that_does_not_answer() {
     let gate = Gate::holding(4 * HELD);
     let held = tmp.path().join("a");
     let stat_gate = gate.clone();
-    app.dir_checks = threaded(Arc::new(move |p: &Path| {
+    app.background.dir_checks = threaded(Arc::new(move |p: &Path| {
         if p == held {
             stat_gate.hold();
         }
         p.is_dir()
     }));
-    app.dir_checks.limit = Duration::from_secs(1);
-    app.dir_open.threaded = true;
+    app.background.dir_checks.limit = Duration::from_secs(1);
+    app.background.dir_open.threaded = true;
     let entries = app.left.history.entries().to_vec();
-    app.dir_checks.ask_all(&entries, Instant::now());
+    app.background.dir_checks.ask_all(&entries, Instant::now());
     let a = Location::Local(tmp.path().join("a"));
     assert!(!app.dir_skipped(&a, Instant::now()));
     // The others answer; `a` passes the limit.
@@ -409,7 +409,7 @@ fn ctrl_o_goes_past_a_folder_that_does_not_answer() {
     });
     assert_eq!(app.dir_presence(&a, Instant::now()), Presence::NoReply);
     let _ = app.apply(Command::HistoryBack(1));
-    poll_app_until(&mut app, |a| !a.dir_open.active());
+    poll_app_until(&mut app, |a| !a.background.dir_open.active());
     assert_eq!(app.left.current_dir(), tmp.path());
     assert_eq!(app.left.history.index(), 0);
     gate.go();
@@ -422,9 +422,9 @@ fn ctrl_o_pressed_again_while_reading_steps_on_from_the_folder_waited_for() {
     slow(&mut app, &gate);
     let _ = app.apply(Command::HistoryBack(1));
     let _ = app.apply(Command::HistoryBack(1));
-    assert_eq!(app.dir_open.history_target(true), Some(0));
+    assert_eq!(app.background.dir_open.history_target(true), Some(0));
     gate.go();
-    poll_app_until(&mut app, |a| !a.dir_open.active());
+    poll_app_until(&mut app, |a| !a.background.dir_open.active());
     assert_eq!(app.left.current_dir(), tmp.path());
     assert_eq!(app.left.history.index(), 0);
     // Forward twice from there.
@@ -433,7 +433,7 @@ fn ctrl_o_pressed_again_while_reading_steps_on_from_the_folder_waited_for() {
     let _ = app.apply(Command::HistoryForward(1));
     let _ = app.apply(Command::HistoryForward(1));
     gate.go();
-    poll_app_until(&mut app, |a| !a.dir_open.active());
+    poll_app_until(&mut app, |a| !a.background.dir_open.active());
     assert_eq!(app.left.current_dir(), tmp.path().join("b"));
 }
 
@@ -453,28 +453,28 @@ fn a_folder_still_read_is_not_read_again_and_reads_are_capped() {
     // Enter, Esc, again and again on a folder that does not answer.
     for _ in 0..5 {
         app.open_dir_later(Location::Local(dirs[0].clone()), None, None);
-        assert!(app.dir_open.active());
+        assert!(app.background.dir_open.active());
         assert!(app.cancel_dir_open());
     }
-    assert_eq!(app.dir_open.reads.len(), 1);
+    assert_eq!(app.background.dir_open.reads.len(), 1);
     // Chosen again: waits for the same read, which shows it.
     app.open_dir_later(Location::Local(dirs[0].clone()), None, None);
-    assert_eq!(app.dir_open.reads.len(), 1);
+    assert_eq!(app.background.dir_open.reads.len(), 1);
     // As many as the cap, then no more.
     for d in &dirs[1..MAX_READS] {
         app.open_dir_later(Location::Local(d.clone()), None, None);
         assert!(app.cancel_dir_open());
     }
-    assert_eq!(app.dir_open.reads.len(), MAX_READS);
+    assert_eq!(app.background.dir_open.reads.len(), MAX_READS);
     app.message = None;
     app.open_dir_later(Location::Local(dirs[MAX_READS].clone()), None, None);
-    assert!(!app.dir_open.active());
-    assert_eq!(app.dir_open.reads.len(), MAX_READS);
+    assert!(!app.background.dir_open.active());
+    assert_eq!(app.background.dir_open.reads.len(), MAX_READS);
     let msg = app.message.as_ref().unwrap();
     assert!(msg.text.contains("too many"), "{}", msg.text);
     gate.go();
-    poll_app_until(&mut app, |a| a.dir_open.reads.is_empty());
-    assert!(app.dir_open.reads.is_empty());
+    poll_app_until(&mut app, |a| a.background.dir_open.reads.is_empty());
+    assert!(app.background.dir_open.reads.is_empty());
 }
 
 #[test]
@@ -486,9 +486,9 @@ fn a_cancelled_read_chosen_again_is_shown_when_it_comes() {
     app.open_dir_later(c.clone(), None, None);
     assert!(app.cancel_dir_open());
     app.open_dir_later(c, None, None);
-    assert_eq!(app.dir_open.reads.len(), 1);
+    assert_eq!(app.background.dir_open.reads.len(), 1);
     gate.go();
-    poll_app_until(&mut app, |a| !a.dir_open.active());
+    poll_app_until(&mut app, |a| !a.background.dir_open.active());
     assert_eq!(app.left.current_dir(), tmp.path().join("c"));
 }
 
@@ -502,7 +502,7 @@ fn watching_git(app: &mut App) -> (GitLog, Arc<AtomicUsize>) {
     let log = GitLog::default();
     let started = Arc::new(AtomicUsize::new(0));
     let (seen, count) = (Arc::clone(&log), Arc::clone(&started));
-    app.dir_open.status = Some(Arc::new(move |path: &Path, stop: &dyn Fn() -> bool| {
+    app.background.dir_open.status = Some(Arc::new(move |path: &Path, stop: &dyn Fn() -> bool| {
         count.fetch_add(1, Ordering::SeqCst);
         let until = Instant::now() + HELD;
         while !stop() && Instant::now() < until {
@@ -512,7 +512,7 @@ fn watching_git(app: &mut App) -> (GitLog, Arc<AtomicUsize>) {
         seen.lock().unwrap().push((path.to_path_buf(), stopped));
         (!stopped).then(GitStatus::default)
     }));
-    app.dir_open.threaded = true;
+    app.background.dir_open.threaded = true;
     (log, started)
 }
 
@@ -546,7 +546,7 @@ fn esc_stops_the_git_of_the_folder() {
     let (tmp, mut app) = visited();
     let (log, started) = watching_git(&mut app);
     let _ = app.apply(Command::HistoryBack(1));
-    assert!(app.dir_open.active());
+    assert!(app.background.dir_open.active());
     wait_started(&started, 1);
     app.cancel_task();
     let (stopped, took) = git_of(&log, &tmp.path().join("a"));
@@ -580,7 +580,7 @@ fn choosing_another_folder_stops_only_the_git_of_the_first() {
     // The one waited for runs to its end, and is shown.
     let (stopped, _) = git_of(&log, tmp.path());
     assert!(!stopped);
-    poll_app_until(&mut app, |a| !a.dir_open.active());
+    poll_app_until(&mut app, |a| !a.background.dir_open.active());
     assert_eq!(app.left.current_dir(), tmp.path());
 }
 
@@ -595,7 +595,7 @@ fn a_folder_whose_git_was_stopped_chosen_again_gets_its_git_status() {
     assert!(git_of(&log, &c).0);
     // Chosen again: read anew, its git not stopped.
     app.open_dir_later(Location::Local(c.clone()), None, None);
-    poll_app_until(&mut app, |a| !a.dir_open.active());
+    poll_app_until(&mut app, |a| !a.background.dir_open.active());
     assert_eq!(app.left.current_dir(), c);
     assert_eq!(started.load(Ordering::SeqCst), 2);
     assert!(app.left.git.is_some(), "shown without its git status");
@@ -610,8 +610,8 @@ fn a_folder_left_before_it_is_read_does_not_start_git() {
     let _ = app.apply(Command::HistoryBack(1));
     app.cancel_task();
     gate.go();
-    poll_app_until(&mut app, |a| a.dir_open.reads.is_empty());
-    assert!(app.dir_open.reads.is_empty());
+    poll_app_until(&mut app, |a| a.background.dir_open.reads.is_empty());
+    assert!(app.background.dir_open.reads.is_empty());
     assert_eq!(started.load(Ordering::SeqCst), 0);
     assert_eq!(app.left.current_dir(), tmp.path().join("b"));
 }

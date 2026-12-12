@@ -263,7 +263,7 @@ fn shift_i_on_a_file_says_there_is_no_folder() {
     let mut app = app_in(tmp.path());
     let _ = app.apply(Command::CountSizes);
     assert_eq!(app.message.as_ref().unwrap().text, "No folder to count");
-    assert!(!app.sizes.active());
+    assert!(!app.background.sizes.active());
 }
 
 #[test]
@@ -282,8 +282,14 @@ fn shift_i_adds_up_the_marked_folders_only() {
         app.message.as_ref().unwrap().text,
         "2 folders: 3.1K in 3 file(s)"
     );
-    assert_eq!(app.sizes.get(None, &sub).unwrap().total.bytes, 3072);
-    assert_eq!(app.sizes.get(None, &two).unwrap().total.bytes, 100);
+    assert_eq!(
+        app.background.sizes.get(None, &sub).unwrap().total.bytes,
+        3072
+    );
+    assert_eq!(
+        app.background.sizes.get(None, &two).unwrap().total.bytes,
+        100
+    );
 }
 
 #[test]
@@ -307,22 +313,22 @@ fn a_change_seen_by_the_watcher_forgets_the_total() {
 #[test]
 fn esc_stops_adding_up_before_it_cancels_a_task() {
     let (tmp, mut app) = with_sub();
-    app.sizes.threaded = true;
-    app.tasks.hold_for_tests(Vec::new());
+    app.background.sizes.threaded = true;
+    app.background.tasks.hold_for_tests(Vec::new());
     // A walk not polled yet: it runs until then.
-    app.sizes.start(
+    app.background.sizes.start(
         Arc::new(crate::vfs::LocalFs),
         vec![crate::dir_size::Root {
             place: crate::vfs::Location::Local(tmp.path().join("sub")),
             stamp: None,
         }],
     );
-    assert!(app.sizes.active());
-    assert!(app.sizes.line().unwrap().contains("Counting"));
+    assert!(app.background.sizes.active());
+    assert!(app.background.sizes.line().unwrap().contains("Counting"));
     let _ = app.apply(Command::CancelTask);
-    assert!(!app.sizes.active());
+    assert!(!app.background.sizes.active());
     assert_eq!(app.message.as_ref().unwrap().text, "Stopped counting");
-    assert!(app.tasks.active(), "the task waits on");
+    assert!(app.background.tasks.active(), "the task waits on");
 }
 
 #[test]

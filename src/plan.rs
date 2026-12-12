@@ -767,8 +767,8 @@ impl App {
             Command::ToggleMark => review.toggle(&on_disk),
             // A plan is checked against the disk, which a copy may be
             // changing meanwhile.
-            Command::ConfirmPlan if review.running.is_none() && self.tasks.active() => {
-                self.notify_error(self.tasks.wait_text());
+            Command::ConfirmPlan if review.running.is_none() && self.background.tasks.active() => {
+                self.notify_error(self.background.tasks.wait_text());
             }
             Command::ConfirmPlan if review.running.is_none() => {
                 // Settled against the disk as it is now.
@@ -1242,7 +1242,7 @@ mod tests {
         use crate::command::Command;
         let mut s = setup();
         send(&mut s.app, json!([{"op": "trash", "path": "a.txt"}])).unwrap();
-        s.app.tasks.hold_for_tests(Vec::new());
+        s.app.background.tasks.hold_for_tests(Vec::new());
         keys(&mut s.app, &[Command::ConfirmPlan]);
         assert!(s.app.plan.as_ref().unwrap().running.is_none());
         let text = s.app.message.as_ref().map(|m| m.text.clone());

@@ -152,7 +152,7 @@ impl App {
             return;
         }
         let waits = matches!(request, Request::Plan { wait: true, .. });
-        let since = self.tasks.last_id();
+        let since = self.background.tasks.last_id();
         let outcome = self.handle_request(request);
         if waits && outcome.is_ok() {
             if let Some(review) = self.plan.as_mut() {
@@ -163,7 +163,7 @@ impl App {
         // A copy that started in the background: answered when it is
         // done, or after a while with its task ([`crate::task`]).
         let responder = match outcome {
-            Ok(_) => match self.tasks.hold_reply(since, responder) {
+            Ok(_) => match self.background.tasks.hold_reply(since, responder) {
                 Some(responder) => responder,
                 None => return,
             },
@@ -307,7 +307,7 @@ impl App {
         // file list would act on the folder still shown, so (like the
         // user's keys) only going on in the history waits for nothing.
         let steps = matches!(action, "history_back" | "history_forward");
-        if self.dir_open.active() && matches!(self.mode, Mode::Filer) && !steps {
+        if self.background.dir_open.active() && matches!(self.mode, Mode::Filer) && !steps {
             let text = tt!(
                 "Cannot {op}: a folder is still being opened; try again later",
                 "{op} はできない: フォルダを開いている途中。後でやり直す"
@@ -347,16 +347,16 @@ impl App {
                         _ => None,
                     })
                     .collect();
-                self.dir_open.agent = Some(crate::dir_check::AgentGo {
+                self.background.dir_open.agent = Some(crate::dir_check::AgentGo {
                     op: op.clone(),
                     checked,
                 });
                 let _ = self.apply(cmd);
-                self.dir_open.agent = None;
+                self.background.dir_open.agent = None;
                 // Read in the background: where the pane ends up (a
                 // folder found gone is gone past, and checked again) is
                 // not known yet.
-                if steps && self.dir_open.active() && self.message.is_none() {
+                if steps && self.background.dir_open.active() && self.message.is_none() {
                     self.notify_info(crate::i18n::Tr::new(
                         "Moving in the background: state and the AI log tell where the pane went",
                         "裏で移動中: ペインの行き先は state と AI のログで分かる",
@@ -552,11 +552,11 @@ impl App {
             "active": active,
             "preview": self.text.preview.is_some(),
             // A folder being read to go there (`history_back`).
-            "opening": self.dir_open.active(),
+            "opening": self.background.dir_open.active(),
             "left": self.pane_state(&self.left),
             "right": self.pane_state(&self.right),
-            "tasks": self.tasks.state(&visible),
-            "finished_tasks": self.tasks.finished(),
+            "tasks": self.background.tasks.state(&visible),
+            "finished_tasks": self.background.tasks.finished(),
         });
         let mut data = Map::new();
         data.insert("state".into(), state);
@@ -903,11 +903,11 @@ mod tests {
     /// Poll until no folder is waited for (read in the background).
     fn until_shown(app: &mut App) {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while app.dir_open.active() && std::time::Instant::now() < until {
+        while app.background.dir_open.active() && std::time::Instant::now() < until {
             app.poll_dirs();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(!app.dir_open.active(), "the folder was not read");
+        assert!(!app.background.dir_open.active(), "the folder was not read");
     }
 
     #[test]
@@ -921,8 +921,8 @@ mod tests {
                 s.app.left.change_dir_local(d.clone()).unwrap();
             }
             fs::remove_dir(&gone).unwrap();
-            s.app.dir_checks.threaded = threaded;
-            s.app.dir_open.threaded = threaded;
+            s.app.background.dir_checks.threaded = threaded;
+            s.app.background.dir_open.threaded = threaded;
             let outcome = act(&mut s.app, "history_back");
             if threaded {
                 // Not known yet when it answers: it says so.
@@ -955,14 +955,14 @@ mod tests {
         let mut s = setup();
         s.app.left.change_dir_local(s.proj.join("sub")).unwrap();
         s.app.left.change_dir_local(s.proj.clone()).unwrap();
-        s.app.dir_checks.threaded = true;
-        s.app.dir_open.threaded = true;
-        s.app.dir_open.read = Some(std::sync::Arc::new(|p: &Path| {
+        s.app.background.dir_checks.threaded = true;
+        s.app.background.dir_open.threaded = true;
+        s.app.background.dir_open.read = Some(std::sync::Arc::new(|p: &Path| {
             std::thread::sleep(std::time::Duration::from_millis(300));
             crate::vfs::Fs::read_dir(&crate::vfs::LocalFs, p)
         }));
         assert!(act(&mut s.app, "history_back").is_ok());
-        assert!(s.app.dir_open.active());
+        assert!(s.app.background.dir_open.active());
         let state = s.app.handle_request(Request::State).unwrap();
         assert_eq!(state["state"]["opening"], true);
         // Not on the folder still shown.
@@ -987,8 +987,8 @@ mod tests {
         select(&mut s.app, "a.txt");
         s.app.toggle_text_preview();
         assert!(s.app.text.preview.is_some());
-        s.app.dir_checks.threaded = true;
-        s.app.dir_open.threaded = true;
+        s.app.background.dir_checks.threaded = true;
+        s.app.background.dir_open.threaded = true;
         assert!(act(&mut s.app, "history_back").is_ok());
         until_shown(&mut s.app);
         assert_eq!(s.app.left.current_dir(), boxed);
@@ -1316,11 +1316,11 @@ mod tests {
         assert_eq!(reason(run(&mut s.app, "Twice")), "ambiguous");
         let data = run(&mut s.app, "Shared").unwrap();
         assert_eq!(data["message"], "Shared: running");
-        assert_eq!(s.app.jobs.running, 1);
+        assert_eq!(s.app.background.external_jobs.running, 1);
         // Its paths are checked like any other.
         select(&mut s.app, ".env");
         assert_eq!(reason(run(&mut s.app, "Shared")), "denied");
-        assert_eq!(s.app.jobs.running, 1);
+        assert_eq!(s.app.background.external_jobs.running, 1);
         // A terminal command (which `kura config check` refuses with ai =
         // true) would take over the screen: not run.
         let mut terminal = command("Screen", "true", true);

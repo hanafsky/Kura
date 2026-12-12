@@ -342,9 +342,9 @@ pub enum Finished {
     Failed(io::Error, PathBuf),
 }
 
-/// The folder totals of both panes and the walk running ([`App::sizes`]).
+/// The folder totals of both panes and the walk running ([`Background::sizes`]).
 ///
-/// [`App::sizes`]: crate::app::App::sizes
+/// [`Background::sizes`]: crate::app::Background::sizes
 pub struct Sizes {
     /// By host (`None`: local), then by path.
     cache: HashMap<Option<String>, HashMap<PathBuf, Sized>>,
@@ -776,7 +776,7 @@ impl crate::app::App {
             return;
         }
         let fs = Arc::clone(&pane.fs);
-        self.sizes.start(fs, roots);
+        self.background.sizes.start(fs, roots);
         // Done already when it ran on the spot (tests).
         self.poll_sizes();
     }
@@ -784,8 +784,8 @@ impl crate::app::App {
     /// Keep what the walk of `I` brought and say how it ended. Called in
     /// the event loop; whether the screen changed (its progress too).
     pub fn poll_sizes(&mut self) -> bool {
-        let running = self.sizes.active();
-        match self.sizes.poll() {
+        let running = self.background.sizes.active();
+        match self.background.sizes.poll() {
             Some(Finished::Done {
                 n,
                 name,
@@ -820,13 +820,17 @@ impl crate::app::App {
     ///
     /// [`App::refresh_panes`]: crate::app::App::refresh_panes
     pub fn panes_reread(&mut self) {
-        self.sizes.listed(&self.left.location, &self.left.items);
-        self.sizes.listed(&self.right.location, &self.right.items);
+        self.background
+            .sizes
+            .listed(&self.left.location, &self.left.items);
+        self.background
+            .sizes
+            .listed(&self.right.location, &self.right.items);
     }
 
     /// The total kept for the folder `e` of `pane`, unless the folder
     /// changed since (its modified time).
     pub fn dir_size(&self, pane: &crate::app::Pane, e: &crate::vfs::Entry) -> Option<Total> {
-        self.sizes.fresh(pane.location.host(), e)
+        self.background.sizes.fresh(pane.location.host(), e)
     }
 }

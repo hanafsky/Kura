@@ -629,10 +629,10 @@ fn real_server_takes_a_copy_on_the_task_thread_and_stays_usable_after_esc() {
         path: dst.clone(),
     };
     app.right = Pane::with_fs(Arc::new(sftp), web).unwrap();
-    app.tasks.threaded = true;
+    app.background.tasks.threaded = true;
     let _ = app.apply(Command::CopyToOther);
     // Held before reading `big`: the host is the copy's meanwhile.
-    assert!(app.tasks.uses_host("web"));
+    assert!(app.background.tasks.uses_host("web"));
     let (responder, answer) = crate::ipc::Responder::channel();
     app.handle_incoming(crate::ipc::Request::State, responder);
     let state = answer.try_recv().unwrap().unwrap();
@@ -640,7 +640,7 @@ fn real_server_takes_a_copy_on_the_task_thread_and_stays_usable_after_esc() {
     let _ = app.apply(Command::CancelTask);
     std::fs::write(&gate, "").unwrap();
     let start = Instant::now();
-    while app.tasks.active() {
+    while app.background.tasks.active() {
         assert!(start.elapsed() < Duration::from_secs(10), "still copying");
         app.collect_tasks();
         std::thread::sleep(Duration::from_millis(5));

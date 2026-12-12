@@ -42,7 +42,7 @@ impl App {
     /// a mistake.
     pub fn reload_config(&mut self) {
         // Read again from scratch, like `R`.
-        self.sizes.clear();
+        self.background.sizes.clear();
         let Some((path, explicit)) = self.config_file.path.clone() else {
             self.notify_error(Tr::new(
                 "No config file: cannot reload",
@@ -278,16 +278,19 @@ mod tests {
         let (tmp, mut app) = setup("");
         // Shown by default (the local disk answers on the spot in tests).
         let _ = app.poll_free_space();
-        assert!(app.free_space.of(&app.left.location).is_some());
+        assert!(app.background.free_space.of(&app.left.location).is_some());
         assert!(screen(&mut app).contains(" free "));
         // Turned off: not drawn, and not asked again.
         write(&tmp, "[general]\nfree_space = false\n");
         let _ = app.apply(Command::ReloadConfig);
         assert_eq!(status(&app), RELOADED.en);
-        app.free_space.forget();
+        app.background.free_space.forget();
         let _ = app.poll_free_space();
         let now = std::time::Instant::now();
-        assert!(app.free_space.due(0, &app.left.location, now), "asked");
+        assert!(
+            app.background.free_space.due(0, &app.left.location, now),
+            "asked"
+        );
         assert!(!screen(&mut app).contains(" free "));
         // On again: asked and drawn.
         write(&tmp, "[general]\nfree_space = true\n");

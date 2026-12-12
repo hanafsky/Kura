@@ -165,7 +165,8 @@ impl App {
             return;
         }
         let now = std::time::Instant::now();
-        self.dir_checks
+        self.background
+            .dir_checks
             .ask_all(all.iter().map(|r| &r.location), now);
         self.zoxide.all = all;
         self.zoxide.query.clear();

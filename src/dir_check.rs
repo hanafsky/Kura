@@ -107,7 +107,7 @@ struct Known {
 /// folder (`None`: the check panicked).
 type Answer = (PathBuf, u64, Option<bool>);
 
-/// The folders asked about ([`App::dir_checks`]).
+/// The folders asked about ([`crate::app::Background::dir_checks`]).
 pub struct DirChecks {
     known: HashMap<PathBuf, Known>,
     /// Questions waiting for a thread, oldest first.
@@ -462,7 +462,7 @@ pub struct AgentGo {
 }
 
 /// The folder waiting to be shown, and the folders being read
-/// ([`App::dir_open`]).
+/// ([`crate::app::Background::dir_open`]).
 pub struct DirOpen {
     opening: Option<Opening>,
     /// Reads not finished, also of folders no longer waited for; a folder
@@ -521,7 +521,7 @@ impl App {
     /// Whether `location` is there, as known now (ssh hosts: unknown).
     pub fn dir_presence(&self, location: &Location, now: Instant) -> Presence {
         match location {
-            Location::Local(path) => self.dir_checks.presence(path, now),
+            Location::Local(path) => self.background.dir_checks.presence(path, now),
             _ => Presence::Unknown,
         }
     }
@@ -556,7 +556,7 @@ impl App {
         };
         let path = location.path().to_path_buf();
         let name = crate::archive::shown(&crate::history::location_label(&location, &self.homes));
-        self.dir_open.opening = Some(Opening {
+        self.background.dir_open.opening = Some(Opening {
             left: self.active == PaneType::Left,
             from: pane.location.clone(),
             revision: pane.history.revision(),
@@ -565,7 +565,7 @@ impl App {
             fs: Arc::clone(&fs),
             history,
             step,
-            agent: self.dir_open.agent.clone(),
+            agent: self.background.dir_open.agent.clone(),
             name: name.clone(),
         });
         // The reads of other folders are not waited for any more.
@@ -574,6 +574,7 @@ impl App {
         // answer is waited for, on no other thread, unless its git was
         // stopped (the entries came: the folder answers).
         if self
+            .background
             .dir_open
             .reads
             .iter()
@@ -581,8 +582,8 @@ impl App {
         {
             return;
         }
-        if self.dir_open.threaded && self.dir_open.reads.len() >= MAX_READS {
-            self.dir_open.opening = None;
+        if self.background.dir_open.threaded && self.background.dir_open.reads.len() >= MAX_READS {
+            self.background.dir_open.opening = None;
             self.notify_error(tf!(
                 "Cannot open {name}: too many folders are not answering",
                 "{name} を開けない: 応答しないフォルダが多すぎる"
@@ -591,14 +592,14 @@ impl App {
         }
         let (tx, rx) = mpsc::channel();
         let stage = Arc::new(Stage(AtomicU8::new(Stage::READING)));
-        self.dir_open.reads.push(Reading {
+        self.background.dir_open.reads.push(Reading {
             path: path.clone(),
             rx,
             stage: Arc::clone(&stage),
         });
         let stage_kept = Arc::clone(&stage);
-        let read = self.dir_open.read.clone();
-        let status = self.dir_open.status.clone();
+        let read = self.background.dir_open.read.clone();
+        let status = self.background.dir_open.status.clone();
         let thread_path = path.clone();
         let work = move || {
             let path = thread_path;
@@ -618,7 +619,7 @@ impl App {
             .unwrap_or_else(|_| Err(io::Error::other("the folder could not be read")));
             let _ = tx.send(got);
         };
-        if !self.dir_open.threaded {
+        if !self.background.dir_open.threaded {
             work();
             self.poll_dir_open();
             return;
@@ -627,10 +628,11 @@ impl App {
             .name("kura-dir-open".into())
             .spawn(work);
         if let Err(e) = spawned {
-            self.dir_open
+            self.background
+                .dir_open
                 .reads
                 .retain(|r| !Arc::ptr_eq(&r.stage, &stage_kept));
-            self.dir_open.opening = None;
+            self.background.dir_open.opening = None;
             self.notify_error(fs_error_message(&e, &path));
         }
     }
@@ -638,12 +640,13 @@ impl App {
     /// The reads that finished: the one waited for, if it is among them.
     fn finished_reads(&mut self) -> Option<Read> {
         let waited = self
+            .background
             .dir_open
             .opening
             .as_ref()
             .map(|o| o.location.path().to_path_buf());
         let mut got = None;
-        self.dir_open.reads.retain(|r| {
+        self.background.dir_open.reads.retain(|r| {
             let read = match r.rx.try_recv() {
                 Ok(read) => read,
                 Err(mpsc::TryRecvError::Empty) => return true,
@@ -665,7 +668,7 @@ impl App {
     /// it was; whether the screen changed.
     fn poll_dir_open(&mut self) -> bool {
         let got = self.finished_reads();
-        let Some(o) = &self.dir_open.opening else {
+        let Some(o) = &self.background.dir_open.opening else {
             return false;
         };
         let pane = self.current_pane();
@@ -676,7 +679,7 @@ impl App {
         if moved {
             // Went elsewhere meanwhile: what is read is not shown.
             let name = o.name.clone();
-            self.dir_open.opening = None;
+            self.background.dir_open.opening = None;
             self.cancel_unwaited_reads();
             self.notify_info(tf!(
                 "Did not open {name}: the pane moved meanwhile",
@@ -687,14 +690,14 @@ impl App {
         let Some(got) = got else {
             return false;
         };
-        let Some(o) = self.dir_open.opening.take() else {
+        let Some(o) = self.background.dir_open.opening.take() else {
             return false;
         };
         let path = o.location.path().to_path_buf();
         let now = Instant::now();
         match got {
             Ok((entries, git)) => {
-                self.dir_checks.learn(&path, true, now);
+                self.background.dir_checks.learn(&path, true, now);
                 // A dialog or list was opened meanwhile: not taken from
                 // under it.
                 if !matches!(self.mode, Mode::Filer) {
@@ -724,15 +727,16 @@ impl App {
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 );
                 if gone {
-                    self.dir_checks.learn(&path, false, now);
+                    self.background.dir_checks.learn(&path, false, now);
                 }
                 match o.step {
                     // `Ctrl-o` / `Ctrl-i` skip it, as one known to be gone;
                     // for an AI, the folder gone to instead is checked.
                     Some((n, back)) if gone => {
-                        let before = std::mem::replace(&mut self.dir_open.agent, o.agent);
+                        let before =
+                            std::mem::replace(&mut self.background.dir_open.agent, o.agent);
                         self.history_step(n, back);
-                        self.dir_open.agent = before;
+                        self.background.dir_open.agent = before;
                     }
                     _ => self.notify_error(fs_error_message(&e, &path)),
                 }
@@ -744,7 +748,7 @@ impl App {
     /// Keep the answers about the folders and show a folder read
     /// meanwhile. Called in the event loop; whether the screen changed.
     pub fn poll_dirs(&mut self) -> bool {
-        let checked = self.dir_checks.poll(Instant::now());
+        let checked = self.background.dir_checks.poll(Instant::now());
         // Only a list shows the answers.
         let shown = checked && matches!(self.mode, Mode::Dirs { .. });
         self.poll_dir_open() || shown
@@ -752,7 +756,7 @@ impl App {
 
     /// `Esc`: stop waiting for a folder to be read; whether one was.
     pub fn cancel_dir_open(&mut self) -> bool {
-        let Some(o) = self.dir_open.opening.take() else {
+        let Some(o) = self.background.dir_open.opening.take() else {
             return false;
         };
         let name = o.name;
@@ -763,8 +767,13 @@ impl App {
 
     /// Stop the git of the reads not waited for.
     fn cancel_unwaited_reads(&self) {
-        let waited = self.dir_open.opening.as_ref().map(|o| o.location.path());
-        for r in &self.dir_open.reads {
+        let waited = self
+            .background
+            .dir_open
+            .opening
+            .as_ref()
+            .map(|o| o.location.path());
+        for r in &self.background.dir_open.reads {
             if waited != Some(r.path.as_path()) {
                 r.stage.cancel();
             }

@@ -865,10 +865,10 @@ fn poll_timeout(highlight_expiry: Option<Duration>, loading: bool) -> Duration {
 fn loading(app: &App) -> bool {
     app.preview.busy()
         || app.text.loading()
-        || app.archives.active()
-        || app.dir_open.active()
-        || app.dir_checks.busy(Instant::now())
-        || app.clip_files.running
+        || app.background.archives.active()
+        || app.background.dir_open.active()
+        || app.background.dir_checks.busy(Instant::now())
+        || app.background.clip_files.running
         || app.agent.ade_sends.busy()
         || app.git_loading()
 }
@@ -928,7 +928,7 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
         let started = Instant::now();
         let wait = if app.plan_running() {
             Duration::ZERO
-        } else if app.tasks.active() || app.sizes.active() {
+        } else if app.background.tasks.active() || app.background.sizes.active() {
             // Its progress is redrawn; an AI waiting for it is answered.
             poll_timeout(expiry, loading(app)).min(crate::task::TICK)
         } else {
@@ -1146,7 +1146,7 @@ fn handle_mouse<B: Backend<Error = io::Error> + Write>(
 /// server), and a key like `d` must not act on the folder still shown
 /// instead. So they are dropped, with the status line saying why.
 fn waits_for_folder(app: &mut App, cmd: &Command) -> bool {
-    if !app.dir_open.active() || !matches!(app.mode, Mode::Filer) {
+    if !app.background.dir_open.active() || !matches!(app.mode, Mode::Filer) {
         return false;
     }
     if matches!(
@@ -1309,14 +1309,14 @@ mod tests {
         )
         .unwrap();
         assert!(!waits_for_folder(&mut app, &Command::MoveDown(1)));
-        app.dir_open.threaded = true;
-        app.dir_open.read = Some(std::sync::Arc::new(|p: &std::path::Path| {
+        app.background.dir_open.threaded = true;
+        app.background.dir_open.read = Some(std::sync::Arc::new(|p: &std::path::Path| {
             std::thread::sleep(Duration::from_millis(200));
             crate::vfs::Fs::read_dir(&crate::vfs::LocalFs, p)
         }));
         let a = crate::vfs::Location::Local(tmp.path().join("a"));
         app.open_dir_later(a, None, None);
-        assert!(app.dir_open.active());
+        assert!(app.background.dir_open.active());
         // `j`, `x`: not on the folder still shown.
         assert!(waits_for_folder(&mut app, &Command::MoveDown(1)));
         let delete = Command::Delete(crate::delete_confirm::DeleteKind::Normal);
@@ -1340,7 +1340,7 @@ mod tests {
         assert!(!waits_for_folder(&mut app, &Command::MoveDown(1)));
         app.mode = Mode::Filer;
         let until = Instant::now() + Duration::from_secs(5);
-        while app.dir_open.active() && Instant::now() < until {
+        while app.background.dir_open.active() && Instant::now() < until {
             app.poll_dirs();
             std::thread::sleep(Duration::from_millis(5));
         }

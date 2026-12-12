@@ -620,7 +620,7 @@ fn changing_anything_inside_is_refused_before_asking() {
         assert_eq!(message(&app), NOT_INSIDE.en, "{cmd:?}");
     }
     // Nothing was handed to a clipboard tool.
-    assert!(!app.clip_files.running);
+    assert!(!app.background.clip_files.running);
     assert!(tmp.path().join("a.zip").is_file());
 }
 
@@ -801,7 +801,7 @@ fn slow_app(dir: &Path) -> (App, Arc<(Mutex<bool>, std::sync::Condvar)>) {
     });
     let mut app = app_in(dir);
     app.left = crate::app::Pane::with_fs(fs, Location::Local(dir.to_path_buf())).unwrap();
-    app.archives.threaded = true;
+    app.background.archives.threaded = true;
     (app, gate)
 }
 
@@ -820,15 +820,15 @@ fn a_slow_archive_is_read_off_the_event_loop() {
     // Back at once, still in the folder, saying it reads.
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
     assert_eq!(app.current_pane().current_dir(), tmp.path());
-    assert!(app.archives.active());
-    assert!(app.archives.line().unwrap().contains("a.zip"));
+    assert!(app.background.archives.active());
+    assert!(app.background.archives.line().unwrap().contains("a.zip"));
     assert!(!app.poll_archive());
     // The cursor can still move meanwhile.
     let _ = app.apply(Command::MoveDown(1));
     let _ = app.apply(Command::MoveUp(1));
     open_gate(&gate);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while app.archives.active() && std::time::Instant::now() < deadline {
+    while app.background.archives.active() && std::time::Instant::now() < deadline {
         app.poll_archive();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -842,12 +842,12 @@ fn a_dialog_opened_while_reading_is_not_left() {
     let (mut app, gate) = slow_app(tmp.path());
     select(&mut app, "a.zip");
     let _ = app.apply(Command::Open);
-    assert!(app.archives.active());
+    assert!(app.background.archives.active());
     let _ = app.apply(Command::MakeDirStart);
     assert!(matches!(app.mode, Mode::MakeDir { .. }));
     open_gate(&gate);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while app.archives.active() && std::time::Instant::now() < deadline {
+    while app.background.archives.active() && std::time::Instant::now() < deadline {
         app.poll_archive();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -863,7 +863,7 @@ fn a_dialog_opened_while_reading_is_not_left() {
     let _ = app.apply(Command::Back);
     select(&mut app, "a.zip");
     let _ = app.apply(Command::Open);
-    assert!(!app.archives.active());
+    assert!(!app.background.archives.active());
     assert_eq!(app.current_pane().current_dir(), tmp.path().join("a.zip"));
 }
 
@@ -873,9 +873,9 @@ fn esc_stops_reading_an_archive() {
     let (mut app, gate) = slow_app(tmp.path());
     select(&mut app, "a.zip");
     let _ = app.apply(Command::Open);
-    assert!(app.archives.active());
+    assert!(app.background.archives.active());
     let _ = app.apply(Command::CancelTask);
-    assert!(!app.archives.active());
+    assert!(!app.background.archives.active());
     assert_eq!(message(&app), STOPPED.en);
     open_gate(&gate);
     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1156,7 +1156,7 @@ fn a_fifo_named_like_an_archive_is_not_entered() {
     select(&mut app, "x.tar");
     // On the spot in tests: it would hang here if it were opened.
     let _ = app.apply(Command::Open);
-    assert!(!app.archives.active());
+    assert!(!app.background.archives.active());
     assert!(
         message(&app).starts_with("Not a regular file"),
         "{}",

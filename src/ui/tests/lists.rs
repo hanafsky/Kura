@@ -78,7 +78,8 @@ fn the_zoxide_list_shows_what_was_typed() {
         ))],
         selected: 0,
     };
-    app.dir_checks
+    app.background
+        .dir_checks
         .ask(&tmp.path().join("gone"), std::time::Instant::now());
     let mut term = Terminal::new(TestBackend::new(200, 12)).unwrap();
     term.draw(|f| ui(f, &mut app)).unwrap();
@@ -129,7 +130,7 @@ fn the_folder_lists_keep_the_last_folder_of_long_paths() {
             location: crate::vfs::Location::Local(deep.join("資料").join("会議")),
         },
     ];
-    app.dir_checks.learn(
+    app.background.dir_checks.learn(
         &deep.join("資料").join("会議"),
         false,
         std::time::Instant::now(),

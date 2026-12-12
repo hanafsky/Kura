@@ -788,7 +788,11 @@ impl App {
         let inside = ctx
             .paths()
             .into_iter()
-            .find(|p| self.tasks.inside_writes(&Location::Local(p.to_path_buf())))
+            .find(|p| {
+                self.background
+                    .tasks
+                    .inside_writes(&Location::Local(p.to_path_buf()))
+            })
             .map(Path::to_path_buf);
         if let Some(p) = inside {
             let what = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
@@ -857,10 +861,10 @@ impl App {
                 return;
             }
         };
-        self.jobs.running += 1;
+        self.background.external_jobs.running += 1;
         let name = &p.name;
         self.notify_info(tt!("{name}: running", "{name}: 実行中"));
-        let tx = self.jobs.tx.clone();
+        let tx = self.background.external_jobs.tx.clone();
         let name = p.name;
         std::thread::spawn(move || {
             let result = wait_tail(child);
@@ -872,9 +876,10 @@ impl App {
     /// Whether any did.
     pub fn collect_external(&mut self) -> bool {
         let mut any = false;
-        while let Ok(done) = self.jobs.rx.try_recv() {
+        while let Ok(done) = self.background.external_jobs.rx.try_recv() {
             any = true;
-            self.jobs.running = self.jobs.running.saturating_sub(1);
+            self.background.external_jobs.running =
+                self.background.external_jobs.running.saturating_sub(1);
             let message = match done.result {
                 Ok(out) => finished_message(&done.name, out.status, &out.stdout, &out.stderr),
                 Err(e) => Err(format!("{}: {e}", done.name)),
@@ -1082,7 +1087,7 @@ pub(crate) mod tests {
     #[test]
     fn quitting_asks_while_background_commands_run() {
         let (_tmp, mut app) = setup(Vec::new());
-        app.jobs.running = 2;
+        app.background.external_jobs.running = 2;
         assert!(app.apply(Command::Quit).is_continue());
         assert!(matches!(app.mode, Mode::ConfirmQuit { running: 2, .. }));
         // Any other key cancels, back to where it was.
@@ -1100,7 +1105,7 @@ pub(crate) mod tests {
         app.mode = Mode::Filer;
         assert!(app.apply(Command::ConfirmQuit).is_continue());
         // Nothing running: quit at once.
-        app.jobs.running = 0;
+        app.background.external_jobs.running = 0;
         assert!(app.apply(Command::Quit).is_break());
     }
 
@@ -1615,7 +1620,8 @@ pub(crate) mod tests {
     fn a_command_is_not_run_where_a_copy_writes() {
         let (tmp, mut app) = setup(vec![external("Cat", "cat {file}", RunMode::Terminal)]);
         let left = tmp.path().join("left");
-        app.tasks
+        app.background
+            .tasks
             .hold_for_tests(vec![Location::Local(left.join("c"))]);
         app.current_pane_mut().selected = 0;
         let selected = app.selected_path().unwrap();
@@ -1624,8 +1630,10 @@ pub(crate) mod tests {
         assert!(app.pending.run.take().is_some(), "elsewhere it runs");
         // A folder being copied into (or moved away) is in use, and so is
         // everything in it.
-        app.tasks = crate::task::Tasks::default();
-        app.tasks.hold_for_tests(vec![Location::Local(left)]);
+        app.background.tasks = crate::task::Tasks::default();
+        app.background
+            .tasks
+            .hold_for_tests(vec![Location::Local(left)]);
         app.run_external(Origin::User, 0);
         assert!(app.pending.run.is_none());
         assert_eq!(
@@ -1664,7 +1672,7 @@ pub(crate) mod tests {
     /// Wait for the background commands and report them.
     fn wait(app: &mut App) {
         let start = std::time::Instant::now();
-        while app.jobs.running > 0 {
+        while app.background.external_jobs.running > 0 {
             app.collect_external();
             assert!(start.elapsed().as_secs() < 10, "command did not end");
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1717,7 +1725,7 @@ pub(crate) mod tests {
         );
 
         let _ = app.apply(Command::RunExternal(3));
-        assert_eq!(app.jobs.running, 0);
+        assert_eq!(app.background.external_jobs.running, 0);
         let (level, text) = message(&app);
         assert_eq!(level, MessageLevel::Error);
         assert!(text.starts_with("Missing: "), "{text}");

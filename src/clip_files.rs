@@ -492,7 +492,7 @@ impl App {
     /// clipboard as files, in the background. Local files only: the
     /// caller refuses ssh hosts and archives.
     pub fn copy_files_to_clipboard(&mut self) {
-        if self.clip_files.running {
+        if self.background.clip_files.running {
             self.notify_info(STILL_COPYING);
             return;
         }
@@ -507,7 +507,12 @@ impl App {
             self.notify_error(TOO_MANY);
             return;
         }
-        let env = self.clip_files.env.clone().unwrap_or_else(ClipEnv::current);
+        let env = self
+            .background
+            .clip_files
+            .env
+            .clone()
+            .unwrap_or_else(ClipEnv::current);
         let way = match choose_way(&env) {
             Ok(way) => way,
             Err(why) => {
@@ -515,10 +520,10 @@ impl App {
                 return;
             }
         };
-        let tools = self.clip_files.tools.clone();
-        let tx = self.clip_files.tx.clone();
+        let tools = self.background.clip_files.tools.clone();
+        let tx = self.background.clip_files.tx.clone();
         let pane = self.active;
-        self.clip_files.running = true;
+        self.background.clip_files.running = true;
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 copy_files(way, &paths, &tools)
@@ -540,10 +545,10 @@ impl App {
     /// Report a finished copy; the marks of the files copied are taken
     /// off (like `Y`). Called in the event loop; whether anything changed.
     pub fn poll_clip_files(&mut self) -> bool {
-        let Ok(done) = self.clip_files.rx.try_recv() else {
+        let Ok(done) = self.background.clip_files.rx.try_recv() else {
             return false;
         };
-        self.clip_files.running = false;
+        self.background.clip_files.running = false;
         match done.result {
             Ok(n) => {
                 let pane = match done.pane {
@@ -572,7 +577,7 @@ impl App {
     #[cfg(test)]
     pub fn wait_clip_files(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while self.clip_files.running && Instant::now() < deadline {
+        while self.background.clip_files.running && Instant::now() < deadline {
             if !self.poll_clip_files() {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -1033,14 +1038,14 @@ mod tests {
             fs::write(dir.path().join(name), "x").unwrap();
         }
         let mut app = app_in(dir.path());
-        app.clip_files.tools = tools_in(bin.path());
-        app.clip_files.env = Some(ClipEnv { x11: true, ..env() });
+        app.background.clip_files.tools = tools_in(bin.path());
+        app.background.clip_files.env = Some(ClipEnv { x11: true, ..env() });
         let a = dir.path().join("a.txt");
         let bc = dir.path().join("b c.txt");
         app.current_pane_mut().marked.insert(a.clone());
         app.current_pane_mut().marked.insert(bc.clone());
         let _ = app.apply(Command::CopyFiles);
-        assert!(app.clip_files.running);
+        assert!(app.background.clip_files.running);
         app.wait_clip_files();
         let msg = app.message.take().unwrap();
         assert_eq!(msg.level, MessageLevel::Info);
@@ -1060,8 +1065,8 @@ mod tests {
         fake(bin.path(), "wl-copy", &log, "exit 0");
         fs::write(dir.path().join("only.txt"), "x").unwrap();
         let mut app = app_in(dir.path());
-        app.clip_files.tools = tools_in(bin.path());
-        app.clip_files.env = Some(ClipEnv {
+        app.background.clip_files.tools = tools_in(bin.path());
+        app.background.clip_files.env = Some(ClipEnv {
             wayland: true,
             ..env()
         });
@@ -1081,8 +1086,8 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x").unwrap();
         let mut app = app_in(dir.path());
-        app.clip_files.tools = tools_in(empty.path());
-        app.clip_files.env = Some(ClipEnv { x11: true, ..env() });
+        app.background.clip_files.tools = tools_in(empty.path());
+        app.background.clip_files.env = Some(ClipEnv { x11: true, ..env() });
         let a = dir.path().join("a.txt");
         app.current_pane_mut().marked.insert(a.clone());
         let _ = app.apply(Command::CopyFiles);
@@ -1098,16 +1103,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.txt"), "x").unwrap();
         let mut app = app_in(dir.path());
-        app.clip_files.env = Some(ClipEnv {
+        app.background.clip_files.env = Some(ClipEnv {
             ssh: true,
             macos: true,
             ..env()
         });
         let _ = app.apply(Command::CopyFiles);
-        assert!(!app.clip_files.running);
+        assert!(!app.background.clip_files.running);
         assert_eq!(app.message.take().unwrap().en, OVER_SSH.en);
 
-        app.clip_files.running = true;
+        app.background.clip_files.running = true;
         let _ = app.apply(Command::CopyFiles);
         assert_eq!(app.message.take().unwrap().en, STILL_COPYING.en);
     }
@@ -1116,7 +1121,7 @@ mod tests {
     fn c_refuses_too_many_names() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app_in(dir.path());
-        app.clip_files.env = Some(ClipEnv {
+        app.background.clip_files.env = Some(ClipEnv {
             macos: true,
             ..env()
         });
@@ -1129,7 +1134,7 @@ mod tests {
                 .push(crate::vfs::Entry::new(p, None, false));
         }
         let _ = app.apply(Command::CopyFiles);
-        assert!(!app.clip_files.running);
+        assert!(!app.background.clip_files.running);
         assert_eq!(app.message.take().unwrap().en, TOO_MANY.en);
     }
 }
