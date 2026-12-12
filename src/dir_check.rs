@@ -574,9 +574,29 @@ impl App {
         got
     }
 
+    /// [`App::poll_dir_open_now`]; a pane it moves for the user is where
+    /// the user wanted it, not where an AI's request left it
+    /// ([`crate::app::AgentCursor`]).
+    fn poll_dir_open(&mut self) -> bool {
+        let users = self
+            .background
+            .dir_open
+            .opening
+            .as_ref()
+            .is_some_and(|o| o.agent.is_none());
+        let before = if users {
+            self.user_event_begins()
+        } else {
+            None
+        };
+        let changed = self.poll_dir_open_now();
+        self.user_moved(before);
+        changed
+    }
+
     /// Show the folder read meanwhile, if the active pane is still where
     /// it was; whether the screen changed.
-    fn poll_dir_open(&mut self) -> bool {
+    fn poll_dir_open_now(&mut self) -> bool {
         let got = self.finished_reads();
         let Some(o) = &self.background.dir_open.opening else {
             return false;
@@ -626,8 +646,10 @@ impl App {
                 // Listed now; its git status comes later.
                 pane.show_read(o.fs, o.location, entries);
                 // The cursor is on another entry now: the preview may
-                // show it to an AI only if it may use it.
+                // show it to an AI only if it may use it, now and after
+                // the listing is read again.
                 if let Some(agent) = &o.agent {
+                    pane.agent_cursor = Some(crate::app::AgentCursor::fresh(&agent.op));
                     let _ = self.check_shown(&agent.op);
                 }
             }

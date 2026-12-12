@@ -53,12 +53,10 @@ pub struct Pane {
     /// `M` / `i` were put back so: `Some(out_of_time)`, for the status
     /// line ([`App::poll_git`]).
     pub git_refused: Option<bool>,
-    /// The request of an AI (its name, for the AI log) after which the
-    /// git status is still read: the listing it left may be filtered
-    /// again when the status comes, moving the cursor, so what the
-    /// preview shows then is checked again ([`App::poll_git`]). Gone once
-    /// the status came, was stopped, or the pane shows another folder.
-    pub git_for_agent: Option<String>,
+    /// Set while the cursor is where a request of an AI, and what was
+    /// read again by itself after it, put it ([`AgentCursor`]). Gone once
+    /// the user moves the cursor or the folder of the pane themselves.
+    pub agent_cursor: Option<AgentCursor>,
     /// Show only entries with git changes (toggled with `M`).
     pub git_filter: bool,
     /// What is hidden: the names of `[startup] hide` (default), nothing,
@@ -227,6 +225,36 @@ struct HideNames<'a> {
     ignore_case: bool,
 }
 
+/// The cursor of a pane is where a request of an AI put it, or where the
+/// listing read again by itself afterwards (its git status come, the
+/// watcher, the end of a task) left it: while the pane is the active one
+/// and the preview is on, the entry under it is checked by the AI guard
+/// whenever it is another one ([`App::guard_agent_cursor`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentCursor {
+    /// The request, for the AI log.
+    pub op: String,
+    /// Not looked at since the request moved the pane.
+    pub fresh: bool,
+    /// The entry under the cursor when last looked at.
+    pub seen: Option<PathBuf>,
+}
+
+impl AgentCursor {
+    /// The request `op` moved the pane: to be looked at.
+    pub fn fresh(op: &str) -> Self {
+        AgentCursor {
+            op: op.to_string(),
+            fresh: true,
+            seen: None,
+        }
+    }
+}
+
+/// Where the panes are (left, right): the folder and the entry under the
+/// cursor.
+pub type Cursors = [(Location, Option<PathBuf>); 2];
+
 impl Pane {
     /// A pane listing the local directory `path`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
@@ -254,7 +282,7 @@ impl Pane {
             git_expected: false,
             filters_waiting: None,
             git_refused: None,
-            git_for_agent: None,
+            agent_cursor: None,
             git_filter: false,
             hiding: Hiding::default(),
             // `[startup] hide` (the default before the config is read).
@@ -282,7 +310,6 @@ impl Pane {
             self.git_load.forget();
             self.git = None;
             self.git_expected = false;
-            self.git_for_agent = None;
             self.settle_filters(false);
             return;
         };
@@ -567,7 +594,6 @@ impl Pane {
         sort_entries(&mut entries, self.sort, self.reverse, self.dirs_first);
         // What was asked for the folder shown before is not for this one.
         self.git_load.forget();
-        self.git_for_agent = None;
         // In tests, on the spot; else in the background, below.
         self.git = location
             .local_path()
@@ -903,6 +929,14 @@ pub struct AiGuard {
     /// Why the AI guard last refused a request (a word of
     /// [`crate::guard::Refusal::reason`]), for the answer to `kura msg`.
     pub last_refusal: Option<&'static str>,
+    /// The request of an AI being carried out, by its name in the AI log:
+    /// what it starts in the background is its own, not the user's
+    /// ([`crate::archive_fs`]).
+    pub agent_op: Option<String>,
+    /// A request of an AI (or what it left to do) moved a pane during the
+    /// user's key being handled: the move is not the user's
+    /// ([`App::user_moved`]).
+    pub agent_moved: bool,
 }
 
 /// Entries copied with `y`, and the filesystem they are on (a paste on
@@ -1165,6 +1199,8 @@ impl App {
                     crate::guard::log_path_from_env()
                 },
                 last_refusal: None,
+                agent_op: None,
+                agent_moved: false,
             },
             externals: Vec::new(),
             config_file: crate::config::InUse::default(),
@@ -1565,11 +1601,7 @@ impl App {
         let mut relisted = false;
         let mut first_err = None;
         let mut refused = None;
-        let active_left = self.active == PaneType::Left;
-        // The request of an AI whose listing, in the active pane, was
-        // filtered again.
-        let mut for_agent = None;
-        for (left, pane) in [(true, &mut self.left), (false, &mut self.right)] {
+        for pane in [&mut self.left, &mut self.right] {
             // The line of a git running long (or waiting) comes or goes.
             changed |= pane.git_load.wait_changed(now);
             let got = pane.poll_git();
@@ -1581,20 +1613,9 @@ impl App {
                 continue;
             };
             changed = true;
-            // Kept while the status is read once more (a refresh came
-            // while it ran): that one may filter the listing again.
-            let agent = if pane.git_loading() {
-                pane.git_for_agent.clone()
-            } else {
-                pane.git_for_agent.take()
-            };
             match got {
                 Ok(true) => {
                     relisted = true;
-                    // The preview shows the active pane's cursor only.
-                    if left == active_left {
-                        for_agent = agent;
-                    }
                     self.background.sizes.listed(&pane.location, &pane.items);
                 }
                 Ok(false) => {}
@@ -1619,11 +1640,6 @@ impl App {
         if relisted {
             self.update_visual_marks();
             self.cancel_rename_if_target_gone();
-        }
-        // The cursor may be on another entry now: not one an AI's
-        // request leaves in the preview unchecked.
-        if let Some(op) = for_agent {
-            self.check_shown_later(&op);
         }
         changed
     }
@@ -1672,7 +1688,6 @@ impl App {
         for pane in [&mut self.left, &mut self.right] {
             if pane.git_load.wait(now).is_some() {
                 pane.git_load.stop();
-                pane.git_for_agent = None;
                 stopped = true;
                 // `M` / `i` waiting for it: not known to be a repository.
                 pane.settle_filters(false);
@@ -1848,6 +1863,9 @@ impl App {
     /// ([`TextViews::loads`]), shown by [`App::poll_text_loads`] ("Loading…"
     /// meanwhile, unless they are read within [`crate::text_load::GRACE`]).
     pub fn sync_text_preview(&mut self) {
+        // Before what the preview shows is decided: not an entry an AI's
+        // request left under the cursor that an AI may not use.
+        self.guard_agent_cursor();
         if self.text.preview.is_none() || matches!(self.mode, Mode::Preview) {
             return;
         }

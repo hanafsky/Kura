@@ -15,6 +15,11 @@ const HELD: Duration = Duration::from_secs(2);
 /// The UI must come back well before a held `stat` does.
 const QUICK: Duration = Duration::from_millis(500);
 
+/// Held until let go by hand: a gate that must not open by itself while
+/// the test looks (it opens in the end, so that a failed test leaves no
+/// thread for good).
+const NEVER: Duration = Duration::from_secs(60);
+
 /// Holds calls until `go()`, or until [`HELD`] after it was made.
 #[derive(Clone)]
 struct Gate {
@@ -562,7 +567,12 @@ impl FakeGit {
 
     /// Wait until its threads ended (at most `2 * HELD`); whether they did.
     fn ended(&self) -> bool {
-        let until = Instant::now() + 2 * HELD;
+        self.ended_within(2 * HELD)
+    }
+
+    /// Wait until its threads ended, at most `limit`; whether they did.
+    fn ended_within(&self, limit: Duration) -> bool {
+        let until = Instant::now() + limit;
         while self.live.load(Ordering::SeqCst) > 0 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -598,14 +608,17 @@ fn a_folder_entered_is_listed_while_its_git_does_not_answer() {
     let (tmp, mut app) = visited();
     let a = tmp.path().join("a");
     fs::write(a.join("file"), "").unwrap();
-    // The git of `a` is held all along.
-    let gate = Gate::new();
+    // The git of `a` does not answer until let go.
+    let gate = Gate::holding(NEVER);
     let git = FakeGit::new(vec![(a.clone(), gate.clone())], true);
     git.install(&mut app);
     let _ = app.apply(Command::HistoryBack(1));
     poll_all_until(&mut app, |app| !app.background.dir_open.active());
     // Listed while git is still held: not waited for.
-    assert!(Instant::now() < gate.until, "the listing waited for git");
+    assert!(
+        !app.background.dir_open.active(),
+        "the listing waits for git"
+    );
     assert_eq!(app.left.current_dir(), a);
     assert_eq!(names(&app), ["file"]);
     assert_eq!(app.left.git, None);
@@ -624,8 +637,8 @@ fn a_folder_entered_is_listed_while_its_git_does_not_answer() {
 fn the_git_of_a_folder_entered_and_left_is_not_shown_in_the_next() {
     let (tmp, mut app) = visited();
     let (a, c) = (tmp.path().join("a"), tmp.path().join("c"));
-    // The git of `a` does not stop: it answers after `c`'s.
-    let gate = Gate::new();
+    // The git of `a` does not stop: it answers after `c`'s, once let go.
+    let gate = Gate::holding(NEVER);
     let git = FakeGit::new(vec![(a.clone(), gate.clone())], false);
     git.install(&mut app);
     let _ = app.apply(Command::HistoryBack(1));
@@ -657,8 +670,8 @@ fn the_git_of_a_folder_entered_and_left_is_not_shown_in_the_next() {
 fn the_slow_git_of_a_folder_entered_shows_and_esc_stops_it() {
     let (tmp, mut app) = visited();
     let a = tmp.path().join("a");
-    // Held well past the time a git shows after.
-    let gate = Gate::holding(crate::git_load::SLOW + 2 * HELD);
+    // Its git does not answer by itself: only stopping it ends it.
+    let gate = Gate::holding(NEVER);
     let git = FakeGit::new(vec![(a.clone(), gate.clone())], true);
     git.install(&mut app);
     let _ = app.apply(Command::HistoryBack(1));
@@ -677,7 +690,7 @@ fn the_slow_git_of_a_folder_entered_shows_and_esc_stops_it() {
         Some("Stopped reading the git status")
     );
     assert!(!app.left.git_loading());
-    assert!(git.ended(), "git did not stop");
+    assert!(git.ended_within(QUICK), "git did not stop");
     // Still in the folder, without its marks.
     assert_eq!(app.left.current_dir(), a);
     assert_eq!(app.left.git, None);

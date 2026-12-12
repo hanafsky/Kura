@@ -132,7 +132,12 @@ fn names(pane: &Pane) -> Vec<String> {
 
 /// Wait until no thread of `live` is left (at most 5 s).
 fn threads_end(live: &AtomicUsize) -> bool {
-    let until = Instant::now() + Duration::from_secs(5);
+    threads_end_within(live, Duration::from_secs(5))
+}
+
+/// Wait until no thread of `live` is left, at most `limit`.
+fn threads_end_within(live: &AtomicUsize, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
     while live.load(Ordering::SeqCst) > 0 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -435,7 +440,12 @@ fn changed_only_pressed_before_the_status_comes_works_once_it_comes() {
 fn esc_stops_a_slow_git() {
     let tmp = tree();
     let a = tmp.path().join("a");
-    let held = Held::new(true);
+    // Its git does not answer by itself while the test looks: only
+    // stopping it ends it.
+    let held = Held {
+        until: Instant::now() + Duration::from_secs(60),
+        ..Held::new(true)
+    };
     let live = Arc::new(AtomicUsize::new(0));
     let read = held.read(status);
     let mut app = app_with(&a, &read, &live);
@@ -457,7 +467,7 @@ fn esc_stops_a_slow_git() {
         Some("Stopped reading the git status")
     );
     assert!(!app.left.git_loading());
-    assert!(threads_end(&live), "git did not stop");
+    assert!(threads_end_within(&live, QUICK), "git did not stop");
     // The marks it had stay.
     assert_eq!(branch(&app.left), Some("old"));
 }

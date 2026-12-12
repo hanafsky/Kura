@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 
 use crate::actions::target_paths;
-use crate::app::{App, MessageLevel, Pane};
+use crate::app::{AgentCursor, App, Cursors, MessageLevel, Pane};
 use crate::command::Command;
 use crate::external::RunMode;
 use crate::guard::{Origin, Refusal};
@@ -148,7 +148,10 @@ impl App {
         } = request
         {
             let timeout = std::time::Duration::from_secs(timeout);
+            let before = self.cursors();
             self.start_ask_edit(&path, &message, timeout, responder);
+            // What is listed again after the edit is not the user's move.
+            let _ = self.agent_acted("ask_edit", &before);
             return;
         }
         let waits = matches!(request, Request::Plan { wait: true, .. });
@@ -175,6 +178,37 @@ impl App {
     /// Carry out a request of `kura msg` and say how it went. Like a key
     /// press, it replaces the status message (except `state`).
     pub fn handle_request(&mut self, request: Request) -> Outcome {
+        let op = match &request {
+            Request::Cd { .. } => "cd".to_string(),
+            Request::Reveal { .. } => "reveal".to_string(),
+            Request::Show { .. } => "show".to_string(),
+            Request::Do { action, .. } => format!("do {action}"),
+            Request::Run { name } => format!("run {name}"),
+            Request::Plan { .. } => "plan".to_string(),
+            // They move nothing.
+            Request::State | Request::Info | Request::Annotations | Request::AskEdit { .. } => {
+                return self.handle_acting(request);
+            }
+        };
+        let before = self.cursors();
+        self.guard.agent_op = Some(op.clone());
+        let outcome = self.handle_acting(request);
+        self.guard.agent_op = None;
+        // Whatever it answered, and also if it failed: where it left the
+        // cursor is checked, here and from now on.
+        match (self.agent_acted(&op, &before), outcome) {
+            (Some((text, reason)), Ok(_)) => Err(self.agent_failure(text, reason)),
+            (Some((text, _)), failed) => {
+                self.notify_error(text);
+                failed
+            }
+            (None, outcome) => outcome,
+        }
+    }
+
+    /// [`App::handle_request`], before where it left the cursors is
+    /// looked at.
+    fn handle_acting(&mut self, request: Request) -> Outcome {
         if let Request::State = request {
             return self.agent_state();
         }
@@ -383,33 +417,111 @@ impl App {
 
     /// After an action from an AI: when the preview is on, the entry it
     /// would show next must be one an AI may use, or the preview is closed
-    /// before it is drawn. A pane whose git status is still read is
-    /// checked again when it comes ([`App::check_shown_later`]).
+    /// before it is drawn.
     pub(crate) fn check_shown(&mut self, op: &str) -> Result<(), Failure> {
-        // Either pane: the AI may make the other one the active one
-        // before its status comes.
-        for pane in [&mut self.left, &mut self.right] {
-            if pane.git_loading() {
-                pane.git_for_agent = Some(op.to_string());
-            }
-        }
         match self.close_refused_preview(op) {
             Some((text, reason)) => Err(self.agent_failure(text, reason)),
             None => Ok(()),
         }
     }
 
-    /// [`App::check_shown`] once the git status read after the request
-    /// `op` of an AI came and the listing was filtered again (`M`, `i`):
-    /// the cursor may be on another entry. The request was answered
-    /// long ago, so the refusal only shows in the status line and the AI
-    /// log; it is not the reason of a request answered next.
-    pub(crate) fn check_shown_later(&mut self, op: &str) {
+    /// Where the panes are now ([`App::agent_acted`], [`App::user_moved`]).
+    pub(crate) fn cursors(&self) -> Cursors {
+        [&self.left, &self.right].map(|p| (p.location.clone(), p.selected_path()))
+    }
+
+    /// The request `op` of an AI ran (or failed), the panes having been at
+    /// `before`: from now on their cursors are where an AI's request left
+    /// them ([`AgentCursor`]). A pane it moved is looked at now, also when
+    /// the request failed after moving it; one it did not move is looked
+    /// at once its cursor is on another entry (what the request started
+    /// may list it again later: a copy, an external command, an edit).
+    /// Returns what to say if the preview was closed.
+    pub(crate) fn agent_acted(
+        &mut self,
+        op: &str,
+        before: &Cursors,
+    ) -> Option<(Text, &'static str)> {
+        self.guard.agent_moved = true;
+        for (pane, was) in [&mut self.left, &mut self.right].into_iter().zip(before) {
+            let now = (&pane.location, pane.selected_path());
+            if (now.0, &now.1) != (&was.0, &was.1) {
+                pane.agent_cursor = Some(AgentCursor::fresh(op));
+            } else if pane.agent_cursor.is_none() {
+                pane.agent_cursor = Some(AgentCursor {
+                    op: op.to_string(),
+                    fresh: false,
+                    seen: now.1,
+                });
+            }
+        }
+        self.check_agent_cursor()
+    }
+
+    /// Look at the entry under the cursor of the active pane if an AI's
+    /// request left the cursor there ([`AgentCursor`]) and it is another
+    /// entry than the one looked at last: with the preview on, it must be
+    /// one an AI may use, or the preview is closed and the refusal logged.
+    /// Returns what to say then. The reason of the refusal is not kept
+    /// for a request answered next.
+    fn check_agent_cursor(&mut self) -> Option<(Text, &'static str)> {
+        // The gallery shows the file it was opened for, not the cursor:
+        // looked at when it closes.
+        if matches!(self.mode, Mode::Preview) {
+            return None;
+        }
+        let pane = self.current_pane_mut();
+        let path = pane.selected_path();
+        let mark = pane.agent_cursor.as_mut()?;
+        if !mark.fresh && mark.seen == path {
+            return None;
+        }
+        // With the preview off there is nothing to close: if the user
+        // turns it on later, they chose to look.
+        mark.fresh = false;
+        mark.seen = path;
+        let op = mark.op.clone();
         let before = self.guard.last_refusal;
-        if let Some((text, _)) = self.close_refused_preview(op) {
+        let refused = self.close_refused_preview(&op);
+        self.guard.last_refusal = before;
+        refused
+    }
+
+    /// Before every draw ([`App::sync_text_preview`]): the entry an AI's
+    /// request, and the listing read again since, left under the cursor
+    /// is not shown in the preview if an AI may not use it. The request
+    /// was answered long ago, so the refusal shows in the status line and
+    /// the AI log only.
+    pub(crate) fn guard_agent_cursor(&mut self) {
+        if let Some((text, _)) = self.check_agent_cursor() {
             self.notify_error(text);
         }
-        self.guard.last_refusal = before;
+    }
+
+    /// The user's key (or mouse) is about to be handled: where the panes
+    /// are, if an AI's request left a cursor ([`App::user_moved`]).
+    pub fn user_event_begins(&mut self) -> Option<Cursors> {
+        self.guard.agent_moved = false;
+        let marked = self.left.agent_cursor.is_some() || self.right.agent_cursor.is_some();
+        marked.then(|| self.cursors())
+    }
+
+    /// The user's key was handled, the panes having been at `before`: a
+    /// pane whose folder or cursor it moved is where the user put it, and
+    /// what it shows is theirs to look at. Not if a request of an AI was
+    /// carried on by that key (the edit an AI asked for).
+    pub fn user_moved(&mut self, before: Option<Cursors>) {
+        let Some(before) = before else {
+            return;
+        };
+        if std::mem::take(&mut self.guard.agent_moved) {
+            return;
+        }
+        for (pane, was) in [&mut self.left, &mut self.right].into_iter().zip(&before) {
+            if (&pane.location, &pane.selected_path()) != (&was.0, &was.1) {
+                pane.agent_cursor = None;
+            }
+        }
     }
 
     /// Close the preview if the entry it would show is not one an AI may
@@ -1084,6 +1196,28 @@ mod tests {
             .count()
     }
 
+    /// What the event loop does before every draw: what the preview
+    /// shows is decided ([`crate::ui::ui`]).
+    fn drawn(app: &mut App) {
+        app.sync_text_preview();
+    }
+
+    /// The user's key for `cmd`, as the event loop handles it
+    /// ([`crate::input`]).
+    fn user(app: &mut App, cmd: Command) {
+        let before = app.user_event_begins();
+        let _ = app.apply(cmd);
+        app.user_moved(before);
+    }
+
+    /// All the refusals of the AI log.
+    fn refusals(log: &Path) -> usize {
+        log_lines(log)
+            .iter()
+            .filter(|l| l["result"] == "refused")
+            .count()
+    }
+
     #[test]
     fn a_listing_filtered_once_git_comes_is_checked_for_the_preview_again() {
         // Entered at once (`cd`), and read in the background
@@ -1105,15 +1239,17 @@ mod tests {
                 assert!(s.app.handle_request(cd).is_ok());
             }
             // Listed in full, the cursor on `d`: the preview may show it.
+            drawn(&mut s.app);
             assert_eq!(s.app.left.current_dir(), mix, "back: {back}");
             assert_eq!(s.app.left.items.len(), 2);
             assert!(s.app.text.preview.is_some());
             let env = mix.join(".env");
-            assert_eq!(refusals_of(&s.log, &env), 0);
+            assert_eq!(refusals(&s.log), 0);
 
             // Filtered once git answers: the cursor is on `.env`.
             s.app.message = None;
             git_comes(&mut s.app, &go);
+            drawn(&mut s.app);
             assert!(s.app.text.preview.is_none(), "back: {back}");
             assert_eq!(refusals_of(&s.log, &env), 1);
             let msg = s.app.message.as_ref().unwrap();
@@ -1121,7 +1257,9 @@ mod tests {
             assert!(msg.text.contains("the preview was closed"), "{}", msg.text);
             // Not the reason of a request answered next.
             assert_eq!(s.app.guard.last_refusal, None);
-            assert_eq!(s.app.left.git_for_agent, None);
+            // Said once.
+            drawn(&mut s.app);
+            assert_eq!(refusals(&s.log), 1);
         }
     }
 
@@ -1130,29 +1268,31 @@ mod tests {
         let mut s = setup();
         let (mix, go) = filtered_later(&mut s);
         // The user's own key: they may look at anything.
-        let _ = s.app.apply(Command::ChangeDir(mix.clone()));
+        user(&mut s.app, Command::ChangeDir(mix.clone()));
         assert_eq!(s.app.left.current_dir(), mix);
         git_comes(&mut s.app, &go);
+        drawn(&mut s.app);
         assert!(s.app.text.preview.is_some());
-        assert_eq!(refusals_of(&s.log, &mix.join(".env")), 0);
+        assert_eq!(refusals(&s.log), 0);
 
-        // Nor after an AI went there and the user went on from it.
+        // Nor after an AI went somewhere and the user went on from it.
         let mut s = setup();
         let (mix, go) = filtered_later(&mut s);
         let cd = Request::Cd {
             path: s.proj.join("sub"),
         };
         assert!(s.app.handle_request(cd).is_ok());
-        assert!(s.app.left.git_for_agent.is_some());
-        let _ = s.app.apply(Command::ChangeDir(mix.clone()));
-        assert_eq!(s.app.left.git_for_agent, None);
+        assert!(s.app.left.agent_cursor.is_some());
+        user(&mut s.app, Command::ChangeDir(mix.clone()));
+        assert_eq!(s.app.left.agent_cursor, None);
         git_comes(&mut s.app, &go);
+        drawn(&mut s.app);
         assert!(s.app.text.preview.is_some());
-        assert_eq!(refusals_of(&s.log, &mix.join(".env")), 0);
+        assert_eq!(refusals(&s.log), 0);
     }
 
     #[test]
-    fn a_listing_filtered_in_the_pane_not_shown_does_not_close_the_preview() {
+    fn a_listing_filtered_while_the_other_pane_is_shown_is_checked_when_gone_back_to() {
         let mut s = setup();
         let (mix, go) = filtered_later(&mut s);
         let cd = Request::Cd { path: mix.clone() };
@@ -1160,18 +1300,216 @@ mod tests {
         // The user goes to the other pane and puts the cursor on a file
         // of their own choice: the preview shows that one.
         s.app.right.change_dir_local(s.proj.clone()).unwrap();
-        s.app.active = crate::mode::PaneType::Right;
+        user(&mut s.app, Command::MoveRight);
+        assert_eq!(s.app.active, crate::mode::PaneType::Right);
+        let before = s.app.user_event_begins();
         select(&mut s.app, ".env");
+        s.app.user_moved(before);
         git_comes(&mut s.app, &go);
-        assert!(s.app.text.preview.is_some());
-        assert_eq!(
-            log_lines(&s.log)
-                .iter()
-                .filter(|l| l["result"] == "refused")
-                .count(),
-            0
+        drawn(&mut s.app);
+        assert!(
+            s.app.text.preview.is_some(),
+            "closed for the pane not shown"
         );
-        assert_eq!(s.app.left.git_for_agent, None);
+        assert_eq!(refusals(&s.log), 0);
+        // Back in the pane the AI moved: its cursor is on `.env` now.
+        user(&mut s.app, Command::MoveLeft);
+        assert_eq!(s.app.active, crate::mode::PaneType::Left);
+        drawn(&mut s.app);
+        assert!(s.app.text.preview.is_none());
+        assert_eq!(refusals_of(&s.log, &mix.join(".env")), 1);
+    }
+
+    #[test]
+    fn an_entry_the_user_chose_after_a_request_is_not_checked_by_later_reads() {
+        let mut s = setup();
+        let (mix, go) = filtered_later(&mut s);
+        s.app.left.git_filter = false;
+        let cd = Request::Cd { path: mix.clone() };
+        assert!(s.app.handle_request(cd).is_ok());
+        drawn(&mut s.app);
+        // The user puts the cursor on `.env` themselves.
+        user(&mut s.app, Command::MoveDown(1));
+        assert_eq!(s.app.selected_path(), Some(mix.join(".env")));
+        drawn(&mut s.app);
+        // The git status comes, and comes again for each refresh.
+        go.store(true, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..3 {
+            s.app.left.refresh().unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while s.app.left.git_loading() && std::time::Instant::now() < until {
+                s.app.poll_git();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(!s.app.left.git_loading());
+            drawn(&mut s.app);
+        }
+        assert!(
+            s.app.text.preview.is_some(),
+            "closed on the user's own choice"
+        );
+        assert_eq!(refusals(&s.log), 0);
+    }
+
+    #[test]
+    fn a_folder_shown_by_show_is_checked_once_git_comes() {
+        let mut s = setup();
+        let (mix, go) = filtered_later(&mut s);
+        // A folder: `show` only puts the cursor on it.
+        assert!(show(&mut s.app, &mix.join("d"), None, false).is_ok());
+        drawn(&mut s.app);
+        assert_eq!(s.app.selected_path(), Some(mix.join("d")));
+        assert!(s.app.text.preview.is_some());
+        git_comes(&mut s.app, &go);
+        drawn(&mut s.app);
+        assert!(s.app.text.preview.is_none());
+        assert_eq!(refusals_of(&s.log, &mix.join(".env")), 1);
+    }
+
+    #[test]
+    fn an_image_shown_by_show_is_checked_when_its_preview_closes() {
+        let mut s = setup();
+        let (mix, go) = filtered_later(&mut s);
+        let pic = mix.join("pic.png");
+        fs::write(&pic, "not really").unwrap();
+        // An image: shown in the gallery, over the pane preview.
+        assert!(show(&mut s.app, &pic, None, false).is_ok());
+        assert!(matches!(s.app.mode, Mode::Preview));
+        drawn(&mut s.app);
+        git_comes(&mut s.app, &go);
+        // The gallery still shows the image, not the cursor.
+        drawn(&mut s.app);
+        assert!(s.app.text.preview.is_some());
+        assert_eq!(refusals(&s.log), 0);
+        // Closed (no entry is moved to): the pane preview would show
+        // `.env`, where the cursor went meanwhile.
+        user(&mut s.app, Command::Back);
+        assert!(matches!(s.app.mode, Mode::Filer));
+        drawn(&mut s.app);
+        assert!(s.app.text.preview.is_none());
+        assert_eq!(refusals_of(&s.log, &mix.join(".env")), 1);
+    }
+
+    #[test]
+    fn a_request_that_fails_after_moving_the_pane_is_checked() {
+        // `reveal` and `show` of a file hidden by `[startup] hide`: the
+        // pane goes to its folder, where the cursor is on `.env`.
+        for shows in [false, true] {
+            let mut s = setup();
+            let nd = s.proj.join("nd");
+            fs::create_dir(&nd).unwrap();
+            for f in [".env", "z.log"] {
+                fs::write(nd.join(f), f).unwrap();
+            }
+            let hide = crate::pattern::Pattern::parse("*.log").unwrap();
+            s.app.left.set_hide(vec![hide]).unwrap();
+            select(&mut s.app, "a.txt");
+            s.app.toggle_text_preview();
+            let log = nd.join("z.log");
+            let outcome = if shows {
+                show(&mut s.app, &log, None, false)
+            } else {
+                s.app.handle_request(Request::Reveal { path: log })
+            };
+            assert!(outcome.is_err(), "shows: {shows}");
+            assert_eq!(s.app.left.current_dir(), nd);
+            assert_eq!(s.app.selected_path(), Some(nd.join(".env")));
+            // Closed before anything is drawn.
+            assert!(s.app.text.preview.is_none(), "shows: {shows}");
+            assert_eq!(refusals_of(&s.log, &nd.join(".env")), 1);
+            drawn(&mut s.app);
+            assert_eq!(refusals(&s.log), 1);
+        }
+    }
+
+    #[test]
+    fn a_listing_read_again_after_a_request_is_checked() {
+        // A pane the request moved: `d`, under the cursor, goes away.
+        let mut s = setup();
+        let mix = s.proj.join("mix");
+        fs::create_dir_all(mix.join("d")).unwrap();
+        fs::write(mix.join(".env"), "secret").unwrap();
+        select(&mut s.app, "a.txt");
+        s.app.toggle_text_preview();
+        let cd = Request::Cd { path: mix.clone() };
+        assert!(s.app.handle_request(cd).is_ok());
+        drawn(&mut s.app);
+        assert!(s.app.text.preview.is_some());
+        fs::remove_dir(mix.join("d")).unwrap();
+        // The watcher, the end of a task, an external command.
+        s.app.refresh_panes(true, true);
+        drawn(&mut s.app);
+        assert!(s.app.text.preview.is_none());
+        assert_eq!(refusals_of(&s.log, &mix.join(".env")), 1);
+
+        // A pane a request did not move (what it started lists it again
+        // later): the files after `.env` go away, the cursor ends on it.
+        for by_ai in [true, false] {
+            let mut s = setup();
+            select(&mut s.app, "b.txt");
+            s.app.toggle_text_preview();
+            if by_ai {
+                assert!(act(&mut s.app, "toggle_columns").is_ok());
+            }
+            drawn(&mut s.app);
+            for f in ["a.txt", "b.txt"] {
+                fs::remove_file(s.proj.join(f)).unwrap();
+            }
+            s.app.refresh_panes(true, true);
+            assert_eq!(s.app.selected_path(), Some(s.proj.join(".env")));
+            drawn(&mut s.app);
+            // With no request of an AI, it is the user's pane.
+            assert_eq!(s.app.text.preview.is_none(), by_ai);
+            assert_eq!(refusals(&s.log), usize::from(by_ai));
+        }
+    }
+
+    #[test]
+    fn a_folder_the_user_goes_to_in_the_background_is_theirs() {
+        let mut s = setup();
+        // `box` holds only `.env`.
+        let boxed = s.proj.join("box");
+        s.app.left.change_dir_local(boxed.clone()).unwrap();
+        s.app.left.change_dir_local(s.proj.clone()).unwrap();
+        select(&mut s.app, "a.txt");
+        s.app.toggle_text_preview();
+        // An AI did something before.
+        assert!(act(&mut s.app, "toggle_columns").is_ok());
+        assert!(s.app.left.agent_cursor.is_some());
+        // `Ctrl-o`, read in the background: shown after the key.
+        s.app.background.dir_checks.threaded = true;
+        s.app.background.dir_open.threaded = true;
+        s.app.background.dir_open.read = Some(std::sync::Arc::new(|p: &Path| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            crate::vfs::Fs::read_dir(&crate::vfs::LocalFs, p)
+        }));
+        user(&mut s.app, Command::HistoryBack(1));
+        assert!(s.app.background.dir_open.active());
+        until_shown(&mut s.app);
+        drawn(&mut s.app);
+        assert_eq!(s.app.selected_path(), Some(boxed.join(".env")));
+        assert!(s.app.text.preview.is_some(), "closed where the user went");
+        assert_eq!(refusals(&s.log), 0);
+        assert_eq!(s.app.left.agent_cursor, None);
+    }
+
+    #[test]
+    fn a_preview_the_user_turns_on_later_is_theirs() {
+        let mut s = setup();
+        let (mix, go) = filtered_later(&mut s);
+        // Off while the AI's request runs and the listing is filtered.
+        user(&mut s.app, Command::ToggleTextPreview);
+        assert!(s.app.text.preview.is_none());
+        let cd = Request::Cd { path: mix.clone() };
+        assert!(s.app.handle_request(cd).is_ok());
+        git_comes(&mut s.app, &go);
+        drawn(&mut s.app);
+        assert_eq!(s.app.selected_path(), Some(mix.join(".env")));
+        // `P`: the user chose to look.
+        user(&mut s.app, Command::ToggleTextPreview);
+        drawn(&mut s.app);
+        assert!(s.app.text.preview.is_some());
+        assert_eq!(refusals(&s.log), 0);
     }
 
     #[test]
@@ -1213,12 +1551,14 @@ mod tests {
         };
         let_go.store(1, Ordering::SeqCst);
         poll_until(&mut s.app, &|app| app.left.git.is_some());
+        drawn(&mut s.app);
         // Filtered, the cursor still on `d`.
         assert_eq!(s.app.left.items.len(), 2);
         assert!(s.app.text.preview.is_some());
         assert!(s.app.left.git_loading());
         let_go.store(2, Ordering::SeqCst);
         poll_until(&mut s.app, &|app| app.left.items.len() == 1);
+        drawn(&mut s.app);
         assert!(s.app.text.preview.is_none());
         assert_eq!(refusals_of(&s.log, &mix.join(".env")), 1);
     }

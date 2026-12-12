@@ -898,7 +898,8 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
     let mut keys = KeyState::new(app.keymap.clone());
     let mut mouse = MouseState::default();
     for code in typeahead {
-        if handle_key(terminal, app, &mut keys, KeyEvent::from(code))?.is_break() {
+        let key = KeyEvent::from(code);
+        if by_user(app, |app| handle_key(terminal, app, &mut keys, key))?.is_break() {
             return Ok(());
         }
     }
@@ -938,13 +939,15 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             match event::read()? {
                 Event::Key(key) => {
                     dirty = true;
-                    if handle_key(terminal, app, &mut keys, key)?.is_break() {
+                    if by_user(app, |app| handle_key(terminal, app, &mut keys, key))?.is_break() {
                         return Ok(());
                     }
                 }
                 // Turned off: not asked for, so not the user's (a stray report).
                 Event::Mouse(_) if !crate::terminal::mouse_on() => {}
-                Event::Mouse(ev) => match handle_mouse(terminal, app, &mut keys, &mut mouse, ev)? {
+                Event::Mouse(ev) => match by_user(app, |app| {
+                    handle_mouse(terminal, app, &mut keys, &mut mouse, ev)
+                })? {
                     ControlFlow::Break(()) => return Ok(()),
                     ControlFlow::Continue(changed) => dirty |= changed,
                 },
@@ -954,7 +957,8 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
                 }
                 Event::Paste(text) => {
                     dirty = true;
-                    if handle_paste(terminal, app, &mut keys, &text)?.is_break() {
+                    if by_user(app, |app| handle_paste(terminal, app, &mut keys, &text))?.is_break()
+                    {
                         return Ok(());
                     }
                 }
@@ -1031,6 +1035,17 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
     }
+}
+
+/// Handle something the user did (a key, the mouse, a paste) with
+/// `handle`: a pane whose folder or cursor it moved is where the user put
+/// it, no longer where a request of an AI left it
+/// ([`crate::app::AgentCursor`]).
+fn by_user<T>(app: &mut App, handle: impl FnOnce(&mut App) -> T) -> T {
+    let before = app.user_event_begins();
+    let done = handle(app);
+    app.user_moved(before);
+    done
 }
 
 /// Handle one key press; `Break` when the app should quit.
@@ -1298,6 +1313,45 @@ fn csi_key(params: &[u8], fin: u8) -> Option<KeyCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_the_user_moves_is_no_longer_where_an_ai_left_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a", "b"] {
+            std::fs::write(tmp.path().join(name), "").unwrap();
+        }
+        let mut app = App::with_dir(
+            ratatui_image::picker::Picker::halfblocks(),
+            tmp.path().to_path_buf(),
+        )
+        .unwrap();
+        let left = |app: &mut App| {
+            app.left.agent_cursor = Some(crate::app::AgentCursor::fresh("cd"));
+            app.right.agent_cursor = Some(crate::app::AgentCursor::fresh("cd"));
+        };
+        // A key that moves nothing (going to the other pane and back).
+        left(&mut app);
+        by_user(&mut app, |app| {
+            let _ = app.apply(Command::MoveRight);
+            let _ = app.apply(Command::MoveLeft);
+        });
+        assert!(app.left.agent_cursor.is_some() && app.right.agent_cursor.is_some());
+        // The cursor of the active pane moved: that pane only.
+        by_user(&mut app, |app| {
+            let _ = app.apply(Command::MoveDown(1));
+        });
+        assert_eq!(app.left.agent_cursor, None);
+        assert!(app.right.agent_cursor.is_some());
+        // Moved for an AI while the key was handled (the edit it asked
+        // for): not the user's move.
+        left(&mut app);
+        by_user(&mut app, |app| {
+            let before = app.cursors();
+            let _ = app.apply(Command::MoveUp(1));
+            let _ = app.agent_acted("ask_edit", &before);
+        });
+        assert!(app.left.agent_cursor.is_some());
+    }
 
     #[test]
     fn file_list_keys_wait_while_a_folder_is_read() {

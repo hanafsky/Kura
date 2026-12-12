@@ -837,6 +837,33 @@ fn a_slow_archive_is_read_off_the_event_loop() {
 }
 
 #[test]
+fn an_archive_entered_in_the_background_is_whose_asked_for_it() {
+    use crate::app::AgentCursor;
+    // The user's `Enter`, then one carried out for an AI.
+    for agent in [None, Some("do open")] {
+        let tmp = world();
+        let (mut app, gate) = slow_app(tmp.path());
+        select(&mut app, "a.zip");
+        // An AI's request left the cursor there before.
+        app.left.agent_cursor = Some(AgentCursor::fresh("cd"));
+        app.guard.agent_op = agent.map(str::to_string);
+        let _ = app.apply(Command::Open);
+        app.guard.agent_op = None;
+        assert!(app.background.archives.active());
+        open_gate(&gate);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.background.archives.active() && std::time::Instant::now() < deadline {
+            app.poll_archive();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.current_pane().current_dir(), tmp.path().join("a.zip"));
+        // Where the user wanted the pane, or where the AI's request left
+        // it (to be looked at).
+        assert_eq!(app.left.agent_cursor, agent.map(AgentCursor::fresh));
+    }
+}
+
+#[test]
 fn a_dialog_opened_while_reading_is_not_left() {
     let tmp = world();
     let (mut app, gate) = slow_app(tmp.path());
