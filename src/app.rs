@@ -53,6 +53,12 @@ pub struct Pane {
     /// `M` / `i` were put back so: `Some(out_of_time)`, for the status
     /// line ([`App::poll_git`]).
     pub git_refused: Option<bool>,
+    /// The request of an AI (its name, for the AI log) after which the
+    /// git status is still read: the listing it left may be filtered
+    /// again when the status comes, moving the cursor, so what the
+    /// preview shows then is checked again ([`App::poll_git`]). Gone once
+    /// the status came, was stopped, or the pane shows another folder.
+    pub git_for_agent: Option<String>,
     /// Show only entries with git changes (toggled with `M`).
     pub git_filter: bool,
     /// What is hidden: the names of `[startup] hide` (default), nothing,
@@ -248,6 +254,7 @@ impl Pane {
             git_expected: false,
             filters_waiting: None,
             git_refused: None,
+            git_for_agent: None,
             git_filter: false,
             hiding: Hiding::default(),
             // `[startup] hide` (the default before the config is read).
@@ -275,6 +282,7 @@ impl Pane {
             self.git_load.forget();
             self.git = None;
             self.git_expected = false;
+            self.git_for_agent = None;
             self.settle_filters(false);
             return;
         };
@@ -559,6 +567,7 @@ impl Pane {
         sort_entries(&mut entries, self.sort, self.reverse, self.dirs_first);
         // What was asked for the folder shown before is not for this one.
         self.git_load.forget();
+        self.git_for_agent = None;
         // In tests, on the spot; else in the background, below.
         self.git = location
             .local_path()
@@ -1556,7 +1565,11 @@ impl App {
         let mut relisted = false;
         let mut first_err = None;
         let mut refused = None;
-        for pane in [&mut self.left, &mut self.right] {
+        let active_left = self.active == PaneType::Left;
+        // The request of an AI whose listing, in the active pane, was
+        // filtered again.
+        let mut for_agent = None;
+        for (left, pane) in [(true, &mut self.left), (false, &mut self.right)] {
             // The line of a git running long (or waiting) comes or goes.
             changed |= pane.git_load.wait_changed(now);
             let got = pane.poll_git();
@@ -1568,9 +1581,20 @@ impl App {
                 continue;
             };
             changed = true;
+            // Kept while the status is read once more (a refresh came
+            // while it ran): that one may filter the listing again.
+            let agent = if pane.git_loading() {
+                pane.git_for_agent.clone()
+            } else {
+                pane.git_for_agent.take()
+            };
             match got {
                 Ok(true) => {
                     relisted = true;
+                    // The preview shows the active pane's cursor only.
+                    if left == active_left {
+                        for_agent = agent;
+                    }
                     self.background.sizes.listed(&pane.location, &pane.items);
                 }
                 Ok(false) => {}
@@ -1595,6 +1619,11 @@ impl App {
         if relisted {
             self.update_visual_marks();
             self.cancel_rename_if_target_gone();
+        }
+        // The cursor may be on another entry now: not one an AI's
+        // request leaves in the preview unchecked.
+        if let Some(op) = for_agent {
+            self.check_shown_later(&op);
         }
         changed
     }
@@ -1643,6 +1672,7 @@ impl App {
         for pane in [&mut self.left, &mut self.right] {
             if pane.git_load.wait(now).is_some() {
                 pane.git_load.stop();
+                pane.git_for_agent = None;
                 stopped = true;
                 // `M` / `i` waiting for it: not known to be a repository.
                 pane.settle_filters(false);

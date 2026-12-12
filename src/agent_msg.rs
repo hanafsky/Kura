@@ -383,24 +383,50 @@ impl App {
 
     /// After an action from an AI: when the preview is on, the entry it
     /// would show next must be one an AI may use, or the preview is closed
-    /// before it is drawn.
+    /// before it is drawn. A pane whose git status is still read is
+    /// checked again when it comes ([`App::check_shown_later`]).
     pub(crate) fn check_shown(&mut self, op: &str) -> Result<(), Failure> {
+        // Either pane: the AI may make the other one the active one
+        // before its status comes.
+        for pane in [&mut self.left, &mut self.right] {
+            if pane.git_loading() {
+                pane.git_for_agent = Some(op.to_string());
+            }
+        }
+        match self.close_refused_preview(op) {
+            Some((text, reason)) => Err(self.agent_failure(text, reason)),
+            None => Ok(()),
+        }
+    }
+
+    /// [`App::check_shown`] once the git status read after the request
+    /// `op` of an AI came and the listing was filtered again (`M`, `i`):
+    /// the cursor may be on another entry. The request was answered
+    /// long ago, so the refusal only shows in the status line and the AI
+    /// log; it is not the reason of a request answered next.
+    pub(crate) fn check_shown_later(&mut self, op: &str) {
+        let before = self.guard.last_refusal;
+        if let Some((text, _)) = self.close_refused_preview(op) {
+            self.notify_error(text);
+        }
+        self.guard.last_refusal = before;
+    }
+
+    /// Close the preview if the entry it would show is not one an AI may
+    /// use, logging it for `op`: what to say, and the reason.
+    fn close_refused_preview(&mut self, op: &str) -> Option<(Text, &'static str)> {
         if self.text.preview.is_none() || matches!(self.mode, Mode::Preview) {
-            return Ok(());
+            return None;
         }
         let pane = self.current_pane();
-        let Some(path) = pane.selected_path() else {
-            return Ok(());
-        };
+        let path = pane.selected_path()?;
         let place = pane.location.with_path(path.clone());
-        let Err(refusal) = self.guard.policy.check(&place) else {
-            return Ok(());
-        };
+        let refusal = self.guard.policy.check(&place).err()?;
         self.toggle_text_preview();
         let _ = self.guard.record(op, &path, &Err(refusal.clone()));
         let Text { en, ja } = refusal.message(op);
         let text = tt!("{en}; the preview was closed", "{ja}。プレビューを閉じた");
-        Err(self.agent_failure(text, refusal.reason()))
+        Some((text, refusal.reason()))
     }
 
     /// Nothing from an AI runs unrecorded.
@@ -997,6 +1023,204 @@ mod tests {
         assert!(log_lines(&s.log)
             .iter()
             .any(|l| l["result"] == "refused" && l["path"] == env.as_str()));
+    }
+
+    /// `mix` in the project: the folder `d` and `.env` (which an AI may
+    /// not see), with a git (held until `go` is set, a few seconds at
+    /// most) saying `.env` changed. The left pane reads git with it in
+    /// the background; `M` is on, and the preview shows `a.txt`.
+    fn filtered_later(s: &mut Setup) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let mix = s.proj.join("mix");
+        fs::create_dir_all(mix.join("d")).unwrap();
+        fs::write(mix.join(".env"), "secret").unwrap();
+        let go = Arc::new(AtomicBool::new(false));
+        let gate = Arc::clone(&go);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        s.app.left.git_load = crate::git_load::GitLoad::with_live(Arc::new(AtomicUsize::new(0)));
+        s.app.left.git_load.read = Some(Arc::new(move |_: &Path, _: &dyn Fn() -> bool| {
+            while !gate.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Some(crate::git::parse_status(
+                b"# branch.head main\x001 .M N... 100644 100644 100644 a a .env\0",
+                "",
+            ))
+        }));
+        s.app.left.git = None;
+        s.app.left.git_filter = true;
+        select(&mut s.app, "a.txt");
+        s.app.toggle_text_preview();
+        assert!(s.app.text.preview.is_some());
+        (mix, go)
+    }
+
+    /// Let the held git answer and take its status: the listing of `mix`
+    /// is filtered to `.env`, where the cursor is then.
+    fn git_comes(app: &mut App, go: &std::sync::atomic::AtomicBool) {
+        go.store(true, std::sync::atomic::Ordering::SeqCst);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.left.git_loading() && std::time::Instant::now() < until {
+            app.poll_git();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!app.left.git_loading(), "the git status never came");
+        let names: Vec<_> = app
+            .left
+            .items
+            .iter()
+            .map(crate::vfs::Entry::file_name)
+            .collect();
+        assert_eq!(names, [".env"]);
+    }
+
+    /// The refusals of the AI log about `path`.
+    fn refusals_of(log: &Path, path: &Path) -> usize {
+        let path = path.to_string_lossy().to_string();
+        log_lines(log)
+            .iter()
+            .filter(|l| l["result"] == "refused" && l["path"] == path.as_str())
+            .count()
+    }
+
+    #[test]
+    fn a_listing_filtered_once_git_comes_is_checked_for_the_preview_again() {
+        // Entered at once (`cd`), and read in the background
+        // (`history_back`).
+        for back in [false, true] {
+            let mut s = setup();
+            let (mix, go) = filtered_later(&mut s);
+            if back {
+                s.app.left.change_dir_local(mix.clone()).unwrap();
+                s.app.left.change_dir_local(s.proj.clone()).unwrap();
+                s.app.left.git_filter = true;
+                select(&mut s.app, "a.txt");
+                s.app.background.dir_checks.threaded = true;
+                s.app.background.dir_open.threaded = true;
+                assert!(act(&mut s.app, "history_back").is_ok());
+                until_shown(&mut s.app);
+            } else {
+                let cd = Request::Cd { path: mix.clone() };
+                assert!(s.app.handle_request(cd).is_ok());
+            }
+            // Listed in full, the cursor on `d`: the preview may show it.
+            assert_eq!(s.app.left.current_dir(), mix, "back: {back}");
+            assert_eq!(s.app.left.items.len(), 2);
+            assert!(s.app.text.preview.is_some());
+            let env = mix.join(".env");
+            assert_eq!(refusals_of(&s.log, &env), 0);
+
+            // Filtered once git answers: the cursor is on `.env`.
+            s.app.message = None;
+            git_comes(&mut s.app, &go);
+            assert!(s.app.text.preview.is_none(), "back: {back}");
+            assert_eq!(refusals_of(&s.log, &env), 1);
+            let msg = s.app.message.as_ref().unwrap();
+            assert_eq!(msg.level, MessageLevel::Error, "{}", msg.text);
+            assert!(msg.text.contains("the preview was closed"), "{}", msg.text);
+            // Not the reason of a request answered next.
+            assert_eq!(s.app.guard.last_refusal, None);
+            assert_eq!(s.app.left.git_for_agent, None);
+        }
+    }
+
+    #[test]
+    fn a_listing_the_user_entered_is_not_checked_once_git_comes() {
+        let mut s = setup();
+        let (mix, go) = filtered_later(&mut s);
+        // The user's own key: they may look at anything.
+        let _ = s.app.apply(Command::ChangeDir(mix.clone()));
+        assert_eq!(s.app.left.current_dir(), mix);
+        git_comes(&mut s.app, &go);
+        assert!(s.app.text.preview.is_some());
+        assert_eq!(refusals_of(&s.log, &mix.join(".env")), 0);
+
+        // Nor after an AI went there and the user went on from it.
+        let mut s = setup();
+        let (mix, go) = filtered_later(&mut s);
+        let cd = Request::Cd {
+            path: s.proj.join("sub"),
+        };
+        assert!(s.app.handle_request(cd).is_ok());
+        assert!(s.app.left.git_for_agent.is_some());
+        let _ = s.app.apply(Command::ChangeDir(mix.clone()));
+        assert_eq!(s.app.left.git_for_agent, None);
+        git_comes(&mut s.app, &go);
+        assert!(s.app.text.preview.is_some());
+        assert_eq!(refusals_of(&s.log, &mix.join(".env")), 0);
+    }
+
+    #[test]
+    fn a_listing_filtered_in_the_pane_not_shown_does_not_close_the_preview() {
+        let mut s = setup();
+        let (mix, go) = filtered_later(&mut s);
+        let cd = Request::Cd { path: mix.clone() };
+        assert!(s.app.handle_request(cd).is_ok());
+        // The user goes to the other pane and puts the cursor on a file
+        // of their own choice: the preview shows that one.
+        s.app.right.change_dir_local(s.proj.clone()).unwrap();
+        s.app.active = crate::mode::PaneType::Right;
+        select(&mut s.app, ".env");
+        git_comes(&mut s.app, &go);
+        assert!(s.app.text.preview.is_some());
+        assert_eq!(
+            log_lines(&s.log)
+                .iter()
+                .filter(|l| l["result"] == "refused")
+                .count(),
+            0
+        );
+        assert_eq!(s.app.left.git_for_agent, None);
+    }
+
+    #[test]
+    fn a_listing_filtered_by_a_status_read_once_more_is_checked_too() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let mut s = setup();
+        let (mix, _) = filtered_later(&mut s);
+        fs::write(mix.join("d/f"), "").unwrap();
+        // The first status says `d/f` and `.env` changed, the ones after
+        // only `.env`; each waits for `let_go` to pass its number.
+        let (calls, let_go) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (n, gate) = (Arc::clone(&calls), Arc::clone(&let_go));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        s.app.left.git_load.read = Some(Arc::new(move |_: &Path, _: &dyn Fn() -> bool| {
+            let call = n.fetch_add(1, Ordering::SeqCst) + 1;
+            while gate.load(Ordering::SeqCst) < call && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let d = if call == 1 {
+                "1 .M N... 100644 100644 100644 a a d/f\0"
+            } else {
+                ""
+            };
+            let out = format!("# branch.head main\0{d}1 .M N... 100644 100644 100644 a a .env\0");
+            Some(crate::git::parse_status(out.as_bytes(), ""))
+        }));
+        let cd = Request::Cd { path: mix.clone() };
+        assert!(s.app.handle_request(cd).is_ok());
+        // The folder changes while git runs: read once more after.
+        s.app.left.refresh().unwrap();
+        let poll_until = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !done(app) && std::time::Instant::now() < until {
+                app.poll_git();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(done(app), "never came");
+        };
+        let_go.store(1, Ordering::SeqCst);
+        poll_until(&mut s.app, &|app| app.left.git.is_some());
+        // Filtered, the cursor still on `d`.
+        assert_eq!(s.app.left.items.len(), 2);
+        assert!(s.app.text.preview.is_some());
+        assert!(s.app.left.git_loading());
+        let_go.store(2, Ordering::SeqCst);
+        poll_until(&mut s.app, &|app| app.left.items.len() == 1);
+        assert!(s.app.text.preview.is_none());
+        assert_eq!(refusals_of(&s.log, &mix.join(".env")), 1);
     }
 
     #[test]
