@@ -86,6 +86,8 @@ Every request from an AI, allowed or refused, is written to `$XDG_STATE_HOME/kur
 
 If the log cannot be written, the request is refused.
 
+A line whose `op` starts with `preview after` (`"op":"preview after cd"`) is not a refusal of that request, which was answered before: the listing was read again later (the git status came, a file went away) and the cursor moved to an entry an AI may not use, so kura closed the preview. The status line says so too (`AI guard closed the preview: the cursor moved after cd (…)`).
+
 ## Safeguards for your keys
 
 Your keys are never refused, but two things ask first:

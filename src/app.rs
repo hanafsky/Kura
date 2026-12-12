@@ -53,6 +53,10 @@ pub struct Pane {
     /// `M` / `i` were put back so: `Some(out_of_time)`, for the status
     /// line ([`App::poll_git`]).
     pub git_refused: Option<bool>,
+    /// Set while the cursor is where a request of an AI, and what was
+    /// read again by itself after it, put it ([`AgentCursor`]). Gone once
+    /// the user moves the cursor or the folder of the pane themselves.
+    pub agent_cursor: Option<AgentCursor>,
     /// Show only entries with git changes (toggled with `M`).
     pub git_filter: bool,
     /// What is hidden: the names of `[startup] hide` (default), nothing,
@@ -221,6 +225,36 @@ struct HideNames<'a> {
     ignore_case: bool,
 }
 
+/// The cursor of a pane is where a request of an AI put it, or where the
+/// listing read again by itself afterwards (its git status come, the
+/// watcher, the end of a task) left it: while the pane is the active one
+/// and the preview is on, the entry under it is checked by the AI guard
+/// whenever it is another one ([`App::guard_agent_cursor`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentCursor {
+    /// The request, for the AI log.
+    pub op: String,
+    /// Not looked at since the request moved the pane.
+    pub fresh: bool,
+    /// The entry under the cursor when last looked at.
+    pub seen: Option<PathBuf>,
+}
+
+impl AgentCursor {
+    /// The request `op` moved the pane: to be looked at.
+    pub fn fresh(op: &str) -> Self {
+        AgentCursor {
+            op: op.to_string(),
+            fresh: true,
+            seen: None,
+        }
+    }
+}
+
+/// Where the panes are (left, right): the folder and the entry under the
+/// cursor.
+pub type Cursors = [(Location, Option<PathBuf>); 2];
+
 impl Pane {
     /// A pane listing the local directory `path`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
@@ -248,6 +282,7 @@ impl Pane {
             git_expected: false,
             filters_waiting: None,
             git_refused: None,
+            agent_cursor: None,
             git_filter: false,
             hiding: Hiding::default(),
             // `[startup] hide` (the default before the config is read).
@@ -544,50 +579,26 @@ impl Pane {
     /// Nothing changes if the directory cannot be read.
     pub fn open(&mut self, fs: Arc<dyn Fs>, location: Location) -> io::Result<()> {
         let entries = fs.read_dir(location.path())?;
-        let in_repo = self.git_column();
-        // In tests, on the spot; else in the background, below.
-        let git = location
-            .local_path()
-            .filter(|_| !self.git_load.threaded)
-            .and_then(|dir| self.git_load.read_now(dir));
-        self.show_listing(fs, location, entries, git);
-        if !self.git_load.threaded {
-            self.settle_filters(false);
-        }
-        if self.git_load.threaded {
-            self.git_expected = in_repo;
-            self.read_git();
-        }
+        self.show_read(fs, location, entries);
         Ok(())
     }
 
-    /// Show `entries` read from `location` through `fs` (with its git
-    /// status), sorted and filtered with the pane's settings: the second
-    /// half of [`Pane::open`], for a folder read in the background
-    /// ([`crate::dir_check`]).
-    pub fn show_read(
-        &mut self,
-        fs: Arc<dyn Fs>,
-        location: Location,
-        entries: Vec<Entry>,
-        git: Option<GitStatus>,
-    ) {
-        self.show_listing(fs, location, entries, git);
-        self.settle_filters(false);
-    }
-
-    /// [`Pane::show_read`], the git status left to come or not.
-    fn show_listing(
-        &mut self,
-        fs: Arc<dyn Fs>,
-        location: Location,
-        mut entries: Vec<Entry>,
-        git: Option<GitStatus>,
-    ) {
+    /// Show `entries` read from `location` through `fs`, sorted and
+    /// filtered with the pane's settings: the second half of
+    /// [`Pane::open`], also for a folder read in the background
+    /// ([`crate::dir_check`]). Its git status comes later
+    /// ([`Pane::read_git`]); the marks of the folder shown before are
+    /// not kept, and `M` / `i` waiting for a status go on waiting.
+    pub fn show_read(&mut self, fs: Arc<dyn Fs>, location: Location, mut entries: Vec<Entry>) {
+        let in_repo = self.git_column();
         sort_entries(&mut entries, self.sort, self.reverse, self.dirs_first);
         // What was asked for the folder shown before is not for this one.
         self.git_load.forget();
-        self.git = git;
+        // In tests, on the spot; else in the background, below.
+        self.git = location
+            .local_path()
+            .filter(|_| !self.git_load.threaded)
+            .and_then(|dir| self.git_load.read_now(dir));
         self.git_expected = false;
         if let Some(dir) = location.local_path() {
             self.last_local = Some(dir.to_path_buf());
@@ -601,6 +612,12 @@ impl Pane {
         self.items = self.filtered(entries);
         self.selected = 0;
         self.marked.clear();
+        if self.git_load.threaded {
+            self.git_expected = in_repo;
+            self.read_git();
+        } else {
+            self.settle_filters(false);
+        }
     }
 
     /// Move to the parent directory and put the cursor on the directory we
@@ -912,6 +929,14 @@ pub struct AiGuard {
     /// Why the AI guard last refused a request (a word of
     /// [`crate::guard::Refusal::reason`]), for the answer to `kura msg`.
     pub last_refusal: Option<&'static str>,
+    /// The request of an AI being carried out, by its name in the AI log:
+    /// what it starts in the background is its own, not the user's
+    /// ([`crate::archive_fs`]).
+    pub agent_op: Option<String>,
+    /// A request of an AI (or what it left to do) moved a pane during the
+    /// user's key being handled: the move is not the user's
+    /// ([`App::user_moved`]).
+    pub agent_moved: bool,
 }
 
 /// Entries copied with `y`, and the filesystem they are on (a paste on
@@ -1174,6 +1199,8 @@ impl App {
                     crate::guard::log_path_from_env()
                 },
                 last_refusal: None,
+                agent_op: None,
+                agent_moved: false,
             },
             externals: Vec::new(),
             config_file: crate::config::InUse::default(),
@@ -1836,6 +1863,9 @@ impl App {
     /// ([`TextViews::loads`]), shown by [`App::poll_text_loads`] ("Loading…"
     /// meanwhile, unless they are read within [`crate::text_load::GRACE`]).
     pub fn sync_text_preview(&mut self) {
+        // Before what the preview shows is decided: not an entry an AI's
+        // request left under the cursor that an AI may not use.
+        self.guard_agent_cursor();
         if self.text.preview.is_none() || matches!(self.mode, Mode::Preview) {
             return;
         }

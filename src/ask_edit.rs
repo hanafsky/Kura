@@ -362,8 +362,11 @@ pub fn edit<B: ratatui::backend::Backend<Error = std::io::Error>>(
         }
     };
     let after = stamp(&path);
+    // Listed again for the edit an AI asked for: not the user's move.
+    let cursors = app.cursors();
     let _ = app.left.refresh();
     let _ = app.right.refresh();
+    let _ = app.agent_acted("ask_edit", &cursors);
     // An AI asks for a local file only (the AI guard's paths).
     app.background
         .sizes

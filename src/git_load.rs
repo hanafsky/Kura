@@ -26,8 +26,11 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use crate::dir_check::ReadStatus;
 use crate::git::{self, GitStatus};
+
+/// Reads a folder's git status, giving up once told to stop
+/// ([`git::read_status_until`] outside tests).
+pub type ReadStatus = Arc<dyn Fn(&Path, &dyn Fn() -> bool) -> Option<GitStatus> + Send + Sync>;
 
 /// git threads not ended at most, for all the panes.
 pub const MAX_THREADS: usize = 8;

@@ -954,6 +954,9 @@ pub struct Opening {
     /// The tree and the time and size of the archive when it was read.
     rx: mpsc::Receiver<Option<Result<(Stamp, Tree), archive::Error>>>,
     name: String,
+    /// The request of an AI that asked for it, if one did: the cursor is
+    /// then where that left it ([`crate::app::AgentCursor`]).
+    agent: Option<String>,
 }
 
 /// The archives entered ([`crate::app::Background::archives`]): the one
@@ -1087,6 +1090,7 @@ impl crate::app::App {
             cancel: Arc::clone(&cancel),
             rx,
             name,
+            agent: self.guard.agent_op.clone(),
         });
         let path = path.to_path_buf();
         let work = move || {
@@ -1190,7 +1194,18 @@ impl crate::app::App {
             ));
             return true;
         }
+        let before = match opening.agent {
+            Some(_) => None,
+            None => self.user_event_begins(),
+        };
         self.open_archive(opening.base, opening.outer, stamp, tree);
+        match &opening.agent {
+            Some(op) => {
+                self.current_pane_mut().agent_cursor = Some(crate::app::AgentCursor::fresh(op));
+            }
+            // Where the user wanted the pane.
+            None => self.user_moved(before),
+        }
         true
     }
 
