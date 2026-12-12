@@ -879,7 +879,12 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
                 .collect();
             assert_eq!(ids, [OTHER, AGENT]);
             // `W` lists every agent.
-            assert_eq!(fake.env().agents().unwrap().len(), 2);
+            // (With `Y`'s longer limit, so a slow machine does not cut the
+            // list short: what `agents` returns, before the targets are
+            // picked and ordered.)
+            let (all, _) = fake.env().scan(TARGETS_TIMEOUT).unwrap();
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0].pane_id, AGENT);
         }
 
         #[test]
