@@ -8,6 +8,7 @@
 //!   only takes named keys (no `@`, no non-ASCII), so text cannot be put in
 //!   an agent's input without submitting it.
 //! - **tmux**: `TMUX` and `TMUX_PANE`; see [`tmux`].
+//! - **Rex**: `REX_BLOCK`; see [`rex`].
 //! - None of them: the clipboard ([`crate::clipboard`]).
 //!
 //! Each ADE that kura can type into is a [`Sink`]: it lists the agents,
@@ -21,8 +22,10 @@
 //! [`crate::app::AgentLinks::ade`]; tests build apps with [`Ade::None`],
 //! so they never reach a real terminal.
 
+pub mod rex;
 mod sends;
 pub mod tmux;
+pub use rex::RexEnv;
 pub use sends::Sends;
 pub use tmux::TmuxEnv;
 
@@ -54,6 +57,8 @@ pub enum Ade {
     HerdrCore { terminal_id: String },
     /// A tmux pane, reached with the `tmux` command.
     Tmux(TmuxEnv),
+    /// A Rex block, reached with the `rex` command.
+    Rex(RexEnv),
 }
 
 /// Where kura sits in an ADE; `None` where it is not known.
@@ -61,9 +66,10 @@ pub enum Ade {
 pub struct Location {
     /// kura's own pane id: never a send target.
     pub pane: Option<String>,
-    /// Targets are limited to this workspace (herdr) or session (tmux).
+    /// Targets are limited to this workspace (herdr) or session (tmux);
+    /// Rex only lists kura's session.
     pub workspace: Option<String>,
-    /// Agents in this tab (herdr) or window (tmux) are listed first.
+    /// Agents in this tab (herdr) or window (tmux, Rex) are listed first.
     pub tab: Option<String>,
 }
 
@@ -217,6 +223,9 @@ pub struct AdeVars {
     pub hc_terminal_id: Option<String>,
     pub tmux: Option<String>,
     pub tmux_pane: Option<String>,
+    pub rex_block: Option<String>,
+    pub rex_server: Option<String>,
+    pub rex_bin_dir: Option<String>,
     pub send_confirm: Option<String>,
     /// Whether `TMUX_PANE` is the terminal kura runs in (its tty), when
     /// that was asked ([`Ade::from_env`]); `None`: not asked or unknown.
@@ -235,6 +244,9 @@ impl AdeVars {
             hc_terminal_id: var("HC_TERMINAL_ID"),
             tmux: var("TMUX"),
             tmux_pane: var("TMUX_PANE"),
+            rex_block: var("REX_BLOCK"),
+            rex_server: var("REX_SERVER"),
+            rex_bin_dir: var("REX_BIN_DIR"),
             send_confirm: crate::config::env_or("KURA_SEND_CONFIRM"),
             tmux_pane_is_kuras: None,
         }
@@ -243,14 +255,17 @@ impl AdeVars {
 
 /// Decide the agent terminal from the environment variables.
 ///
-/// The first that applies wins: TUI herdr, then herdr-core, then tmux.
+/// The first that applies wins: TUI herdr, then herdr-core, then tmux,
+/// then Rex.
 /// TUI herdr wins over herdr-core: when both are set, herdr runs inside an
 /// `hc` terminal and kura sits in one of herdr's panes. tmux comes after
 /// them, so a `TMUX` inherited from where herdr or Herdr.app was started
 /// changes nothing for them; tmux needs both `TMUX` and `TMUX_PANE`. One
 /// exception: in Herdr.app, tmux wins when `TMUX_PANE` is known to be the
 /// terminal kura runs in (`tmux_pane_is_kuras`: tmux runs inside the `hc`
-/// terminal, and kura in one of its panes). Empty values count as unset.
+/// terminal, and kura in one of its panes). Rex comes last: it is the
+/// outermost terminal, so herdr, Herdr.app or tmux started in one of its
+/// blocks keep `REX_BLOCK` and still win. Empty values count as unset.
 pub fn detect(vars: &AdeVars) -> Ade {
     fn set(v: &Option<String>) -> Option<String> {
         v.as_deref()
@@ -284,7 +299,20 @@ pub fn detect(vars: &AdeVars) -> Ade {
             _ => Ade::HerdrCore { terminal_id },
         };
     }
-    tmux.map_or(Ade::None, Ade::Tmux)
+    if let Some(env) = tmux {
+        return Ade::Tmux(env);
+    }
+    cfg!(unix)
+        .then(|| {
+            rex::detect(
+                set(&vars.rex_block).as_deref(),
+                set(&vars.rex_server).as_deref(),
+                set(&vars.rex_bin_dir).as_deref(),
+                send_confirm_always(vars.send_confirm.as_deref()),
+            )
+        })
+        .flatten()
+        .map_or(Ade::None, Ade::Rex)
 }
 
 /// `KURA_SEND_CONFIRM`: only `always` (surrounding blanks aside) turns the
@@ -318,6 +346,7 @@ impl Ade {
             Ade::None | Ade::HerdrCore { .. } => None,
             Ade::Herdr(env) => Some(Box::new(env.clone())),
             Ade::Tmux(env) => Some(Box::new(env.clone())),
+            Ade::Rex(env) => Some(Box::new(env.clone())),
         }
     }
 
@@ -371,10 +400,12 @@ impl Agent {
             return "Claude Code (/ide)".to_string();
         }
         let kind = self.agent.as_deref().unwrap_or("agent");
-        // The names come from herdr or tmux, where anyone may set them.
+        // Rex's block ids are long: their end is shown.
+        let id = rex::short_id(&self.pane_id);
+        // The names come from the ADE, where anyone may set them.
         let label = match &self.name {
-            Some(name) if name != kind => format!("{kind} \"{name}\" ({})", self.pane_id),
-            _ => format!("{kind} ({})", self.pane_id),
+            Some(name) if name != kind => format!("{kind} \"{name}\" ({id})"),
+            _ => format!("{kind} ({id})"),
         };
         crate::archive::shown(&label)
     }
@@ -555,7 +586,7 @@ pub const DENIED_WARNING: Tr = Tr::new(
 const CLAUDE_IDE_TARGET: &str = "(claude-ide)";
 
 /// `Y`: send the marked entries (or the cursor entry) as `@path`
-/// references to an agent pane in herdr or tmux ([`Sink`]); elsewhere copy
+/// references to an agent pane in herdr, tmux or Rex ([`Sink`]); elsewhere copy
 /// them to the clipboard. With several agents a dialog asks which one.
 /// With `[agent] claude_ide` and Claude Code connected, they go to it as
 /// `@` mentions instead ([`crate::claude_ide`]).
@@ -897,6 +928,9 @@ pub mod tests {
             hc_terminal_id: get("HC_TERMINAL_ID"),
             tmux: get("TMUX"),
             tmux_pane: get("TMUX_PANE"),
+            rex_block: get("REX_BLOCK"),
+            rex_server: get("REX_SERVER"),
+            rex_bin_dir: get("REX_BIN_DIR"),
             send_confirm: get("KURA_SEND_CONFIRM"),
             tmux_pane_is_kuras: None,
         }
@@ -1047,6 +1081,57 @@ pub mod tests {
     }
 
     #[test]
+    fn detects_rex_last() {
+        let block = "block:01a26c43-fcbc-7eb9-b46b-564dcd5f9bf8";
+        let rex = [
+            ("REX_BLOCK", block),
+            ("REX_SERVER", "unix:///run/rex/server.sock"),
+            ("REX_BIN_DIR", "/opt/rex"),
+        ];
+        assert_eq!(
+            detect(&vars(&rex)),
+            Ade::Rex(RexEnv {
+                program: PathBuf::from("/opt/rex/rex"),
+                server: Some("unix:///run/rex/server.sock".into()),
+                block_id: block.into(),
+                send_confirm_always: false,
+            })
+        );
+        // `REX_BLOCK` alone is enough.
+        assert!(matches!(detect(&vars(&rex[..1])), Ade::Rex(_)));
+        let confirm = [rex[0], ("KURA_SEND_CONFIRM", "always")];
+        assert!(matches!(
+            detect(&vars(&confirm)),
+            Ade::Rex(RexEnv {
+                send_confirm_always: true,
+                ..
+            })
+        ));
+        // Rex is the outermost terminal: tmux, herdr and Herdr.app started
+        // in one of its blocks keep `REX_BLOCK`, and win.
+        let tmux = [("TMUX", "/tmp/tmux-501/default,99,0"), ("TMUX_PANE", "%3")];
+        let in_tmux = [rex[0], rex[1], rex[2], tmux[0], tmux[1]];
+        assert!(matches!(detect(&vars(&in_tmux)), Ade::Tmux(_)));
+        let in_herdr = [
+            rex[0],
+            rex[1],
+            ("HERDR_ENV", "1"),
+            ("HERDR_SOCKET_PATH", "/s"),
+        ];
+        assert!(matches!(detect(&vars(&in_herdr)), Ade::Herdr(_)));
+        let in_hc = [rex[0], rex[1], ("HC_TERMINAL_ID", "t7")];
+        assert!(matches!(detect(&vars(&in_hc)), Ade::HerdrCore { .. }));
+        // A tmux that is not usable (no pane of kura's own) leaves Rex.
+        assert!(matches!(detect(&vars(&[rex[0], tmux[0]])), Ade::Rex(_)));
+        // Without kura's own block, or with something that is not a block
+        // id, Rex is not used.
+        assert_eq!(detect(&vars(&rex[1..])), Ade::None);
+        for odd in [" ", "shell", "--help", "window:01a2"] {
+            assert_eq!(detect(&vars(&[("REX_BLOCK", odd), rex[1]])), Ade::None);
+        }
+    }
+
+    #[test]
     fn features_by_ade() {
         use Feature::*;
         let all = [SendText, DoneEvents, PaneZoom, WorktreeAgents];
@@ -1076,6 +1161,13 @@ pub mod tests {
             send_confirm_always: false,
         });
         assert_eq!(can(&tmux), [SendText, WorktreeAgents]);
+        let rex = Ade::Rex(RexEnv {
+            program: PathBuf::from("rex"),
+            server: None,
+            block_id: "block:01a2".into(),
+            send_confirm_always: false,
+        });
+        assert_eq!(can(&rex), [SendText, WorktreeAgents]);
     }
 
     pub fn agent(pane: &str, tab: &str, name: Option<&str>) -> Agent {

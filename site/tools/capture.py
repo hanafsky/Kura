@@ -18,7 +18,7 @@ Run from the repository root:
 The SVGs are written to site/static/screens/. The demo project is created in
 a new temporary directory (removed again at the end), which is also kura's
 HOME and XDG_RUNTIME_DIR, so kura shows it as ~/storehouse. kura gets a
-minimal environment (no HERDR_* / HC_* / KURA_* / TMUX / SSH_* from the
+minimal environment (no HERDR_* / HC_* / REX_* / KURA_* / TMUX / SSH_* from the
 calling shell, and a PATH without hc or herdr), so the capture never talks
 to a real herdr, Herdr.app or another kura. Its config file there (in
 XDG_CONFIG_HOME, also in the temporary directory) turns off the free space
@@ -193,7 +193,7 @@ def make_project(home):
 
 def base_env(home):
     """A minimal environment: nothing that points at a real herdr, Herdr.app,
-    tmux, ssh session or another kura."""
+    tmux, Rex, ssh session or another kura."""
     return {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(home),

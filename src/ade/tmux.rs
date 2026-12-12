@@ -478,7 +478,7 @@ impl Sink for TmuxEnv {
 /// Run `program` with `args` (no shell) and return its output, giving up
 /// after `timeout`: the program runs in a process group of its own, which
 /// is killed then.
-fn run(program: &str, args: &[String], timeout: Duration) -> Result<String, String> {
+pub(super) fn run(program: &str, args: &[String], timeout: Duration) -> Result<String, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())

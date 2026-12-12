@@ -34,6 +34,11 @@ mod herdr;
 #[cfg(unix)]
 mod tmux;
 
+/// `Y` in Rex, with a `rex` command of the test's own
+/// ([`crate::ade::rex::tests::fake`]).
+#[cfg(unix)]
+mod rex;
+
 /// A pane on an ssh host (an in-memory stand-in for the SFTP
 /// filesystem): listing and file operations go through its `Fs`,
 /// local-only features refuse.

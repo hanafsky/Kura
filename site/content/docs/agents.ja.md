@@ -1,23 +1,23 @@
 +++
 title = "エージェント用ターミナルとの連携"
-description = "対応しているエージェント用ターミナル（herdr・Herdr.app・tmux）、herdr プラグイン、Herdr.app のキー、Y（エージェントへ @path）、A（エージェントが変更したファイル）、W（worktree）、kura msg、kura mcp。"
+description = "対応しているエージェント用ターミナル（herdr・Herdr.app・tmux・Rex）、herdr プラグイン、Herdr.app のキー、Y（エージェントへ @path）、A（エージェントが変更したファイル）、W（worktree）、kura msg、kura mcp。"
 weight = 7
 +++
 
 kura は Claude Code などのコーディングエージェントの隣で使うことを考えて作っています。動いているエージェント用ターミナル（ADE）やターミナルマルチプレクサを環境から判定し、使えるものを使います。
 
-| | herdr | Herdr.app / herdr-core | tmux | それ以外 |
-| --- | --- | --- | --- | --- |
-| 判定に使うもの | `HERDR_ENV=1` と `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` と `TMUX_PANE` | — |
-| kura が使うもの | herdr のソケット | `hc` コマンド | `tmux` コマンド | — |
-| [`Y`](#y-send-path-to-an-agent)：エージェントに `@path` を入力 | ○ | ×（クリップボード） | ○ | クリップボード |
-| [エージェントが作業を終えたとき](#when-an-agent-finishes) | ○ | ○ | × | × |
-| [`W`](#w-worktrees)：worktree ごとのエージェント | ○ | ○ | ○ | × |
-| kura のペインの拡大（`[preview] pane_zoom`） | ○ | × | × | × |
-| [`kura msg`](#kura-msg) の送り先 | 送った側と同じワークスペースの kura | 指定した kura | 最後に起動した kura | 最後に起動した kura |
-| [`kura mcp`](#kura-mcp) が選ぶ kura | エージェントと同じワークスペース・タブの kura、なければ起動フォルダで | 起動フォルダで | 起動フォルダで | 起動フォルダで |
+| | herdr | Herdr.app / herdr-core | tmux | Rex | それ以外 |
+| --- | --- | --- | --- | --- | --- |
+| 判定に使うもの | `HERDR_ENV=1` と `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` と `TMUX_PANE` | `REX_BLOCK` | — |
+| kura が使うもの | herdr のソケット | `hc` コマンド | `tmux` コマンド | `rex` コマンド | — |
+| [`Y`](#y-send-path-to-an-agent)：エージェントに `@path` を入力 | ○ | ×（クリップボード） | ○ | ○ | クリップボード |
+| [エージェントが作業を終えたとき](#when-an-agent-finishes) | ○ | ○ | × | × | × |
+| [`W`](#w-worktrees)：worktree ごとのエージェント | ○ | ○ | ○ | ○ | × |
+| kura のペインの拡大（`[preview] pane_zoom`） | ○ | × | × | × | × |
+| [`kura msg`](#kura-msg) の送り先 | 送った側と同じワークスペースの kura | 指定した kura | 最後に起動した kura | 最後に起動した kura | 最後に起動した kura |
+| [`kura mcp`](#kura-mcp) が選ぶ kura | エージェントと同じワークスペース・タブの kura、なければ起動フォルダで | 起動フォルダで | 起動フォルダで | 起動フォルダで | 起動フォルダで |
 
-複数に当てはまるときは、**herdr、Herdr.app、tmux** の順で先のものを使います。`hc` のターミナルの中の herdr は herdr として、tmux のペインから起動した herdr や Herdr.app（`TMUX` を受け継ぎます）も herdr・Herdr.app として扱います。herdr の中の tmux も herdr として扱い、`Y` は tmux ではなく herdr のエージェントのペインへ送ります。例外として、**Herdr.app の中の tmux** は、kura の端末が `TMUX_PANE` の tmux のペインであるときに tmux として扱います（起動時に一度、そのペインの tty を tmux に尋ねて kura 自身のものと比べます）。そうでないときや tmux が答えないときは、上のとおり Herdr.app を優先します。Herdr.app はもともとエージェントに文字を入力できないので、`Y` は tmux のエージェントのペインに届くようになります。その代わり、エージェントの状態を追うこと（`on_done`）と、`W` での `hc ls` は使いません。
+複数に当てはまるときは、**herdr、Herdr.app、tmux、Rex** の順で先のものを使います。Rex が最後なのは、いちばん外側のターミナルだからです。Rex のブロックの中で起動した herdr・Herdr.app・tmux は `REX_BLOCK` を受け継ぎますが、そちらを優先します。`hc` のターミナルの中の herdr は herdr として、tmux のペインから起動した herdr や Herdr.app（`TMUX` を受け継ぎます）も herdr・Herdr.app として扱います。herdr の中の tmux も herdr として扱い、`Y` は tmux ではなく herdr のエージェントのペインへ送ります。例外として、**Herdr.app の中の tmux** は、kura の端末が `TMUX_PANE` の tmux のペインであるときに tmux として扱います（起動時に一度、そのペインの tty を tmux に尋ねて kura 自身のものと比べます）。そうでないときや tmux が答えないときは、上のとおり Herdr.app を優先します。Herdr.app はもともとエージェントに文字を入力できないので、`Y` は tmux のエージェントのペインに届くようになります。その代わり、エージェントの状態を追うこと（`on_done`）と、`W` での `hc ls` は使いません。
 
 ## herdr プラグイン
 
@@ -127,6 +127,8 @@ kura はターミナルで動くプログラムなので、Herdr の mod にす�
 
 ペインの状態は、エージェントを一覧にするときと、入力する直前の 2 回確かめます。インタープリタで動くエージェントは、`ps` が出すコマンドライン（引数を空白でつないだもの）から見つけます。空白を含むパスもできるだけ読み取りますが（`node /Users/me/My Tools/codex` は見つかります）、インタープリタ自身のパスに空白があると見つけられません。
 
+**Rex の中**でも、`Y` は `rex` コマンドで同じように動きます（`rex send`。そのまま入力し、Enter は押しません）。送り先は、kura のいる Rex のセッションのうち kura 自身以外のターミナルのブロック（ペイン）で、上に挙げたコーディングエージェントが動いているものです。kura は各ブロックの前面のプロセスを Rex に尋ね（`rex block call -b BLOCK process`）、その名前・起動に使われたパス・最初の引数、`node` や `python` などではそれが動かしているスクリプトで見分けます。エージェントが起動したコマンドが前面にある間も、そのブロックはエージェントのものとして扱います。kura と同じタブのエージェントが先に並び、パスはエージェントの作業フォルダからの相対パスになります。`rex` コマンドは `REX_BIN_DIR`（Rex が設定します）のものを使い、なければ `PATH` から探します。問い合わせるのは `REX_SERVER` のサーバーだけで、サーバーを新しく起動することはなく、問い合わせは裏で行います。制御文字を含むパスは、tmux と同じく入力しません。Rex にはエージェントが作業を終えたことを kura に知らせる手段がないので、[`on_done`](#when-an-agent-finishes) は何もしません。
+
 プレビューの赤ペン（`a`、[赤ペン](@/docs/preview.ja.md#red-pen) を参照）も、書き込んだ画像を同じ仕組みで送ります。文面は、印を付けた所を直す依頼と番号付きの指示です。
 
 **それ以外**（Herdr.app も含む）では、`Y` はシステムのクリップボードにコピーします。書き込みは OSC 52 のエスケープシーケンスで行うので、tmux・herdr・ssh 越しでも届きます。端末が受け付けたかは kura から分からないため、`pbcopy`（macOS）、`wl-copy` / `xclip`（Linux）、`clip.exe`（WSL）にも書き込みます。ただし ssh 越し（`SSH_CONNECTION`・`SSH_TTY`・`SSH_CLIENT` のどれかがある）では OSC 52 だけを使います。tmux の中では `~/.tmux.conf` に `set -g set-clipboard on` を設定してください。この動きは `KURA_CLIPBOARD` で変えられます：`auto`（既定。上のとおり）、`osc52`（OSC 52 だけ）、`native`（OS のコマンドだけ）。
@@ -139,10 +141,10 @@ kura はターミナルで動くプログラムなので、Herdr の mod にす�
 2. 同じフォルダで（別のペインで）`claude` を起動して `/ide` と打ち、kura を選びます。Claude Code が接続したとき・切れたときはステータスラインに出ます。
 3. これで `Y` は、マークしたエントリ（なければカーソル下のエントリ）を `@` の参照として Claude Code の入力欄に入れます。1 件ずつ、ファイルやフォルダ全体を指します。中身はプロンプトを送ったときに Claude Code が読みます。kura が送るのはパスだけで、中身は送りません。送った件数はステータスラインに出ます。一度に送れるのは 100 件までで、それより多くマークしているときは何も送りません。
 
-- Claude Code が接続していない間は、`Y` は上のとおり（herdr か tmux のエージェントのペインかクリップボード）に動き、ステータスラインに Claude Code が未接続であることを添えます。
+- Claude Code が接続していない間は、`Y` は上のとおり（herdr・tmux・Rex のエージェントのペインかクリップボード）に動き、ステータスラインに Claude Code が未接続であることを添えます。
 - 送るのは手元のファイルだけです。ssh の接続先や圧縮ファイルの中にいるペインでは `Y` は断ります。AI に禁じられたエントリ（`[ai] deny`、Claude Code の設定）は送らず、そのことをステータスラインに出します。
 - カーソルを動かしても Claude Code には何も伝わりません。送るのは `Y` だけです。
-- `send_confirm = "always"`（`KURA_SEND_CONFIRM=always`）にすると、`Y` は herdr や tmux のときと同じダイアログで、送り先を Claude Code として先に尋ねます。`Enter` で送り、`Esc` / `q` でやめます。Claude Code が複数つながっているときは、すべてに送ります。
+- `send_confirm = "always"`（`KURA_SEND_CONFIRM=always`）にすると、`Y` は herdr・tmux・Rex のときと同じダイアログで、送り先を Claude Code として先に尋ねます。`Enter` で送り、`Esc` / `q` でやめます。Claude Code が複数つながっているときは、すべてに送ります。
 - **Claude Code の編集は kura に差分として出ます。** kura が接続している間、Claude Code は端末に差分を出す代わりに「Opened changes in kura」と表示します（どの IDE でもそうなります）。kura はその変更を差分のビューアに出し（消える行は赤、増える行は緑）、**Yes / No は今までどおり Claude Code で答えます**。kura が代わりに承認や却下をすることはありません。Claude Code で答えると差分は閉じます。差分が自動で開くのはファイル一覧のときだけです。ダイアログやビューアを開いている間はステータスラインで知らせ、ファイル一覧に戻ったときに開きます（`q` / `Esc` で閉じる）。比べるのはメモリの上だけで、ディスクには何も書きません。
 - **差分が kura に出るのは、Claude Code が編集の前に Yes / No を尋ねるときだけです。** auto mode や accept edits（`Shift+Tab`）では尋ねずに編集するので、kura にも差分は出ません。
 - AI に禁じられたパスでも差分は出します。差分はあなたの画面に出るだけで、AI には何も返らないためです。
@@ -192,7 +194,7 @@ herdr と Herdr.app の中では、kura はエージェントの状態を追い�
 - `"open_changes"`：`A` の一覧も開きます。ただしファイル一覧が出ているときだけで、入力欄・ダイアログ・ほかの一覧が開いているときは知らせるだけです。
 - `"off"`：何もしません。
 
-対象のエージェント：herdr では kura と同じワークスペースのもの（kura 自身のペインを除く）で、herdr の `events.subscribe` を使います。ワークスペースのない Herdr.app では、作業フォルダが kura を起動したフォルダか、その中にある端末で、`hc events` を使います。起動フォルダより上（ホームなど）にいる端末は対象にしません。接続が切れたとき（herdr の再起動など）は、間を置いて自動でつなぎ直します。それ以外（プログラムが終わったことを知る手段のない tmux を含む）では何もしません。
+対象のエージェント：herdr では kura と同じワークスペースのもの（kura 自身のペインを除く）で、herdr の `events.subscribe` を使います。ワークスペースのない Herdr.app では、作業フォルダが kura を起動したフォルダか、その中にある端末で、`hc events` を使います。起動フォルダより上（ホームなど）にいる端末は対象にしません。接続が切れたとき（herdr の再起動など）は、間を置いて自動でつなぎ直します。それ以外（エージェントが終わったことを知る手段のない tmux と Rex を含む）では何もしません。
 
 ## 自分の操作：`kura log` {#what-you-did-kura-log}
 
@@ -232,7 +234,7 @@ kura log --since 2026-11-30T12:00:00Z --json   # 1 行に 1 つの JSON
 
 ## `W`：worktree {#w-worktrees}
 
-`W` は現在のペインのリポジトリの git worktree を一覧にします（`git worktree list --porcelain`）。各行にはブランチ（または `(detached …)`）とパス、さらに herdr・Herdr.app・tmux の中では、作業フォルダがその worktree にあるエージェントを出します（エージェントが多いときは、先頭の名前と残りの数。例: `claude +6`）。ペインが今いる worktree には `*` が付きます。
+`W` は現在のペインのリポジトリの git worktree を一覧にします（`git worktree list --porcelain`）。各行にはブランチ（または `(detached …)`）とパス、さらに herdr・Herdr.app・tmux・Rex の中では、作業フォルダがその worktree にあるエージェントを出します（エージェントが多いときは、先頭の名前と残りの数。例: `claude +6`）。ペインが今いる worktree には `*` が付きます。
 
 `j` / `k` か `↓` / `↑`（回数も付けられる）、`gg` / `G` で移動し、`Enter` でその worktree を現在のペインで開き（一覧は閉じる）、`R` で読み直し、`W`・`q`・`Esc` で閉じます。git リポジトリの外では、ステータスラインに `git のリポジトリではない`（英語の画面では `Not a git repository`）と出ます。
 

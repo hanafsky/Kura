@@ -41,6 +41,18 @@ fn changes_footer_says_send_inside_tmux() {
 }
 
 #[test]
+fn changes_footer_says_send_inside_rex() {
+    let rex = crate::ade::Ade::Rex(crate::ade::RexEnv {
+        program: "rex".into(),
+        server: None,
+        block_id: "block:01a2".into(),
+        send_confirm_always: false,
+    });
+    let km = crate::keymap::Keymap::default();
+    assert!(changes_footer(&rex, false, &km).contains("Y: send @path"));
+}
+
+#[test]
 fn changes_footer_says_send_only_inside_tui_herdr() {
     use crate::ade::{Ade, HerdrEnv};
     let herdr = Ade::Herdr(HerdrEnv {

@@ -52,7 +52,7 @@ pub(super) fn fit_hints(line: &str, width: usize) -> String {
 }
 
 /// Key hints under the agent changes list. `Y` sends to an agent where the
-/// ADE can type into it (TUI herdr, tmux) and copies to the clipboard
+/// ADE can type into it (TUI herdr, tmux, Rex) and copies to the clipboard
 /// everywhere else ([`crate::ade::send_at_paths`]).
 /// `ide`: Claude Code is connected with `/ide` ([`crate::claude_ide`]).
 pub(super) fn changes_footer(

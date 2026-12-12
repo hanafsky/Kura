@@ -120,8 +120,8 @@ pub fn start(ade: &Ade, launch_dir: &Path) -> Option<Watch> {
     let (tx, rx) = mpsc::channel();
     let child = std::sync::Arc::new(std::sync::Mutex::new(None));
     match ade.clone() {
-        // tmux cannot tell when an agent finishes.
-        Ade::None | Ade::Tmux(_) => return None,
+        // tmux and Rex cannot tell when an agent finishes.
+        Ade::None | Ade::Tmux(_) | Ade::Rex(_) => return None,
         Ade::Herdr(env) => {
             std::thread::Builder::new()
                 .name("kura-herdr-events".into())
