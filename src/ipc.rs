@@ -442,7 +442,10 @@ pub struct Info {
 
 impl Info {
     /// The kura with process id `pid` in the terminal `vars` describe.
-    /// The herdr ids count only inside herdr (`HERDR_ENV=1`).
+    /// The herdr ids count only inside herdr (`HERDR_ENV=1`), and neither
+    /// they nor the Herdr.app terminal inside the terminal of Orca or T3
+    /// Code ([`crate::ade::app_terminal`]): there they came down from
+    /// where the app was started and name a pane kura is not in.
     pub fn new(pid: u32, vars: &crate::ade::AdeVars) -> Self {
         let set = |v: &Option<String>| {
             v.as_deref()
@@ -450,13 +453,14 @@ impl Info {
                 .filter(|s| !s.is_empty())
                 .map(String::from)
         };
-        let in_herdr = set(&vars.herdr_env).as_deref() == Some("1");
+        let in_app = crate::ade::app_terminal(vars.term_program.as_deref()).is_some();
+        let in_herdr = !in_app && set(&vars.herdr_env).as_deref() == Some("1");
         Info {
             pid,
             herdr_pane: set(&vars.herdr_pane_id).filter(|_| in_herdr),
             herdr_workspace: set(&vars.herdr_workspace_id).filter(|_| in_herdr),
             herdr_tab: set(&vars.herdr_tab_id).filter(|_| in_herdr),
-            hc_terminal: set(&vars.hc_terminal_id),
+            hc_terminal: set(&vars.hc_terminal_id).filter(|_| !in_app),
             dir: std::sync::Mutex::default(),
             private: AtomicBool::new(false),
             last_input_ms: AtomicU64::new(crate::human_log::now_ms()),
@@ -801,6 +805,41 @@ pub fn target(
         return Target::Auto(SentFrom::Hc);
     }
     Target::Auto(SentFrom::Outside)
+}
+
+/// [`target`] from the sender's environment (`var`). Inside the terminal
+/// of Orca or T3 Code ([`crate::ade::app_terminal`]) the variables of
+/// herdr and Herdr.app are not the sender's own, so it runs
+/// [`SentFrom::Outside`].
+pub fn target_from_env(
+    socket: Option<&Path>,
+    pane: Option<&str>,
+    terminal: Option<&str>,
+    env_socket: Option<&OsStr>,
+    var: impl Fn(&str) -> Option<String>,
+) -> Target {
+    let program = var("TERM_PROGRAM");
+    let own = |k: &str| crate::ade::own_var(program.as_deref(), var(k));
+    target(
+        socket,
+        pane,
+        terminal,
+        env_socket,
+        own("HERDR_ENV").as_deref(),
+        own("HERDR_WORKSPACE_ID").as_deref(),
+        own("HC_TERMINAL_ID").as_deref(),
+    )
+}
+
+/// Who sends a plan (`kura msg plan`), as the sender's environment
+/// (`var`) tells: its herdr pane, else its Herdr.app terminal. Neither
+/// inside the terminal of Orca or T3 Code, as in [`target_from_env`].
+pub fn plan_sender(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let program = var("TERM_PROGRAM");
+    let own = |k: &str| crate::ade::own_var(program.as_deref(), var(k)).filter(|v| !v.is_empty());
+    own("HERDR_PANE_ID")
+        .map(|id| format!("herdr pane {id}"))
+        .or_else(|| own("HC_TERMINAL_ID").map(|id| format!("hc terminal {id}")))
 }
 
 /// A running kura found in the socket directory, with what it said about
@@ -1321,6 +1360,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn kura_msg_in_orca_or_t3_code_does_not_go_by_inherited_herdr() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let auto = |pairs| target_from_env(None, None, None, None, env(pairs));
+        let herdr = &[
+            ("HERDR_ENV", "1"),
+            ("HERDR_WORKSPACE_ID", "w1"),
+            ("HERDR_PANE_ID", "p1"),
+        ];
+        assert_eq!(
+            auto(herdr),
+            Target::Auto(SentFrom::Herdr {
+                workspace: Some("w1".into())
+            })
+        );
+        assert_eq!(plan_sender(env(herdr)).as_deref(), Some("herdr pane p1"));
+        let hc = &[("HC_TERMINAL_ID", "t7")];
+        assert_eq!(auto(hc), Target::Auto(SentFrom::Hc));
+        assert_eq!(plan_sender(env(hc)).as_deref(), Some("hc terminal t7"));
+        // Handed down by the app from where it was started.
+        for inside in [
+            &[
+                ("TERM_PROGRAM", "Orca"),
+                ("HERDR_ENV", "1"),
+                ("HERDR_WORKSPACE_ID", "w1"),
+                ("HERDR_PANE_ID", "p1"),
+                ("HC_TERMINAL_ID", "t7"),
+            ],
+            &[
+                ("TERM_PROGRAM", "t3code"),
+                ("HERDR_ENV", "1"),
+                ("HERDR_WORKSPACE_ID", "w1"),
+                ("HERDR_PANE_ID", "p1"),
+                ("HC_TERMINAL_ID", "t7"),
+            ],
+        ] {
+            assert_eq!(auto(inside), Target::Auto(SentFrom::Outside));
+            assert_eq!(plan_sender(env(inside)), None);
+            // Naming the kura still works there.
+            assert_eq!(
+                target_from_env(None, Some("p9"), None, None, env(inside)),
+                Target::Pane("p9".into())
+            );
+        }
+    }
+
     fn cand(n: u32, pane: Option<&str>, ws: Option<&str>, term: Option<&str>) -> Candidate {
         let info = Info {
             pid: n,
@@ -1407,6 +1499,26 @@ mod tests {
         );
         assert_eq!(info.herdr_pane, None);
         assert_eq!(info.herdr_workspace, None);
+        // Orca and T3 Code hand these down from where they were started:
+        // the kura in their terminal is in none of those panes.
+        for program in ["Orca", "t3code"] {
+            let info = Info::new(
+                7,
+                &crate::ade::AdeVars {
+                    term_program: Some(program.into()),
+                    herdr_env: Some("1".into()),
+                    herdr_pane_id: Some("p1".into()),
+                    herdr_workspace_id: Some("w1".into()),
+                    herdr_tab_id: Some("t1".into()),
+                    hc_terminal_id: Some("t1".into()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(info.herdr_pane, None, "{program}");
+            assert_eq!(info.herdr_workspace, None, "{program}");
+            assert_eq!(info.herdr_tab, None, "{program}");
+            assert_eq!(info.hc_terminal, None, "{program}");
+        }
         assert_eq!(info.to_json()["dir"], Value::Null);
         info.set_dir(Some("/p".into()));
         assert_eq!(info.to_json()["dir"], Value::from("/p"));

@@ -1,23 +1,25 @@
 +++
 title = "エージェント用ターミナルとの連携"
-description = "対応しているエージェント用ターミナル（herdr・Herdr.app・tmux・Rex）、herdr プラグイン、Herdr.app のキー、Y（エージェントへ @path）、A（エージェントが変更したファイル）、W（worktree）、kura msg、kura mcp。"
+description = "対応しているエージェント用ターミナル（herdr・Herdr.app・tmux・Rex。Orca と T3 Code は kura mcp で）、herdr プラグイン、Herdr.app のキー、Y（エージェントへ @path）、A（エージェントが変更したファイル）、W（worktree）、kura msg、kura mcp。"
 weight = 7
 +++
 
 kura は Claude Code などのコーディングエージェントの隣で使うことを考えて作っています。動いているエージェント用ターミナル（ADE）やターミナルマルチプレクサを環境から判定し、使えるものを使います。
 
-| | herdr | Herdr.app / herdr-core | tmux | Rex | それ以外 |
-| --- | --- | --- | --- | --- | --- |
-| 判定に使うもの | `HERDR_ENV=1` と `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` と `TMUX_PANE` | `REX_BLOCK` | — |
-| kura が使うもの | herdr のソケット | `hc` コマンド | `tmux` コマンド | `rex` コマンド | — |
-| [`Y`](#y-send-path-to-an-agent)：エージェントに `@path` を入力 | ○ | ×（クリップボード） | ○ | ○ | クリップボード |
-| [エージェントが作業を終えたとき](#when-an-agent-finishes) | ○ | ○ | × | × | × |
-| [`W`](#w-worktrees)：worktree ごとのエージェント | ○ | ○ | ○ | ○ | × |
-| kura のペインの拡大（`[preview] pane_zoom`） | ○ | × | × | × | × |
-| [`kura msg`](#kura-msg) の送り先 | 送った側と同じワークスペースの kura | 指定した kura | 最後に起動した kura | 最後に起動した kura | 最後に起動した kura |
-| [`kura mcp`](#kura-mcp) が選ぶ kura | エージェントと同じワークスペース・タブの kura、なければ起動フォルダで | 起動フォルダで | 起動フォルダで | 起動フォルダで | 起動フォルダで |
+| | herdr | Herdr.app / herdr-core | tmux | Rex | Orca / T3 Code | それ以外 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 判定に使うもの | `HERDR_ENV=1` と `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` と `TMUX_PANE` | `REX_BLOCK` | `TERM_PROGRAM=Orca` / `TERM_PROGRAM=t3code`（最初に見る） | — |
+| kura が使うもの | herdr のソケット | `hc` コマンド | `tmux` コマンド | `rex` コマンド | — | — |
+| [`Y`](#y-send-path-to-an-agent)：エージェントに `@path` を入力 | ○ | ×（クリップボード） | ○ | ○ | ×（クリップボード） | クリップボード |
+| [エージェントが作業を終えたとき](#when-an-agent-finishes) | ○ | ○ | × | × | × | × |
+| [`W`](#w-worktrees)：worktree ごとのエージェント | ○ | ○ | ○ | ○ | × | × |
+| kura のペインの拡大（`[preview] pane_zoom`） | ○ | × | × | × | × | × |
+| [`kura msg`](#kura-msg) の送り先 | 送った側と同じワークスペースの kura | 指定した kura | 最後に起動した kura | 最後に起動した kura | 最後に起動した kura | 最後に起動した kura |
+| [`kura mcp`](#kura-mcp) が選ぶ kura | エージェントと同じワークスペース・タブの kura、なければ起動フォルダで | 起動フォルダで | 起動フォルダで | 起動フォルダで | 起動フォルダで。herdr のペインから起動した T3 Code は[設定](#orca-and-t3-code)を参照 | 起動フォルダで |
 
-複数に当てはまるときは、**herdr、Herdr.app、tmux、Rex** の順で先のものを使います。Rex が最後なのは、いちばん外側のターミナルだからです。Rex のブロックの中で起動した herdr・Herdr.app・tmux は `REX_BLOCK` を受け継ぎますが、そちらを優先します。Rex のブロックから起動したほかのターミナル（エディタの内蔵ターミナルや別の ADE）も `REX_BLOCK` を受け継ぐので、`TERM_PROGRAM` が `rex` 以外に設定されているときは、Rex の中とはみなしません。ただし `TERM_PROGRAM` を書き換えないターミナル（Rex のブロックから起動した kitty や Alacritty など）は、この方法では見分けられず、kura は Rex のブロックの中にいるものとして動きます。`hc` のターミナルの中の herdr は herdr として、tmux のペインから起動した herdr や Herdr.app（`TMUX` を受け継ぎます）も herdr・Herdr.app として扱います。herdr の中の tmux も herdr として扱い、`Y` は tmux ではなく herdr のエージェントのペインへ送ります。例外として、**Herdr.app の中の tmux** は、kura の端末が `TMUX_PANE` の tmux のペインであるときに tmux として扱います（起動時に一度、そのペインの tty を tmux に尋ねて kura 自身のものと比べます）。そうでないときや tmux が答えないときは、上のとおり Herdr.app を優先します。Herdr.app はもともとエージェントに文字を入力できないので、`Y` は tmux のエージェントのペインに届くようになります。その代わり、エージェントの状態を追うこと（`on_done`）と、`W` での `hc ls` は使いません。
+**Orca と T3 Code を最初に見ます。** この 2 つのターミナルは herdr・Herdr.app・tmux・Rex のペインではありませんが、そうしたペインから起動したアプリは `HERDR_*`・`HC_TERMINAL_ID`・`TMUX`・`REX_BLOCK` を自分のターミナルに引き継ぎます。そこで `TERM_PROGRAM` が `Orca` か `t3code` のときは、それらを kura 自身のものとして扱いません。`Y` はアプリの外のペインに入力せずクリップボードにコピーし、そのターミナルで動かした `kura msg` と `kura mcp` は herdr のワークスペースを探しません。T3 Code のエージェントはターミナルの外で動くので、その `kura mcp` には `TERM_PROGRAM=t3code` が見えません。herdr のペインから T3 Code を起動した場合は、その herdr のワークスペース・タブに kura が開いていれば、そちらを先に選びます。そのターミナルの中で自分で起動した tmux は `TERM_PROGRAM=tmux` を設定するので（tmux 3.2 以降）、tmux として扱います。防げない場合が 1 つあります。herdr のペインからアプリを起動し、**さらに**そのアプリのターミナルの中で tmux を使うと、kura には `TERM_PROGRAM=tmux` と herdr の変数が両方見えるので、herdr の中の tmux と同じく herdr として扱います。kura はこれらのアプリのエージェントに文字を入力できません。エージェントの側から [`kura mcp`](#orca-and-t3-code) で kura を使います。
+
+それ以外で複数に当てはまるときは、**herdr、Herdr.app、tmux、Rex** の順で先のものを使います。Rex が最後なのは、いちばん外側のターミナルだからです。Rex のブロックの中で起動した herdr・Herdr.app・tmux は `REX_BLOCK` を受け継ぎますが、そちらを優先します。Rex のブロックから起動したほかのターミナル（エディタの内蔵ターミナルや別の ADE。Orca と T3 Code は上のとおり先に見分けます）も `REX_BLOCK` を受け継ぐので、`TERM_PROGRAM` が `rex` 以外に設定されているときは、Rex の中とはみなしません。ただし `TERM_PROGRAM` を書き換えないターミナル（Rex のブロックから起動した kitty や Alacritty など）は、この方法では見分けられず、kura は Rex のブロックの中にいるものとして動きます。`hc` のターミナルの中の herdr は herdr として、tmux のペインから起動した herdr や Herdr.app（`TMUX` を受け継ぎます）も herdr・Herdr.app として扱います。herdr の中の tmux も herdr として扱い、`Y` は tmux ではなく herdr のエージェントのペインへ送ります。例外として、**Herdr.app の中の tmux** は、kura の端末が `TMUX_PANE` の tmux のペインであるときに tmux として扱います（起動時に一度、そのペインの tty を tmux に尋ねて kura 自身のものと比べます）。そうでないときや tmux が答えないときは、上のとおり Herdr.app を優先します。Herdr.app はもともとエージェントに文字を入力できないので、`Y` は tmux のエージェントのペインに届くようになります。その代わり、エージェントの状態を追うこと（`on_done`）と、`W` での `hc ls` は使いません。
 
 ## herdr プラグイン
 
@@ -364,3 +366,21 @@ args = ["mcp"]
   `saved` が返ったら先へ進む。
 - 私が動かしたかもしれないファイルを扱う前に `human_changes`（since: "1h"）を読む。
 ```
+
+### Orca と T3 Code {#orca-and-t3-code}
+
+[Orca](https://github.com/stablyai/orca) と [T3 Code](https://github.com/pingdotgg/t3code) では、kura をアプリのターミナルで動かし、エージェントは `kura mcp` を通して kura を使います。`Y` はクリップボードにコピーするので、エージェントの入力欄に貼ってください。以下の手順は、2 つのプロジェクトの文書（2026 年 12 月時点）に沿って書いたものです。**動いている Orca・T3 Code では確かめていません**。お使いの版と合わないときは、上の登録（エージェント自身の設定に書く方法）を使ってください。
+
+**Orca**
+
+- **Settings → MCP servers → Custom server** に、コマンド `kura mcp`（または `claude mcp add kura -- kura mcp` の行）を貼って登録します。Orca は新しく始めるエージェントのセッションに渡します。すでに動いているターミナルのエージェントは、起動したときのサーバーのままです。
+- kura では **Advanced → Share one process across agents** を切ったままにします。入れると、サーバーがワークスペースのフォルダで動かなくなります。`kura mcp` はエージェントの作業フォルダで kura を探すので、見つけられません。
+- エージェント自身の設定（上のとおり）やリポジトリの `.mcp.json` に登録済みのサーバーは、そのまま使われます。
+- Orca はワークスペースごとに git worktree を作ります（既定では `~/orca/workspaces` の下）。kura はそのワークスペースのターミナルで開き、起動フォルダがエージェントの作業フォルダを含むようにしてください。[`W`](#w-worktrees) には、ほかの worktree と同じように並びます。
+
+**T3 Code**
+
+- T3 Code はエージェント自身の設定（`~/.claude`、`~/.codex`）の MCP サーバーを読むので、上の登録だけで使えます。T3 Code の **Settings → Tools** から足すこともできます。
+- `CLAUDE_CONFIG_DIR` を別にした Claude のインスタンスは `~/.claude` を読みません。Settings → Tools か、そのフォルダの側に kura を登録してください。
+- worktree で作業するスレッドは、プロジェクトのフォルダではなく、その worktree（既定では `~/.t3/worktrees` の下）で動きます。kura はその worktree で開いてください。そうしないと、エージェントの `show` や `ask_edit` は kura を見つけられません。T3 Code のソースを読むかぎり、そのスレッドのターミナルは worktree で始まるので、そこで kura を開けば足ります。
+- `Y` が書き込むのは、kura が動いているマシンのクリップボードです。別の端末のブラウザやスマートフォンから T3 Code を使うときに手元へ届くかは、確かめていません。

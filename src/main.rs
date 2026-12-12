@@ -333,15 +333,12 @@ fn run_subcommand(command: CliCommand, cwd: &Path) -> i32 {
             terminal,
             message,
         } => {
-            let env = |k: &str| std::env::var(k).ok();
-            let target = ipc::target(
+            let target = ipc::target_from_env(
                 socket.as_deref(),
                 pane.as_deref(),
                 terminal.as_deref(),
                 std::env::var_os(ipc::SOCKET_ENV).as_deref(),
-                env("HERDR_ENV").as_deref(),
-                env("HERDR_WORKSPACE_ID").as_deref(),
-                env("HC_TERMINAL_ID").as_deref(),
+                |k| std::env::var(k).ok(),
             );
             send_message(&target, message, cwd)
         }
@@ -443,10 +440,7 @@ fn send_message(target: &ipc::Target, message: Message, cwd: &Path) -> i32 {
         Message::Run { name } => Ok(ipc::Request::Run { name }),
         Message::State => Ok(ipc::Request::State),
         Message::Plan { file, no_wait } => read_plan(&file).map(|plan| {
-            let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-            let sender = env("HERDR_PANE_ID")
-                .map(|id| format!("herdr pane {id}"))
-                .or_else(|| env("HC_TERMINAL_ID").map(|id| format!("hc terminal {id}")));
+            let sender = ipc::plan_sender(|k| std::env::var(k).ok());
             ipc::Request::Plan {
                 plan,
                 wait: !no_wait,

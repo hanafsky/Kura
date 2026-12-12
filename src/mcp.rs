@@ -48,13 +48,20 @@ pub struct Here {
 impl Here {
     /// From the environment the agent started `kura mcp` with.
     pub fn from_env(cwd: PathBuf) -> Here {
+        Here::from_vars(cwd, |k| std::env::var(k).ok())
+    }
+
+    /// [`Here::from_env`] over `var`. An agent in a terminal of Orca or
+    /// T3 Code ([`crate::ade::app_terminal`]) is in no herdr tab: the
+    /// herdr variables there came down from where the app was started.
+    pub fn from_vars(cwd: PathBuf, var: impl Fn(&str) -> Option<String>) -> Here {
         let env = |k: &str| {
-            std::env::var(k)
-                .ok()
+            var(k)
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        let in_herdr = env("HERDR_ENV").as_deref() == Some("1");
+        let in_herdr = env("HERDR_ENV").as_deref() == Some("1")
+            && crate::ade::app_terminal(env("TERM_PROGRAM").as_deref()).is_none();
         Here {
             cwd,
             herdr_workspace: env("HERDR_WORKSPACE_ID").filter(|_| in_herdr),
@@ -555,6 +562,25 @@ mod tests {
             herdr_workspace: ws.map(String::from),
             herdr_tab: tab.map(String::from),
         }
+    }
+
+    #[test]
+    fn an_agent_in_orca_or_t3_code_is_in_no_herdr_tab() {
+        let from = |program: Option<&str>| {
+            Here::from_vars(PathBuf::from("/p"), |k| match k {
+                "HERDR_ENV" => Some("1".into()),
+                "HERDR_WORKSPACE_ID" => Some(" w1 ".into()),
+                "HERDR_TAB_ID" => Some("t1".into()),
+                "TERM_PROGRAM" => program.map(String::from),
+                _ => None,
+            })
+        };
+        assert_eq!(from(None), here("/p", Some("w1"), Some("t1")));
+        assert_eq!(from(Some("tmux")), here("/p", Some("w1"), Some("t1")));
+        // The herdr variables came down from where the app was started:
+        // the working folder picks the kura.
+        assert_eq!(from(Some("Orca")), here("/p", None, None));
+        assert_eq!(from(Some("t3code")), here("/p", None, None));
     }
 
     #[test]
