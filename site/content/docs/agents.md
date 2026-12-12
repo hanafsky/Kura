@@ -1,23 +1,23 @@
 +++
 title = "Agent terminals"
-description = "Supported agent terminals (herdr, Herdr.app, tmux), the herdr plugin, a Herdr.app key, Y (@path to an agent), A (files the agent changed), W (worktrees), kura msg and kura mcp."
+description = "Supported agent terminals (herdr, Herdr.app, tmux, Rex), the herdr plugin, a Herdr.app key, Y (@path to an agent), A (files the agent changed), W (worktrees), kura msg and kura mcp."
 weight = 7
 +++
 
 kura is meant to sit beside coding agents such as Claude Code. Where it can, it uses the agent terminal (ADE) or terminal multiplexer it runs in, detected from the environment.
 
-| | herdr | Herdr.app / herdr-core | tmux | Anything else |
-| --- | --- | --- | --- | --- |
-| Detected by | `HERDR_ENV=1` and `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` and `TMUX_PANE` | — |
-| kura talks through | herdr's socket | the `hc` command | the `tmux` command | — |
-| [`Y`](#y-send-path-to-an-agent): type `@path` into an agent | yes | no (clipboard) | yes | clipboard |
-| [When an agent finishes](#when-an-agent-finishes) | yes | yes | no | no |
-| [`W`](#w-worktrees): agents per worktree | yes | yes | yes | no |
-| Zoom kura's pane (`[preview] pane_zoom`) | yes | no | no | no |
-| [`kura msg`](#kura-msg) goes to | the kura in the sender's workspace | the kura you name | the kura started last | the kura started last |
-| [`kura mcp`](#kura-mcp) picks | the kura in the agent's workspace and tab, else by start folder | by start folder | by start folder | by start folder |
+| | herdr | Herdr.app / herdr-core | tmux | Rex | Anything else |
+| --- | --- | --- | --- | --- | --- |
+| Detected by | `HERDR_ENV=1` and `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` and `TMUX_PANE` | `REX_BLOCK` | — |
+| kura talks through | herdr's socket | the `hc` command | the `tmux` command | the `rex` command | — |
+| [`Y`](#y-send-path-to-an-agent): type `@path` into an agent | yes | no (clipboard) | yes | yes | clipboard |
+| [When an agent finishes](#when-an-agent-finishes) | yes | yes | no | no | no |
+| [`W`](#w-worktrees): agents per worktree | yes | yes | yes | yes | no |
+| Zoom kura's pane (`[preview] pane_zoom`) | yes | no | no | no | no |
+| [`kura msg`](#kura-msg) goes to | the kura in the sender's workspace | the kura you name | the kura started last | the kura started last | the kura started last |
+| [`kura mcp`](#kura-mcp) picks | the kura in the agent's workspace and tab, else by start folder | by start folder | by start folder | by start folder | by start folder |
 
-When several apply, the first wins, in this order: **herdr, Herdr.app, tmux**. So herdr running inside an `hc` terminal is herdr, and herdr or Herdr.app started from a tmux pane (which hands `TMUX` down) stay herdr and Herdr.app. tmux inside herdr is herdr too: `Y` then sends to herdr's agent panes, not to tmux's. One exception: **tmux inside Herdr.app** is tmux when kura's terminal is the tmux pane `TMUX_PANE` names (kura asks tmux for that pane's tty once at start and compares it with its own); if it is not, or tmux does not answer, Herdr.app wins as above. Herdr.app cannot type into an agent anyway, so `Y` then reaches tmux's agent panes; following the agents' status (`on_done`) and `hc ls` in `W` are left out.
+When several apply, the first wins, in this order: **herdr, Herdr.app, tmux, Rex**. Rex comes last because it is the outermost terminal: herdr, Herdr.app or tmux started in a Rex block keep `REX_BLOCK`, and still win. Other terminals started from a Rex block (an editor's built-in terminal, another ADE) keep `REX_BLOCK` too: where `TERM_PROGRAM` is set to something other than `rex`, kura does not count itself as inside Rex. A terminal that leaves `TERM_PROGRAM` as it was (kitty or Alacritty started from a Rex block, for example) cannot be told apart this way: there kura still takes itself to be in the Rex block. So herdr running inside an `hc` terminal is herdr, and herdr or Herdr.app started from a tmux pane (which hands `TMUX` down) stay herdr and Herdr.app. tmux inside herdr is herdr too: `Y` then sends to herdr's agent panes, not to tmux's. One exception: **tmux inside Herdr.app** is tmux when kura's terminal is the tmux pane `TMUX_PANE` names (kura asks tmux for that pane's tty once at start and compares it with its own); if it is not, or tmux does not answer, Herdr.app wins as above. Herdr.app cannot type into an agent anyway, so `Y` then reaches tmux's agent panes; following the agents' status (`on_done`) and `hc ls` in `W` are left out.
 
 ## The herdr plugin
 
@@ -127,6 +127,8 @@ Nothing is typed, and the paths are copied to the clipboard instead with the rea
 
 The panes are checked when the agents are listed and again just before typing. An agent behind an interpreter is found from its command line as `ps` prints it, with the arguments joined by spaces: a path with spaces is read as far as it can be (`node /Users/me/My Tools/codex` is found), but not when the interpreter's own path has a space.
 
+**Inside Rex**, `Y` works the same way with the `rex` command (`rex send`: typed as is, without pressing Enter). Targets are the terminal blocks (panes) of kura's Rex session other than kura's own in which one of the coding agents above runs. kura asks Rex for each block's foreground process (`rex block call -b BLOCK process`) and goes by its name, the path it was started through, its first argument and, for `node`, `python` and the like, the script it runs. Only the foreground process counts, because that is where the text goes: while an agent has an editor, a pager or a shell in front, its block is not a target, and kura asks once more just before typing. Agents in kura's tab come first; the paths are relative to the agent's working directory. kura uses the `rex` in `REX_BIN_DIR` (Rex sets it; used when it is an absolute path), else the one on `PATH`; it only talks to the server in `REX_SERVER` and never starts one. `Y` asks in the background; `W` waits for the answer, one second at most in all. A path with a control character is not typed, as in tmux. Rex has no way to tell kura that an agent finished, so [`on_done`](#when-an-agent-finishes) does nothing there.
+
 The red pen of the preview (`a`, see [Red pen](@/docs/preview.md#red-pen)) sends a marked-up image the same way, with a request to fix what is marked and its numbered notes.
 
 **Elsewhere** (and in Herdr.app), `Y` copies to the system clipboard. The text is sent with the OSC 52 escape sequence, which works through tmux, herdr and ssh. Because kura cannot tell whether the terminal accepted it, it also writes it with `pbcopy` (macOS), `wl-copy` / `xclip` (Linux) or `clip.exe` (WSL) — except over ssh (`SSH_CONNECTION`, `SSH_TTY` or `SSH_CLIENT` set), where only OSC 52 is used. Inside tmux, set `set -g set-clipboard on` in `~/.tmux.conf`. `KURA_CLIPBOARD` changes this: `auto` (the default, as above), `osc52` (OSC 52 only) or `native` (the native tools only).
@@ -139,10 +141,10 @@ With `claude_ide = true` in [`[agent]`](@/docs/config.md#agent) of the config fi
 2. Run `claude` in the same folder (in another pane) and type `/ide`, then choose kura. The status line says when Claude Code connects or disconnects.
 3. `Y` now puts the marked entries (or the entry under the cursor) into Claude Code's prompt as `@` mentions, one per entry, whole files and folders. Claude Code reads them when you submit the prompt; kura sends paths, never the contents. The status line says how many were sent. Up to 100 at a time: with more marked, nothing is sent.
 
-- While no Claude Code is connected, `Y` works as described above (an agent pane in herdr or tmux, or the clipboard) and the status line adds that Claude Code is not connected.
+- While no Claude Code is connected, `Y` works as described above (an agent pane in herdr, tmux or Rex, or the clipboard) and the status line adds that Claude Code is not connected.
 - Only local files are sent: in a pane on an ssh host or inside an archive, `Y` refuses. Entries denied to AI (`[ai] deny`, Claude Code's settings) are never sent; `Y` says so instead.
 - Moving the cursor tells Claude Code nothing: only `Y` sends.
-- With `send_confirm = "always"` (`KURA_SEND_CONFIRM=always`), `Y` asks first in the same dialog as in herdr and tmux, with Claude Code as the target: `Enter` sends, `Esc` / `q` cancels. With several Claude Codes connected, `Y` sends to all of them.
+- With `send_confirm = "always"` (`KURA_SEND_CONFIRM=always`), `Y` asks first in the same dialog as in herdr, tmux and Rex, with Claude Code as the target: `Enter` sends, `Esc` / `q` cancels. With several Claude Codes connected, `Y` sends to all of them.
 - **Claude Code's edits show in kura as diffs.** While kura is connected, Claude Code prints "Opened changes in kura" instead of the diff in its terminal (it does so with any IDE). kura shows the change in the diff viewer — removed lines in red, added lines in green — and **you still answer Yes or No in Claude Code**: kura never accepts or rejects an edit for you. The diff closes when you have answered there. It opens by itself only over the file list; while you are in a dialog or a viewer, the status line says a diff came, and it opens when you are back in the file list (`q` / `Esc` closes it). kura compares in memory and writes nothing to the disk.
 - **A diff shows in kura only when Claude Code asks Yes / No before an edit.** In auto mode or with accept edits on (`Shift+Tab`), Claude Code edits without asking, so no diff comes to kura either.
 - Paths denied to AI are shown too: the diff goes to your screen only, and nothing goes back to the AI.
@@ -192,7 +194,7 @@ Inside herdr and Herdr.app, kura follows the status of the agents and notices wh
 - `"open_changes"`: also opens the `A` list, but only when the file list is shown; over a prompt, a dialog or another list it only says so.
 - `"off"`: nothing.
 
-Which agents: in herdr, those in kura's workspace (other than kura's own pane), through herdr's `events.subscribe`. In Herdr.app, which has no workspaces, the terminals working in the directory kura was started in or below it, through `hc events`; a terminal in a directory above it (the home, …) is not followed. When the connection is lost (herdr restarted, …), kura connects again by itself after a pause. Elsewhere (tmux included: it cannot tell when a program finishes), nothing runs.
+Which agents: in herdr, those in kura's workspace (other than kura's own pane), through herdr's `events.subscribe`. In Herdr.app, which has no workspaces, the terminals working in the directory kura was started in or below it, through `hc events`; a terminal in a directory above it (the home, …) is not followed. When the connection is lost (herdr restarted, …), kura connects again by itself after a pause. Elsewhere (tmux and Rex included: they cannot tell kura when an agent finishes), nothing runs.
 
 ## What you did: `kura log` {#what-you-did-kura-log}
 
@@ -232,7 +234,7 @@ The paths of private places are never written to the file, not even hashed: an a
 
 ## `W`: worktrees {#w-worktrees}
 
-`W` lists the git worktrees of the current pane's repository (`git worktree list --porcelain`). Each row shows the branch (or `(detached …)`), the path and — inside herdr, Herdr.app or tmux — the agents whose working directory is in that worktree (with many agents, the first name and the number of the others, e.g. `claude +6`). `*` marks the worktree the pane is in.
+`W` lists the git worktrees of the current pane's repository (`git worktree list --porcelain`). Each row shows the branch (or `(detached …)`), the path and — inside herdr, Herdr.app, tmux or Rex — the agents whose working directory is in that worktree (with many agents, the first name and the number of the others, e.g. `claude +6`). `*` marks the worktree the pane is in.
 
 `j` / `k` or `↓` / `↑` (with a count), `gg` / `G` move, `Enter` opens the worktree in the current pane (closing the list), `R` reads the list again, and `W`, `q` or `Esc` closes it. Outside a git repository the status line says `Not a git repository`.
 

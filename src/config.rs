@@ -229,7 +229,7 @@ pub const SETTINGS: &[Setting] = &[
         "pane_zoom",
         Kind::Bool,
         None,
-        "Inside herdr (not Herdr.app or tmux), also zoom kura's pane while the preview covers the screen or a video plays (`w`), and unzoom it afterwards unless it was zoomed before (default true)",
+        "Inside herdr (not Herdr.app, tmux or Rex), also zoom kura's pane while the preview covers the screen or a video plays (`w`), and unzoom it afterwards unless it was zoomed before (default true)",
     ),
     setting(
         "preview",
@@ -271,7 +271,7 @@ pub const SETTINGS: &[Setting] = &[
         "clipboard",
         Kind::OneOf(&["auto", "osc52", "native"]),
         Some("KURA_CLIPBOARD"),
-        "How `Y` copies where it cannot type into an agent pane (outside herdr and tmux)",
+        "How `Y` copies where it cannot type into an agent pane (outside herdr, tmux and Rex)",
     ),
     setting(
         "agent",
@@ -285,7 +285,7 @@ pub const SETTINGS: &[Setting] = &[
         "send_confirm",
         Kind::OneOf(&["auto", "always"]),
         Some("KURA_SEND_CONFIRM"),
-        "In herdr and tmux, ask which agent to send to even when there is only one, and before `Y` sends to Claude Code connected with /ide (always)",
+        "In herdr, tmux and Rex, ask which agent to send to even when there is only one, and before `Y` sends to Claude Code connected with /ide (always)",
     ),
     setting(
         "agent",
