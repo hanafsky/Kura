@@ -34,9 +34,8 @@ use super::tmux::{agent_kind, check_text};
 use super::{targets_at, Agent, Feature, Location, Sink, Targets};
 
 /// How long one `rex` call may take, so a stuck server cannot freeze kura.
+/// `rex` is told the limit of each call too (`--timeout`).
 const REX_TIMEOUT: Duration = Duration::from_secs(2);
-/// The limit `rex` itself is given for a request (`--timeout`).
-const REX_REQUEST_TIMEOUT: &str = "1s";
 /// The most blocks asked for their process, and how many at a time.
 const MAX_BLOCKS: usize = 64;
 const AT_A_TIME: usize = 8;
@@ -206,8 +205,6 @@ impl RexEnv {
     fn global_args(&self) -> Vec<String> {
         let mut args = vec![
             "--autostart=false".to_string(),
-            "--timeout".to_string(),
-            REX_REQUEST_TIMEOUT.to_string(),
             "--color".to_string(),
             "never".to_string(),
         ];
@@ -251,20 +248,34 @@ impl RexEnv {
         args
     }
 
-    /// Run `rex`, giving up at `deadline` (and after [`REX_TIMEOUT`]).
-    fn rex(&self, args: &[String], deadline: Instant) -> Result<String, String> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("rex did not respond".into());
-        }
+    /// The limit of one call as `rex` takes it (`--timeout`), in whole
+    /// milliseconds.
+    pub fn timeout_arg(limit: Duration) -> String {
+        format!("{}ms", limit.as_millis().max(1))
+    }
+
+    /// Run `rex` for `limit` at most: it is told so (`--timeout`), and
+    /// stopped then if it is still running.
+    fn rex(&self, args: &[String], limit: Duration) -> Result<String, String> {
         let program = self.program.to_string_lossy();
+        let mut all = vec!["--timeout".to_string(), Self::timeout_arg(limit)];
+        all.extend_from_slice(args);
         // The path of the command says nothing in the status line.
-        super::tmux::run(&program, args, left.min(REX_TIMEOUT)).map_err(|e| {
+        super::tmux::run(&program, &all, limit).map_err(|e| {
             match e.strip_prefix(program.as_ref()) {
                 Some(rest) => format!("rex{rest}"),
                 None => e,
             }
         })
+    }
+
+    /// Run `rex`, giving up at `deadline` (and after [`REX_TIMEOUT`]).
+    fn rex_until(&self, args: &[String], deadline: Instant) -> Result<String, String> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("rex did not respond".into());
+        }
+        self.rex(args, left.min(REX_TIMEOUT))
     }
 
     /// The agent in each of `rows` (same order), asking a few blocks at a
@@ -288,7 +299,7 @@ impl RexEnv {
                             // A block that cannot be asked is not an agent.
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 let args = self.process_args(&row.block_id);
-                                process_agent(&self.rex(&args, deadline).ok()?)
+                                process_agent(&self.rex_until(&args, deadline).ok()?)
                             }))
                             .unwrap_or_default()
                         })
@@ -305,7 +316,7 @@ impl RexEnv {
     /// `budget` in all.
     fn scan(&self, budget: Duration) -> Result<(Vec<Agent>, Location), String> {
         let deadline = Instant::now() + budget;
-        let rows = parse_blocks(&self.rex(&self.list_args(), deadline)?)?;
+        let rows = parse_blocks(&self.rex_until(&self.list_args(), deadline)?)?;
         let here = Location {
             pane: Some(self.block_id.clone()),
             workspace: None,
@@ -366,16 +377,14 @@ impl Sink for RexEnv {
         }
         // What is in front may have changed since the agents were listed
         // (the agent opened an editor, or ended): asked again.
-        let recheck = Instant::now() + RECHECK_TIMEOUT;
-        let front = self.rex(&self.process_args(&agent.pane_id), recheck)?;
+        let front = self.rex(&self.process_args(&agent.pane_id), RECHECK_TIMEOUT)?;
         if process_agent(&front).is_none() {
             return Err("rex: the agent is not in front of its block; nothing was typed".into());
         }
         // A limit of its own, however long the question took: `rex send`
         // cut short after Rex took the text would report an error for text
         // that was typed, and the next `Y` would type it twice.
-        let deadline = Instant::now() + REX_TIMEOUT;
-        self.rex(&self.send_args(&agent.pane_id, text), deadline)
+        self.rex(&self.send_args(&agent.pane_id, text), REX_TIMEOUT)
             .map(|_| ())
     }
 
@@ -626,7 +635,6 @@ pub mod tests {
             };
             assert_eq!(after("-S"), "unix:///run/rex/server.sock");
             assert_eq!(after("-s"), OWN);
-            assert_eq!(after("--timeout"), REX_REQUEST_TIMEOUT);
         }
         // Text after `--`, as one argument and the last.
         let args = env.send_args(AGENT, "-x @\"b c;\" ");
@@ -635,6 +643,9 @@ pub mod tests {
             &args[n - 7..],
             ["send", "-s", OWN, "-b", AGENT, "--", "-x @\"b c;\" "]
         );
+        assert_eq!(RexEnv::timeout_arg(Duration::from_secs(2)), "2000ms");
+        assert_eq!(RexEnv::timeout_arg(Duration::from_micros(1500)), "1ms");
+        assert_eq!(RexEnv::timeout_arg(Duration::ZERO), "1ms");
         // Without `REX_SERVER`, rex finds the server itself.
         let bare = RexEnv {
             server: None,
@@ -677,7 +688,6 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
       prev=$a
     done
     printf '%s\n' "$*" >> "$dir/calls.txt"
-    [ -f "$dir/slow-$what" ] && sleep "$(cat "$dir/slow-$what")"
     case "$what" in
       ls) cat "$dir/blocks.json" ;;
       process)
@@ -918,6 +928,10 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
             let Some(fake) = FakeRex::start() else {
                 return;
             };
+            // Without the limit in all, three groups would take three times
+            // the limit of a call.
+            const SLOW: Duration = Duration::from_secs(5);
+            assert!(REX_TIMEOUT * 3 > SLOW && AGENTS_TIMEOUT * 3 < SLOW);
             // Several groups of blocks, none of which answers.
             let ids: Vec<String> = (0..AT_A_TIME * 3)
                 .map(|i| format!("block:{i:04}"))
@@ -927,49 +941,62 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
                 ids.iter().map(|id| (id.as_str(), WIN_B, claude)).collect();
             blocks.push((OWN, WIN_A, claude));
             fake.blocks(&blocks);
-            assert_eq!(fake.env().agents().unwrap().len(), ids.len());
+            // (Asked with `Y`'s longer limit: this many scripts take a while.)
+            assert_eq!(fake.env().targets().unwrap().agents.len(), ids.len());
             std::fs::write(fake.file("stuck-process"), "").unwrap();
             // `W` waits for this on the event loop.
             let start = Instant::now();
             assert_eq!(fake.env().agents().unwrap(), []);
             let took = start.elapsed();
-            assert!(
-                took < AGENTS_TIMEOUT + Duration::from_millis(700),
-                "{took:?}"
-            );
+            assert!(took < SLOW, "{took:?}");
             // The list itself hanging is an error, as soon.
             std::fs::write(fake.file("stuck"), "").unwrap();
             let start = Instant::now();
             assert_eq!(fake.env().agents().unwrap_err(), "rex did not respond");
             let took = start.elapsed();
-            assert!(
-                took < AGENTS_TIMEOUT + Duration::from_millis(700),
-                "{took:?}"
-            );
+            assert!(took < SLOW, "{took:?}");
         }
 
         #[test]
-        fn typing_has_its_own_time_limit_after_a_slow_question() {
+        fn typing_has_a_time_limit_of_its_own() {
             let Some(fake) = FakeRex::start() else {
                 return;
             };
             let s = fake.with_agent(Path::new("/proj"));
             let agent = s.env.targets().unwrap().agents.remove(0);
-            // Together longer than one call may take, each within its limit.
-            std::fs::write(fake.file("slow-process"), "0.5").unwrap();
-            std::fs::write(fake.file("slow-send"), "1.6").unwrap();
+            let before = fake.calls().len();
             s.env.send_text(&agent, "@b ").unwrap();
             assert_eq!(fake.sent(), [format!("{AGENT}|@b ")]);
-            // A question that takes too long: nothing is typed.
-            std::fs::write(fake.file("slow-process"), "3").unwrap();
-            std::fs::remove_file(fake.file("slow-send")).unwrap();
-            let start = Instant::now();
+            // No clock here: the limit of each call is what rex was told.
+            let calls = fake.calls();
+            let limit = |call: &str| {
+                let mut words = call.split(' ');
+                words.find(|w| *w == "--timeout");
+                words.next().map(String::from)
+            };
+            let [question, typing] = &calls[before..] else {
+                panic!("{calls:?}");
+            };
+            assert!(question.contains(" process"), "{question}");
+            assert_eq!(limit(question), Some(RexEnv::timeout_arg(RECHECK_TIMEOUT)));
+            // The whole of it, whatever the question used up.
+            assert!(typing.contains(" send "), "{typing}");
+            assert_eq!(limit(typing), Some(RexEnv::timeout_arg(REX_TIMEOUT)));
+        }
+
+        #[test]
+        fn nothing_is_typed_when_the_question_gets_no_answer() {
+            let Some(fake) = FakeRex::start() else {
+                return;
+            };
+            let s = fake.with_agent(Path::new("/proj"));
+            let agent = s.env.targets().unwrap().agents.remove(0);
+            std::fs::write(fake.file("stuck-process"), "").unwrap();
             assert_eq!(
                 s.env.send_text(&agent, "@c ").unwrap_err(),
                 "rex did not respond"
             );
-            assert!(start.elapsed() < RECHECK_TIMEOUT + Duration::from_millis(700));
-            assert_eq!(fake.sent().len(), 1);
+            assert_eq!(fake.sent(), [] as [String; 0]);
         }
 
         #[test]
