@@ -45,6 +45,9 @@ const AT_A_TIME: usize = 8;
 /// [`Sink::agents`], which `W` waits for.
 const TARGETS_TIMEOUT: Duration = Duration::from_secs(4);
 const AGENTS_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long asking what is in front of a block may take just before typing
+/// into it. Typing then has [`REX_TIMEOUT`] of its own.
+const RECHECK_TIMEOUT: Duration = Duration::from_secs(1);
 /// The longest block or window id taken.
 const MAX_ID: usize = 128;
 /// The block type of a terminal.
@@ -361,13 +364,17 @@ impl Sink for RexEnv {
         if agent.pane_id == self.block_id {
             return Err("rex: kura's own block; nothing was typed".into());
         }
-        let deadline = Instant::now() + REX_TIMEOUT;
         // What is in front may have changed since the agents were listed
         // (the agent opened an editor, or ended): asked again.
-        let front = self.rex(&self.process_args(&agent.pane_id), deadline)?;
+        let recheck = Instant::now() + RECHECK_TIMEOUT;
+        let front = self.rex(&self.process_args(&agent.pane_id), recheck)?;
         if process_agent(&front).is_none() {
             return Err("rex: the agent is not in front of its block; nothing was typed".into());
         }
+        // A limit of its own, however long the question took: `rex send`
+        // cut short after Rex took the text would report an error for text
+        // that was typed, and the next `Y` would type it twice.
+        let deadline = Instant::now() + REX_TIMEOUT;
         self.rex(&self.send_args(&agent.pane_id, text), deadline)
             .map(|_| ())
     }
@@ -670,6 +677,7 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
       prev=$a
     done
     printf '%s\n' "$*" >> "$dir/calls.txt"
+    [ -f "$dir/slow-$what" ] && sleep "$(cat "$dir/slow-$what")"
     case "$what" in
       ls) cat "$dir/blocks.json" ;;
       process)
@@ -938,6 +946,30 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
                 took < AGENTS_TIMEOUT + Duration::from_millis(700),
                 "{took:?}"
             );
+        }
+
+        #[test]
+        fn typing_has_its_own_time_limit_after_a_slow_question() {
+            let Some(fake) = FakeRex::start() else {
+                return;
+            };
+            let s = fake.with_agent(Path::new("/proj"));
+            let agent = s.env.targets().unwrap().agents.remove(0);
+            // Together longer than one call may take, each within its limit.
+            std::fs::write(fake.file("slow-process"), "0.5").unwrap();
+            std::fs::write(fake.file("slow-send"), "1.6").unwrap();
+            s.env.send_text(&agent, "@b ").unwrap();
+            assert_eq!(fake.sent(), [format!("{AGENT}|@b ")]);
+            // A question that takes too long: nothing is typed.
+            std::fs::write(fake.file("slow-process"), "3").unwrap();
+            std::fs::remove_file(fake.file("slow-send")).unwrap();
+            let start = Instant::now();
+            assert_eq!(
+                s.env.send_text(&agent, "@c ").unwrap_err(),
+                "rex did not respond"
+            );
+            assert!(start.elapsed() < RECHECK_TIMEOUT + Duration::from_millis(700));
+            assert_eq!(fake.sent().len(), 1);
         }
 
         #[test]
