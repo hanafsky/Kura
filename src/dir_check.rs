@@ -14,9 +14,9 @@
 //!   (the folder was learned about since) is dropped.
 //! - [`DirOpen`] reads the folder chosen in a list (or the one `Ctrl-o` /
 //!   `Ctrl-i` goes to) in the background. The pane shows it once it is
-//!   read, unless the pane moved meanwhile; `Esc` stops waiting. A read
-//!   no longer waited for (`Esc`, the pane moved, another folder chosen)
-//!   stops its git, which also has a time limit ([`git::STATUS_LIMIT`]).
+//!   read, unless the pane moved meanwhile; `Esc` stops waiting. Only
+//!   the entries are read here: the git status comes after the folder is
+//!   shown, as for any folder a pane enters ([`crate::git_load`], #283).
 //!
 //! Folders on an ssh host are not asked about: the host may not be
 //! connected, and they are opened as before.
@@ -24,13 +24,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::app::{fs_error_message, App};
-use crate::git::{self, GitStatus};
 use crate::i18n::{tf, Tr};
 use crate::mode::{Mode, PaneType};
 use crate::vfs::{Entry, Fs, LocalFs, Location};
@@ -346,75 +344,8 @@ fn ask_now(stat: &Stat, path: &Path) -> Option<bool> {
 /// Reads a folder's entries (the pane's filesystem outside tests).
 pub type ReadDir = Arc<dyn Fn(&Path) -> io::Result<Vec<Entry>> + Send + Sync>;
 
-/// Reads a folder's git status, giving up once told to stop
-/// ([`git::read_status_until`] outside tests).
-pub type ReadStatus = Arc<dyn Fn(&Path, &dyn Fn() -> bool) -> Option<GitStatus> + Send + Sync>;
-
-/// Where a read is, and whether it is still waited for.
-struct Stage(AtomicU8);
-
-impl Stage {
-    /// Reading the entries.
-    const READING: u8 = 0;
-    /// Reading the entries; not waited for any more.
-    const READING_UNWAITED: u8 = 1;
-    /// Running git.
-    const GIT: u8 = 2;
-    /// git stopped (or not started): not waited for when it was due.
-    const GIT_STOPPED: u8 = 3;
-
-    fn swap(&self, from: u8, to: u8) -> bool {
-        self.0
-            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    /// Not waited for: git stops, or does not start.
-    fn cancel(&self) {
-        let _ = self.swap(Self::READING, Self::READING_UNWAITED)
-            || self.swap(Self::GIT, Self::GIT_STOPPED);
-    }
-
-    /// Waited for again: whether its answer will do (its git was not
-    /// stopped).
-    fn resume(&self) -> bool {
-        self.swap(Self::READING_UNWAITED, Self::READING)
-            || matches!(self.0.load(Ordering::Acquire), Self::READING | Self::GIT)
-    }
-
-    /// The entries are read: whether git may run (it is still waited
-    /// for, perhaps again).
-    fn start_git(&self) -> bool {
-        let mut seen = self.0.load(Ordering::Acquire);
-        loop {
-            match self.start_git_from(seen) {
-                Ok(run) => return run,
-                Err(now) => seen = now,
-            }
-        }
-    }
-
-    /// One try of [`Stage::start_git`], `seen` being the stage last seen:
-    /// `Err` with the stage now if it changed meanwhile (chosen again or
-    /// left), to be tried again.
-    fn start_git_from(&self, seen: u8) -> Result<bool, u8> {
-        let to = if seen == Self::READING {
-            Self::GIT
-        } else {
-            Self::GIT_STOPPED
-        };
-        self.0
-            .compare_exchange(seen, to, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| to == Self::GIT)
-    }
-
-    fn git_stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::GIT_STOPPED
-    }
-}
-
-/// What reading a folder gave: its entries and its git status.
-type Read = io::Result<(Vec<Entry>, Option<GitStatus>)>;
+/// What reading a folder gave: its entries.
+type Read = io::Result<Vec<Entry>>;
 
 /// Folders read at the same time at most, those that never came back
 /// included (a dead NFS server keeps them).
@@ -424,9 +355,6 @@ pub const MAX_READS: usize = 8;
 struct Reading {
     path: PathBuf,
     rx: Receiver<Read>,
-    /// Whether it is still waited for; a read whose git was stopped is
-    /// not used again (its folder chosen again is read anew).
-    stage: Arc<Stage>,
 }
 
 /// A local folder waiting to be shown in the active pane.
@@ -473,8 +401,6 @@ pub struct DirOpen {
     pub agent: Option<AgentGo>,
     /// Reads instead of the pane's filesystem (tests make it slow).
     pub read: Option<ReadDir>,
-    /// Reads the git status instead of `git` (tests use a fake one).
-    pub status: Option<ReadStatus>,
     /// Read on a thread of its own (off in tests: on the spot).
     pub threaded: bool,
 }
@@ -486,7 +412,6 @@ impl Default for DirOpen {
             reads: Vec::new(),
             agent: None,
             read: None,
-            status: None,
             threaded: !cfg!(test),
         }
     }
@@ -568,17 +493,14 @@ impl App {
             agent: self.background.dir_open.agent.clone(),
             name: name.clone(),
         });
-        // The reads of other folders are not waited for any more.
-        self.cancel_unwaited_reads();
         // Read already (a folder that did not answer, chosen again): its
-        // answer is waited for, on no other thread, unless its git was
-        // stopped (the entries came: the folder answers).
+        // answer is waited for, on no other thread.
         if self
             .background
             .dir_open
             .reads
             .iter()
-            .any(|r| r.path == path && r.stage.resume())
+            .any(|r| r.path == path)
         {
             return;
         }
@@ -591,35 +513,26 @@ impl App {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let stage = Arc::new(Stage(AtomicU8::new(Stage::READING)));
-        self.background.dir_open.reads.push(Reading {
+        let reading = Reading {
             path: path.clone(),
             rx,
-            stage: Arc::clone(&stage),
-        });
-        let stage_kept = Arc::clone(&stage);
+        };
         let read = self.background.dir_open.read.clone();
-        let status = self.background.dir_open.status.clone();
         let thread_path = path.clone();
+        // Only the entries: the git status is read once the folder is
+        // shown ([`crate::app::Pane::show_read`]), so that a slow git
+        // does not hold up the listing.
         let work = move || {
             let path = thread_path;
-            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let entries = match &read {
-                    Some(read) => read(&path)?,
-                    None => fs.read_dir(&path)?,
-                };
-                let stopped = || stage.git_stopped();
-                let git = match &status {
-                    _ if !stage.start_git() => None,
-                    Some(status) => status(&path, &stopped),
-                    None => git::read_status_until(&path, &stopped),
-                };
-                Ok((entries, git))
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &read {
+                Some(read) => read(&path),
+                None => fs.read_dir(&path),
             }))
             .unwrap_or_else(|_| Err(io::Error::other("the folder could not be read")));
             let _ = tx.send(got);
         };
         if !self.background.dir_open.threaded {
+            self.background.dir_open.reads.push(reading);
             work();
             self.poll_dir_open();
             return;
@@ -627,13 +540,12 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("kura-dir-open".into())
             .spawn(work);
-        if let Err(e) = spawned {
-            self.background
-                .dir_open
-                .reads
-                .retain(|r| !Arc::ptr_eq(&r.stage, &stage_kept));
-            self.background.dir_open.opening = None;
-            self.notify_error(fs_error_message(&e, &path));
+        match spawned {
+            Ok(_) => self.background.dir_open.reads.push(reading),
+            Err(e) => {
+                self.background.dir_open.opening = None;
+                self.notify_error(fs_error_message(&e, &path));
+            }
         }
     }
 
@@ -654,9 +566,7 @@ impl App {
                     Err(io::Error::other("the folder could not be read"))
                 }
             };
-            // A read whose git was stopped is not the one waited for: the
-            // folder chosen again is read anew.
-            if waited.as_deref() == Some(r.path.as_path()) && !r.stage.git_stopped() {
+            if waited.as_deref() == Some(r.path.as_path()) {
                 got = Some(read);
             }
             false
@@ -680,7 +590,6 @@ impl App {
             // Went elsewhere meanwhile: what is read is not shown.
             let name = o.name.clone();
             self.background.dir_open.opening = None;
-            self.cancel_unwaited_reads();
             self.notify_info(tf!(
                 "Did not open {name}: the pane moved meanwhile",
                 "{name} を開かなかった: その間にペインが動いた"
@@ -696,7 +605,7 @@ impl App {
         let path = o.location.path().to_path_buf();
         let now = Instant::now();
         match got {
-            Ok((entries, git)) => {
+            Ok(entries) => {
                 self.background.dir_checks.learn(&path, true, now);
                 // A dialog or list was opened meanwhile: not taken from
                 // under it.
@@ -714,7 +623,8 @@ impl App {
                 if let Some(i) = o.history {
                     pane.history.set_index(i);
                 }
-                pane.show_read(o.fs, o.location, entries, git);
+                // Listed now; its git status comes later.
+                pane.show_read(o.fs, o.location, entries);
                 // The cursor is on another entry now: the preview may
                 // show it to an AI only if it may use it.
                 if let Some(agent) = &o.agent {
@@ -760,24 +670,8 @@ impl App {
             return false;
         };
         let name = o.name;
-        self.cancel_unwaited_reads();
         self.notify_info(tf!("Stopped opening {name}", "{name} を開くのを止めた"));
         true
-    }
-
-    /// Stop the git of the reads not waited for.
-    fn cancel_unwaited_reads(&self) {
-        let waited = self
-            .background
-            .dir_open
-            .opening
-            .as_ref()
-            .map(|o| o.location.path());
-        for r in &self.background.dir_open.reads {
-            if waited != Some(r.path.as_path()) {
-                r.stage.cancel();
-            }
-        }
     }
 }
 

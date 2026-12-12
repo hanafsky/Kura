@@ -196,30 +196,63 @@ fn a_late_status_of_a_folder_left_is_dropped() {
 }
 
 #[test]
-fn a_late_status_does_not_overwrite_a_folder_read_with_its_own() {
+fn a_late_status_does_not_overwrite_a_folder_read_in_the_background() {
     let tmp = tree();
     let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
     let held = Held::new(false);
     let live = Arc::new(AtomicUsize::new(0));
     let mut pane = pane_in(&a, held.read(status), &live);
     pane.refresh().unwrap();
-    // A folder read in the background with its git status
-    // ([`crate::dir_check`]).
+    // A folder whose entries were read in the background
+    // ([`crate::dir_check`]): its own status is asked for.
     let entries = LocalFs.read_dir(&b).unwrap();
-    pane.show_read(
-        Arc::new(LocalFs),
-        Location::Local(b),
-        entries,
-        Some(status("read-with-it")),
-    );
-    assert!(!pane.git_loading());
+    pane.show_read(Arc::new(LocalFs), Location::Local(b.clone()), entries);
+    assert_eq!(pane.git, None);
+    assert!(pane.git_loading());
 
     held.go(&a);
+    for _ in 0..5 {
+        let _ = pane.poll_git();
+    }
+    held.go(&b);
+    poll_until(&mut pane, |p| p.git.is_some());
+    assert_eq!(branch(&pane), Some("b"));
     assert!(threads_end(&live));
     for _ in 0..5 {
         let _ = pane.poll_git();
     }
-    assert_eq!(branch(&pane), Some("read-with-it"));
+    assert_eq!(branch(&pane), Some("b"));
+}
+
+#[test]
+fn a_folder_read_in_the_background_away_from_the_local_disk_runs_no_git() {
+    let tmp = tree();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    let held = Held::new(true);
+    let live = Arc::new(AtomicUsize::new(0));
+    let mut pane = pane_in(&a, held.read(status), &live);
+    pane.git = Some(status("old"));
+    // An ssh host, then inside an archive (read here through the local
+    // disk).
+    let away = [
+        Location::Remote {
+            host: "h".into(),
+            path: b.clone(),
+        },
+        Location::Archive {
+            outer: Box::new(Location::Local(tmp.path().join("x.zip"))),
+            path: b.clone(),
+        },
+    ];
+    for location in away {
+        let entries = LocalFs.read_dir(&b).unwrap();
+        pane.show_read(Arc::new(LocalFs), location, entries);
+        assert!(!pane.git_loading());
+        assert!(!pane.git_column());
+        assert_eq!(pane.git, None);
+    }
+    assert!(threads_end(&live));
+    assert_eq!(held.calls(), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -712,10 +745,10 @@ fn entering_a_folder_whose_git_ran_out_of_time_reads_it_at_once() {
     pane.git_load.limit = Duration::from_millis(100);
     pane.refresh().unwrap();
     poll_until(&mut pane, |p| !p.git_load.running_for_test());
-    // Gone to `b` read with its git status ([`crate::dir_check`]: no
-    // git of the pane runs there), and back.
+    // Gone to `b`, read in the background ([`crate::dir_check`]), and
+    // back.
     let entries = LocalFs.read_dir(&b).unwrap();
-    pane.show_read(Arc::new(LocalFs), Location::Local(b), entries, None);
+    pane.show_read(Arc::new(LocalFs), Location::Local(b), entries);
     pane.change_dir(a).unwrap();
     // Started on the spot, not put off.
     assert!(pane.git_load.running_for_test());

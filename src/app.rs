@@ -544,50 +544,26 @@ impl Pane {
     /// Nothing changes if the directory cannot be read.
     pub fn open(&mut self, fs: Arc<dyn Fs>, location: Location) -> io::Result<()> {
         let entries = fs.read_dir(location.path())?;
-        let in_repo = self.git_column();
-        // In tests, on the spot; else in the background, below.
-        let git = location
-            .local_path()
-            .filter(|_| !self.git_load.threaded)
-            .and_then(|dir| self.git_load.read_now(dir));
-        self.show_listing(fs, location, entries, git);
-        if !self.git_load.threaded {
-            self.settle_filters(false);
-        }
-        if self.git_load.threaded {
-            self.git_expected = in_repo;
-            self.read_git();
-        }
+        self.show_read(fs, location, entries);
         Ok(())
     }
 
-    /// Show `entries` read from `location` through `fs` (with its git
-    /// status), sorted and filtered with the pane's settings: the second
-    /// half of [`Pane::open`], for a folder read in the background
-    /// ([`crate::dir_check`]).
-    pub fn show_read(
-        &mut self,
-        fs: Arc<dyn Fs>,
-        location: Location,
-        entries: Vec<Entry>,
-        git: Option<GitStatus>,
-    ) {
-        self.show_listing(fs, location, entries, git);
-        self.settle_filters(false);
-    }
-
-    /// [`Pane::show_read`], the git status left to come or not.
-    fn show_listing(
-        &mut self,
-        fs: Arc<dyn Fs>,
-        location: Location,
-        mut entries: Vec<Entry>,
-        git: Option<GitStatus>,
-    ) {
+    /// Show `entries` read from `location` through `fs`, sorted and
+    /// filtered with the pane's settings: the second half of
+    /// [`Pane::open`], also for a folder read in the background
+    /// ([`crate::dir_check`]). Its git status comes later
+    /// ([`Pane::read_git`]); the marks of the folder shown before are
+    /// not kept, and `M` / `i` waiting for a status go on waiting.
+    pub fn show_read(&mut self, fs: Arc<dyn Fs>, location: Location, mut entries: Vec<Entry>) {
+        let in_repo = self.git_column();
         sort_entries(&mut entries, self.sort, self.reverse, self.dirs_first);
         // What was asked for the folder shown before is not for this one.
         self.git_load.forget();
-        self.git = git;
+        // In tests, on the spot; else in the background, below.
+        self.git = location
+            .local_path()
+            .filter(|_| !self.git_load.threaded)
+            .and_then(|dir| self.git_load.read_now(dir));
         self.git_expected = false;
         if let Some(dir) = location.local_path() {
             self.last_local = Some(dir.to_path_buf());
@@ -601,6 +577,12 @@ impl Pane {
         self.items = self.filtered(entries);
         self.selected = 0;
         self.marked.clear();
+        if self.git_load.threaded {
+            self.git_expected = in_repo;
+            self.read_git();
+        } else {
+            self.settle_filters(false);
+        }
     }
 
     /// Move to the parent directory and put the cursor on the directory we
