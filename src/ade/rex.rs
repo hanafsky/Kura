@@ -12,10 +12,14 @@
 //!   agent. Rex tells the foreground process of a block with the block
 //!   method `process` (`rex block call -b BLOCK process`): its name, the
 //!   path it was started through, its first argument, the script an
-//!   interpreter runs, and its working directory ([`process_agent`]).
+//!   interpreter runs, and its working directory ([`process_agent`]). Only
+//!   the foreground process counts: text typed into a block goes to it.
 //! - Text goes in with `rex send -b BLOCK -- TEXT` (typed as it is, no
 //!   Enter), never through a shell. Text with control characters is
-//!   refused, as in tmux ([`super::tmux::check_text`]).
+//!   refused, as in tmux ([`super::tmux::check_text`]). The foreground
+//!   process is asked again just before typing.
+//! - Looking for the agents is bounded in all, not only per call: `W`
+//!   waits for it on the event loop ([`AGENTS_TIMEOUT`]).
 //!
 //! Rex has no way to tell kura that an agent finished its turn (a block's
 //! `program_status` only holds what a program reported itself with OSC
@@ -36,8 +40,11 @@ const REX_REQUEST_TIMEOUT: &str = "1s";
 /// The most blocks asked for their process, and how many at a time.
 const MAX_BLOCKS: usize = 64;
 const AT_A_TIME: usize = 8;
-/// How long looking through the blocks may take in all.
-const SCAN_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long looking for the agents may take in all (the list and every
+/// block's process): for `Y`, which asks on a background thread, and for
+/// [`Sink::agents`], which `W` waits for.
+const TARGETS_TIMEOUT: Duration = Duration::from_secs(4);
+const AGENTS_TIMEOUT: Duration = Duration::from_secs(1);
 /// The longest block or window id taken.
 const MAX_ID: usize = 128;
 /// The block type of a terminal.
@@ -58,7 +65,8 @@ pub struct RexEnv {
 
 /// Rex from `REX_BLOCK` (needed: without its own block, kura can tell
 /// neither its session nor which block not to type into), `REX_SERVER` and
-/// `REX_BIN_DIR`.
+/// `REX_BIN_DIR` (used only when it is an absolute path; else `rex` is
+/// looked up on `PATH`).
 pub fn detect(
     block: Option<&str>,
     server: Option<&str>,
@@ -71,7 +79,9 @@ pub fn detect(
     }
     is_block_id(block).then(|| RexEnv {
         program: filled(bin_dir)
-            .map_or_else(|| PathBuf::from("rex"), |d| PathBuf::from(d).join("rex")),
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute())
+            .map_or_else(|| PathBuf::from("rex"), |d| d.join("rex")),
         server: filled(server).map(String::from),
         block_id: block.to_string(),
         send_confirm_always: confirm_always,
@@ -153,25 +163,17 @@ fn kind_of(process: &Value) -> Option<&'static str> {
         .or_else(|| agent_kind(s("name")?, true))
 }
 
-/// The agent running in a block, from the reply of its `process` method:
-/// its kind and working directory. The foreground process is looked at
-/// first, then the processes that started it (`ancestors`, nearest first):
-/// an agent stays the block's agent while a command it started is in
-/// front. `None` when no agent runs there (or the reply does not fit).
+/// The agent in front of a block, from the reply of its `process` method:
+/// its kind and working directory. Only the foreground process counts, as
+/// with tmux: what kura types goes to that program, so a block where an
+/// agent has put an editor, a pager or a shell in front is not a target
+/// (`@b` typed into vim would run a macro). `None` when no agent is in
+/// front (or the reply does not fit).
 pub fn process_agent(out: &str) -> Option<(&'static str, Option<PathBuf>)> {
     let v: Value = serde_json::from_str(out).ok()?;
-    let ancestors = v
-        .get("ancestors")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    v.get("foreground")
-        .into_iter()
-        .chain(ancestors.iter().take(16))
-        .find_map(|p| {
-            let cwd = p.get("cwd").and_then(Value::as_str).map(PathBuf::from);
-            Some((kind_of(p)?, cwd))
-        })
+    let p = v.get("foreground")?;
+    let cwd = p.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+    Some((kind_of(p)?, cwd))
 }
 
 /// The agents among the blocks; `probe` gives the agent of one block
@@ -246,10 +248,15 @@ impl RexEnv {
         args
     }
 
-    fn rex(&self, args: &[String]) -> Result<String, String> {
+    /// Run `rex`, giving up at `deadline` (and after [`REX_TIMEOUT`]).
+    fn rex(&self, args: &[String], deadline: Instant) -> Result<String, String> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("rex did not respond".into());
+        }
         let program = self.program.to_string_lossy();
         // The path of the command says nothing in the status line.
-        super::tmux::run(&program, args, REX_TIMEOUT).map_err(|e| {
+        super::tmux::run(&program, args, left.min(REX_TIMEOUT)).map_err(|e| {
             match e.strip_prefix(program.as_ref()) {
                 Some(rest) => format!("rex{rest}"),
                 None => e,
@@ -258,9 +265,13 @@ impl RexEnv {
     }
 
     /// The agent in each of `rows` (same order), asking a few blocks at a
-    /// time and giving up on the rest after [`SCAN_TIMEOUT`].
-    fn probe_all(&self, rows: &[BlockRow]) -> Vec<Option<(&'static str, Option<PathBuf>)>> {
-        let deadline = Instant::now() + SCAN_TIMEOUT;
+    /// time. Every question ends at `deadline`, so the wait for a group of
+    /// them does too; the blocks not asked by then are not agents.
+    fn probe_all(
+        &self,
+        rows: &[BlockRow],
+        deadline: Instant,
+    ) -> Vec<Option<(&'static str, Option<PathBuf>)>> {
         let mut found = Vec::with_capacity(rows.len());
         for chunk in rows.chunks(AT_A_TIME) {
             if Instant::now() >= deadline {
@@ -273,8 +284,8 @@ impl RexEnv {
                         scope.spawn(|| {
                             // A block that cannot be asked is not an agent.
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                let out = self.rex(&self.process_args(&row.block_id)).ok()?;
-                                process_agent(&out)
+                                let args = self.process_args(&row.block_id);
+                                process_agent(&self.rex(&args, deadline).ok()?)
                             }))
                             .unwrap_or_default()
                         })
@@ -287,9 +298,11 @@ impl RexEnv {
         found
     }
 
-    /// The agents of kura's session, and where kura sits in it.
-    fn scan(&self) -> Result<(Vec<Agent>, Location), String> {
-        let rows = parse_blocks(&self.rex(&self.list_args())?)?;
+    /// The agents of kura's session, and where kura sits in it, within
+    /// `budget` in all.
+    fn scan(&self, budget: Duration) -> Result<(Vec<Agent>, Location), String> {
+        let deadline = Instant::now() + budget;
+        let rows = parse_blocks(&self.rex(&self.list_args(), deadline)?)?;
         let here = Location {
             pane: Some(self.block_id.clone()),
             workspace: None,
@@ -303,7 +316,7 @@ impl RexEnv {
             .into_iter()
             .filter(|r| r.block_id != self.block_id)
             .collect();
-        let found = self.probe_all(&others);
+        let found = self.probe_all(&others, deadline);
         let agents = block_agents(&others, |row| {
             let i = others.iter().position(|r| r.block_id == row.block_id)?;
             found.get(i).cloned().flatten()
@@ -328,11 +341,12 @@ impl Sink for RexEnv {
     }
 
     fn agents(&self) -> Result<Vec<Agent>, String> {
-        self.scan().map(|(agents, _)| agents)
+        // `W` waits for this on the event loop: a short limit.
+        self.scan(AGENTS_TIMEOUT).map(|(agents, _)| agents)
     }
 
     fn targets(&self) -> Result<Targets, String> {
-        let (agents, here) = self.scan()?;
+        let (agents, here) = self.scan(TARGETS_TIMEOUT)?;
         Ok(Targets {
             agents: targets_at(agents, &here),
             refused: None,
@@ -347,7 +361,15 @@ impl Sink for RexEnv {
         if agent.pane_id == self.block_id {
             return Err("rex: kura's own block; nothing was typed".into());
         }
-        self.rex(&self.send_args(&agent.pane_id, text)).map(|_| ())
+        let deadline = Instant::now() + REX_TIMEOUT;
+        // What is in front may have changed since the agents were listed
+        // (the agent opened an editor, or ended): asked again.
+        let front = self.rex(&self.process_args(&agent.pane_id), deadline)?;
+        if process_agent(&front).is_none() {
+            return Err("rex: the agent is not in front of its block; nothing was typed".into());
+        }
+        self.rex(&self.send_args(&agent.pane_id, text), deadline)
+            .map(|_| ())
     }
 
     fn send_confirm_always(&self) -> bool {
@@ -396,6 +418,12 @@ pub mod tests {
         let bare = detect(Some(OWN), None, Some(" "), false).unwrap();
         assert_eq!(bare.program, PathBuf::from("rex"));
         assert_eq!(bare.server, None);
+        // A `REX_BIN_DIR` that is not absolute would name a command
+        // relative to the folder kura is in: not used.
+        for dir in ["bin", ".", "./rex-bin", "../x", "~/bin"] {
+            let found = detect(Some(OWN), None, Some(dir), false).unwrap();
+            assert_eq!(found.program, PathBuf::from("rex"), "{dir}");
+        }
     }
 
     #[test]
@@ -493,6 +521,17 @@ pub mod tests {
             ),
             Some(("claude", Some(PathBuf::from("/w"))))
         );
+        // Claude Code as Rex 1.0.1 shows it: no paths.
+        assert_eq!(
+            agent(
+                r#"{"pid":1,"user_id":501,"name":"claude.exe","path":null,"invoked_path":null,"argv0":"claude","cwd":"/w"}"#
+            ),
+            Some(("claude", Some(PathBuf::from("/w"))))
+        );
+        assert_eq!(
+            agent(r#"{"pid":1,"user_id":501,"name":"claude.exe","argv0":"claude"}"#),
+            Some(("claude", None))
+        );
         // ... and when only the name is known.
         assert_eq!(
             agent(r#"{"pid":1,"user_id":501,"name":"2.0.14"}"#),
@@ -528,20 +567,18 @@ pub mod tests {
     }
 
     #[test]
-    fn an_agent_keeps_its_block_while_its_command_is_in_front() {
-        let out = r#"{"last_exit":null,
-            "foreground":{"pid":3,"user_id":501,"name":"cargo","cwd":"/proj/sub"},
-            "ancestors":[{"pid":2,"user_id":501,"name":"claude","cwd":"/proj"},
-                         {"pid":1,"user_id":0,"name":"login"}]}"#;
-        assert_eq!(
-            process_agent(out),
-            Some(("claude", Some(PathBuf::from("/proj"))))
-        );
-        // A shell that started nothing of the kind.
-        let out = r#"{"last_exit":null,
-            "foreground":{"pid":3,"user_id":501,"name":"vim"},
-            "ancestors":[{"pid":2,"user_id":501,"name":"zsh"}]}"#;
-        assert_eq!(process_agent(out), None);
+    fn a_block_is_no_target_while_the_agent_has_something_else_in_front() {
+        // What kura types goes to the foreground program: vim would take
+        // `@b` as a macro.
+        for front in ["vim", "less", "zsh", "cargo"] {
+            let out = format!(
+                r#"{{"last_exit":null,
+                "foreground":{{"pid":3,"user_id":501,"name":"{front}","cwd":"/proj/sub"}},
+                "ancestors":[{{"pid":2,"user_id":501,"name":"claude","cwd":"/proj"}},
+                             {{"pid":1,"user_id":0,"name":"login"}}]}}"#
+            );
+            assert_eq!(process_agent(&out), None, "{front}");
+        }
     }
 
     #[test]
@@ -621,6 +658,7 @@ pub mod tests {
     dir=$(dirname "$0")
     [ -f "$dir/down" ] && { echo "Error: no Rex server is running, and autostart is disabled" >&2; exit 4; }
     [ -f "$dir/stuck" ] && exec sleep 30
+case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; esac
     block= ; what= ; prev= ; text= ; dashes=
     for a in "$@"; do
       if [ -n "$dashes" ]; then text=$a; continue; fi
@@ -851,6 +889,7 @@ pub mod tests {
                 "rex: Error: no Rex server is running, and autostart is disabled"
             );
             assert!(s.env.send_text(&agent, "@a ").is_err());
+            assert_eq!(fake.sent(), [] as [String; 0]);
             fake.down(false);
             // No `rex` at all.
             let none = RexEnv {
@@ -864,6 +903,61 @@ pub mod tests {
             let start = Instant::now();
             assert_eq!(s.env.targets().unwrap_err(), "rex did not respond");
             assert!(start.elapsed() < REX_TIMEOUT + Duration::from_secs(3));
+        }
+
+        #[test]
+        fn listing_the_agents_ends_in_time_however_many_blocks_hang() {
+            let Some(fake) = FakeRex::start() else {
+                return;
+            };
+            // Several groups of blocks, none of which answers.
+            let ids: Vec<String> = (0..AT_A_TIME * 3)
+                .map(|i| format!("block:{i:04}"))
+                .collect();
+            let claude = r#"{"pid":1,"user_id":501,"name":"claude"}"#;
+            let mut blocks: Vec<(&str, &str, &str)> =
+                ids.iter().map(|id| (id.as_str(), WIN_B, claude)).collect();
+            blocks.push((OWN, WIN_A, claude));
+            fake.blocks(&blocks);
+            assert_eq!(fake.env().agents().unwrap().len(), ids.len());
+            std::fs::write(fake.file("stuck-process"), "").unwrap();
+            // `W` waits for this on the event loop.
+            let start = Instant::now();
+            assert_eq!(fake.env().agents().unwrap(), []);
+            let took = start.elapsed();
+            assert!(
+                took < AGENTS_TIMEOUT + Duration::from_millis(700),
+                "{took:?}"
+            );
+            // The list itself hanging is an error, as soon.
+            std::fs::write(fake.file("stuck"), "").unwrap();
+            let start = Instant::now();
+            assert_eq!(fake.env().agents().unwrap_err(), "rex did not respond");
+            let took = start.elapsed();
+            assert!(
+                took < AGENTS_TIMEOUT + Duration::from_millis(700),
+                "{took:?}"
+            );
+        }
+
+        #[test]
+        fn nothing_is_typed_once_the_agent_is_no_longer_in_front() {
+            let Some(fake) = FakeRex::start() else {
+                return;
+            };
+            let s = fake.with_agent(Path::new("/proj"));
+            let agent = s.env.targets().unwrap().agents.remove(0);
+            // The agent opened an editor while the dialog was up.
+            fake.blocks(&[
+                (OWN, WIN_A, r#"{"pid":1,"user_id":501,"name":"kura"}"#),
+                (AGENT, WIN_B, r#"{"pid":9,"user_id":501,"name":"vim"}"#),
+            ]);
+            let err = s.env.send_text(&agent, "@b ").unwrap_err();
+            assert!(err.contains("not in front"), "{err}");
+            // ... or its block is gone.
+            std::fs::remove_file(fake.process_file(AGENT)).unwrap();
+            assert!(s.env.send_text(&agent, "@b ").is_err());
+            assert_eq!(fake.sent(), [] as [String; 0]);
         }
     }
 }

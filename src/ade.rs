@@ -226,6 +226,8 @@ pub struct AdeVars {
     pub rex_block: Option<String>,
     pub rex_server: Option<String>,
     pub rex_bin_dir: Option<String>,
+    /// `TERM_PROGRAM`: the terminal kura runs in, where it says so.
+    pub term_program: Option<String>,
     pub send_confirm: Option<String>,
     /// Whether `TMUX_PANE` is the terminal kura runs in (its tty), when
     /// that was asked ([`Ade::from_env`]); `None`: not asked or unknown.
@@ -247,6 +249,7 @@ impl AdeVars {
             rex_block: var("REX_BLOCK"),
             rex_server: var("REX_SERVER"),
             rex_bin_dir: var("REX_BIN_DIR"),
+            term_program: var("TERM_PROGRAM"),
             send_confirm: crate::config::env_or("KURA_SEND_CONFIRM"),
             tmux_pane_is_kuras: None,
         }
@@ -265,7 +268,10 @@ impl AdeVars {
 /// terminal kura runs in (`tmux_pane_is_kuras`: tmux runs inside the `hc`
 /// terminal, and kura in one of its panes). Rex comes last: it is the
 /// outermost terminal, so herdr, Herdr.app or tmux started in one of its
-/// blocks keep `REX_BLOCK` and still win. Empty values count as unset.
+/// blocks keep `REX_BLOCK` and still win. Other terminals started from a
+/// Rex block (an editor's built-in terminal, another ADE) hand `REX_BLOCK`
+/// down as well, so Rex is not used where `TERM_PROGRAM` names another
+/// terminal ([`inherited_rex`]). Empty values count as unset.
 pub fn detect(vars: &AdeVars) -> Ade {
     fn set(v: &Option<String>) -> Option<String> {
         v.as_deref()
@@ -302,6 +308,9 @@ pub fn detect(vars: &AdeVars) -> Ade {
     if let Some(env) = tmux {
         return Ade::Tmux(env);
     }
+    if inherited_rex(set(&vars.term_program).as_deref()) {
+        return Ade::None;
+    }
     cfg!(unix)
         .then(|| {
             rex::detect(
@@ -313,6 +322,15 @@ pub fn detect(vars: &AdeVars) -> Ade {
         })
         .flatten()
         .map_or(Ade::None, Ade::Rex)
+}
+
+/// Whether `REX_BLOCK` was only handed down to another terminal: Rex sets
+/// `TERM_PROGRAM=rex` in its blocks, and a terminal started from one (Orca,
+/// T3 Code, VS Code, ...) sets its own name. There kura is not in the Rex
+/// block, and `Y` must not type into the agents of the Rex session around
+/// it. Without `TERM_PROGRAM` nothing says so, and `REX_BLOCK` is believed.
+pub fn inherited_rex(term_program: Option<&str>) -> bool {
+    term_program.is_some_and(|t| !t.trim().eq_ignore_ascii_case("rex"))
 }
 
 /// `KURA_SEND_CONFIRM`: only `always` (surrounding blanks aside) turns the
@@ -931,6 +949,7 @@ pub mod tests {
             rex_block: get("REX_BLOCK"),
             rex_server: get("REX_SERVER"),
             rex_bin_dir: get("REX_BIN_DIR"),
+            term_program: get("TERM_PROGRAM"),
             send_confirm: get("KURA_SEND_CONFIRM"),
             tmux_pane_is_kuras: None,
         }
@@ -1123,6 +1142,22 @@ pub mod tests {
         assert!(matches!(detect(&vars(&in_hc)), Ade::HerdrCore { .. }));
         // A tmux that is not usable (no pane of kura's own) leaves Rex.
         assert!(matches!(detect(&vars(&[rex[0], tmux[0]])), Ade::Rex(_)));
+        // A terminal started from a Rex block keeps `REX_BLOCK` but names
+        // itself: kura is not in that block.
+        for other in ["Orca", "t3code", "vscode", "Apple_Terminal", "ghostty"] {
+            let inherited = [rex[0], rex[1], rex[2], ("TERM_PROGRAM", other)];
+            assert_eq!(detect(&vars(&inherited)), Ade::None, "{other}");
+        }
+        for own in ["rex", "Rex", " rex ", ""] {
+            let inside = [rex[0], rex[1], ("TERM_PROGRAM", own)];
+            assert!(matches!(detect(&vars(&inside)), Ade::Rex(_)), "{own:?}");
+        }
+        assert!(!inherited_rex(None));
+        assert!(!inherited_rex(Some("rex")));
+        assert!(inherited_rex(Some("vscode")));
+        // `TERM_PROGRAM` decides nothing for tmux and herdr.
+        let tmux_named = [tmux[0], tmux[1], ("TERM_PROGRAM", "vscode")];
+        assert!(matches!(detect(&vars(&tmux_named)), Ade::Tmux(_)));
         // Without kura's own block, or with something that is not a block
         // id, Rex is not used.
         assert_eq!(detect(&vars(&rex[1..])), Ade::None);
