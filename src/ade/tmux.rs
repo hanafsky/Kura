@@ -479,6 +479,17 @@ impl Sink for TmuxEnv {
 /// after `timeout`: the program runs in a process group of its own, which
 /// is killed then.
 pub(super) fn run(program: &str, args: &[String], timeout: Duration) -> Result<String, String> {
+    run_until(program, args, timeout, &|| false)
+}
+
+/// [`run`], also giving up (and killing the process group) once `stopped`
+/// says so: what asked is no longer waited for.
+pub(super) fn run_until(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    stopped: super::Stopped<'_>,
+) -> Result<String, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -525,6 +536,12 @@ pub(super) fn run(program: &str, args: &[String], timeout: Duration) -> Result<S
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("{program} did not respond"));
+            }
+            Ok(None) if stopped() => {
+                crate::cleanup::kill_group(pgid);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program} was stopped"));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
             Err(e) => return Err(format!("{program}: {e}")),

@@ -142,6 +142,11 @@ pub struct Survey {
     pub unasked: usize,
 }
 
+/// Tells a search on a background thread that its answer is no longer
+/// waited for (the worktree list was closed or read again): it may end
+/// early, with any result.
+pub type Stopped<'a> = &'a (dyn Fn() -> bool + Sync);
+
 /// An ADE that kura can list agents in and type into.
 ///
 /// Each call talks to the ADE and waits for it, bounded by a short time
@@ -157,8 +162,9 @@ pub trait Sink: Send {
     /// Every agent the ADE knows, unfiltered.
     fn agents(&self) -> Result<Vec<Agent>, String>;
     /// [`Sink::agents`] for `W`, with how many panes ran out of time
-    /// before they were asked (none where one call lists them all).
-    fn survey(&self) -> Result<Survey, String> {
+    /// before they were asked (none where one call lists them all). An
+    /// ADE that asks many times ends early once `stopped` says so.
+    fn survey(&self, _stopped: Stopped<'_>) -> Result<Survey, String> {
         Ok(Survey {
             agents: self.agents()?,
             unasked: 0,

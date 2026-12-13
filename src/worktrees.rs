@@ -27,13 +27,14 @@ use crate::i18n::{tt, Tr};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::ade::{Ade, Feature, Sink};
+use crate::ade::{Ade, Feature, Sink, Stopped};
 use crate::app::{fs_error_message, App};
 use crate::mode::Mode;
 use crate::watch;
@@ -179,7 +180,8 @@ pub struct Listed {
 }
 
 /// The agents of the terminal kura runs in, with their working directory.
-fn ade_agents(ade: &Ade) -> Result<Listed, String> {
+/// Once `stopped`, nobody waits for them.
+fn ade_agents(ade: &Ade, stopped: Stopped<'_>) -> Result<Listed, String> {
     match ade {
         Ade::HerdrCore { terminal_id } => {
             let out = run_with_timeout(Command::new("hc").args(["ls", "--json"]), HC_TIMEOUT)?;
@@ -191,7 +193,7 @@ fn ade_agents(ade: &Ade) -> Result<Listed, String> {
             })
         }
         _ => match ade.sink() {
-            Some(sink) => sink_agents(sink.as_ref()),
+            Some(sink) => sink_agents(sink.as_ref(), stopped),
             None => Ok(Listed::default()),
         },
     }
@@ -199,12 +201,12 @@ fn ade_agents(ade: &Ade) -> Result<Listed, String> {
 
 /// The agents `sink` knows, with their working directory: every agent but
 /// kura's own pane.
-fn sink_agents(sink: &dyn Sink) -> Result<Listed, String> {
+fn sink_agents(sink: &dyn Sink, stopped: Stopped<'_>) -> Result<Listed, String> {
     if !sink.supports(Feature::WorktreeAgents) {
         return Ok(Listed::default());
     }
     let own = sink.location().pane;
-    let found = sink.survey()?;
+    let found = sink.survey(stopped)?;
     Ok(Listed {
         agents: found
             .agents
@@ -222,7 +224,7 @@ fn sink_agents(sink: &dyn Sink) -> Result<Listed, String> {
 }
 
 /// Lists the agents instead of the ADE (tests use a fake one).
-pub type ReadAgents = Arc<dyn Fn() -> Result<Listed, String> + Send + Sync>;
+pub type ReadAgents = Arc<dyn Fn(Stopped<'_>) -> Result<Listed, String> + Send + Sync>;
 
 /// What a lookup brings back; `None`: it panicked.
 type Answer = Option<Result<Listed, String>>;
@@ -245,7 +247,10 @@ fn listed(mode: &mut Mode) -> Option<&mut Vec<Worktree>> {
 ///
 /// At most one thread asks at a time: asked again while one runs (`R`
 /// held down), the next starts when that one ends, and what the older one
-/// brings is dropped.
+/// brings is dropped. The one running is told that it is no longer waited
+/// for (as is the one of a list that was closed), so that an ADE asked
+/// many times (Rex: every block) ends at once and the next need not wait
+/// for the whole of its time.
 pub struct AgentsLoad {
     /// The generation of the newest question.
     generation: u64,
@@ -255,6 +260,8 @@ pub struct AgentsLoad {
     running: bool,
     /// The newest question waits for the running thread to end.
     again: bool,
+    /// Set to tell the thread started last that it is not waited for.
+    cancel: Arc<AtomicBool>,
     tx: Sender<(u64, Answer)>,
     rx: Receiver<(u64, Answer)>,
     /// Lists the agents instead of the ADE (tests use a fake one).
@@ -272,6 +279,7 @@ impl Default for AgentsLoad {
             waiting: false,
             running: false,
             again: false,
+            cancel: Arc::new(AtomicBool::new(false)),
             tx,
             rx,
             read: None,
@@ -302,6 +310,7 @@ impl AgentsLoad {
         self.generation = self.generation.wrapping_add(1);
         self.waiting = false;
         self.again = false;
+        self.cancel.store(true, Ordering::Release);
     }
 }
 
@@ -422,10 +431,14 @@ impl App {
     fn start_worktree_agents(&mut self) {
         let load = &mut self.agent.worktree_agents;
         if load.running {
+            // What it brings is dropped: it need not go on.
+            load.cancel.store(true, Ordering::Release);
             load.again = true;
             return;
         }
         load.again = false;
+        load.cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&load.cancel);
         let (generation, tx) = (load.generation, load.tx.clone());
         let read = load.read.clone();
         let ade = self.agent.ade.clone();
@@ -433,10 +446,11 @@ impl App {
             .name("kura-wt-agents".into())
             .spawn(move || {
                 // A panic here must not reach the terminal (see CLAUDE.md).
+                let stopped = || flag.load(Ordering::Acquire);
                 let answer =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &read {
-                        Some(read) => read(),
-                        None => ade_agents(&ade),
+                        Some(read) => read(&stopped),
+                        None => ade_agents(&ade, &stopped),
                     }))
                     .ok();
                 let _ = tx.send((generation, answer));
@@ -868,6 +882,9 @@ prunable gitdir file points to non-existent location
     /// [`Sink::survey`] waits for the next answer handed to
     /// [`FakeSink::answer`], for as long as it takes.
     struct FakeSink {
+        /// Whether it ends once told that nobody waits (as Rex does); else
+        /// it goes on to its answer (as an ADE asked with one call does).
+        heeds_stop: bool,
         answers: std::sync::Mutex<Receiver<Result<crate::ade::Survey, String>>>,
         /// Tells that a `survey` started waiting.
         asked: std::sync::Mutex<Sender<()>>,
@@ -883,14 +900,26 @@ prunable gitdir file points to non-existent location
         /// An app listing `repo`, in an ADE that answers through the
         /// returned handle.
         fn app(repo: &Path) -> (App, FakeAde) {
+            Self::app_with(repo, false)
+        }
+
+        /// [`FakeAde::app`], in an ADE that ends a search once told that
+        /// nobody waits for it.
+        fn stoppable(repo: &Path) -> (App, FakeAde) {
+            Self::app_with(repo, true)
+        }
+
+        fn app_with(repo: &Path, heeds_stop: bool) -> (App, FakeAde) {
             let (answer, answers) = mpsc::channel();
             let (asked_tx, asked) = mpsc::channel();
             let sink = Arc::new(FakeSink {
+                heeds_stop,
                 answers: std::sync::Mutex::new(answers),
                 asked: std::sync::Mutex::new(asked_tx),
             });
             let mut app = App::with_dir(Picker::halfblocks(), repo.to_path_buf()).unwrap();
-            app.agent.worktree_agents.read = Some(Arc::new(move || sink_agents(sink.as_ref())));
+            app.agent.worktree_agents.read =
+                Some(Arc::new(move |stopped| sink_agents(sink.as_ref(), stopped)));
             (app, FakeAde { answer, asked })
         }
 
@@ -930,12 +959,24 @@ prunable gitdir file points to non-existent location
             true
         }
         fn agents(&self) -> Result<Vec<crate::ade::Agent>, String> {
-            self.survey().map(|found| found.agents)
+            self.survey(&|| false).map(|found| found.agents)
         }
-        fn survey(&self) -> Result<crate::ade::Survey, String> {
+        fn survey(&self, stopped: Stopped<'_>) -> Result<crate::ade::Survey, String> {
             let _ = self.asked.lock().unwrap().send(());
             let answers = self.answers.lock().unwrap();
-            answers.recv().map_err(|e| e.to_string())?
+            if !self.heeds_stop {
+                return answers.recv().map_err(|e| e.to_string())?;
+            }
+            loop {
+                if stopped() {
+                    return Err("stopped".into());
+                }
+                match answers.recv_timeout(Duration::from_millis(1)) {
+                    Ok(answer) => return answer,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
         }
         fn send_text(&self, _: &crate::ade::Agent, _: &str) -> Result<(), String> {
             Err("not in this test".into())
@@ -1035,6 +1076,59 @@ prunable gitdir file points to non-existent location
         ade.asked();
         ade.asked();
         assert!(ade.asked.try_recv().is_err());
+    }
+
+    /// Wait until the thread asking the ADE has ended, without an answer
+    /// being put on the list.
+    fn ended(app: &mut App) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while app.agent.worktree_agents.running {
+            assert!(!app.poll_worktree_agents());
+            assert!(Instant::now() < give_up, "the thread did not end");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn reading_again_stops_the_question_still_out() {
+        let (_tmp, repo, wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::stoppable(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.asked();
+        let _ = app.apply(Cmd::Refresh);
+        // The first question ends on its own, never answered: the one
+        // answer goes to the second, which did not wait for an ADE that
+        // takes its time.
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while app.agent.worktree_agents.started < 2 {
+            assert!(!app.poll_worktree_agents());
+            assert!(Instant::now() < give_up, "the first did not end");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ade.asked();
+        ade.agents(&[("p3", &wt)], 0);
+        settle(&mut app);
+        assert_eq!(agents_of(&app), [vec![], vec!["claude (p3)".to_string()]]);
+        assert_eq!(app.agent.worktree_agents.started, 2);
+    }
+
+    #[test]
+    fn closing_the_list_stops_the_question_still_out() {
+        let (_tmp, repo, wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::stoppable(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.asked();
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        assert!(matches!(app.mode, Mode::Filer));
+        // Never answered, and yet it ends.
+        ended(&mut app);
+        assert!(app.message.is_none());
+        // The list opened again asks at once.
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.asked();
+        ade.agents(&[("p3", &wt)], 0);
+        settle(&mut app);
+        assert_eq!(agents_of(&app), [vec![], vec!["claude (p3)".to_string()]]);
     }
 
     #[test]
@@ -1160,7 +1254,7 @@ prunable gitdir file points to non-existent location
         assert_eq!(msg.level, crate::app::MessageLevel::Error);
         assert_eq!(msg.text, "Cannot list agents: fake: down");
         // A panic on the background thread ends as a message too.
-        app.agent.worktree_agents.read = Some(Arc::new(|| panic!("fake panic")));
+        app.agent.worktree_agents.read = Some(Arc::new(|_| panic!("fake panic")));
         let _ = app.apply(Cmd::Refresh);
         settle(&mut app);
         assert!(matches!(&app.mode, Mode::Worktrees { items, .. } if items.len() == 2));
