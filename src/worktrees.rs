@@ -462,8 +462,8 @@ impl App {
                 let n = listed.unasked;
                 if n > 0 {
                     self.notify_info(tt!(
-                        "Agents: {n} pane(s) could not be asked in time (R: read again)",
-                        "エージェント: {n} 個のペインは時間内に調べられなかった (R: 読み直す)"
+                        "Agents: {n} block(s) could not be asked in time (R: read again)",
+                        "エージェント: {n} 個のブロックは時間内に調べられなかった (R: 読み直す)"
                     ));
                 }
             }
@@ -1001,7 +1001,7 @@ prunable gitdir file points to non-existent location
         assert_eq!(msg.level, crate::app::MessageLevel::Info);
         assert_eq!(
             msg.text,
-            "Agents: 3 pane(s) could not be asked in time (R: read again)"
+            "Agents: 3 block(s) could not be asked in time (R: read again)"
         );
     }
 
