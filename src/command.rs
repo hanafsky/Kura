@@ -693,10 +693,14 @@ impl App {
             | Mode::Visual { .. }
             | Mode::Changes { .. }
             | Mode::MyChanges { .. }
-            | Mode::Worktrees { .. }
             | Mode::Hosts { .. }
             | Mode::Dirs { .. }
             | Mode::Commands { .. } => {
+                self.mode = Mode::Filer;
+                true
+            }
+            Mode::Worktrees { .. } => {
+                self.forget_worktree_agents();
                 self.mode = Mode::Filer;
                 true
             }

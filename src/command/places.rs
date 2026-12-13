@@ -22,7 +22,10 @@ impl App {
             Command::ToggleMyChanges if mine => self.open_agent_changes(),
             Command::TogglePrivate if mine => self.toggle_private(),
             Command::ToggleWorktrees if filer => self.open_worktrees(),
-            Command::ToggleWorktrees if worktrees => self.mode = Mode::Filer,
+            Command::ToggleWorktrees if worktrees => {
+                self.forget_worktree_agents();
+                self.mode = Mode::Filer;
+            }
             Command::ToggleHosts if filer => self.open_hosts(),
             Command::ToggleHosts if hosts => self.mode = Mode::Filer,
             Command::HistoryBack(n) if filer => self.history_step(n, true),

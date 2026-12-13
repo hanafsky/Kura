@@ -861,7 +861,7 @@ fn poll_timeout(highlight_expiry: Option<Duration>, loading: bool) -> Duration {
 
 /// Whether a preview, the text viewer or an archive being entered loads
 /// in the background, files are being put on the clipboard (`C`), or `Y`
-/// waits for an ADE.
+/// or the worktree list (`W`) waits for an ADE.
 fn loading(app: &App) -> bool {
     app.preview.busy()
         || app.text.loading()
@@ -870,6 +870,7 @@ fn loading(app: &App) -> bool {
         || app.background.dir_checks.busy(Instant::now())
         || app.background.clip_files.running
         || app.agent.ade_sends.busy()
+        || app.agent.worktree_agents.busy()
         || app.git_loading()
 }
 
@@ -1010,6 +1011,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.poll_ade_sends() {
+            dirty = true;
+        }
+        if app.poll_worktree_agents() {
             dirty = true;
         }
         while let Ok(fs_event) = fs_events.try_recv() {

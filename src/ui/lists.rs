@@ -233,10 +233,19 @@ pub(super) fn draw_worktrees(
     selected: usize,
 ) -> usize {
     let current = app.current_worktree(items);
+    // The agents come after the list ([`crate::worktrees::AgentsLoad`]).
+    let title = if app.agent.worktree_agents.busy() {
+        Tr::new(
+            " Worktrees (looking for agents…) ",
+            " worktree (エージェントを調べている…) ",
+        )
+    } else {
+        Tr::new(" Worktrees ", " worktree ")
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            Tr::new(" Worktrees ", " worktree ").get(),
+            title.get(),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),

@@ -18,8 +18,10 @@
 //!   Enter), never through a shell. Text with control characters is
 //!   refused, as in tmux ([`super::tmux::check_text`]). The foreground
 //!   process is asked again just before typing.
-//! - Looking for the agents is bounded in all, not only per call: `W`
-//!   waits for it on the event loop ([`AGENTS_TIMEOUT`]).
+//! - Looking for the agents is bounded in all, not only per call
+//!   ([`TARGETS_TIMEOUT`]). The blocks that gave no answer in time, and
+//!   those beyond [`MAX_BLOCKS`], are counted ([`Survey::unasked`]), and
+//!   `W` says so.
 //!
 //! Rex has no way to tell kura that an agent finished its turn (a block's
 //! `program_status` only holds what a program reported itself with OSC
@@ -31,7 +33,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::tmux::{agent_kind, check_text};
-use super::{targets_at, Agent, Feature, Location, Sink, Targets};
+use super::{targets_at, Agent, Feature, Location, Sink, Stopped, Survey, Targets};
 
 /// How long one `rex` call may take, so a stuck server cannot freeze kura.
 /// `rex` is told the limit of each call too (`--timeout`).
@@ -40,10 +42,15 @@ const REX_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_BLOCKS: usize = 64;
 const AT_A_TIME: usize = 8;
 /// How long looking for the agents may take in all (the list and every
-/// block's process): for `Y`, which asks on a background thread, and for
-/// [`Sink::agents`], which `W` waits for.
+/// block's process), for `Y` and for `W` alike: both ask on a background
+/// thread.
 const TARGETS_TIMEOUT: Duration = Duration::from_secs(4);
-const AGENTS_TIMEOUT: Duration = Duration::from_secs(1);
+/// What a `rex` call that ran out of time fails with.
+const NO_ANSWER: &str = "rex did not respond";
+/// A call that failed this close to its limit ran out of time: `rex` is
+/// told the same limit (`--timeout`) and may give up on its own, with an
+/// error of its own, just before kura stops it.
+const LIMIT_SLACK: Duration = Duration::from_millis(250);
 /// How long asking what is in front of a block may take just before typing
 /// into it. Typing then has [`REX_TIMEOUT`] of its own.
 const RECHECK_TIMEOUT: Duration = Duration::from_secs(1);
@@ -124,32 +131,31 @@ pub struct BlockRow {
     pub window_id: String,
 }
 
-/// Parse `rex block ls --json`: the terminal blocks placed in a window.
-/// Other block types, detached blocks and entries that do not fit are
-/// skipped.
-pub fn parse_blocks(out: &str) -> Result<Vec<BlockRow>, String> {
+/// Parse `rex block ls --json`: the terminal blocks placed in a window
+/// ([`MAX_BLOCKS`] at most), and how many more there were, `own` (kura's
+/// block, never asked) aside. Other block types, detached blocks and
+/// entries that do not fit are skipped.
+pub fn parse_blocks(out: &str, own: &str) -> Result<(Vec<BlockRow>, usize), String> {
     let v: Option<Value> = serde_json::from_str(out).ok();
     let blocks = v
         .as_ref()
         .and_then(|v| v.get("blocks"))
         .and_then(Value::as_array)
         .ok_or("rex: unexpected block list")?;
-    Ok(blocks
-        .iter()
-        .filter_map(|b| {
-            let s = |k: &str| b.get(k).and_then(Value::as_str);
-            let (block, window) = (s("block_id")?, s("window_id")?);
-            (s("creator_name") == Some(TERMINAL)
-                && s("placement").is_none_or(|p| p == "placed")
-                && is_block_id(block)
-                && is_id("window", window))
-            .then(|| BlockRow {
-                block_id: block.to_string(),
-                window_id: window.to_string(),
-            })
+    let mut fitting = blocks.iter().filter_map(|b| {
+        let s = |k: &str| b.get(k).and_then(Value::as_str);
+        let (block, window) = (s("block_id")?, s("window_id")?);
+        (s("creator_name") == Some(TERMINAL)
+            && s("placement").is_none_or(|p| p == "placed")
+            && is_block_id(block)
+            && is_id("window", window))
+        .then(|| BlockRow {
+            block_id: block.to_string(),
+            window_id: window.to_string(),
         })
-        .take(MAX_BLOCKS)
-        .collect())
+    });
+    let rows: Vec<BlockRow> = fitting.by_ref().take(MAX_BLOCKS).collect();
+    Ok((rows, fitting.filter(|r| r.block_id != own).count()))
 }
 
 /// The agent one process of a block's `process` reply is: by the script an
@@ -177,6 +183,10 @@ pub fn process_agent(out: &str) -> Option<(&'static str, Option<PathBuf>)> {
     let cwd = p.get("cwd").and_then(Value::as_str).map(PathBuf::from);
     Some((kind_of(p)?, cwd))
 }
+
+/// The agent in front of a block ([`process_agent`]): its kind and working
+/// directory.
+type Front = Option<(&'static str, Option<PathBuf>)>;
 
 /// The agents among the blocks; `probe` gives the agent of one block
 /// ([`process_agent`]).
@@ -257,11 +267,21 @@ impl RexEnv {
     /// Run `rex` for `limit` at most: it is told so (`--timeout`), and
     /// stopped then if it is still running.
     fn rex(&self, args: &[String], limit: Duration) -> Result<String, String> {
+        self.rex_stoppable(args, limit, &|| false)
+    }
+
+    /// [`RexEnv::rex`], also stopped once `stopped` says so.
+    fn rex_stoppable(
+        &self,
+        args: &[String],
+        limit: Duration,
+        stopped: Stopped<'_>,
+    ) -> Result<String, String> {
         let program = self.program.to_string_lossy();
         let mut all = vec!["--timeout".to_string(), Self::timeout_arg(limit)];
         all.extend_from_slice(args);
         // The path of the command says nothing in the status line.
-        super::tmux::run(&program, &all, limit).map_err(|e| {
+        super::tmux::run_until(&program, &all, limit, stopped).map_err(|e| {
             match e.strip_prefix(program.as_ref()) {
                 Some(rest) => format!("rex{rest}"),
                 None => e,
@@ -269,26 +289,43 @@ impl RexEnv {
         })
     }
 
-    /// Run `rex`, giving up at `deadline` (and after [`REX_TIMEOUT`]).
-    fn rex_until(&self, args: &[String], deadline: Instant) -> Result<String, String> {
+    /// Run `rex`, giving up at `deadline` (and after [`REX_TIMEOUT`]),
+    /// or once `stopped`. The second value: it failed for want of time
+    /// (by the clock, whoever gave up first and whatever the error says).
+    fn rex_until(
+        &self,
+        args: &[String],
+        deadline: Instant,
+        stopped: Stopped<'_>,
+    ) -> (Result<String, String>, bool) {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err("rex did not respond".into());
+            return (Err(NO_ANSWER.into()), true);
         }
-        self.rex(args, left.min(REX_TIMEOUT))
+        let limit = left.min(REX_TIMEOUT);
+        let started = Instant::now();
+        let out = self.rex_stoppable(args, limit, stopped);
+        let late = out.is_err() && started.elapsed().saturating_add(LIMIT_SLACK) >= limit;
+        (out, late)
     }
 
     /// The agent in each of `rows` (same order), asking a few blocks at a
     /// time. Every question ends at `deadline`, so the wait for a group of
-    /// them does too; the blocks not asked by then are not agents.
+    /// them does too; the blocks not asked by then are not agents, and
+    /// are counted (the second value): never asked, or asked and not
+    /// answered in time. A block that says at once that it cannot be
+    /// asked (it is gone) was asked. Once `stopped`, no more are asked
+    /// and those being asked are let go.
     fn probe_all(
         &self,
         rows: &[BlockRow],
         deadline: Instant,
-    ) -> Vec<Option<(&'static str, Option<PathBuf>)>> {
+        stopped: Stopped<'_>,
+    ) -> (Vec<Front>, usize) {
         let mut found = Vec::with_capacity(rows.len());
+        let mut unasked = 0_usize;
         for chunk in rows.chunks(AT_A_TIME) {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || stopped() {
                 break;
             }
             std::thread::scope(|scope| {
@@ -299,24 +336,34 @@ impl RexEnv {
                             // A block that cannot be asked is not an agent.
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 let args = self.process_args(&row.block_id);
-                                process_agent(&self.rex_until(&args, deadline).ok()?)
+                                match self.rex_until(&args, deadline, stopped) {
+                                    (Ok(out), _) => (process_agent(&out), false),
+                                    // Out of time, or a block that is gone.
+                                    (Err(_), late) => (None, late),
+                                }
                             }))
                             .unwrap_or_default()
                         })
                     })
                     .collect();
-                found.extend(jobs.into_iter().map(|j| j.join().unwrap_or_default()));
+                for job in jobs {
+                    let (agent, late) = job.join().unwrap_or_default();
+                    found.push(agent);
+                    unasked = unasked.saturating_add(usize::from(late));
+                }
             });
         }
+        unasked = unasked.saturating_add(rows.len().saturating_sub(found.len()));
         found.resize(rows.len(), None);
-        found
+        (found, unasked)
     }
 
     /// The agents of kura's session, and where kura sits in it, within
-    /// `budget` in all.
-    fn scan(&self, budget: Duration) -> Result<(Vec<Agent>, Location), String> {
+    /// `budget` in all. An error once `stopped`: nobody waits for it.
+    fn scan(&self, budget: Duration, stopped: Stopped<'_>) -> Result<(Survey, Location), String> {
         let deadline = Instant::now() + budget;
-        let rows = parse_blocks(&self.rex_until(&self.list_args(), deadline)?)?;
+        let list = self.rex_until(&self.list_args(), deadline, stopped).0?;
+        let (rows, beyond) = parse_blocks(&list, &self.block_id)?;
         let here = Location {
             pane: Some(self.block_id.clone()),
             workspace: None,
@@ -330,12 +377,16 @@ impl RexEnv {
             .into_iter()
             .filter(|r| r.block_id != self.block_id)
             .collect();
-        let found = self.probe_all(&others, deadline);
+        let (found, unasked) = self.probe_all(&others, deadline, stopped);
+        if stopped() {
+            return Err("rex: stopped".into());
+        }
         let agents = block_agents(&others, |row| {
             let i = others.iter().position(|r| r.block_id == row.block_id)?;
             found.get(i).cloned().flatten()
         });
-        Ok((agents, here))
+        let unasked = unasked.saturating_add(beyond);
+        Ok((Survey { agents, unasked }, here))
     }
 }
 
@@ -355,14 +406,17 @@ impl Sink for RexEnv {
     }
 
     fn agents(&self) -> Result<Vec<Agent>, String> {
-        // `W` waits for this on the event loop: a short limit.
-        self.scan(AGENTS_TIMEOUT).map(|(agents, _)| agents)
+        self.survey(&|| false).map(|found| found.agents)
+    }
+
+    fn survey(&self, stopped: Stopped<'_>) -> Result<Survey, String> {
+        self.scan(TARGETS_TIMEOUT, stopped).map(|(found, _)| found)
     }
 
     fn targets(&self) -> Result<Targets, String> {
-        let (agents, here) = self.scan(TARGETS_TIMEOUT)?;
+        let (found, here) = self.scan(TARGETS_TIMEOUT, &|| false)?;
         Ok(Targets {
-            agents: targets_at(agents, &here),
+            agents: targets_at(found.agents, &here),
             refused: None,
         })
     }
@@ -490,7 +544,8 @@ pub mod tests {
             block(OWN, WIN_A),
             block(AGENT, WIN_B),
         );
-        let rows = parse_blocks(&out).unwrap();
+        let (rows, more) = parse_blocks(&out, OWN).unwrap();
+        assert_eq!(more, 0);
         assert_eq!(
             rows,
             [
@@ -504,9 +559,9 @@ pub mod tests {
                 },
             ]
         );
-        assert_eq!(parse_blocks(r#"{"blocks":[]}"#).unwrap(), []);
+        assert_eq!(parse_blocks(r#"{"blocks":[]}"#, OWN).unwrap(), (vec![], 0));
         for odd in ["", "[]", "{}", r#"{"blocks":7}"#, "Error: no server"] {
-            assert!(parse_blocks(odd).is_err(), "{odd:?}");
+            assert!(parse_blocks(odd, OWN).is_err(), "{odd:?}");
         }
     }
 
@@ -516,7 +571,12 @@ pub mod tests {
             .map(|i| block(&format!("block:{i}"), WIN_A))
             .collect();
         let out = format!(r#"{{"blocks":[{}]}}"#, blocks.join(","));
-        assert_eq!(parse_blocks(&out).unwrap().len(), MAX_BLOCKS);
+        // Those left out are counted, not kept.
+        let (rows, more) = parse_blocks(&out, OWN).unwrap();
+        assert_eq!((rows.len(), more), (MAX_BLOCKS, 50));
+        // kura's own block is never asked, so it is not one left out.
+        let (_, more) = parse_blocks(&out, &format!("block:{}", MAX_BLOCKS + 7)).unwrap();
+        assert_eq!(more, 49);
     }
 
     #[test]
@@ -692,6 +752,8 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
       ls) cat "$dir/blocks.json" ;;
       process)
         f="$dir/process-$(printf '%s' "$block" | tr -c 'a-z0-9-' '_').json"
+        [ -f "$f.stuck" ] && exec sleep 30
+        [ -f "$f.gives-up" ] && { sleep 1.9; echo "Error: request timed out" >&2; exit 2; }
         [ -f "$f" ] || { echo "Error: block target \"$block\" not found" >&2; exit 3; }
         cat "$f" ;;
       send) printf '%s|%s\n' "$block" "$text" >> "$dir/sent.txt" ;;
@@ -882,9 +944,10 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
             // (With `Y`'s longer limit, so a slow machine does not cut the
             // list short: what `agents` returns, before the targets are
             // picked and ordered.)
-            let (all, _) = fake.env().scan(TARGETS_TIMEOUT).unwrap();
-            assert_eq!(all.len(), 2);
-            assert_eq!(all[0].pane_id, AGENT);
+            let (all, _) = fake.env().scan(TARGETS_TIMEOUT, &|| false).unwrap();
+            assert_eq!(all.agents.len(), 2);
+            assert_eq!(all.agents[0].pane_id, AGENT);
+            assert_eq!(all.unasked, 0);
         }
 
         #[test]
@@ -933,12 +996,13 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
             let Some(fake) = FakeRex::start() else {
                 return;
             };
-            // Without the limit in all, three groups would take three times
-            // the limit of a call.
-            const SLOW: Duration = Duration::from_secs(5);
-            assert!(REX_TIMEOUT * 3 > SLOW && AGENTS_TIMEOUT * 3 < SLOW);
+            // Without the limit in all, every group would take the limit
+            // of a call.
+            const GROUPS: usize = 5;
+            const SLOW: Duration = Duration::from_secs(10);
+            assert!(REX_TIMEOUT * 5 >= SLOW && TARGETS_TIMEOUT * 2 < SLOW);
             // Several groups of blocks, none of which answers.
-            let ids: Vec<String> = (0..AT_A_TIME * 3)
+            let ids: Vec<String> = (0..AT_A_TIME * GROUPS)
                 .map(|i| format!("block:{i:04}"))
                 .collect();
             let claude = r#"{"pid":1,"user_id":501,"name":"claude"}"#;
@@ -946,13 +1010,14 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
                 ids.iter().map(|id| (id.as_str(), WIN_B, claude)).collect();
             blocks.push((OWN, WIN_A, claude));
             fake.blocks(&blocks);
-            // (Asked with `Y`'s longer limit: this many scripts take a while.)
-            assert_eq!(fake.env().targets().unwrap().agents.len(), ids.len());
             std::fs::write(fake.file("stuck-process"), "").unwrap();
-            // `W` waits for this on the event loop.
+            // `W` is told what it missed: the blocks asked without an
+            // answer and those never asked.
             let start = Instant::now();
-            assert_eq!(fake.env().agents().unwrap(), []);
+            let found = fake.env().survey(&|| false).unwrap();
             let took = start.elapsed();
+            assert_eq!(found.agents, []);
+            assert_eq!(found.unasked, ids.len());
             assert!(took < SLOW, "{took:?}");
             // The list itself hanging is an error, as soon.
             std::fs::write(fake.file("stuck"), "").unwrap();
@@ -960,6 +1025,148 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
             assert_eq!(fake.env().agents().unwrap_err(), "rex did not respond");
             let took = start.elapsed();
             assert!(took < SLOW, "{took:?}");
+        }
+
+        #[test]
+        fn only_blocks_that_ran_out_of_time_count_as_not_asked() {
+            let Some(fake) = FakeRex::start() else {
+                return;
+            };
+            let s = fake.with_agent(Path::new("/proj"));
+            // A block that is gone by the time it is asked: `rex` says so
+            // at once. It was asked, and is no agent.
+            let gone = "block:01a26c44-0000-7000-8000-00000000dead";
+            let stuck = [
+                "block:01a26c44-0000-7000-8000-000000000001",
+                "block:01a26c44-0000-7000-8000-000000000002",
+            ];
+            let claude = r#"{"pid":1,"user_id":501,"name":"claude"}"#;
+            let codex = std::fs::read_to_string(fake.process_file(AGENT)).unwrap();
+            let set = |extra: &[&str]| {
+                let mut blocks = vec![(OWN, WIN_A, claude), (AGENT, WIN_B, claude)];
+                blocks.extend(extra.iter().map(|id| (*id, WIN_B, claude)));
+                fake.blocks(&blocks);
+                // As `with_agent` left it.
+                std::fs::write(fake.process_file(AGENT), &codex).unwrap();
+            };
+            set(&[gone]);
+            std::fs::remove_file(fake.process_file(gone)).unwrap();
+            let found = s.env.survey(&|| false).unwrap();
+            assert_eq!(found.agents.len(), 1);
+            assert_eq!(found.unasked, 0);
+            // Some answer and some hang: the count is those that hang.
+            set(&[gone, stuck[0], stuck[1]]);
+            std::fs::remove_file(fake.process_file(gone)).unwrap();
+            for id in stuck {
+                let mut name = fake.process_file(id).into_os_string();
+                name.push(".stuck");
+                std::fs::write(name, "").unwrap();
+            }
+            let found = s.env.survey(&|| false).unwrap();
+            assert_eq!(found.agents.len(), 1);
+            assert_eq!(found.agents[0].pane_id, AGENT);
+            assert_eq!(found.unasked, stuck.len());
+        }
+
+        #[test]
+        fn a_block_rex_itself_gave_up_on_counts_as_not_asked() {
+            let Some(fake) = FakeRex::start() else {
+                return;
+            };
+            let s = fake.with_agent(Path::new("/proj"));
+            // `rex` is told the limit of the call too, and may end just
+            // before kura stops it, with an error of its own. (Should kura
+            // be first on a slow machine, the block counts all the same.)
+            assert!(REX_TIMEOUT < Duration::from_millis(1900) + LIMIT_SLACK);
+            let mut name = fake.process_file(OTHER).into_os_string();
+            name.push(".gives-up");
+            std::fs::write(name, "").unwrap();
+            let found = s.env.survey(&|| false).unwrap();
+            assert_eq!(found.agents.len(), 1);
+            assert_eq!(found.unasked, 1);
+        }
+
+        #[test]
+        fn a_stopped_search_ends_without_waiting_for_the_blocks() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let Some(fake) = FakeRex::start() else {
+                return;
+            };
+            // More groups of blocks than fit in the time, none answering.
+            let ids: Vec<String> = (0..AT_A_TIME * 5)
+                .map(|i| format!("block:{i:04}"))
+                .collect();
+            let claude = r#"{"pid":1,"user_id":501,"name":"claude"}"#;
+            let mut blocks: Vec<(&str, &str, &str)> =
+                ids.iter().map(|id| (id.as_str(), WIN_B, claude)).collect();
+            blocks.push((OWN, WIN_A, claude));
+            fake.blocks(&blocks);
+            for id in &ids {
+                let mut name = fake.process_file(id).into_os_string();
+                name.push(".stuck");
+                std::fs::write(name, "").unwrap();
+            }
+            // Told to stop once the first blocks are being asked: left to
+            // itself it would end with what it missed (the test above).
+            let said = AtomicUsize::new(0);
+            let stopped = || {
+                let asking = fake.calls().iter().any(|c| c.contains(" process"));
+                if asking {
+                    said.fetch_add(1, Ordering::AcqRel);
+                }
+                asking
+            };
+            assert_eq!(fake.env().survey(&stopped).unwrap_err(), "rex: stopped");
+            // No group after the first was started: each block being asked
+            // hears it once, and the search itself twice.
+            let said = said.load(Ordering::Acquire);
+            assert!(said <= AT_A_TIME + 2, "{said}");
+            // The blocks being asked heard it too, and were let go instead
+            // of waited for.
+            assert!(said > 2, "{said}");
+        }
+
+        #[test]
+        fn blocks_beyond_the_limit_count_as_not_asked() {
+            let Some(fake) = FakeRex::start() else {
+                return;
+            };
+            // None of them has a process to tell: each says so at once.
+            let ids: Vec<String> = (0..MAX_BLOCKS + 2)
+                .map(|i| format!("block:{i:04}"))
+                .collect();
+            let list = |own_at: usize| {
+                let mut all: Vec<&str> = ids.iter().map(String::as_str).collect();
+                all.insert(own_at, OWN);
+                let rows: Vec<String> = all.iter().map(|id| block(id, WIN_A)).collect();
+                std::fs::write(
+                    fake.file("blocks.json"),
+                    format!(r#"{{"blocks":[{}]}}"#, rows.join(",")),
+                )
+                .unwrap();
+            };
+            // kura's own block among those read: three more were left out.
+            list(0);
+            let found = fake.env().survey(&|| false).unwrap();
+            assert_eq!((found.agents.len(), found.unasked), (0, 3));
+            // kura's own block among those left out: it is never asked, so
+            // it is not missed.
+            list(ids.len());
+            let found = fake.env().survey(&|| false).unwrap();
+            assert_eq!((found.agents.len(), found.unasked), (0, 2));
+            // kura's own block not listed as a terminal in a window at all:
+            // nothing is taken off for it.
+            let rows: Vec<String> = ids.iter().map(|id| block(id, WIN_A)).collect();
+            std::fs::write(
+                fake.file("blocks.json"),
+                format!(
+                    r#"{{"blocks":[{{"block_id":"{OWN}","creator_name":"{TERMINAL}","placement":"detached"}},{}]}}"#,
+                    rows.join(",")
+                ),
+            )
+            .unwrap();
+            let found = fake.env().survey(&|| false).unwrap();
+            assert_eq!((found.agents.len(), found.unasked), (0, 2));
         }
 
         #[test]

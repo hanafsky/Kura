@@ -356,6 +356,40 @@ fn lists_and_dialogs_are_in_japanese() {
 }
 
 #[test]
+fn the_worktree_list_says_that_the_agents_are_looked_for() {
+    let list = || Mode::Worktrees {
+        items: vec![],
+        selected: 0,
+    };
+    // The row with the frame of the list.
+    let title = |app: &mut App| text_rows(app)[1].clone();
+    let (_tmp, mut app) = app_with_files();
+    app.mode = list();
+    assert!(
+        title(&mut app).contains(" Worktrees "),
+        "{}",
+        title(&mut app)
+    );
+    app.agent.worktree_agents = crate::worktrees::AgentsLoad::waiting_for_test();
+    let en = title(&mut app);
+    assert!(en.contains(" Worktrees (looking for agents…) "), "{en}");
+    let _ja = use_lang(Lang::Ja);
+    let rows = check(&mut app, "worktrees, agents looked for");
+    assert!(
+        rows[1].contains(" worktree (エージェントを調べている…) "),
+        "{}",
+        rows[1]
+    );
+    // Nothing is said once they came.
+    app.agent.worktree_agents = crate::worktrees::AgentsLoad::default();
+    assert!(
+        !title(&mut app).contains("調べている"),
+        "{}",
+        title(&mut app)
+    );
+}
+
+#[test]
 fn the_plan_screen_is_in_japanese() {
     let _ja = use_lang(Lang::Ja);
     let (_tmp, mut app) = app_with_files();

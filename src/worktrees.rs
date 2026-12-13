@@ -11,17 +11,30 @@
 //! - herdr-core (`hc`): `hc ls --json`; terminals that report an agent
 //!   `status` count as agents, plain shells do not.
 //!
+//! - Rex: the blocks of kura's session where an agent is in front.
+//!
+//! The worktrees are listed at once; the agents are asked for on a
+//! background thread ([`AgentsLoad`]) and put on the rows when they come
+//! (#288). Each question has a generation number: an answer to an older
+//! one (`R` pressed meanwhile, the list opened again) is dropped. Closing
+//! the list says so ([`App::forget_worktree_agents`]), and what comes
+//! after is dropped too; a screen opened over the list (the key help)
+//! does not close it, and the answer still goes on its rows.
+//!
 //! Parsing and matching are plain functions here.
 
 use crate::i18n::{tt, Tr};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::ade::{Ade, Feature};
+use crate::ade::{Ade, Feature, Sink, Stopped};
 use crate::app::{fs_error_message, App};
 use crate::mode::Mode;
 use crate::watch;
@@ -158,33 +171,146 @@ pub fn hc_agents(ls: &Value, own_terminal: &str) -> Vec<AgentCwd> {
         .collect()
 }
 
+/// The agents found for the list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listed {
+    pub agents: Vec<AgentCwd>,
+    /// Panes that could not be asked in time ([`crate::ade::Survey`]).
+    pub unasked: usize,
+}
+
 /// The agents of the terminal kura runs in, with their working directory.
-fn ade_agents(ade: &Ade) -> Result<Vec<AgentCwd>, String> {
+/// Once `stopped`, nobody waits for them.
+fn ade_agents(ade: &Ade, stopped: Stopped<'_>) -> Result<Listed, String> {
     match ade {
         Ade::HerdrCore { terminal_id } => {
             let out = run_with_timeout(Command::new("hc").args(["ls", "--json"]), HC_TIMEOUT)?;
             let ls: Value =
                 serde_json::from_str(&out).map_err(|e| format!("hc ls: unexpected output: {e}"))?;
-            Ok(hc_agents(&ls, terminal_id))
+            Ok(Listed {
+                agents: hc_agents(&ls, terminal_id),
+                unasked: 0,
+            })
         }
-        // herdr, tmux: every agent but kura's own pane.
-        _ => {
-            let Some(sink) = ade.sink().filter(|s| s.supports(Feature::WorktreeAgents)) else {
-                return Ok(Vec::new());
-            };
-            let own = sink.location().pane;
-            Ok(sink
-                .agents()?
-                .into_iter()
-                .filter(|a| own.as_deref() != Some(a.pane_id.as_str()))
-                .filter_map(|a| {
-                    Some(AgentCwd {
-                        label: a.label(),
-                        cwd: a.cwd?,
-                    })
+        _ => match ade.sink() {
+            Some(sink) => sink_agents(sink.as_ref(), stopped),
+            None => Ok(Listed::default()),
+        },
+    }
+}
+
+/// The agents `sink` knows, with their working directory: every agent but
+/// kura's own pane.
+fn sink_agents(sink: &dyn Sink, stopped: Stopped<'_>) -> Result<Listed, String> {
+    if !sink.supports(Feature::WorktreeAgents) {
+        return Ok(Listed::default());
+    }
+    let own = sink.location().pane;
+    let found = sink.survey(stopped)?;
+    Ok(Listed {
+        agents: found
+            .agents
+            .into_iter()
+            .filter(|a| own.as_deref() != Some(a.pane_id.as_str()))
+            .filter_map(|a| {
+                Some(AgentCwd {
+                    label: a.label(),
+                    cwd: a.cwd?,
                 })
-                .collect())
+            })
+            .collect(),
+        unasked: found.unasked,
+    })
+}
+
+/// Lists the agents instead of the ADE (tests use a fake one).
+pub type ReadAgents = Arc<dyn Fn(Stopped<'_>) -> Result<Listed, String> + Send + Sync>;
+
+/// What a lookup brings back; `None`: it panicked.
+type Answer = Option<Result<Listed, String>>;
+
+/// The worktrees listed in `mode`, also under a screen opened over the
+/// list that goes back to it (the key help, the question before
+/// quitting).
+fn listed(mode: &mut Mode) -> Option<&mut Vec<Worktree>> {
+    match mode {
+        Mode::Worktrees { items, .. } => Some(items),
+        Mode::Help { back, .. }
+        | Mode::ConfirmQuit { back, .. }
+        | Mode::SendTarget { back, .. } => listed(back),
+        _ => None,
+    }
+}
+
+/// The agents of the worktree list, asked for on a background thread
+/// ([`crate::app::AgentLinks::worktree_agents`]).
+///
+/// At most one thread asks at a time: asked again while one runs (`R`
+/// held down), the next starts when that one ends, and what the older one
+/// brings is dropped. The one running is told that it is no longer waited
+/// for (as is the one of a list that was closed), so that an ADE asked
+/// many times (Rex: every block) ends at once and the next need not wait
+/// for the whole of its time.
+pub struct AgentsLoad {
+    /// The generation of the newest question.
+    generation: u64,
+    /// Whether the newest question has no answer yet.
+    waiting: bool,
+    /// Whether a thread is asking.
+    running: bool,
+    /// The newest question waits for the running thread to end.
+    again: bool,
+    /// Set to tell the thread started last that it is not waited for.
+    cancel: Arc<AtomicBool>,
+    tx: Sender<(u64, Answer)>,
+    rx: Receiver<(u64, Answer)>,
+    /// Lists the agents instead of the ADE (tests use a fake one).
+    pub read: Option<ReadAgents>,
+    /// How many threads were started.
+    #[cfg(test)]
+    started: usize,
+}
+
+impl Default for AgentsLoad {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        AgentsLoad {
+            generation: 0,
+            waiting: false,
+            running: false,
+            again: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            tx,
+            rx,
+            read: None,
+            #[cfg(test)]
+            started: 0,
         }
+    }
+}
+
+impl AgentsLoad {
+    /// Whether an answer is awaited (the event loop then polls often, and
+    /// the list says so).
+    pub fn busy(&self) -> bool {
+        self.waiting
+    }
+
+    /// Waiting for an answer that never comes (to draw the list so).
+    #[cfg(test)]
+    pub fn waiting_for_test() -> Self {
+        AgentsLoad {
+            waiting: true,
+            ..AgentsLoad::default()
+        }
+    }
+
+    /// No answer is wanted any more (the list was closed).
+    fn forget(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.waiting = false;
+        self.again = false;
+        self.cancel.store(true, Ordering::Release);
     }
 }
 
@@ -268,33 +394,144 @@ pub fn agents_label(agents: &[String]) -> String {
 }
 
 impl App {
-    /// Read the worktrees (and their agents) of the active pane's
-    /// repository. `None` (after reporting why) if there are none.
+    /// Read the worktrees of the active pane's repository, without their
+    /// agents. `None` (after reporting why) if there are none.
     fn read_worktrees(&mut self) -> Option<Vec<Worktree>> {
         let Some(dir) = self.current_pane().local_dir().map(Path::to_path_buf) else {
             self.notify_info(crate::app::LOCAL_ONLY);
             return None;
         };
-        let mut list = match git_worktrees(&dir) {
-            Ok(list) if !list.is_empty() => list,
+        match git_worktrees(&dir) {
+            Ok(list) if !list.is_empty() => Some(list),
             Ok(_) => {
                 self.notify_error(Tr::new("No worktrees found", "worktree がない"));
-                return None;
+                None
             }
             Err(e) => {
                 self.notify_error(e);
-                return None;
+                None
             }
+        }
+    }
+
+    /// Ask for the agents of the list just shown, in the background. An
+    /// answer still to come for an older list is dropped.
+    fn request_worktree_agents(&mut self) {
+        let load = &mut self.agent.worktree_agents;
+        if load.read.is_none() && !self.agent.ade.supports(Feature::WorktreeAgents) {
+            return;
+        }
+        load.generation = load.generation.wrapping_add(1);
+        load.waiting = true;
+        self.start_worktree_agents();
+    }
+
+    /// Start the thread that asks for the agents, unless one is asking:
+    /// then once it ends ([`App::poll_worktree_agents`]).
+    fn start_worktree_agents(&mut self) {
+        let load = &mut self.agent.worktree_agents;
+        if load.running {
+            // What it brings is dropped: it need not go on.
+            load.cancel.store(true, Ordering::Release);
+            load.again = true;
+            return;
+        }
+        load.again = false;
+        load.cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&load.cancel);
+        let (generation, tx) = (load.generation, load.tx.clone());
+        let read = load.read.clone();
+        let ade = self.agent.ade.clone();
+        let started = std::thread::Builder::new()
+            .name("kura-wt-agents".into())
+            .spawn(move || {
+                // A panic here must not reach the terminal (see CLAUDE.md).
+                let stopped = || flag.load(Ordering::Acquire);
+                let answer =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &read {
+                        Some(read) => read(&stopped),
+                        None => ade_agents(&ade, &stopped),
+                    }))
+                    .ok();
+                let _ = tx.send((generation, answer));
+            });
+        match started {
+            Ok(_) => {
+                let load = &mut self.agent.worktree_agents;
+                load.running = true;
+                #[cfg(test)]
+                {
+                    load.started += 1;
+                }
+            }
+            Err(e) => {
+                self.agent.worktree_agents.waiting = false;
+                self.notify_error(tt!(
+                    "Cannot list agents: {e}",
+                    "エージェントの一覧を取れない: {e}"
+                ));
+            }
+        }
+    }
+
+    /// Put the agents come from the background on the list, if they are
+    /// the answer to its newest question. Called in the event loop;
+    /// whether the screen changed.
+    pub fn poll_worktree_agents(&mut self) -> bool {
+        let load = &mut self.agent.worktree_agents;
+        let mut newest = None;
+        while let Ok((generation, answer)) = load.rx.try_recv() {
+            load.running = false;
+            // Asked before `R`, or before the list was closed or opened
+            // again: not the answer for what is shown.
+            if generation == load.generation && load.waiting {
+                load.waiting = false;
+                newest = Some(answer);
+            }
+        }
+        if load.again && !load.running {
+            self.start_worktree_agents();
+        }
+        let Some(answer) = newest else {
+            return false;
         };
-        match ade_agents(&self.agent.ade) {
-            Ok(agents) => assign_agents(&mut list, &agents),
+        // The list may be under the key help: the answer is its all the
+        // same. Without a list there is nothing to say.
+        let Some(items) = listed(&mut self.mode) else {
+            return false;
+        };
+        for wt in items.iter_mut() {
+            wt.agents.clear();
+        }
+        match answer {
+            Some(Ok(listed)) => {
+                assign_agents(items, &listed.agents);
+                let n = listed.unasked;
+                if n > 0 {
+                    self.notify_info(tt!(
+                        "Agents: {n} block(s) could not be asked in time (R: read again)",
+                        "エージェント: {n} 個のブロックは時間内に調べられなかった (R: 読み直す)"
+                    ));
+                }
+            }
             // The list is still useful without the agents.
-            Err(e) => self.notify_error(tt!(
+            Some(Err(e)) => self.notify_error(tt!(
                 "Cannot list agents: {e}",
                 "エージェントの一覧を取れない: {e}"
             )),
+            None => self.notify_error(Tr::new(
+                "Cannot list agents: internal error",
+                "エージェントの一覧を取れない: 内部のエラー",
+            )),
         }
-        Some(list)
+        true
+    }
+
+    /// The worktree list is closed: an answer still to come is not waited
+    /// for, and is dropped (with its error) when it comes. Called where
+    /// the list is left for good, not where a screen opens over it.
+    pub fn forget_worktree_agents(&mut self) {
+        self.agent.worktree_agents.forget();
     }
 
     /// The listed worktree that holds the active pane's directory.
@@ -311,12 +548,14 @@ impl App {
         };
         let selected = self.current_worktree(&items).unwrap_or(0);
         self.mode = Mode::Worktrees { items, selected };
+        self.request_worktree_agents();
     }
 
     /// `R` in the list: read it again, keeping the cursor on the same
-    /// worktree (or row).
+    /// worktree (or row). The agents are asked for again; until they come
+    /// the rows keep those they had.
     pub fn reload_worktrees(&mut self) {
-        let Some(new_items) = self.read_worktrees() else {
+        let Some(mut new_items) = self.read_worktrees() else {
             return;
         };
         if let Mode::Worktrees { items, selected } = &mut self.mode {
@@ -325,7 +564,13 @@ impl App {
             *selected = found
                 .unwrap_or(*selected)
                 .min(new_items.len().saturating_sub(1));
+            for new in &mut new_items {
+                if let Some(old) = items.iter_mut().find(|w| w.path == new.path) {
+                    new.agents = std::mem::take(&mut old.agents);
+                }
+            }
             *items = new_items;
+            self.request_worktree_agents();
         }
     }
 
@@ -354,6 +599,7 @@ impl App {
             self.notify_error(fs_error_message(&e, &path));
             return;
         }
+        self.forget_worktree_agents();
         self.mode = Mode::Filer;
     }
 }
@@ -623,6 +869,401 @@ prunable gitdir file points to non-existent location
         );
     }
 
+    /// Wait until an answer from the background is put on the list.
+    fn settle(app: &mut App) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while !app.poll_worktree_agents() {
+            assert!(Instant::now() < give_up, "no answer came");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// An ADE that answers only when the test says so: each
+    /// [`Sink::survey`] waits for the next answer handed to
+    /// [`FakeSink::answer`], for as long as it takes.
+    struct FakeSink {
+        /// Whether it ends once told that nobody waits (as Rex does); else
+        /// it goes on to its answer (as an ADE asked with one call does).
+        heeds_stop: bool,
+        answers: std::sync::Mutex<Receiver<Result<crate::ade::Survey, String>>>,
+        /// Tells that a `survey` started waiting.
+        asked: std::sync::Mutex<Sender<()>>,
+    }
+
+    /// The test's end of a [`FakeSink`].
+    struct FakeAde {
+        answer: Sender<Result<crate::ade::Survey, String>>,
+        asked: Receiver<()>,
+    }
+
+    impl FakeAde {
+        /// An app listing `repo`, in an ADE that answers through the
+        /// returned handle.
+        fn app(repo: &Path) -> (App, FakeAde) {
+            Self::app_with(repo, false)
+        }
+
+        /// [`FakeAde::app`], in an ADE that ends a search once told that
+        /// nobody waits for it.
+        fn stoppable(repo: &Path) -> (App, FakeAde) {
+            Self::app_with(repo, true)
+        }
+
+        fn app_with(repo: &Path, heeds_stop: bool) -> (App, FakeAde) {
+            let (answer, answers) = mpsc::channel();
+            let (asked_tx, asked) = mpsc::channel();
+            let sink = Arc::new(FakeSink {
+                heeds_stop,
+                answers: std::sync::Mutex::new(answers),
+                asked: std::sync::Mutex::new(asked_tx),
+            });
+            let mut app = App::with_dir(Picker::halfblocks(), repo.to_path_buf()).unwrap();
+            app.agent.worktree_agents.read =
+                Some(Arc::new(move |stopped| sink_agents(sink.as_ref(), stopped)));
+            (app, FakeAde { answer, asked })
+        }
+
+        /// Answer the question being waited on with these agents
+        /// (`(pane, cwd)`) and this many panes not asked.
+        fn agents(&self, agents: &[(&str, &Path)], unasked: usize) {
+            let agents = agents
+                .iter()
+                .map(|(pane, cwd)| crate::ade::Agent {
+                    pane_id: (*pane).into(),
+                    workspace_id: String::new(),
+                    tab_id: String::new(),
+                    agent: Some("claude".into()),
+                    name: None,
+                    cwd: Some(cwd.to_path_buf()),
+                })
+                .collect();
+            self.answer
+                .send(Ok(crate::ade::Survey { agents, unasked }))
+                .unwrap();
+        }
+
+        /// Wait until the ADE is asked once more.
+        fn asked(&self) {
+            self.asked.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+    }
+
+    impl Sink for FakeSink {
+        fn location(&self) -> crate::ade::Location {
+            crate::ade::Location {
+                pane: Some("own".into()),
+                ..Default::default()
+            }
+        }
+        fn supports(&self, _: Feature) -> bool {
+            true
+        }
+        fn agents(&self) -> Result<Vec<crate::ade::Agent>, String> {
+            self.survey(&|| false).map(|found| found.agents)
+        }
+        fn survey(&self, stopped: Stopped<'_>) -> Result<crate::ade::Survey, String> {
+            let _ = self.asked.lock().unwrap().send(());
+            let answers = self.answers.lock().unwrap();
+            if !self.heeds_stop {
+                return answers.recv().map_err(|e| e.to_string())?;
+            }
+            loop {
+                if stopped() {
+                    return Err("stopped".into());
+                }
+                match answers.recv_timeout(Duration::from_millis(1)) {
+                    Ok(answer) => return answer,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        }
+        fn send_text(&self, _: &crate::ade::Agent, _: &str) -> Result<(), String> {
+            Err("not in this test".into())
+        }
+        fn send_confirm_always(&self) -> bool {
+            false
+        }
+    }
+
+    fn agents_of(app: &App) -> Vec<Vec<String>> {
+        let Mode::Worktrees { items, .. } = &app.mode else {
+            panic!("not listing worktrees");
+        };
+        items.iter().map(|w| w.agents.clone()).collect()
+    }
+
+    #[test]
+    fn w_opens_without_waiting_for_the_agents() {
+        // On a thread of its own, so that a `W` that waits for the ADE
+        // fails here instead of hanging the tests.
+        let (opened_tx, opened) = mpsc::channel();
+        let test = std::thread::spawn(move || {
+            let (_tmp, repo, wt) = repo_with_worktree();
+            // The ADE does not answer until told to, below.
+            let (mut app, ade) = FakeAde::app(&repo);
+            let _ = app.apply(Cmd::ToggleWorktrees);
+            opened_tx.send(()).unwrap();
+            assert_eq!(agents_of(&app), [[""; 0], [""; 0]]);
+            assert!(app.agent.worktree_agents.busy());
+            // The list works meanwhile.
+            ade.asked();
+            assert!(!app.poll_worktree_agents());
+            let _ = app.apply(Cmd::MoveDown(1));
+            assert!(matches!(app.mode, Mode::Worktrees { selected: 1, .. }));
+            assert!(app.message.is_none());
+            // The agents come: on their rows, kura's own pane left out.
+            ade.agents(&[("own", &repo), ("p2", &repo.join("src")), ("p3", &wt)], 0);
+            settle(&mut app);
+            assert_eq!(agents_of(&app), [["claude (p2)"], ["claude (p3)"]]);
+            assert!(matches!(app.mode, Mode::Worktrees { selected: 1, .. }));
+            assert!(!app.agent.worktree_agents.busy());
+            assert!(app.message.is_none());
+        });
+        // Far longer than listing two worktrees takes; the ADE itself
+        // never answers on its own.
+        let came = opened.recv_timeout(Duration::from_secs(20));
+        assert!(came.is_ok(), "`W` waited for the agents: {came:?}");
+        test.join().unwrap();
+    }
+
+    #[test]
+    fn the_answer_still_comes_after_the_key_help_was_opened_over_the_list() {
+        let (_tmp, repo, wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::app(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.asked();
+        // `?` over the list does not close it.
+        let _ = app.apply(Cmd::Help);
+        assert!(matches!(app.mode, Mode::Help { .. }));
+        assert!(!app.poll_worktree_agents());
+        assert!(app.agent.worktree_agents.busy());
+        let _ = app.apply(Cmd::Back);
+        assert!(matches!(app.mode, Mode::Worktrees { .. }));
+        assert!(app.agent.worktree_agents.busy());
+        ade.agents(&[("p3", &wt)], 0);
+        settle(&mut app);
+        assert_eq!(agents_of(&app), [vec![], vec!["claude (p3)".to_string()]]);
+        // Come while the help is open, it is on the rows under it.
+        let _ = app.apply(Cmd::Refresh);
+        let _ = app.apply(Cmd::Help);
+        ade.agents(&[("p2", &repo)], 0);
+        settle(&mut app);
+        assert!(matches!(app.mode, Mode::Help { .. }));
+        assert!(!app.agent.worktree_agents.busy());
+        let _ = app.apply(Cmd::Back);
+        assert_eq!(agents_of(&app), [vec!["claude (p2)".to_string()], vec![]]);
+    }
+
+    #[test]
+    fn reading_again_and_again_asks_the_ade_one_at_a_time() {
+        let (_tmp, repo, wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::app(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        // `R` held down while the first question is out.
+        for _ in 0..5 {
+            let _ = app.apply(Cmd::Refresh);
+        }
+        assert_eq!(app.agent.worktree_agents.started, 1);
+        // Once it ends, one more for all of them.
+        ade.agents(&[("p2", &repo)], 0);
+        ade.agents(&[("p2", &wt)], 0);
+        settle(&mut app);
+        assert_eq!(app.agent.worktree_agents.started, 2);
+        assert_eq!(agents_of(&app), [vec![], vec!["claude (p2)".to_string()]]);
+        assert!(!app.agent.worktree_agents.busy());
+        // Each thread asked once: nothing more is out.
+        ade.asked();
+        ade.asked();
+        assert!(ade.asked.try_recv().is_err());
+    }
+
+    /// Wait until the thread asking the ADE has ended, without an answer
+    /// being put on the list.
+    fn ended(app: &mut App) {
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while app.agent.worktree_agents.running {
+            assert!(!app.poll_worktree_agents());
+            assert!(Instant::now() < give_up, "the thread did not end");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn reading_again_stops_the_question_still_out() {
+        let (_tmp, repo, wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::stoppable(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.asked();
+        let _ = app.apply(Cmd::Refresh);
+        // The first question ends on its own, never answered: the one
+        // answer goes to the second, which did not wait for an ADE that
+        // takes its time.
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while app.agent.worktree_agents.started < 2 {
+            assert!(!app.poll_worktree_agents());
+            assert!(Instant::now() < give_up, "the first did not end");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ade.asked();
+        ade.agents(&[("p3", &wt)], 0);
+        settle(&mut app);
+        assert_eq!(agents_of(&app), [vec![], vec!["claude (p3)".to_string()]]);
+        assert_eq!(app.agent.worktree_agents.started, 2);
+    }
+
+    #[test]
+    fn closing_the_list_stops_the_question_still_out() {
+        let (_tmp, repo, wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::stoppable(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.asked();
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        assert!(matches!(app.mode, Mode::Filer));
+        // Never answered, and yet it ends.
+        ended(&mut app);
+        assert!(app.message.is_none());
+        // The list opened again asks at once.
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.asked();
+        ade.agents(&[("p3", &wt)], 0);
+        settle(&mut app);
+        assert_eq!(agents_of(&app), [vec![], vec!["claude (p3)".to_string()]]);
+    }
+
+    #[test]
+    fn every_way_out_of_the_list_stops_waiting() {
+        let (_tmp, repo, _wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::app(&repo);
+        type Leave = fn(&mut App);
+        let leave: [(&str, Leave); 4] = [
+            ("W", |app| {
+                let _ = app.apply(Cmd::ToggleWorktrees);
+            }),
+            ("Esc", |app| {
+                let _ = app.apply(Cmd::Back);
+            }),
+            ("Enter", |app| {
+                let _ = app.apply(Cmd::Open);
+            }),
+            ("kura msg", |app| {
+                assert!(app.leave_for_external("test"));
+            }),
+        ];
+        for (how, leave) in leave {
+            let _ = app.apply(Cmd::ToggleWorktrees);
+            assert!(app.agent.worktree_agents.busy(), "{how}");
+            leave(&mut app);
+            assert!(matches!(app.mode, Mode::Filer), "{how}");
+            assert!(!app.agent.worktree_agents.busy(), "{how}");
+            // What comes afterwards says nothing.
+            ade.answer.send(Err("fake: down".into())).unwrap();
+            let give_up = Instant::now() + Duration::from_secs(30);
+            while app.agent.worktree_agents.running {
+                assert!(!app.poll_worktree_agents(), "{how}");
+                assert!(Instant::now() < give_up, "{how}: the thread did not end");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(app.message.is_none(), "{how}");
+        }
+    }
+
+    #[test]
+    fn an_answer_to_an_older_question_is_dropped() {
+        let (_tmp, repo, wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::app(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.asked();
+        // Read again while the first question is still out.
+        let _ = app.apply(Cmd::Refresh);
+        // The first answer says the agent is in the repository, the second
+        // that it went to the worktree.
+        ade.agents(&[("p2", &repo)], 0);
+        ade.agents(&[("p2", &wt)], 0);
+        settle(&mut app);
+        // Only the second was ever put on the list.
+        assert_eq!(agents_of(&app), [vec![], vec!["claude (p2)".to_string()]]);
+        assert!(!app.agent.worktree_agents.busy());
+        assert!(!app.poll_worktree_agents());
+    }
+
+    #[test]
+    fn a_reload_keeps_the_agents_until_the_new_ones_come() {
+        let (_tmp, repo, wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::app(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.agents(&[("p2", &repo)], 0);
+        settle(&mut app);
+        let _ = app.apply(Cmd::Refresh);
+        assert_eq!(agents_of(&app), [vec!["claude (p2)".to_string()], vec![]]);
+        assert!(app.agent.worktree_agents.busy());
+        ade.agents(&[("p2", &wt)], 0);
+        settle(&mut app);
+        assert_eq!(agents_of(&app), [vec![], vec!["claude (p2)".to_string()]]);
+    }
+
+    #[test]
+    fn an_answer_after_the_list_was_closed_is_dropped() {
+        let (_tmp, repo, wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::app(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.asked();
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        assert!(matches!(app.mode, Mode::Filer));
+        // Not waited for any more, and nothing is said when it fails.
+        assert!(!app.poll_worktree_agents());
+        assert!(!app.agent.worktree_agents.busy());
+        ade.answer.send(Err("fake: down".into())).unwrap();
+        // Opened again: only the answer to the new question shows.
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.agents(&[("p3", &wt)], 0);
+        settle(&mut app);
+        assert_eq!(agents_of(&app), [vec![], vec!["claude (p3)".to_string()]]);
+        assert!(app.message.is_none());
+    }
+
+    #[test]
+    fn blocks_not_asked_in_time_are_reported() {
+        let (_tmp, repo, _wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::app(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.agents(&[("p2", &repo)], 3);
+        settle(&mut app);
+        assert_eq!(agents_of(&app), [vec!["claude (p2)".to_string()], vec![]]);
+        let msg = app.message.as_ref().unwrap();
+        assert_eq!(msg.level, crate::app::MessageLevel::Info);
+        assert_eq!(
+            msg.text,
+            "Agents: 3 block(s) could not be asked in time (R: read again)"
+        );
+    }
+
+    #[test]
+    fn a_failing_or_panicking_lookup_leaves_the_list_and_reports() {
+        let (_tmp, repo, _wt) = repo_with_worktree();
+        let (mut app, ade) = FakeAde::app(&repo);
+        let _ = app.apply(Cmd::ToggleWorktrees);
+        ade.agents(&[("p2", &repo)], 0);
+        settle(&mut app);
+        // The agents shown before are not kept as if they were still true.
+        let _ = app.apply(Cmd::Refresh);
+        ade.answer.send(Err("fake: down".into())).unwrap();
+        settle(&mut app);
+        assert_eq!(agents_of(&app), [[""; 0], [""; 0]]);
+        let msg = app.message.take().unwrap();
+        assert_eq!(msg.level, crate::app::MessageLevel::Error);
+        assert_eq!(msg.text, "Cannot list agents: fake: down");
+        // A panic on the background thread ends as a message too.
+        app.agent.worktree_agents.read = Some(Arc::new(|_| panic!("fake panic")));
+        let _ = app.apply(Cmd::Refresh);
+        settle(&mut app);
+        assert!(matches!(&app.mode, Mode::Worktrees { items, .. } if items.len() == 2));
+        assert_eq!(
+            app.message.as_ref().unwrap().text,
+            "Cannot list agents: internal error"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn herdr_agents_from_every_workspace_are_matched() {
@@ -639,6 +1280,7 @@ prunable gitdir file points to non-existent location
         let mut app = App::with_dir(Picker::halfblocks(), repo.clone()).unwrap();
         app.agent.ade = Ade::Herdr(fake.env());
         let _ = app.apply(Cmd::ToggleWorktrees);
+        settle(&mut app);
         let Mode::Worktrees { items, .. } = &app.mode else {
             panic!("not listing worktrees");
         };
@@ -661,6 +1303,7 @@ prunable gitdir file points to non-existent location
         });
         let _ = app.apply(Cmd::ToggleWorktrees);
         assert!(matches!(&app.mode, Mode::Worktrees { items, .. } if items.len() == 2));
+        settle(&mut app);
         assert!(app
             .message
             .as_ref()
