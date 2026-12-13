@@ -902,6 +902,9 @@ pub struct AgentLinks {
     pub events: Option<crate::agent_events::Watch>,
     /// `Y`'s background jobs in an ADE such as tmux ([`crate::ade::Sends`]).
     pub ade_sends: crate::ade::Sends,
+    /// The agents of the worktree list (`W`), asked for in the background
+    /// ([`crate::worktrees::AgentsLoad`]).
+    pub worktree_agents: crate::worktrees::AgentsLoad,
     /// The red pen's requests saved since an AI last asked for them
     /// (`kura mcp` `get_annotations`), oldest first.
     pub annotations_sent: Vec<crate::agent_msg::SentAnnotation>,
@@ -1165,6 +1168,7 @@ impl App {
                 ipc_info: None,
                 events: None,
                 ade_sends: crate::ade::Sends::default(),
+                worktree_agents: crate::worktrees::AgentsLoad::default(),
                 annotations_sent: Vec::new(),
                 wanted_page: None,
                 claude_ide: None,

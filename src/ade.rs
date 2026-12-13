@@ -132,12 +132,23 @@ pub struct Targets {
     pub refused: Option<Refusal>,
 }
 
+/// What [`Sink::survey`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Survey {
+    /// Every agent found.
+    pub agents: Vec<Agent>,
+    /// Panes that could not be asked in time: there may be agents among
+    /// them.
+    pub unasked: usize,
+}
+
 /// An ADE that kura can list agents in and type into.
 ///
 /// Each call talks to the ADE and waits for it, bounded by a short time
 /// limit. Unless [`Sink::background`] says otherwise, `Y` makes these calls
 /// on a background thread ([`Sends`]), so a slow ADE never holds up the
-/// screen.
+/// screen. `W` always asks on a background thread
+/// ([`crate::worktrees::AgentsLoad`]).
 pub trait Sink: Send {
     /// Where kura sits, as far as the environment tells.
     fn location(&self) -> Location;
@@ -145,6 +156,14 @@ pub trait Sink: Send {
     fn supports(&self, feature: Feature) -> bool;
     /// Every agent the ADE knows, unfiltered.
     fn agents(&self) -> Result<Vec<Agent>, String>;
+    /// [`Sink::agents`] for `W`, with how many panes ran out of time
+    /// before they were asked (none where one call lists them all).
+    fn survey(&self) -> Result<Survey, String> {
+        Ok(Survey {
+            agents: self.agents()?,
+            unasked: 0,
+        })
+    }
     /// The agents `Y` may send to: by default [`targets_at`] over
     /// [`Sink::agents`] and [`Sink::location`].
     fn targets(&self) -> Result<Targets, String> {

@@ -18,8 +18,9 @@
 //!   Enter), never through a shell. Text with control characters is
 //!   refused, as in tmux ([`super::tmux::check_text`]). The foreground
 //!   process is asked again just before typing.
-//! - Looking for the agents is bounded in all, not only per call: `W`
-//!   waits for it on the event loop ([`AGENTS_TIMEOUT`]).
+//! - Looking for the agents is bounded in all, not only per call
+//!   ([`AGENTS_TIMEOUT`] for `W`). The blocks not asked by then are
+//!   counted ([`Survey::unasked`]), and `W` says so.
 //!
 //! Rex has no way to tell kura that an agent finished its turn (a block's
 //! `program_status` only holds what a program reported itself with OSC
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::tmux::{agent_kind, check_text};
-use super::{targets_at, Agent, Feature, Location, Sink, Targets};
+use super::{targets_at, Agent, Feature, Location, Sink, Survey, Targets};
 
 /// How long one `rex` call may take, so a stuck server cannot freeze kura.
 /// `rex` is told the limit of each call too (`--timeout`).
@@ -40,8 +41,8 @@ const REX_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_BLOCKS: usize = 64;
 const AT_A_TIME: usize = 8;
 /// How long looking for the agents may take in all (the list and every
-/// block's process): for `Y`, which asks on a background thread, and for
-/// [`Sink::agents`], which `W` waits for.
+/// block's process): for `Y`, and for [`Sink::agents`], which `W` asks.
+/// Both ask on a background thread.
 const TARGETS_TIMEOUT: Duration = Duration::from_secs(4);
 const AGENTS_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long asking what is in front of a block may take just before typing
@@ -178,6 +179,10 @@ pub fn process_agent(out: &str) -> Option<(&'static str, Option<PathBuf>)> {
     Some((kind_of(p)?, cwd))
 }
 
+/// The agent in front of a block ([`process_agent`]): its kind and working
+/// directory.
+type Front = Option<(&'static str, Option<PathBuf>)>;
+
 /// The agents among the blocks; `probe` gives the agent of one block
 /// ([`process_agent`]).
 pub fn block_agents(
@@ -280,13 +285,12 @@ impl RexEnv {
 
     /// The agent in each of `rows` (same order), asking a few blocks at a
     /// time. Every question ends at `deadline`, so the wait for a group of
-    /// them does too; the blocks not asked by then are not agents.
-    fn probe_all(
-        &self,
-        rows: &[BlockRow],
-        deadline: Instant,
-    ) -> Vec<Option<(&'static str, Option<PathBuf>)>> {
+    /// them does too; the blocks not asked by then are not agents, and
+    /// are counted (the second value): never asked, or asked and not
+    /// answered when time ran out.
+    fn probe_all(&self, rows: &[BlockRow], deadline: Instant) -> (Vec<Front>, usize) {
         let mut found = Vec::with_capacity(rows.len());
+        let mut unasked = 0_usize;
         for chunk in rows.chunks(AT_A_TIME) {
             if Instant::now() >= deadline {
                 break;
@@ -299,22 +303,31 @@ impl RexEnv {
                             // A block that cannot be asked is not an agent.
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 let args = self.process_args(&row.block_id);
-                                process_agent(&self.rex_until(&args, deadline).ok()?)
+                                match self.rex_until(&args, deadline) {
+                                    Ok(out) => (process_agent(&out), false),
+                                    // Out of time, not a block that is gone.
+                                    Err(_) => (None, Instant::now() >= deadline),
+                                }
                             }))
                             .unwrap_or_default()
                         })
                     })
                     .collect();
-                found.extend(jobs.into_iter().map(|j| j.join().unwrap_or_default()));
+                for job in jobs {
+                    let (agent, late) = job.join().unwrap_or_default();
+                    found.push(agent);
+                    unasked = unasked.saturating_add(usize::from(late));
+                }
             });
         }
+        unasked = unasked.saturating_add(rows.len().saturating_sub(found.len()));
         found.resize(rows.len(), None);
-        found
+        (found, unasked)
     }
 
     /// The agents of kura's session, and where kura sits in it, within
     /// `budget` in all.
-    fn scan(&self, budget: Duration) -> Result<(Vec<Agent>, Location), String> {
+    fn scan(&self, budget: Duration) -> Result<(Survey, Location), String> {
         let deadline = Instant::now() + budget;
         let rows = parse_blocks(&self.rex_until(&self.list_args(), deadline)?)?;
         let here = Location {
@@ -330,12 +343,12 @@ impl RexEnv {
             .into_iter()
             .filter(|r| r.block_id != self.block_id)
             .collect();
-        let found = self.probe_all(&others, deadline);
+        let (found, unasked) = self.probe_all(&others, deadline);
         let agents = block_agents(&others, |row| {
             let i = others.iter().position(|r| r.block_id == row.block_id)?;
             found.get(i).cloned().flatten()
         });
-        Ok((agents, here))
+        Ok((Survey { agents, unasked }, here))
     }
 }
 
@@ -355,14 +368,17 @@ impl Sink for RexEnv {
     }
 
     fn agents(&self) -> Result<Vec<Agent>, String> {
-        // `W` waits for this on the event loop: a short limit.
-        self.scan(AGENTS_TIMEOUT).map(|(agents, _)| agents)
+        self.survey().map(|found| found.agents)
+    }
+
+    fn survey(&self) -> Result<Survey, String> {
+        self.scan(AGENTS_TIMEOUT).map(|(found, _)| found)
     }
 
     fn targets(&self) -> Result<Targets, String> {
-        let (agents, here) = self.scan(TARGETS_TIMEOUT)?;
+        let (found, here) = self.scan(TARGETS_TIMEOUT)?;
         Ok(Targets {
-            agents: targets_at(agents, &here),
+            agents: targets_at(found.agents, &here),
             refused: None,
         })
     }
@@ -883,8 +899,9 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
             // list short: what `agents` returns, before the targets are
             // picked and ordered.)
             let (all, _) = fake.env().scan(TARGETS_TIMEOUT).unwrap();
-            assert_eq!(all.len(), 2);
-            assert_eq!(all[0].pane_id, AGENT);
+            assert_eq!(all.agents.len(), 2);
+            assert_eq!(all.agents[0].pane_id, AGENT);
+            assert_eq!(all.unasked, 0);
         }
 
         #[test]
@@ -949,10 +966,12 @@ case " $* " in *" process "*) [ -f "$dir/stuck-process" ] && exec sleep 30 ;; es
             // (Asked with `Y`'s longer limit: this many scripts take a while.)
             assert_eq!(fake.env().targets().unwrap().agents.len(), ids.len());
             std::fs::write(fake.file("stuck-process"), "").unwrap();
-            // `W` waits for this on the event loop.
+            // `W` asks with a short limit, and is told what it missed.
             let start = Instant::now();
-            assert_eq!(fake.env().agents().unwrap(), []);
+            let found = fake.env().survey().unwrap();
             let took = start.elapsed();
+            assert_eq!(found.agents, []);
+            assert_eq!(found.unasked, ids.len());
             assert!(took < SLOW, "{took:?}");
             // The list itself hanging is an error, as soon.
             std::fs::write(fake.file("stuck"), "").unwrap();
