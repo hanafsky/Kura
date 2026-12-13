@@ -92,5 +92,5 @@ A line whose `op` starts with `preview after` (`"op":"preview after cd"`) is not
 
 Your keys are never refused, but two things ask first:
 
-- **`Y` with a denied path** (in herdr): the dialog to choose the agent opens even when there is only one (as with `KURA_SEND_CONFIRM=always`). Outside herdr `Y` copies to the clipboard as usual and the status line warns.
+- **`Y` with a denied path** (in a [supported agent terminal](@/docs/agents.md#supported-ades), where `Y` types into an agent pane): the dialog to choose the agent opens even when there is only one (as with `KURA_SEND_CONFIRM=always`). Elsewhere `Y` copies to the clipboard as usual and the status line warns.
 - **`c` / `m` / `p` from a denied place into an allowed folder** (where an agent works): a warning names the rule; `y` copies or moves, any other key cancels. A folder that holds a denied entry counts too (kura looks through at most 20,000 entries; a larger folder is treated as holding one).

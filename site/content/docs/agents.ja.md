@@ -6,6 +6,8 @@ weight = 7
 
 kura は Claude Code などのコーディングエージェントの隣で使うことを考えて作っています。動いているエージェント用ターミナル（ADE）やターミナルマルチプレクサを環境から判定し、使えるものを使います。
 
+## 対応している ADE {#supported-ades}
+
 | | herdr | Herdr.app / herdr-core | tmux | Rex | Orca / T3 Code | それ以外 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 判定に使うもの | `HERDR_ENV=1` と `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` と `TMUX_PANE` | `REX_BLOCK` | `TERM_PROGRAM=Orca` / `TERM_PROGRAM=t3code`（最初に見る） | — |

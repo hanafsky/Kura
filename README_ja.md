@@ -1,6 +1,6 @@
 # kura
 
-Rust 製の、ターミナルで動く 2 画面のファイルマネージャーです。Vim ライクなキー、画像・動画・PDF・Office 文書のプレビュー、ssh の接続先をペインで開く機能、コーディングエージェントと一緒に作業するための仕組みを備えています。
+Rust 製の、ターミナルで動く 2 画面のファイルマネージャーです。コーディングエージェントの隣で使うことを考えて作っています。Vim ライクなキー、画像・動画・PDF・Office 文書のプレビュー、ssh の接続先をペインで開く機能に加えて、エージェントにファイルを渡し、エージェントが変更したものを見る仕組みを備えています。
 
 [English](README.md) · **ドキュメント:** <https://hanafsky.com/Kura/ja/docs/> · **ゲームでキーを覚える:** [kura adventure](https://hanafsky.com/Kura/ja/adventure/)
 
@@ -15,7 +15,7 @@ Rust 製の、ターミナルで動く 2 画面のファイルマネージャー
 - **プレビュー:** ハイライト付きのソース、整形した Markdown、画像（Kitty / Sixel / iTerm2 の画像プロトコル）、動画、ページ送り付きの PDF と Office 文書、全画面表示（`f`）、画像に印を付けてエージェントに渡す赤ペン（`a`） — [ビューアとプレビュー](https://hanafsky.com/Kura/ja/docs/preview/)
 - **git:** 状態の記号、変更のあるものだけ表示（`M`）、差分（`D`）、worktree（`W`）
 - **ssh の接続先をペインで開く**（`S`）。SFTP で、手元の `ssh` と `~/.ssh/config` を使う — [ssh の接続先](https://hanafsky.com/Kura/ja/docs/ssh/)
-- **コーディングエージェントのために:** `@path` の参照（`Y`）、エージェントが変更したファイル（`A`）、自分が動かしたファイルをエージェントに伝える `kura log`、[herdr](https://herdr.dev) プラグイン、`kura msg` / `kura mcp`、承認してから実行する計画 — [エージェント用ターミナルとの連携](https://hanafsky.com/Kura/ja/docs/agents/)
+- **コーディングエージェントと使う:** `@path` の参照（`Y`）、エージェントが変更したファイル（`A`）、自分が動かしたファイルをエージェントに伝える `kura log`、承認してから実行する計画。herdr・tmux・Rex では `Y` がエージェントのペインへ入力し、Herdr.app・Orca・T3 Code やそれ以外では `kura mcp`・`kura msg` とクリップボードで使える — [エージェント用ターミナルとの連携](https://hanafsky.com/Kura/ja/docs/agents/#supported-ades)
 - **安全:** AI ガードが、AI からの依頼で触れてよい範囲を絞る — [AI と安全](https://hanafsky.com/Kura/ja/docs/ai-safety/)
 - **設定ファイル:** キー、起動時の状態、自分の外部コマンド。AI に書いてもらうこともできる — [設定ファイル](https://hanafsky.com/Kura/ja/docs/config/)
 - **画面は英語か日本語**。ロケールから選ぶ
@@ -61,7 +61,7 @@ kura ~/src ~/Downloads
 | `x` | ゴミ箱へ（確認あり） |
 | `u` | 直前のファイル操作を取り消す |
 | `/` | 検索 |
-| `Y` | コーディングエージェント用の `@path` としてコピー（herdr ではエージェントへ送る） |
+| `Y` | `@path` としてコーディングエージェントのペインへ送る（herdr・tmux・Rex）。それ以外ではコピー |
 | `?` | 今のモードのキーの一覧 |
 | `q` | 終了 |
 
@@ -80,7 +80,7 @@ kura ~/src ~/Downloads
 | [コマンドラインとシェル](https://hanafsky.com/Kura/ja/docs/shell/) | 引数、終了時の cd、ファイル監視 |
 | [環境変数](https://hanafsky.com/Kura/ja/docs/environment/) | kura が読むすべての変数 |
 | [ssh の接続先](https://hanafsky.com/Kura/ja/docs/ssh/) | SFTP での一覧・プレビュー・コピー |
-| [エージェント用ターミナルとの連携](https://hanafsky.com/Kura/ja/docs/agents/) | herdr プラグイン、Herdr.app、`Y`、`A` のための Claude Code のフック（[エージェントが変更したファイル](https://hanafsky.com/Kura/ja/docs/agents/#ezientogabian-geng-sitahuairu)）、`kura log`、`kura msg`、`kura mcp` |
+| [エージェント用ターミナルとの連携](https://hanafsky.com/Kura/ja/docs/agents/) | 対応している ADE（herdr・Herdr.app・tmux・Rex・Orca・T3 Code）、`Y`、herdr プラグイン、`A` のための Claude Code のフック（[エージェントが変更したファイル](https://hanafsky.com/Kura/ja/docs/agents/#ezientogabian-geng-sitahuairu)）、`kura log`、`kura msg`、`kura mcp` |
 | [AI の計画を承認する](https://hanafsky.com/Kura/ja/docs/ai-plans/) | `kura msg plan` と承認画面 |
 | [AI と安全](https://hanafsky.com/Kura/ja/docs/ai-safety/) | kura を通して AI が触れてよい範囲 |
 | [WSL](https://hanafsky.com/Kura/ja/docs/wsl/) | Windows で使う |

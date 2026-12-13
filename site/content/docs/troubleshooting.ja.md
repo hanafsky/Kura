@@ -40,7 +40,7 @@ kura は問題を画面下のステータスラインで知らせます。よく
 
 **`Y` で何もコピーされない。** 端末が OSC 52 を無視していて、ネイティブのツール（`pbcopy`、`wl-copy`、`xclip`、`clip.exe`）も見つからない可能性があります。tmux の中では `set -g set-clipboard on` を設定してください。ssh 越しでは OSC 52 だけを使います。`コピーできなかった: …`（英語の画面では `Copy failed: …`）に理由が出ます。
 
-**herdr で `Y` が思わぬところに入る、またはどこにも入らない。** kura が送るのは、自分と同じワークスペースのエージェントです。`KURA_SEND_CONFIRM=always` にすれば必ず先に尋ねます。`送れなかった: …`（英語の画面では `Send failed: …`）には herdr のエラーが出ます。
+**`Y` が思わぬところに入る、またはどこにも入らない。** `Y` がエージェントのペインへ入力するのは [対応している ADE](@/docs/agents.ja.md#supported-ades) の中だけで、送り先は kura の隣のエージェントです（herdr では同じワークスペース、tmux と Rex では同じセッション）。`KURA_SEND_CONFIRM=always` にすれば必ず先に尋ねます。`送れなかった: …`（英語の画面では `Send failed: …`）には herdr・tmux・Rex のエラーが出ます。
 
 **`A` で `エージェントの変更の記録がまだない`（英語の画面では `No agent changes logged yet`）と出る。** Claude Code のフックが入っていないか、別の場所に書いています。フック（[エージェント用ターミナルとの連携](@/docs/agents.ja.md#ezientogabian-geng-sitahuairu)）と、フックと kura が同じ `KURA_AGENT_LOG` を見ていることを確かめてください。`エージェントのログが見つからない: KURA_AGENT_LOG を設定する`（英語の画面では `Cannot find the agent log: set KURA_AGENT_LOG`）は、既定の場所を決められなかった（`HOME` も `USERPROFILE` もない）という意味です。
 

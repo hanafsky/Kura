@@ -274,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn check_warns_about_an_old_name_but_passes() {
+    fn check_warns_about_a_removed_name_but_passes() {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("config.toml");
         std::fs::write(&file, "[preview]\nherdr_zoom = false\n").unwrap();
@@ -283,7 +283,7 @@ mod tests {
             check(Some(&file), false),
             (
                 format!(
-                    "warning: {f}:2: preview.herdr_zoom: renamed to `pane_zoom`: `herdr_zoom` still works until kura 2.0\n{f}: ok\n"
+                    "warning: {f}:2: preview.herdr_zoom: removed in kura 2.0 and not read: use `pane_zoom` instead of `herdr_zoom`\n{f}: ok\n"
                 ),
                 0
             )
