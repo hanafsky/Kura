@@ -46,7 +46,7 @@ kura reports problems in the status line at the bottom. Here is what the common 
 
 **A file the agent changed is missing from `A`.** Only edits made with the agent's file tools are logged; changes made by shell commands (`mv`, `sed -i`, formatters) are not. Files outside the directory kura was started in are not listed.
 
-**`W` shows no agents, or puts one in the wrong worktree.** Agents are shown only inside herdr or Herdr.app. In Herdr.app, `hc ls` reports the directory an agent was started in. `Cannot list agents: …` shows why the list failed.
+**`W` shows no agents, or puts one in the wrong worktree.** Agents are shown only inside herdr, Herdr.app, tmux or Rex. The list opens at once and the agents appear on their rows a moment later, when the terminal answers (the title says `looking for agents…` until then). In Herdr.app, `hc ls` reports the directory an agent was started in. `Cannot list agents: …` shows why the agents could not be listed; in Rex, `Agents: 3 block(s) could not be asked in time` means some blocks gave no answer in time (`R` reads again). See [`W`: worktrees](@/docs/agents.md#w-worktrees).
 
 ## herdr plugin
 

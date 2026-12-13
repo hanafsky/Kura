@@ -82,6 +82,10 @@ impl App {
                         self.mode = *back;
                     }
                 }
+                Mode::Worktrees { .. } => {
+                    self.forget_worktree_agents();
+                    self.mode = Mode::Filer;
+                }
                 _ => self.mode = Mode::Filer,
             },
             Command::Help => self.open_help(),
