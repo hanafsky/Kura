@@ -725,7 +725,29 @@ mod tests {
             url.replace(&port.to_string(), &other.port().to_string())
         );
         drop(server);
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(!serves(path, port), "still served once dropped");
+    }
+
+    /// Whether `url_path` is answered with 200 on `port`. Once a server
+    /// stops, its port may at once be taken by another test's server (they
+    /// run in parallel): what must be gone is this page, not the port.
+    fn serves(url_path: &str, port: u16) -> bool {
+        let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else {
+            return false;
+        };
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+        if write!(
+            s,
+            "GET {url_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        out.starts_with(b"HTTP/1.1 200")
     }
 
     #[test]
