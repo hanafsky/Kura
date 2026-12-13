@@ -10,6 +10,11 @@
 //! - **tmux**: `TMUX` and `TMUX_PANE`; see [`tmux`].
 //! - **Rex**: `REX_BLOCK`; see [`rex`].
 //! - None of them: the clipboard ([`crate::clipboard`]).
+//! - **Orca** and **T3 Code** (`TERM_PROGRAM`, see [`app_terminal`]): the
+//!   clipboard too, and they are looked at first. Their terminals are not
+//!   panes of herdr, Herdr.app or tmux, but hand down the variables of the
+//!   one they were started from; going by those, `Y` would type into a
+//!   pane outside the app.
 //!
 //! Each ADE that kura can type into is a [`Sink`]: it lists the agents,
 //! says where kura sits ([`Location`]) and types text into an agent's
@@ -212,6 +217,48 @@ pub struct HerdrEnv {
     pub send_confirm_always: bool,
 }
 
+/// An app with terminals of its own that kura has no way to type into
+/// an agent of (`Y` copies to the clipboard there; the agents reach kura
+/// with `kura mcp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppTerminal {
+    /// Orca (`TERM_PROGRAM=Orca`).
+    Orca,
+    /// T3 Code (`TERM_PROGRAM=t3code`).
+    T3Code,
+}
+
+/// The app whose terminal `TERM_PROGRAM` names, if it is one kura knows.
+///
+/// Inside one, the variables of herdr, Herdr.app and tmux say nothing
+/// about where kura (or an agent) sits: the app's terminal is not a pane
+/// of theirs, and the variables only came down from where the app was
+/// started. A multiplexer started inside the app's terminal sets
+/// `TERM_PROGRAM` itself (tmux: `tmux`), so it is still found. That also
+/// means a tmux inside the app's terminal, with the app started from a
+/// herdr pane, is taken for herdr: nothing tells it apart from tmux
+/// inside herdr.
+///
+/// The name is compared without its surrounding blanks and without
+/// regard to case.
+pub fn app_terminal(term_program: Option<&str>) -> Option<AppTerminal> {
+    let name = term_program?.trim();
+    if name.eq_ignore_ascii_case("Orca") {
+        Some(AppTerminal::Orca)
+    } else if name.eq_ignore_ascii_case("t3code") {
+        Some(AppTerminal::T3Code)
+    } else {
+        None
+    }
+}
+
+/// `value` of a variable of herdr or Herdr.app, as far as it says where
+/// this process sits: nothing inside the terminal of Orca or T3 Code
+/// ([`app_terminal`]).
+pub fn own_var(term_program: Option<&str>, value: Option<String>) -> Option<String> {
+    value.filter(|_| app_terminal(term_program).is_none())
+}
+
 /// The environment variables that decide [`Ade`].
 #[derive(Debug, Default, Clone)]
 pub struct AdeVars {
@@ -226,7 +273,9 @@ pub struct AdeVars {
     pub rex_block: Option<String>,
     pub rex_server: Option<String>,
     pub rex_bin_dir: Option<String>,
-    /// `TERM_PROGRAM`: the terminal kura runs in, where it says so.
+    /// `TERM_PROGRAM`: the terminal kura runs in, where it says so. Orca
+    /// and T3 Code are known by it ([`app_terminal`]), and it tells a Rex
+    /// block from a terminal started in one ([`inherited_rex`]).
     pub term_program: Option<String>,
     pub send_confirm: Option<String>,
     /// Whether `TMUX_PANE` is the terminal kura runs in (its tty), when
@@ -258,8 +307,12 @@ impl AdeVars {
 
 /// Decide the agent terminal from the environment variables.
 ///
-/// The first that applies wins: TUI herdr, then herdr-core, then tmux,
-/// then Rex.
+/// Inside the terminal of Orca or T3 Code ([`app_terminal`]) it is
+/// [`Ade::None`], whatever else is set: `Y` goes to the clipboard, not to
+/// a pane outside the app.
+///
+/// Otherwise the first that applies wins: TUI herdr, then herdr-core, then
+/// tmux, then Rex.
 /// TUI herdr wins over herdr-core: when both are set, herdr runs inside an
 /// `hc` terminal and kura sits in one of herdr's panes. tmux comes after
 /// them, so a `TMUX` inherited from where herdr or Herdr.app was started
@@ -278,6 +331,9 @@ pub fn detect(vars: &AdeVars) -> Ade {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
+    }
+    if app_terminal(vars.term_program.as_deref()).is_some() {
+        return Ade::None;
     }
     if cfg!(unix) && set(&vars.herdr_env).as_deref() == Some("1") {
         if let Some(socket) = set(&vars.herdr_socket) {
@@ -1163,6 +1219,86 @@ pub mod tests {
         assert_eq!(detect(&vars(&rex[1..])), Ade::None);
         for odd in [" ", "shell", "--help", "window:01a2"] {
             assert_eq!(detect(&vars(&[("REX_BLOCK", odd), rex[1]])), Ade::None);
+        }
+    }
+
+    #[test]
+    fn app_terminals_are_known_by_term_program() {
+        assert_eq!(app_terminal(Some("Orca")), Some(AppTerminal::Orca));
+        assert_eq!(app_terminal(Some(" t3code ")), Some(AppTerminal::T3Code));
+        // Other terminals, and a multiplexer started inside the app.
+        assert_eq!(app_terminal(Some("orca")), Some(AppTerminal::Orca));
+        assert_eq!(app_terminal(Some("T3Code")), Some(AppTerminal::T3Code));
+        for other in ["tmux", "iTerm.app", "ghostty", "Orca2", "t3", "", " "] {
+            assert_eq!(app_terminal(Some(other)), None, "{other:?}");
+        }
+        assert_eq!(app_terminal(None), None);
+        // `kura msg` reads herdr's variables through this.
+        let value = || Some("w1".to_string());
+        assert_eq!(own_var(None, value()), value());
+        assert_eq!(own_var(Some("tmux"), value()), value());
+        assert_eq!(own_var(Some("Orca"), value()), None);
+        assert_eq!(own_var(Some("t3code"), value()), None);
+    }
+
+    #[test]
+    fn inside_orca_or_t3_code_nothing_inherited_is_a_send_target() {
+        // What herdr, Herdr.app and tmux hand down to an app started from
+        // one of their panes.
+        let herdr = [
+            ("HERDR_ENV", "1"),
+            ("HERDR_SOCKET_PATH", "/s"),
+            ("HERDR_PANE_ID", "p1"),
+        ];
+        let hc = [("HC_TERMINAL_ID", "t7")];
+        let tmux = [("TMUX", "/tmp/tmux-501/default,1,0"), ("TMUX_PANE", "%3")];
+        for inherited in [&herdr[..], &hc[..], &tmux[..]] {
+            // Outside the apps these are an ADE (herdr and tmux: one kura
+            // types into).
+            let outside = detect(&vars(inherited));
+            assert_ne!(outside, Ade::None, "{inherited:?}");
+            for program in ["Orca", "t3code"] {
+                let mut pairs = inherited.to_vec();
+                pairs.push(("TERM_PROGRAM", program));
+                let ade = detect(&AdeVars {
+                    // Even when tmux says the pane is kura's terminal.
+                    tmux_pane_is_kuras: Some(true),
+                    ..vars(&pairs)
+                });
+                assert_eq!(ade, Ade::None, "{program} with {inherited:?}");
+                assert!(ade.sink().is_none());
+                for feature in [
+                    Feature::SendText,
+                    Feature::DoneEvents,
+                    Feature::PaneZoom,
+                    Feature::WorktreeAgents,
+                ] {
+                    assert!(!ade.supports(feature), "{program}: {feature:?}");
+                }
+            }
+            // A multiplexer started inside the app's terminal names
+            // itself: found as before. Not prevented: with two levels
+            // (herdr, the app in one of its panes, tmux in the app's
+            // terminal) `TERM_PROGRAM` is `tmux` and herdr's variables
+            // still came down, so this is herdr, as tmux inside herdr is.
+            let mut pairs = inherited.to_vec();
+            pairs.push(("TERM_PROGRAM", "tmux"));
+            assert_eq!(detect(&vars(&pairs)), outside);
+        }
+        // Rex hands `REX_BLOCK` down too: the app comes before Rex, alone
+        // and with the others.
+        let rex = [
+            ("REX_BLOCK", "block:01a26c43-fcbc-7eb9-b46b-5c1e0c1d2e3f"),
+            ("REX_SERVER", "unix:///run/rex/server.sock"),
+        ];
+        assert!(matches!(detect(&vars(&rex)), Ade::Rex(_)));
+        for program in ["Orca", "t3code"] {
+            let mut pairs = rex.to_vec();
+            pairs.push(("TERM_PROGRAM", program));
+            assert_eq!(detect(&vars(&pairs)), Ade::None, "{program} in Rex");
+            pairs.extend(herdr);
+            pairs.extend(tmux);
+            assert_eq!(detect(&vars(&pairs)), Ade::None, "{program} in all");
         }
     }
 

@@ -150,10 +150,20 @@ pub struct Instance {
 
 impl Instance {
     /// This kura: `pid`, started at `started_ms`, in `dir` (already made
-    /// safe to write), in the terminal `vars` tell.
+    /// safe to write), in the terminal `vars` tell. As in
+    /// [`crate::ipc::Info::new`]: the herdr ids only inside herdr
+    /// (`HERDR_ENV=1`), and neither they nor the hc terminal inside the
+    /// terminal of Orca or T3 Code ([`crate::ade::app_terminal`]), where
+    /// they came down from where the app was started.
     pub fn new(pid: u32, started_ms: u64, dir: String, vars: &crate::ade::AdeVars) -> Instance {
-        let set = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
-        let herdr = set(&vars.herdr_env).is_some();
+        let set = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        };
+        let in_app = crate::ade::app_terminal(vars.term_program.as_deref()).is_some();
+        let herdr = !in_app && set(&vars.herdr_env).as_deref() == Some("1");
         Instance {
             pid,
             started: crate::guard::utc_timestamp_ms(started_ms),
@@ -161,7 +171,7 @@ impl Instance {
             herdr_workspace: set(&vars.herdr_workspace_id).filter(|_| herdr),
             herdr_tab: set(&vars.herdr_tab_id).filter(|_| herdr),
             herdr_pane: set(&vars.herdr_pane_id).filter(|_| herdr),
-            hc_terminal: set(&vars.hc_terminal_id),
+            hc_terminal: set(&vars.hc_terminal_id).filter(|_| !in_app),
         }
     }
 
@@ -1253,6 +1263,39 @@ mod tests {
             .map(std::string::ToString::to_string)
             .collect();
         Sensitive::new(&policy, &private, Some(&w.home), true)
+    }
+
+    #[test]
+    fn the_instance_names_only_the_terminal_kura_is_in() {
+        let vars = |program: Option<&str>, herdr_env: &str| crate::ade::AdeVars {
+            term_program: program.map(String::from),
+            herdr_env: Some(herdr_env.into()),
+            herdr_pane_id: Some("p3".into()),
+            herdr_workspace_id: Some("w1".into()),
+            herdr_tab_id: Some("t2".into()),
+            hc_terminal_id: Some("t5".into()),
+            ..Default::default()
+        };
+        let new =
+            |program, herdr_env| Instance::new(7, 1_000, String::new(), &vars(program, herdr_env));
+        let herdr = new(None, "1");
+        assert_eq!(herdr.label(), "herdr w1 t2 p3");
+        assert_eq!(herdr.hc_terminal.as_deref(), Some("t5"));
+        // Only `HERDR_ENV=1` is herdr, as everywhere else.
+        let off = new(None, "0");
+        assert_eq!(
+            (off.herdr_workspace, off.herdr_tab, off.herdr_pane),
+            (None, None, None)
+        );
+        // Orca and T3 Code hand these down from where they were started.
+        for program in ["Orca", "t3code"] {
+            let inside = new(Some(program), "1");
+            assert_eq!(inside.herdr_workspace, None, "{program}");
+            assert_eq!(inside.herdr_tab, None, "{program}");
+            assert_eq!(inside.herdr_pane, None, "{program}");
+            assert_eq!(inside.hc_terminal, None, "{program}");
+            assert_eq!(inside.label(), "pid 7", "{program}");
+        }
     }
 
     fn journal_in(w: &World, launch: &Path, private: &[&str], private_mode: bool) -> Journal {

@@ -71,7 +71,16 @@ pub fn vo_args(protocol: ProtocolType, tmux: bool) -> Vec<&'static str> {
 
 /// Whether kura runs inside tmux (`$TMUX`).
 fn in_tmux() -> bool {
-    std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
+    let var = |k: &str| std::env::var(k).ok();
+    tmux_is_kuras(var("TERM_PROGRAM").as_deref(), var("TMUX").as_deref())
+}
+
+/// Whether `TMUX` says kura's terminal is a tmux pane: not in the
+/// terminal of Orca or T3 Code ([`crate::ade::app_terminal`]), where it
+/// came down from where the app was started and nothing passes the
+/// pictures on.
+fn tmux_is_kuras(term_program: Option<&str>, tmux: Option<&str>) -> bool {
+    tmux.is_some_and(|v| !v.is_empty()) && crate::ade::app_terminal(term_program).is_none()
 }
 
 /// The command to run, before the program is looked up: the words of
@@ -321,6 +330,23 @@ mod tests {
 
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn a_tmux_handed_down_by_orca_or_t3_code_is_not_kuras() {
+        let tmux = Some("/tmp/tmux-501/default,1,0");
+        assert!(tmux_is_kuras(None, tmux));
+        // tmux started inside the app's terminal names itself.
+        assert!(tmux_is_kuras(Some("tmux"), tmux));
+        assert!(!tmux_is_kuras(Some("Orca"), tmux));
+        assert!(!tmux_is_kuras(Some("t3code"), tmux));
+        assert!(!tmux_is_kuras(None, None));
+        assert!(!tmux_is_kuras(None, Some("")));
+        // So mpv is not told to wrap its pictures for tmux there.
+        let words = |tmux| command_words(None, ProtocolType::Kitty, tmux, Path::new("/v.mp4")).1;
+        let wrap = OsString::from("--vo-kitty-auto-multiplexer-passthrough=yes");
+        assert!(words(tmux_is_kuras(None, tmux)).contains(&wrap));
+        assert!(!words(tmux_is_kuras(Some("Orca"), tmux)).contains(&wrap));
     }
 
     #[test]

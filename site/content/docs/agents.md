@@ -1,23 +1,25 @@
 +++
 title = "Agent terminals"
-description = "Supported agent terminals (herdr, Herdr.app, tmux, Rex), the herdr plugin, a Herdr.app key, Y (@path to an agent), A (files the agent changed), W (worktrees), kura msg and kura mcp."
+description = "Supported agent terminals (herdr, Herdr.app, tmux, Rex; Orca and T3 Code through kura mcp), the herdr plugin, a Herdr.app key, Y (@path to an agent), A (files the agent changed), W (worktrees), kura msg and kura mcp."
 weight = 7
 +++
 
 kura is meant to sit beside coding agents such as Claude Code. Where it can, it uses the agent terminal (ADE) or terminal multiplexer it runs in, detected from the environment.
 
-| | herdr | Herdr.app / herdr-core | tmux | Rex | Anything else |
-| --- | --- | --- | --- | --- | --- |
-| Detected by | `HERDR_ENV=1` and `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` and `TMUX_PANE` | `REX_BLOCK` | — |
-| kura talks through | herdr's socket | the `hc` command | the `tmux` command | the `rex` command | — |
-| [`Y`](#y-send-path-to-an-agent): type `@path` into an agent | yes | no (clipboard) | yes | yes | clipboard |
-| [When an agent finishes](#when-an-agent-finishes) | yes | yes | no | no | no |
-| [`W`](#w-worktrees): agents per worktree | yes | yes | yes | yes | no |
-| Zoom kura's pane (`[preview] pane_zoom`) | yes | no | no | no | no |
-| [`kura msg`](#kura-msg) goes to | the kura in the sender's workspace | the kura you name | the kura started last | the kura started last | the kura started last |
-| [`kura mcp`](#kura-mcp) picks | the kura in the agent's workspace and tab, else by start folder | by start folder | by start folder | by start folder | by start folder |
+| | herdr | Herdr.app / herdr-core | tmux | Rex | Orca / T3 Code | Anything else |
+| --- | --- | --- | --- | --- | --- | --- |
+| Detected by | `HERDR_ENV=1` and `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` and `TMUX_PANE` | `REX_BLOCK` | `TERM_PROGRAM=Orca` / `TERM_PROGRAM=t3code` (looked at first) | — |
+| kura talks through | herdr's socket | the `hc` command | the `tmux` command | the `rex` command | — | — |
+| [`Y`](#y-send-path-to-an-agent): type `@path` into an agent | yes | no (clipboard) | yes | yes | no (clipboard) | clipboard |
+| [When an agent finishes](#when-an-agent-finishes) | yes | yes | no | no | no | no |
+| [`W`](#w-worktrees): agents per worktree | yes | yes | yes | yes | no | no |
+| Zoom kura's pane (`[preview] pane_zoom`) | yes | no | no | no | no | no |
+| [`kura msg`](#kura-msg) goes to | the kura in the sender's workspace | the kura you name | the kura started last | the kura started last | the kura started last | the kura started last |
+| [`kura mcp`](#kura-mcp) picks | the kura in the agent's workspace and tab, else by start folder | by start folder | by start folder | by start folder | by start folder; see [setup](#orca-and-t3-code) for T3 Code started from a herdr pane | by start folder |
 
-When several apply, the first wins, in this order: **herdr, Herdr.app, tmux, Rex**. Rex comes last because it is the outermost terminal: herdr, Herdr.app or tmux started in a Rex block keep `REX_BLOCK`, and still win. Other terminals started from a Rex block (an editor's built-in terminal, another ADE) keep `REX_BLOCK` too: where `TERM_PROGRAM` is set to something other than `rex`, kura does not count itself as inside Rex. A terminal that leaves `TERM_PROGRAM` as it was (kitty or Alacritty started from a Rex block, for example) cannot be told apart this way: there kura still takes itself to be in the Rex block. So herdr running inside an `hc` terminal is herdr, and herdr or Herdr.app started from a tmux pane (which hands `TMUX` down) stay herdr and Herdr.app. tmux inside herdr is herdr too: `Y` then sends to herdr's agent panes, not to tmux's. One exception: **tmux inside Herdr.app** is tmux when kura's terminal is the tmux pane `TMUX_PANE` names (kura asks tmux for that pane's tty once at start and compares it with its own); if it is not, or tmux does not answer, Herdr.app wins as above. Herdr.app cannot type into an agent anyway, so `Y` then reaches tmux's agent panes; following the agents' status (`on_done`) and `hc ls` in `W` are left out.
+**Orca and T3 Code are looked at first.** Their terminals are not panes of herdr, Herdr.app, tmux or Rex, but an app started from such a pane hands `HERDR_*`, `HC_TERMINAL_ID`, `TMUX` or `REX_BLOCK` down to its terminals. So when `TERM_PROGRAM` is `Orca` or `t3code`, kura takes none of those for its own: `Y` copies to the clipboard instead of typing into a pane outside the app, and a `kura msg` or `kura mcp` run in such a terminal does not look for a herdr workspace. T3 Code's agents do not run in its terminal, so their `kura mcp` does not see `TERM_PROGRAM=t3code`: with T3 Code started from a herdr pane, it still picks a kura in that herdr workspace and tab first, when one is open there. A tmux you start inside such a terminal sets `TERM_PROGRAM=tmux` itself (tmux 3.2 and later) and is used as tmux. One case is not prevented: with the app started from a herdr pane **and** tmux inside the app's terminal, kura sees `TERM_PROGRAM=tmux` together with herdr's variables and takes it for herdr, as it does for tmux inside herdr. kura cannot type into the agents of these apps; they reach kura with [`kura mcp`](#orca-and-t3-code).
+
+Otherwise, when several apply, the first wins, in this order: **herdr, Herdr.app, tmux, Rex**. Rex comes last because it is the outermost terminal: herdr, Herdr.app or tmux started in a Rex block keep `REX_BLOCK`, and still win. Other terminals started from a Rex block (an editor's built-in terminal, another ADE; Orca and T3 Code are already set apart above) keep `REX_BLOCK` too: where `TERM_PROGRAM` is set to something other than `rex`, kura does not count itself as inside Rex. A terminal that leaves `TERM_PROGRAM` as it was (kitty or Alacritty started from a Rex block, for example) cannot be told apart this way: there kura still takes itself to be in the Rex block. So herdr running inside an `hc` terminal is herdr, and herdr or Herdr.app started from a tmux pane (which hands `TMUX` down) stay herdr and Herdr.app. tmux inside herdr is herdr too: `Y` then sends to herdr's agent panes, not to tmux's. One exception: **tmux inside Herdr.app** is tmux when kura's terminal is the tmux pane `TMUX_PANE` names (kura asks tmux for that pane's tty once at start and compares it with its own); if it is not, or tmux does not answer, Herdr.app wins as above. Herdr.app cannot type into an agent anyway, so `Y` then reaches tmux's agent panes; following the agents' status (`on_done`) and `hc ls` in `W` are left out.
 
 ## The herdr plugin
 
@@ -365,3 +367,21 @@ To have the agent offer it, add something like this to the project's `CLAUDE.md`
   and go on when it says `saved`.
 - Before working on files I may have moved, read `human_changes` (since: "1h").
 ```
+
+### Orca and T3 Code {#orca-and-t3-code}
+
+In [Orca](https://github.com/stablyai/orca) and [T3 Code](https://github.com/pingdotgg/t3code), kura runs in the app's terminal and the agents use it through `kura mcp`; `Y` copies to the clipboard, for you to paste into the agent's input. The steps below follow what the two projects document (December 2026). **They were not tried on a running Orca or T3 Code**; if one does not match your version, the registration above (in the agent's own settings) is the fallback.
+
+**Orca**
+
+- Register the server in **Settings → MCP servers → Custom server**: paste the command `kura mcp` (or the `claude mcp add kura -- kura mcp` line). Orca gives it to new agent sessions; a terminal agent already running keeps the servers it started with.
+- Leave **Advanced → Share one process across agents** off for kura. With it on, the server does not run in the workspace folder, so `kura mcp`, which finds the kura by the agent's working folder, finds none.
+- A server already registered in the agent's own settings (as above), or in the repository's `.mcp.json`, is used as it is.
+- Orca makes each workspace a git worktree (by default under `~/orca/workspaces`). Open kura in a terminal of that workspace, so that its start folder holds the agent's working folder. [`W`](#w-worktrees) lists these worktrees like any other.
+
+**T3 Code**
+
+- T3 Code reads the MCP servers of the agent's own settings (`~/.claude`, `~/.codex`): the registration above is enough. Servers can also be added in T3 Code's **Settings → Tools**.
+- A Claude instance set up with its own `CLAUDE_CONFIG_DIR` does not read `~/.claude`: register kura in Settings → Tools, or in that folder.
+- A thread that works in a worktree runs in that worktree (by default under `~/.t3/worktrees`), not in the project's folder. Open kura in that worktree, or the agent's `show` and `ask_edit` find no kura. Going by T3 Code's source, the terminal of such a thread starts in its worktree, so opening kura there is enough.
+- The clipboard `Y` writes to is the one of the machine kura runs on. Whether it reaches you when you use T3 Code from a browser or phone on another device is not confirmed.
