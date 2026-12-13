@@ -40,7 +40,7 @@ kura reports problems in the status line at the bottom. Here is what the common 
 
 **`Y` copies nothing.** Your terminal may ignore OSC 52, and no native tool was found (`pbcopy`, `wl-copy`, `xclip`, `clip.exe`). Inside tmux, set `set -g set-clipboard on`. Over ssh only OSC 52 is used. `Copy failed: …` shows the reason.
 
-**`Y` types into the wrong place, or nowhere.** `Y` types into an agent pane only in a [supported agent terminal](@/docs/agents.md#supported-ades), and only to the agents beside kura: in herdr those in its own workspace, in tmux and Rex those in its own session. With `KURA_SEND_CONFIRM=always` it always asks first. `Send failed: …` shows the error of herdr, tmux or Rex.
+**`Y` types into the wrong place, or nowhere.** `Y` types into an agent pane only in herdr, tmux and Rex (see [Supported agent terminals](@/docs/agents.md#supported-ades); elsewhere it copies), and only to the agents beside kura: in herdr those in its own workspace, in tmux and Rex those in its own session. With `KURA_SEND_CONFIRM=always` it always asks first. `Send failed: …` shows the error of herdr, tmux or Rex.
 
 **`A` shows `No agent changes logged yet`.** The Claude Code hook is missing or writes somewhere else. Check the hook ([Agent terminals](@/docs/agents.md#files-changed-by-the-agent)) and that the hook and kura see the same `KURA_AGENT_LOG`. `Cannot find the agent log: set KURA_AGENT_LOG` means kura could not work out a default location (neither `HOME` nor `USERPROFILE` is set).
 

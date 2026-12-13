@@ -42,7 +42,7 @@ weight = 3
 | `m` / `F6` | 選択を反対のペインのフォルダへ移動（確認なし。プレビュー `P` を開いているあいだは使えない） |
 | `<` | 反対のペインのフォルダをこのペインで開く（フォーカスはそのまま。[移動](@/docs/basics.ja.md#moving)） |
 | `>` | このペインのフォルダを反対のペインで開く（フォーカスはそのまま） |
-| `Y` | 選択を `@path` 形式でコピー（[対応している ADE](@/docs/agents.ja.md#supported-ades) ではエージェントへ送る。[`/ide`](@/docs/agents.ja.md#claude-ide) で接続した Claude Code にも送る） |
+| `Y` | 選択を `@path` 形式でコピー（herdr・tmux・Rex ではエージェントへ送る：[対応している ADE](@/docs/agents.ja.md#supported-ades)。[`/ide`](@/docs/agents.ja.md#claude-ide) で接続した Claude Code にも送る） |
 | `C` | 選択をファイルとしてシステムのクリップボードへコピー。Finder・エクスプローラー・Slack・メールなどに貼り付けられる（[ほかのアプリへファイルを渡す](@/docs/basics.ja.md#copy-files) を参照） |
 | `t` | 選択の名前・相対パス・フルパスを、文字としてシステムのクリップボードへ（1 行に 1 つ。[名前とパスのコピー](#copy-names)） |
 | `x` | 選択をゴミ箱へ（確認あり）。ゴミ箱の無い ssh の接続先では `X` と同じ完全削除の確認を出す（ダイアログに `<接続先> にはゴミ箱がない` と出る） |
@@ -357,7 +357,7 @@ AI から届いた計画（`kura msg plan`。[AI の計画を承認する](@/doc
 
 ## 送り先の選択ダイアログ
 
-[対応している ADE](@/docs/agents.ja.md#supported-ades) の中で `Y` を押し、エージェントが複数いるとき（または `KURA_SEND_CONFIRM=always` のとき）。
+herdr・tmux・Rex（[対応している ADE](@/docs/agents.ja.md#supported-ades)）の中で `Y` を押し、エージェントが複数いるとき（または `KURA_SEND_CONFIRM=always` のとき）。
 
 | キー | 動作 |
 | --- | --- |
