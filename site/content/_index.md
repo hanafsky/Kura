@@ -22,7 +22,7 @@ agents_label = "Beside your agents"
 agents_title = "It lives in the pane next to them."
 agents_caption = "kura in herdr, recorded on a real screen: Y types @path into the agent's prompt."
 agents_md = """
-- **`Y`** sends the selected files to the agent as `@path` references. Inside [herdr](https://herdr.dev) or Herdr.app it types them straight into the agent's pane; anywhere else it copies them.
+- **`Y`** sends the selected files to the agent as `@path` references. In a [supported agent terminal](@/docs/agents.md#supported-ades) (herdr, tmux, Rex) it types them straight into the agent's pane; anywhere else it copies them.
 - **`A`** lists the files the agent edited, newest first (from a Claude Code hook).
 - **`W`** lists the git worktrees of the repository and which agents work in each, and opens one.
 - **`kura msg reveal <file>`** lets an agent, or your editor, point a running kura at a file.

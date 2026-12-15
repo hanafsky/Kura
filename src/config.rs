@@ -233,13 +233,6 @@ pub const SETTINGS: &[Setting] = &[
     ),
     setting(
         "preview",
-        "herdr_zoom",
-        Kind::Bool,
-        None,
-        "Old name of `pane_zoom`, still read (with a warning) until kura 2.0; `pane_zoom` wins when both are set",
-    ),
-    setting(
-        "preview",
         "video_player",
         Kind::Command,
         None,
@@ -533,11 +526,9 @@ impl Settings {
             .filter(|words| !words.is_empty())
     }
 
-    /// `[preview] pane_zoom`, or its old name `herdr_zoom` (default true).
+    /// `[preview] pane_zoom` (default true).
     pub fn preview_pane_zoom(&self) -> bool {
-        self.flag("preview", "pane_zoom")
-            .or_else(|| self.flag("preview", "herdr_zoom"))
-            .unwrap_or(true)
+        self.flag("preview", "pane_zoom").unwrap_or(true)
     }
 
     /// `[agent] on_done` (default [`OnDone::Notify`]).
@@ -693,15 +684,16 @@ pub struct Config {
     pub keys: Keymap,
     /// External commands (`[[commands]]`); their keys are in `keys`.
     pub commands: Vec<External>,
-    /// What is used but should change, such as an old setting name
-    /// ([`RENAMED`]). Unlike the mistakes, these do not stop the file from
-    /// being used.
+    /// What should change but is not a mistake, such as an old setting
+    /// name that is no longer read ([`REMOVED`]). Unlike the mistakes,
+    /// these do not stop the file from being used.
     pub warnings: Vec<ConfigError>,
 }
 
-/// Settings with a new name: `(section, old key, new key)`. The old key is
-/// still read, with a warning, until kura 2.0 drops it.
-pub const RENAMED: &[(&str, &str, &str)] = &[("preview", "herdr_zoom", "pane_zoom")];
+/// Old setting names that kura 2.0 removed: `(section, old key, new key)`.
+/// The old key is not read any more; it gets a warning that names the new
+/// key rather than "unknown setting", and the rest of the file is used.
+pub const REMOVED: &[(&str, &str, &str)] = &[("preview", "herdr_zoom", "pane_zoom")];
 
 /// A mistake in the config file. The item it is about keeps its default.
 #[derive(Clone, Debug, PartialEq)]
@@ -851,7 +843,20 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
     for (key, value) in table {
         let item = format!("{section}.{}", key.get_ref());
         let Some(s) = find_setting(section, key.get_ref()) else {
-            ck.error(key, item, Tr::new("unknown setting", "知らない設定"));
+            match REMOVED
+                .iter()
+                .find(|(sec, old, _)| (*sec, *old) == (section, key.get_ref().as_ref()))
+            {
+                Some((_, old, new)) => ck.warnings.push(ConfigError {
+                    line: Some(line_of(ck.text, key.span().start)),
+                    item,
+                    reason: tt!(
+                        "removed in kura 2.0 and not read: use `{new}` instead of `{old}`",
+                        "kura 2.0 で外したので読まない: `{old}` の代わりに `{new}` を使う"
+                    ),
+                }),
+                None => ck.error(key, item, Tr::new("unknown setting", "知らない設定")),
+            }
             continue;
         };
         let checked = match (s.kind, value.get_ref()) {
@@ -947,19 +952,6 @@ fn check_section(ck: &mut Checker, section: &str, table: &DeTable, settings: &mu
         match checked {
             Ok(v) => {
                 settings.values.insert((s.section, s.key), v);
-                if let Some((_, old, new)) = RENAMED
-                    .iter()
-                    .find(|(sec, old, _)| (*sec, *old) == (s.section, s.key))
-                {
-                    ck.warnings.push(ConfigError {
-                        line: Some(line_of(ck.text, key.span().start)),
-                        item: item.clone(),
-                        reason: tt!(
-                            "renamed to `{new}`: `{old}` still works until kura 2.0",
-                            "`{new}` に名前が変わった: `{old}` も kura 2.0 までは使える"
-                        ),
-                    });
-                }
             }
             Err(reason) => ck.error(value, item, reason),
         }
@@ -2495,23 +2487,41 @@ run = "tar --files={files}"
     }
 
     #[test]
-    fn the_old_name_of_pane_zoom_is_read_with_a_warning() {
+    fn the_removed_name_of_pane_zoom_is_not_read_and_says_the_new_name() {
+        // Not read: the pane zoom keeps its default.
         let (config, errs) = parse("[preview]\nherdr_zoom = false\n");
-        assert_eq!(errs, []);
-        assert!(!config.settings.preview_pane_zoom());
+        assert_eq!(errs, [], "a warning, so the rest of the file is used");
+        assert!(config.settings.preview_pane_zoom());
         assert_eq!(config.warnings.len(), 1);
-        assert_eq!(config.warnings[0].item, "preview.herdr_zoom");
-        assert_eq!(config.warnings[0].line, Some(2));
-        // The new name: no warning, and it wins over the old one.
+        let warning = &config.warnings[0];
+        assert_eq!(warning.item, "preview.herdr_zoom");
+        assert_eq!(warning.line, Some(2));
+        // Not just "unknown setting": it says 2.0 removed it and what to use.
+        for reason in [&warning.reason.en, &warning.reason.ja] {
+            assert!(reason.contains("2.0"), "{reason}");
+            assert!(reason.contains("`pane_zoom`"), "{reason}");
+            assert!(!reason.contains("unknown") && !reason.contains("知らない"));
+        }
+        // Whatever its value is: it is not checked as a setting.
+        let (config, errs) = parse("[preview]\nherdr_zoom = 3\nfullscreen = true\n");
+        assert_eq!(errs, []);
+        assert_eq!(config.warnings.len(), 1);
+        assert_eq!(config.settings.flag("preview", "fullscreen"), Some(true));
+        // The new name: no warning, and the old one beside it changes nothing.
         let (config, _) = parse("[preview]\npane_zoom = false\n");
         assert!(!config.settings.preview_pane_zoom());
         assert_eq!(config.warnings, []);
         let (config, _) = parse("[preview]\npane_zoom = true\nherdr_zoom = false\n");
         assert!(config.settings.preview_pane_zoom());
         assert!(parse("").0.settings.preview_pane_zoom());
-        // Every old name is still a setting, and its new name too.
-        for (section, old, new) in RENAMED {
-            assert!(find_setting(section, old).is_some(), "{old}");
+        // Only in its own section, and other unknown names stay mistakes.
+        let (config, errs) = parse("[general]\nherdr_zoom = false\n[preview]\nzoom = 1\n");
+        assert_eq!(config.warnings, []);
+        assert_eq!(errs.len(), 2);
+        assert!(errs.iter().all(|e| e.reason.en == "unknown setting"));
+        // A removed name is no setting, and its new name is one.
+        for (section, old, new) in REMOVED {
+            assert!(find_setting(section, old).is_none(), "{old}");
             assert!(find_setting(section, new).is_some(), "{new}");
         }
     }

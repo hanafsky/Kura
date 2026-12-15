@@ -6,6 +6,8 @@ weight = 7
 
 kura is meant to sit beside coding agents such as Claude Code. Where it can, it uses the agent terminal (ADE) or terminal multiplexer it runs in, detected from the environment.
 
+## Supported agent terminals {#supported-ades}
+
 | | herdr | Herdr.app / herdr-core | tmux | Rex | Orca / T3 Code | Anything else |
 | --- | --- | --- | --- | --- | --- | --- |
 | Detected by | `HERDR_ENV=1` and `HERDR_SOCKET_PATH` | `HC_TERMINAL_ID` | `TMUX` and `TMUX_PANE` | `REX_BLOCK` | `TERM_PROGRAM=Orca` / `TERM_PROGRAM=t3code` (looked at first) | — |

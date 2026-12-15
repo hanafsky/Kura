@@ -1,6 +1,6 @@
 # kura
 
-A two-pane terminal file manager written in Rust, with Vim-like keys, previews of images, videos, PDFs and Office documents, ssh hosts in a pane, and ways for coding agents to work with you.
+A two-pane terminal file manager written in Rust, made to be used beside coding agents: Vim-like keys, previews of images, videos, PDFs and Office documents, ssh hosts in a pane, and ways to hand files to an agent and see what it changed.
 
 [日本語](README_ja.md) · **Docs:** <https://hanafsky.com/Kura/docs/> · **Learn the keys in a game:** [kura adventure](https://hanafsky.com/Kura/adventure/)
 
@@ -15,7 +15,7 @@ A two-pane terminal file manager written in Rust, with Vim-like keys, previews o
 - **Previews:** highlighted source, rendered Markdown, images (Kitty / Sixel / iTerm2 graphics), videos, PDF and Office documents with page turning, full screen (`f`), and a red pen (`a`) to mark up an image for an agent — [Viewer and preview](https://hanafsky.com/Kura/docs/preview/)
 - **Git:** status marks, "changed only" (`M`), diffs (`D`), worktrees (`W`)
 - **ssh hosts in a pane** (`S`) over SFTP, with your own `ssh` and `~/.ssh/config` — [ssh hosts](https://hanafsky.com/Kura/docs/ssh/)
-- **For coding agents:** `@path` references (`Y`), the files an agent changed (`A`), what you moved for the agent (`kura log`), a [herdr](https://herdr.dev) plugin, `kura msg` / `kura mcp`, plans you approve — [Agent terminals](https://hanafsky.com/Kura/docs/agents/)
+- **With coding agents:** `@path` references (`Y`), the files an agent changed (`A`), what you moved for the agent (`kura log`), plans you approve. In herdr, tmux and Rex, `Y` types into the agent's pane; in Herdr.app, Orca, T3 Code and anywhere else, kura works through `kura mcp`, `kura msg` and the clipboard — [Agent terminals](https://hanafsky.com/Kura/docs/agents/#supported-ades)
 - **Safety:** an AI guard limits what requests from an AI may touch — [AI and safety](https://hanafsky.com/Kura/docs/ai-safety/)
 - **Config file:** keys, startup state and external commands of your own; an AI can write it for you — [Configuration file](https://hanafsky.com/Kura/docs/config/)
 - **English or Japanese screen**, chosen from your locale
@@ -61,7 +61,7 @@ kura ~/src ~/Downloads
 | `x` | Move to the trash (asks first) |
 | `u` | Undo the last file operation |
 | `/` | Search |
-| `Y` | Copy as `@path` for a coding agent (or send it to the agent in herdr) |
+| `Y` | Send as `@path` to a coding agent's pane (herdr, tmux, Rex), or copy it elsewhere |
 | `?` | List the keys of the current mode |
 | `q` | Quit |
 
@@ -80,7 +80,7 @@ Every key is on the [Keys](https://hanafsky.com/Kura/docs/keys/) page. To `cd` i
 | [Command line and shell](https://hanafsky.com/Kura/docs/shell/) | Arguments, cd on exit, file watching |
 | [Environment variables](https://hanafsky.com/Kura/docs/environment/) | Every variable kura reads |
 | [ssh hosts](https://hanafsky.com/Kura/docs/ssh/) | Browsing, previewing and copying over SFTP |
-| [Agent terminals](https://hanafsky.com/Kura/docs/agents/) | herdr plugin, Herdr.app, `Y`, the Claude Code hook for `A` ([Files changed by the agent](https://hanafsky.com/Kura/docs/agents/#files-changed-by-the-agent)), `kura log`, `kura msg`, `kura mcp` |
+| [Agent terminals](https://hanafsky.com/Kura/docs/agents/) | Supported agent terminals (herdr, Herdr.app, tmux, Rex, Orca, T3 Code), `Y`, the herdr plugin, the Claude Code hook for `A` ([Files changed by the agent](https://hanafsky.com/Kura/docs/agents/#files-changed-by-the-agent)), `kura log`, `kura msg`, `kura mcp` |
 | [Approving AI plans](https://hanafsky.com/Kura/docs/ai-plans/) | `kura msg plan` and the approval screen |
 | [AI and safety](https://hanafsky.com/Kura/docs/ai-safety/) | What an AI may touch through kura |
 | [WSL](https://hanafsky.com/Kura/docs/wsl/) | Using kura on Windows |

@@ -22,7 +22,7 @@ agents_label = "エージェントの隣で"
 agents_title = "隣のペインに、蔵をひとつ。"
 agents_caption = "herdr で動かした kura の実機録画。Y を押すと、エージェントの入力欄に @path が入ります。"
 agents_md = """
-- **`Y`** は、選んだファイルを `@path` 形式でエージェントへ送ります。[herdr](https://herdr.dev) や Herdr.app の中ではエージェントのペインへ直接入力し、それ以外ではコピーします。
+- **`Y`** は、選んだファイルを `@path` 形式でエージェントへ送ります。[対応している ADE](@/docs/agents.ja.md#supported-ades)（herdr・tmux・Rex）の中ではエージェントのペインへ直接入力し、それ以外ではコピーします。
 - **`A`** は、エージェントが編集したファイルを、新しい順に並べます（Claude Code のフックを使います）。
 - **`W`** は、リポジトリの git worktree と、そこで作業しているエージェントを一覧で見せ、選んだ worktree を開けます。
 - **`kura msg reveal <file>`** で、エージェントやエディタから、起動中の kura にファイルの場所を知らせます。

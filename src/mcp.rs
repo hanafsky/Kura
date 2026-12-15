@@ -32,9 +32,6 @@ pub const DEFAULT_ASK_TIMEOUT: u64 = 600;
 /// Marked-up images larger than this are given by path only.
 const MAX_IMAGE: u64 = 4 * 1024 * 1024;
 
-/// What the tools say when no kura can be reached.
-pub const NO_KURA: &str = "kura is not open for this agent: ask the user to start kura in this herdr tab or in the working folder (kura in private mode takes no requests)";
-
 /// Where the agent runs, to pick its kura.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Here {
@@ -68,6 +65,20 @@ impl Here {
             herdr_tab: env("HERDR_TAB_ID").filter(|_| in_herdr),
         }
     }
+}
+
+/// What the tools say when no kura can be reached: where a kura would be
+/// found from `here` ([`choose`]). The herdr tab is named only to an agent
+/// inside herdr; anywhere else only the working folder counts.
+pub fn no_kura(here: &Here) -> String {
+    let place = if here.herdr_workspace.is_some() {
+        "in this herdr tab, or in the agent's working folder or a folder above it"
+    } else {
+        "in the agent's working folder or a folder above it"
+    };
+    format!(
+        "kura is not open for this agent: ask the user to start kura {place} (kura in private mode takes no requests)"
+    )
 }
 
 fn field<'a>(c: &'a Candidate, key: &str) -> Option<&'a Value> {
@@ -160,7 +171,7 @@ impl Link {
             }
         }
         let found = ipc::candidates_in(self.socket_dir.as_deref());
-        let i = choose(&found, &self.here).ok_or_else(|| NO_KURA.to_string())?;
+        let i = choose(&found, &self.here).ok_or_else(|| no_kura(&self.here))?;
         ipc::send_socket(&found[i].socket, request)
     }
 
@@ -1034,7 +1045,7 @@ mod tests {
         };
         let (err, text) = tool(&k.link, "get_selection", json!({}));
         assert!(err);
-        assert_eq!(text, NO_KURA);
+        assert_eq!(text, no_kura(&k.link.here));
         // Named by KURA_SOCKET: not either.
         let mut link = k.link.clone();
         link.socket = Some(
@@ -1045,7 +1056,37 @@ mod tests {
                 .join(ipc::socket_name(4242)),
         );
         link.socket_dir = Some(k.proj.join("no-sockets"));
-        assert_eq!(tool(&link, "show", json!({"path": "a.txt"})).1, NO_KURA);
+        assert_eq!(
+            tool(&link, "show", json!({"path": "a.txt"})).1,
+            no_kura(&link.here)
+        );
+    }
+
+    #[test]
+    fn no_kura_names_the_herdr_tab_only_to_an_agent_inside_herdr() {
+        let vars = |pairs: &'static [(&'static str, &'static str)]| {
+            Here::from_vars(PathBuf::from("/proj"), move |k| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| (*v).to_string())
+            })
+        };
+        let herdr = &[("HERDR_ENV", "1"), ("HERDR_WORKSPACE_ID", "w1")];
+        assert!(no_kura(&vars(herdr)).contains("herdr tab"));
+        // Outside herdr (tmux, Rex, a plain terminal), and in a terminal of
+        // Orca with herdr's variables handed down: only the folder.
+        let orca = &[
+            ("HERDR_ENV", "1"),
+            ("HERDR_WORKSPACE_ID", "w1"),
+            ("TERM_PROGRAM", "Orca"),
+        ];
+        for outside in [&[][..], &[("TMUX", "/tmp/t,1,0")][..], &orca[..]] {
+            let text = no_kura(&vars(outside));
+            assert!(!text.contains("herdr"), "{text}");
+            assert!(text.contains("working folder"), "{text}");
+            assert!(text.contains("private mode"), "{text}");
+        }
     }
 
     #[test]

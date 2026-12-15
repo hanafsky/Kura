@@ -42,7 +42,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `m` / `F6` | Move the selection to the other pane's directory (no confirmation; not while the preview `P` is open) |
 | `<` | Open the other pane's directory in this pane (the focus stays; see [Moving](@/docs/basics.md#moving)) |
 | `>` | Open this pane's directory in the other pane (the focus stays) |
-| `Y` | Copy the selection as `@path` references, or send them to an agent in herdr (or to Claude Code connected with [`/ide`](@/docs/agents.md#claude-ide)) |
+| `Y` | Copy the selection as `@path` references, or send them to an agent in herdr, tmux or Rex (see [Supported agent terminals](@/docs/agents.md#supported-ades)), or to Claude Code connected with [`/ide`](@/docs/agents.md#claude-ide) |
 | `C` | Copy the selection to the system clipboard as files, to paste in Finder, Explorer, Slack or a mail (see [Copying files to other apps](@/docs/basics.md#copy-files)) |
 | `t` | Copy the names, relative paths or full paths of the selection to the system clipboard as text, one per line (see [Copying names and paths](#copy-names)) |
 | `x` | Move the selection to the trash (asks first). On an ssh host, which has no trash, it asks to delete permanently like `X` (the dialog says `no Trash on <host>`) |
@@ -148,7 +148,7 @@ After `t` (also in the `:` menu): copy the selection to the system clipboard as 
 | `f` | Full path: the absolute path; `host:/path` on an ssh host; inside an archive the path goes on through it | `/home/me/proj/docs/report 2024.xlsx`, `web:/srv/a.txt`, `/home/me/a.zip/dir/b.txt` |
 | `Esc` / `q` | Cancel | |
 
-`j` / `k` and `↓` / `↑` move in the menu, `Enter` copies the highlighted row, and a double click chooses a row. Each row shows what it copies (the first entry). The clipboard is written as for `Y` (`KURA_CLIPBOARD`: OSC 52 and the native tools), but never sent to an agent, also in herdr and tmux. It works on ssh hosts and inside archives too. The marks are cleared after a copy. Several entries are not copied when one of them has a line break in its name (the lines would no longer be one entry each); the status line names it. One such entry alone is copied as it is.
+`j` / `k` and `↓` / `↑` move in the menu, `Enter` copies the highlighted row, and a double click chooses a row. Each row shows what it copies (the first entry). The clipboard is written as for `Y` (`KURA_CLIPBOARD`: OSC 52 and the native tools), but never sent to an agent, also in a [supported agent terminal](@/docs/agents.md#supported-ades). It works on ssh hosts and inside archives too. The marks are cleared after a copy. Several entries are not copied when one of them has a line break in its name (the lines would no longer be one entry each); the status line names it. One such entry alone is copied as it is.
 
 ## Visual selection
 
@@ -357,7 +357,7 @@ After `=`. See [Comparing the two folders](@/docs/basics.md#comparing-the-two-fo
 
 ## Send target dialog
 
-When `Y` in herdr finds more than one agent (or `KURA_SEND_CONFIRM=always`).
+When `Y` in herdr, tmux or Rex (see [Supported agent terminals](@/docs/agents.md#supported-ades)) finds more than one agent (or `KURA_SEND_CONFIRM=always`).
 
 | Key | Action |
 | --- | --- |
