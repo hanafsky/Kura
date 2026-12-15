@@ -1,6 +1,6 @@
 +++
 title = "Agent terminals"
-description = "Supported agent terminals (herdr, Herdr.app, tmux, Rex; Orca and T3 Code through kura mcp), the herdr plugin, a Herdr.app key, Y (@path to an agent), A (files the agent changed), W (worktrees), kura msg and kura mcp."
+description = "Supported agent terminals (herdr, Herdr.app, tmux, Rex; Orca and T3 Code through kura mcp), the herdr plugin, keys for Herdr.app and Rex, Y (@path to an agent), A (files the agent changed), W (worktrees), kura msg and kura mcp."
 weight = 7
 +++
 
@@ -91,6 +91,13 @@ Herdr.app reads the file as soon as you save it. If the file is not valid, it ke
 
 - **Folder**: kura starts in the focused pane's current folder (where its shell has `cd`'d to, not where it was started), so press the key while the agent's pane has the focus. `"folder": "/Users/you/src/app"` in `args` picks a folder instead (a full path: `~` is not expanded there).
 - **Where**: `"place": "right"` splits to the right of the focused pane, `"down"` below it, `"tab"` (the default) opens a new tab. Right and down do not work while a terminal inside a layout block (a mod's panel) has the focus.
+- **Full screen**: to open kura on the right and zoom its pane at once (as `pane.zoom`, `cmd-shift-enter` by default, does), start it through `sh`, which zooms the new pane with Herdr.app's `herdr-app` command first. The `herdr-app` command must be on herdr-core's `PATH`:
+
+  ```json
+  "cmd-shift-k": {"command": "terminal.open", "args": {"argv": ["sh", "-c", "herdr-app do pane.zoom >/dev/null 2>&1; exec kura"], "place": "right"}}
+  ```
+
+  The zoom ends when you quit kura, as its pane closes.
 - **Quitting** kura closes its pane.
 - **`kura` not found**: Herdr.app starts `argv` without a shell, using the `PATH` of herdr-core (on macOS, your login shell's). If the folder kura is in is not on it, give the full path, for example `"argv": ["/Users/you/.local/bin/kura"]`; aliases and shell functions do not work there. As with the herdr plugin, run `kura --version` once in a terminal first on macOS.
 
@@ -109,6 +116,40 @@ Optionally, `~/.config/herdr-app/programs.json` sets how kura's panes are named 
 ```
 
 kura is a terminal program, so it needs no Herdr mod; `terminal.open` is enough.
+
+## Rex: open kura with a key {#rex}
+
+Rex reads `~/.config/rex/init.lua` (create it if it is not there). Custom actions defined there can be bound to keys, so a key can open kura beside the focused block. Add the following, then run `rex config reload`:
+
+```lua
+-- Open kura beside the focused block, in that block's working directory.
+local function open_kura(ctx, zoom)
+  local p = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
+  local cwd = p and p.foreground and p.foreground.cwd
+  local r, err = rex.session.new_split{
+    anchor_id = ctx.block_id, direction = "horizontal", side = "after", focus = true,
+    layout = rex.layout.block{
+      flavor = "com.superlogical.terminal.shell",
+      options = { command = { "kura" }, cwd = cwd },
+    },
+  }
+  if err ~= nil then error(err, 0) end
+  if zoom then rex.session.zoom_block{ block_id = r.block_ids[1], zoomed = true } end
+end
+
+rex.action{ name = "kura", title = "Open kura", run = function(ctx) open_kura(ctx, false) end }
+rex.action{ name = "kura_zoom", title = "Open kura (full screen)", run = function(ctx) open_kura(ctx, true) end }
+
+rex.bind("cmd+shift+f", "kura")
+rex.bind("cmd+shift+g", "kura_zoom")
+```
+
+- **Folder**: kura starts in the working folder of the program in the focused block (the shell's, after `cd`), so press the key while the agent's block has the focus.
+- **Full screen**: `kura_zoom` opens kura the same way and zooms its block.
+- **Quitting** kura closes its block.
+- **Other ways in**: the actions also show in the command palette (search for "Open kura"), and `rex do kura` runs one from a shell.
+- **Choosing the key**: a shortcut set in the Rex app itself wins over `init.lua`. If the key does nothing, the app has its own shortcut for it: pick another key. `rex keymap` lists the bindings `init.lua` made.
+- **`kura` not found**: Rex starts `command` through your login shell's environment, so kura must be on that `PATH`; give the full path in `command` otherwise.
 
 ## `Y`: send @path to an agent {#y-send-path-to-an-agent}
 

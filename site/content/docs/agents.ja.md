@@ -1,6 +1,6 @@
 +++
 title = "エージェント用ターミナルとの連携"
-description = "対応しているエージェント用ターミナル（herdr・Herdr.app・tmux・Rex。Orca と T3 Code は kura mcp で）、herdr プラグイン、Herdr.app のキー、Y（エージェントへ @path）、A（エージェントが変更したファイル）、W（worktree）、kura msg、kura mcp。"
+description = "対応しているエージェント用ターミナル（herdr・Herdr.app・tmux・Rex。Orca と T3 Code は kura mcp で）、herdr プラグイン、Herdr.app と Rex のキー、Y（エージェントへ @path）、A（エージェントが変更したファイル）、W（worktree）、kura msg、kura mcp。"
 weight = 7
 +++
 
@@ -91,6 +91,13 @@ Herdr.app にはプラグインの仕組みがありません。代わりに `~/
 
 - **起動フォルダ**：フォーカスしているペインの、今いるフォルダで起動します（そのシェルが起動したフォルダではなく、`cd` で移った先）。エージェントのペインにフォーカスがある状態でキーを押してください。決まったフォルダで開くなら、`args` に `"folder": "/Users/you/src/app"` を足します（フルパスで。ここでは `~` は展開されません）。
 - **開く場所**：`"place": "right"` はフォーカスしているペインの右、`"down"` は下に分割し、`"tab"`（省略時）は新しいタブで開きます。レイアウトのブロック（mod のパネル）の中のターミナルにフォーカスがあるときは、右と下には開けません。
+- **全画面で開く**：右に開いて、そのペインをすぐ拡大する（既定で `cmd-shift-enter` の `pane.zoom` と同じ）には、`sh` を通して起動し、先に Herdr.app の `herdr-app` コマンドで新しいペインを拡大します。`herdr-app` コマンドが herdr-core の `PATH` にある必要があります。
+
+  ```json
+  "cmd-shift-k": {"command": "terminal.open", "args": {"argv": ["sh", "-c", "herdr-app do pane.zoom >/dev/null 2>&1; exec kura"], "place": "right"}}
+  ```
+
+  kura を終了するとペインが閉じるので、拡大も終わります。
 - **閉じ方**：kura を終了すると、そのペインも閉じます。
 - **`kura` が見つからないとき**：Herdr.app は `argv` をシェルを通さずに、herdr-core の `PATH`（macOS ではログインシェルのもの）で起動します。kura のあるフォルダがそこに無いときは、`"argv": ["/Users/you/.local/bin/kura"]` のようにフルパスで書いてください。エイリアスやシェル関数は使えません。macOS では herdr プラグインと同じく、先にターミナルで一度 `kura --version` を実行しておいてください。
 
@@ -109,6 +116,40 @@ Herdr.app にはプラグインの仕組みがありません。代わりに `~/
 ```
 
 kura はターミナルで動くプログラムなので、Herdr の mod にする必要はありません。`terminal.open` で足ります。
+
+## Rex：キー 1 つで kura を開く {#rex}
+
+Rex は `~/.config/rex/init.lua` を読みます（無ければ作ります）。そこで定義したアクションはキーに割り当てられるので、フォーカスしているブロックの隣で kura を開くキーを作れます。次を書き足して、`rex config reload` を実行してください。
+
+```lua
+-- Open kura beside the focused block, in that block's working directory.
+local function open_kura(ctx, zoom)
+  local p = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id })
+  local cwd = p and p.foreground and p.foreground.cwd
+  local r, err = rex.session.new_split{
+    anchor_id = ctx.block_id, direction = "horizontal", side = "after", focus = true,
+    layout = rex.layout.block{
+      flavor = "com.superlogical.terminal.shell",
+      options = { command = { "kura" }, cwd = cwd },
+    },
+  }
+  if err ~= nil then error(err, 0) end
+  if zoom then rex.session.zoom_block{ block_id = r.block_ids[1], zoomed = true } end
+end
+
+rex.action{ name = "kura", title = "Open kura", run = function(ctx) open_kura(ctx, false) end }
+rex.action{ name = "kura_zoom", title = "Open kura (full screen)", run = function(ctx) open_kura(ctx, true) end }
+
+rex.bind("cmd+shift+f", "kura")
+rex.bind("cmd+shift+g", "kura_zoom")
+```
+
+- **起動フォルダ**：フォーカスしているブロックで動いているプログラムの作業フォルダ（シェルなら `cd` で移った先）で起動します。エージェントのブロックにフォーカスがある状態でキーを押してください。
+- **全画面で開く**：`kura_zoom` は同じように開いてから、そのブロックを拡大します。
+- **閉じ方**：kura を終了すると、そのブロックも閉じます。
+- **ほかの開き方**：コマンドパレットで「Open kura」を探しても、シェルで `rex do kura` を実行しても開けます。
+- **キーの選び方**：Rex アプリの中で設定したショートカットは `init.lua` より優先されます。キーを押しても何も起きないときは、アプリに同じキーのショートカットがあります。別のキーにしてください。`init.lua` で割り当てたキーは `rex keymap` で見られます。
+- **`kura` が見つからないとき**：Rex は `command` をログインシェルの環境で起動するので、kura がその `PATH` にある必要があります。無いときは `command` にフルパスを書いてください。
 
 ## `Y`：エージェントに @path を送る {#y-send-path-to-an-agent}
 
