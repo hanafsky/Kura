@@ -22,7 +22,7 @@ Or turn watching off with `KURA_WATCH=off` and press `R` to reload.
 
 The free space in a pane's bottom border ([Size and date columns](@/docs/basics.md#size-and-date-columns)) is that of the disk the folder is on: under `/mnt/c` it is the free space of the Windows drive `C:`, elsewhere that of the distribution's own disk.
 
-`I` (adding up a folder) does not cross into another disk, like `du -x`: started on `/` or `/mnt`, it leaves out `/mnt/c` and the other Windows drives and says `other disks not counted`. Started on a folder under `/mnt/c`, it counts that folder on the `C:` drive. A symlink into `/mnt/c` (from your home folder, say) counts as the link itself.
+`I` (adding up a folder) does not cross into another disk, like `du -x`: started on `/` or `/mnt`, it leaves out `/mnt/c` and the other Windows drives and says `other disks not counted`. Started on a folder under `/mnt/c`, it counts that folder on the `C:` drive. A symlink into `/mnt/c` (from your home folder, say) counts as the link itself. `f` (finding files) stays on one disk in the same way, and says how many folders on other disks it left out.
 
 ## Trash
 

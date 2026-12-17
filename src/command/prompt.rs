@@ -5,6 +5,7 @@ use crate::actions::resolve_paste_conflict;
 use crate::app::App;
 use crate::drop::DropChoice;
 use crate::fs_utils::SearchFrom;
+use crate::history::DirListKind;
 use crate::i18n::Tr;
 use crate::mode::Mode;
 use crate::paste::ConflictChoice;
@@ -26,6 +27,10 @@ impl App {
                 Mode::Rename { buffer, .. }
                 | Mode::MakeDir { buffer }
                 | Mode::Pattern { buffer, .. } => buffer.push(c),
+                Mode::Dirs {
+                    kind: DirListKind::Find,
+                    ..
+                } => self.find_edit(Some(c)),
                 Mode::Dirs { .. } => self.zoxide_edit(Some(c)),
                 _ => {}
             },
@@ -39,6 +44,10 @@ impl App {
                 | Mode::Pattern { buffer, .. } => {
                     buffer.pop();
                 }
+                Mode::Dirs {
+                    kind: DirListKind::Find,
+                    ..
+                } => self.find_edit(None),
                 Mode::Dirs { .. } => self.zoxide_edit(None),
                 _ => {}
             },
@@ -86,6 +95,10 @@ impl App {
                     self.forget_worktree_agents();
                     self.mode = Mode::Filer;
                 }
+                Mode::Dirs {
+                    kind: DirListKind::Find,
+                    ..
+                } => self.close_find(),
                 _ => self.mode = Mode::Filer,
             },
             Command::Help => self.open_help(),

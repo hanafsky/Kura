@@ -222,9 +222,9 @@ fn the_folder_lists_make_the_folders_harmless() {
     )
     .unwrap();
     let rows = |name: &str| {
-        vec![DirRow {
-            location: crate::vfs::Location::Local(PathBuf::from("/x").join(name)),
-        }]
+        vec![DirRow::new(crate::vfs::Location::Local(
+            PathBuf::from("/x").join(name),
+        ))]
     };
     for kind in [
         DirListKind::History,
@@ -240,6 +240,30 @@ fn the_folder_lists_make_the_folders_harmless() {
     harmless(&dialog_rows(200, 10, |f| {
         draw_dirs(f, f.area(), &app, DirListKind::Zoxide, &rows("plain"), 0);
     }));
+}
+
+#[test]
+fn the_files_found_are_drawn_harmless() {
+    use crate::history::{DirListKind, DirRow};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::with_dir(
+        ratatui_image::picker::Picker::halfblocks(),
+        tmp.path().into(),
+    )
+    .unwrap();
+    let found = |path: &str| {
+        vec![DirRow {
+            location: crate::vfs::Location::Local(PathBuf::from("/").join(path)),
+            is_dir: false,
+        }]
+    };
+    // The name, the folder it is in and what was typed.
+    for (path, query) in [(EVIL, ""), (&*format!("{EVIL}/x"), ""), ("x/plain", EVIL)] {
+        app.find.query = query.into();
+        harmless(&dialog_rows(200, 10, |f| {
+            draw_dirs(f, f.area(), &app, DirListKind::Find, &found(path), 0);
+        }));
+    }
 }
 
 #[test]

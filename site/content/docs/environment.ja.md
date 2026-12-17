@@ -22,7 +22,7 @@ weight = 6
 | `KURA_SEND_CONFIRM` | `always` | herdr・tmux・Rex の中で、エージェントが 1 つでも `Y` で送り先を尋ねます。 |
 | `KURA_MOUSE` | `on`（`true`・`1`・`yes`） · それ以外は無効 | `on` で kura がマウスを使います（クリック・ホイール・ペイン境界のドラッグ）。無効なら端末のドラッグで文字を選べます。未設定なら `[general] mouse`（既定は無効）。[マウス](@/docs/keys.ja.md#mouse)を参照。 |
 | `KURA_ZOXIDE_ADD` | `true`（`1`・`yes`・`on`） · `false` | 移動したローカルのフォルダを `zoxide add` に渡します。[`zoxide_add`](@/docs/config.ja.md#general) を参照。 |
-| `KURA_MIGEMO` | `auto`（既定） · `kana` · `off` | `/` でローマ字で日本語の名前を探す。かなと、cmigemo があれば漢字も・かなだけ・使わない。[`[search]`](@/docs/config.ja.md#search) を参照。 |
+| `KURA_MIGEMO` | `auto`（既定） · `kana` · `off` | `/`・`z`・`f` でローマ字で日本語の名前を探す。かなと、cmigemo があれば漢字も・かなだけ・使わない。[`[search]`](@/docs/config.ja.md#search) を参照。 |
 | `KURA_MIGEMO_DICT` | ファイルのパス | cmigemo の辞書。[`migemo_dict`](@/docs/config.ja.md#search) を参照。 |
 | `KURA_AGENT_LOG` | ファイルのパス | `A` が読む（フックが書く）、エージェントが編集したファイルのログ。既定は `$XDG_STATE_HOME/kura/agent-changes.log`、つまり `~/.local/state/kura/agent-changes.log`。 |
 | `KURA_LOG` | `off`（`false`、`0`、`no` も可） | プライベートモード：あなたの操作を何もログに書きません（`kura --private` と同じ）。[`kura log`](@/docs/agents.ja.md#what-you-did-kura-log) を参照。 |

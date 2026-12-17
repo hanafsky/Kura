@@ -367,6 +367,9 @@ pub(super) fn draw_dirs(
     items: &[crate::history::DirRow],
     selected: usize,
 ) -> usize {
+    if kind == crate::history::DirListKind::Find {
+        return draw_found(f, area, app, items, selected);
+    }
     let current = app.dir_list_current(kind, items.len());
     let mut title = vec![Span::styled(
         kind.title().get(),
@@ -437,6 +440,98 @@ pub(super) fn draw_dirs(
             let mut spans = vec![Span::raw(mark), Span::styled(label, style)];
             if let Some(note) = note {
                 spans.push(Span::styled(note, Style::default().fg(Color::DarkGray)));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(selected));
+    let list = List::new(rows)
+        .block(block)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(DIR_HIGHLIGHT);
+    f.render_stateful_widget(list, area, &mut state);
+    state.offset()
+}
+
+/// What `f` found: the name first, then the folder it is in (from the one
+/// searched). Nothing here asks the disk.
+fn draw_found(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    items: &[crate::history::DirRow],
+    selected: usize,
+) -> usize {
+    let kind = crate::history::DirListKind::Find;
+    let root = app.find.root().unwrap_or(std::path::Path::new("/"));
+    let width = usize::from(area.width).saturating_sub(2);
+    // What was typed comes first: a long folder name must not push it out.
+    let place = crate::columns::fit_path(
+        &crate::archive::shown(&crate::home::tilde_path(root, &app.homes)),
+        width / 3,
+    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Line::from(vec![
+            Span::styled(
+                kind.title().get(),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!("{}_ ", crate::archive::shown(&app.find.query))),
+            Span::styled(
+                tf!("(in {place}) ", "（{place} 以下） "),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]))
+        .title_bottom(hint_footer(&crate::hints::dirs(&app.keymap, kind), area));
+    if items.is_empty() {
+        let text = if app.find.busy() {
+            Tr::new("  Searching…", "  探している…")
+        } else {
+            Tr::new("  No matching file", "  一致するファイルがない")
+        };
+        let text = Span::styled(text.get(), Style::default().fg(Color::DarkGray));
+        f.render_widget(Paragraph::new(text).block(block), area);
+        return 0;
+    }
+    let room = width.saturating_sub(DIR_HIGHLIGHT.len());
+    let rows: Vec<ListItem> = items
+        .iter()
+        .map(|row| {
+            let path = row.location.path();
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let name = crate::archive::shown(&name.to_string_lossy());
+            let slash = if row.is_dir { "/" } else { "" };
+            let cells = UnicodeWidthStr::width(name.as_str()) + slash.len();
+            let name = if cells <= room {
+                name
+            } else {
+                crate::columns::fit_name(&name, room.saturating_sub(slash.len()), row.is_dir).0
+            };
+            let mut spans = vec![Span::styled(
+                format!("{name}{slash}"),
+                if row.is_dir {
+                    Style::default().fg(Color::Blue)
+                } else {
+                    Style::default()
+                },
+            )];
+            let folder = path
+                .parent()
+                .and_then(|p| p.strip_prefix(root).ok())
+                .map(|p| crate::archive::shown(&p.to_string_lossy()))
+                .filter(|p| !p.is_empty());
+            // Two cells between, and room for a few letters.
+            let left = room.saturating_sub(cells + 2);
+            if let Some(folder) = folder.filter(|_| left >= 4) {
+                let folder = crate::columns::fit_path(&format!("{folder}/"), left);
+                spans.push(Span::styled(
+                    format!("  {folder}"),
+                    Style::default().fg(Color::DarkGray),
+                ));
             }
             ListItem::new(Line::from(spans))
         })

@@ -285,7 +285,8 @@ pub fn hosts(keymap: &Keymap) -> String {
     framed(KeyMode::Hosts, keymap, &[&OPEN, &CLOSE])
 }
 
-/// The folder history (`H`), the bookmarks (`B`) or the zoxide list (`z`).
+/// The folder history (`H`), the bookmarks (`B`), the zoxide list (`z`)
+/// or the files found (`f`).
 pub fn dirs(keymap: &Keymap, kind: DirListKind) -> String {
     const OPEN: Hint = open(Tr::new("open", "開く"));
     const REMOVE: Hint = Hint {
@@ -301,6 +302,13 @@ pub fn dirs(keymap: &Keymap, kind: DirListKind) -> String {
         DirListKind::Zoxide => Tr::new(
             " type: narrow down  ↑/↓/Ctrl-n/Ctrl-p: move  Enter: open  Esc: close ",
             " 文字: 絞り込む  ↑/↓/Ctrl-n/Ctrl-p: 移動  Enter: 開く  Esc: 閉じる ",
+        )
+        .get()
+        .to_string(),
+        // Likewise (see `crate::input::find_key`).
+        DirListKind::Find => Tr::new(
+            " type: narrow down  ↑/↓/Ctrl-n/Ctrl-p: move  Enter: go to it  Ctrl-r: search again  Esc: close ",
+            " 文字: 絞り込む  ↑/↓/Ctrl-n/Ctrl-p: 移動  Enter: そこへ移る  Ctrl-r: 探し直す  Esc: 閉じる ",
         )
         .get()
         .to_string(),

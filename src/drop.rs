@@ -126,7 +126,7 @@ pub fn route_paste(
                 step: AnnotateStep::Note { .. }
             }
             | Mode::Dirs {
-                kind: crate::history::DirListKind::Zoxide,
+                kind: crate::history::DirListKind::Zoxide | crate::history::DirListKind::Find,
                 ..
             }
     );
@@ -910,6 +910,11 @@ mod tests {
             },
             Mode::Dirs {
                 kind: crate::history::DirListKind::Zoxide,
+                items: vec![],
+                selected: 0,
+            },
+            Mode::Dirs {
+                kind: crate::history::DirListKind::Find,
                 items: vec![],
                 selected: 0,
             },

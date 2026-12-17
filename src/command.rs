@@ -271,6 +271,9 @@ pub enum Command {
     ToggleBookmarks,
     /// List the folders zoxide knows (`z`); see [`crate::zoxide`].
     Zoxide,
+    /// Find files by name under the active pane's folder (`f`); see
+    /// [`crate::find`].
+    Find,
     /// List the external commands of the config file (`:`), or go back
     /// to the file list.
     CommandMenu,
@@ -338,7 +341,7 @@ pub enum Command {
     /// cursor on `row` (none: below the last entry).
     ClickPane { pane: PaneType, row: Option<usize> },
     /// A click on a row of the list of the current mode (`A`, `W`, `S`,
-    /// `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice, the plan).
+    /// `H`, `B`, `z`, `f`, `:`, `=`, the sort menu, the agent choice, the plan).
     SelectRow(usize),
     /// The mouse wheel over a file list: move that pane's cursor `rows`
     /// down or up, without making it the active one.
@@ -501,6 +504,7 @@ impl App {
             | Command::ToggleBookmarks
             | Command::RemoveBookmark
             | Command::Zoxide
+            | Command::Find
             | Command::Reveal(_)
             | Command::ChangeDir(_) => self.apply_places(cmd),
             Command::InsertChar(_)
@@ -560,6 +564,7 @@ impl App {
             | Command::CopyAtPaths
             | Command::CopyFiles
             | Command::ToggleWorktrees
+            | Command::Find
             | Command::CommandMenu
             | Command::RunExternal(_)
                 if (filer || matches!(self.mode, Mode::Preview)) && in_archive =>
@@ -574,6 +579,7 @@ impl App {
             | Command::CopyAtPaths
             | Command::CopyFiles
             | Command::ToggleWorktrees
+            | Command::Find
                 if filer && !local =>
             {
                 self.notify_info(LOCAL_ONLY);
@@ -682,6 +688,11 @@ impl App {
     /// holds the user's input is kept and the command is refused.
     pub(crate) fn leave_for_external(&mut self, what: &str) -> bool {
         match self.mode {
+            // What was typed to find a file is the user's input.
+            Mode::Dirs {
+                kind: crate::history::DirListKind::Find,
+                ..
+            } => self.refuse_external(what),
             Mode::Filer => true,
             Mode::Preview => {
                 self.close_preview();
@@ -724,14 +735,17 @@ impl App {
             | Mode::Annotate { .. }
             | Mode::ConfirmUndo { .. }
             | Mode::ConfirmBulkRename { .. }
-            | Mode::AskEdit => {
-                self.notify_error(tt!(
-                    "Cannot {what}: finish the current prompt first",
-                    "{what} できない: 先に入力を終える"
-                ));
-                false
-            }
+            | Mode::AskEdit => self.refuse_external(what),
         }
+    }
+
+    /// A prompt or dialog is open: say that `what` has to wait.
+    fn refuse_external(&mut self, what: &str) -> bool {
+        self.notify_error(tt!(
+            "Cannot {what}: finish the current prompt first",
+            "{what} できない: 先に入力を終える"
+        ));
+        false
     }
 }
 

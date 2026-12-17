@@ -193,6 +193,7 @@ fn local_only_features_refuse() {
         Command::CopyFiles,
         Command::Diff,
         Command::ToggleWorktrees,
+        Command::Find,
     ] {
         app.message = None;
         let _ = app.apply(cmd);
