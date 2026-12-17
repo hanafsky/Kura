@@ -49,6 +49,7 @@ mod draw_cache;
 mod drop;
 mod editor;
 mod external;
+mod find;
 mod free_space;
 mod fs_utils;
 mod fullscreen;

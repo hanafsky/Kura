@@ -121,7 +121,7 @@ hide = ["*:Zone.Identifier", ".DS_Store"]
 
 ### `[search]` {#search}
 
-migemo：`/`（と `z` の一覧）で、ローマ字で日本語の名前も探せます。`kaigi` で `かいぎ.txt` や `カイギ.md` に当たり、[cmigemo](https://github.com/koron/cmigemo) が入っていれば（`brew install cmigemo`、`apt install cmigemo`）`会議資料.pptx` にも当たります。ヘボン式と訓令式のどちらでも打てます（`shi` / `si`、`chi` / `ti`、`tsu` / `tu`、`fu` / `hu`、`ji` / `zi`）。ん は `n` / `nn`（母音の前でも `n` 1 つで当たる。`konichiha` で こんにちは）、っ は子音を重ねて（`kekka`）、長音の ー は `-`・同じ母音・省略のどれでも（`ko-hi-`、`kouhii`、`kohi`）、最後の音は打ちかけでも（`kaig`）当たります。英数字だけの名前はこれまでどおりの検索です。
+migemo：`/`（と `z`・`f` の一覧）で、ローマ字で日本語の名前も探せます。`kaigi` で `かいぎ.txt` や `カイギ.md` に当たり、[cmigemo](https://github.com/koron/cmigemo) が入っていれば（`brew install cmigemo`、`apt install cmigemo`）`会議資料.pptx` にも当たります。ヘボン式と訓令式のどちらでも打てます（`shi` / `si`、`chi` / `ti`、`tsu` / `tu`、`fu` / `hu`、`ji` / `zi`）。ん は `n` / `nn`（母音の前でも `n` 1 つで当たる。`konichiha` で こんにちは）、っ は子音を重ねて（`kekka`）、長音の ー は `-`・同じ母音・省略のどれでも（`ko-hi-`、`kouhii`、`kohi`）、最後の音は打ちかけでも（`kaig`）当たります。英数字だけの名前はこれまでどおりの検索です。
 
 | 設定 | 値 | 環境変数 | 効果 |
 | --- | --- | --- | --- |
@@ -270,7 +270,7 @@ mode = "background"
 | `sort` | 並べ替えのメニュー（`s`） |
 | `compare` | 比較のメニュー（`=`） |
 
-ダイアログ（削除の確認・同名の衝突・送り先の選択）、文字の入力中（検索・リネーム・フォルダ作成・zoxide の一覧 `z`）、キーのヘルプ自身のキーは変えられません。
+ダイアログ（削除の確認・同名の衝突・送り先の選択）、文字の入力中（検索・リネーム・フォルダ作成・zoxide の一覧 `z`・`f` の一覧）、キーのヘルプ自身のキーは変えられません。
 
 ### キーの書き方
 
@@ -360,6 +360,7 @@ mode = "background"
 | `toggle_bookmarks` | お気に入り | filer, bookmarks |
 | `remove_bookmark` | お気に入りから外す | bookmarks |
 | `zoxide` | zoxide が覚えているフォルダ（`z`） | filer |
+| `find` | このフォルダ以下のファイルを名前で探す（`f`） | filer |
 | `make_dir_start` | 新しいフォルダ | filer |
 | `undo` | 直前のファイル操作を取り消す（`u`） | filer |
 | `command_menu` | [外部コマンド](#external-commands)のメニュー（`:`） | filer, commands |

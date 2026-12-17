@@ -334,6 +334,11 @@ fn lists_and_dialogs_are_in_japanese() {
             items: vec![],
             selected: 0,
         },
+        Mode::Dirs {
+            kind: crate::history::DirListKind::Find,
+            items: vec![],
+            selected: 0,
+        },
         Mode::Worktrees {
             items: vec![],
             selected: 0,

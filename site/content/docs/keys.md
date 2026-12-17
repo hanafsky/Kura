@@ -74,6 +74,7 @@ This list follows the key tables in [`src/input.rs`](https://github.com/hanafsky
 | `b` | Bookmark this pane's directory, or remove its bookmark (see [Moving](@/docs/basics.md#moving)) |
 | `B` | List the bookmarks, to go to one |
 | `z` | List the directories zoxide knows, to go to one (see [zoxide list](#zoxide-list)) |
+| `f` | Find files and folders by name under this pane's directory, and go to one (see [Finding files](#find-list)) |
 | `:` | List the external commands of the config file and kura's own (`t`), to run one |
 | `q` | Quit |
 
@@ -85,7 +86,7 @@ The mouse is off by default, so that a drag selects text in the terminal. `[gene
 | --- | --- |
 | Click a file list | Make that pane the active one and put the cursor on the row |
 | Double-click a row | Same as `Enter`: open the entry; in a list, go there or run it. On the plan approval screen and the agent choice of `Y` it only chooses the row |
-| Click a row of a list | Choose it: `A`, `W`, `S`, `H`, `B`, `z`, `:`, `=`, the sort menu, the agent choice of `Y` and the steps of a plan |
+| Click a row of a list | Choose it: `A`, `W`, `S`, `H`, `B`, `z`, `f`, `:`, `=`, the sort menu, the agent choice of `Y` and the steps of a plan |
 | Wheel over a file list | Move that pane's cursor 1 row (the active pane stays; `[general] wheel_rows` changes how many) |
 | Wheel in the other lists, the text viewer and the diff | Move or scroll 1 row (`[general] wheel_rows`) |
 | Wheel in the preview (`Enter`, also over the whole screen) | Next / previous image, video or document; the pages of a PDF or Office document. Wheel events within 150 ms of each other are one step (here and over the `P` preview), so one flick of a trackpad does not skip many |
@@ -125,7 +126,7 @@ While kura takes the mouse, a drag goes to kura instead of selecting text in the
 
 `o` leaves the files where they are: the pane opens the folder of the first one, with the cursor on it, like "Show in Finder" (so a dropped folder is selected in its parent; `Enter` goes in). The others in that folder are marked, ready for `c`, `m`, `d` and the like; those in other folders are left out, and the status line counts them. If the first one is hidden by a filter (a dot file, `[startup] hide`), the cursor goes to the next one shown, and the status line says both. A pane on an ssh host or inside an archive switches to the local files, as the files dropped are local; `Ctrl-o` goes back.
 
-Pasted text counts as a drop only when every path in it exists (absolute paths or `file://` URLs; escaped with `\`, quoted, or one per line). Under WSL, Windows paths dropped from Windows apps count too (`C:\…` as `/mnt/c/…`, `\\wsl.localhost\<distro>\…` as `/…`; see [WSL](@/docs/wsl.md#drop-from-windows)). Other text pasted on the file list is not run as keys. While a name is typed (search, rename, new folder, pattern, a note of the red pen, the `z` list), a paste goes into the prompt as text, also for dropped files (line breaks are left out).
+Pasted text counts as a drop only when every path in it exists (absolute paths or `file://` URLs; escaped with `\`, quoted, or one per line). Under WSL, Windows paths dropped from Windows apps count too (`C:\…` as `/mnt/c/…`, `\\wsl.localhost\<distro>\…` as `/…`; see [WSL](@/docs/wsl.md#drop-from-windows)). Other text pasted on the file list is not run as keys. While a name is typed (search, rename, new folder, pattern, a note of the red pen, the `z` and `f` lists), a paste goes into the prompt as text, also for dropped files (line breaks are left out).
 
 **Between the panes.** With the mouse on, drag an entry onto the other pane and let go: the same menu asks. With marks, all marked entries go.
 
@@ -269,6 +270,33 @@ After `z`. The directories [zoxide](https://github.com/ajeetdsouza/zoxide) knows
 | `↓` / `↑`, `Ctrl-n` / `Ctrl-p`, `Home` / `End` | Move |
 | `Enter` | Go to the directory in the current pane (closes the list) |
 | `Esc` | Back to the file list |
+
+## Finding files {#find-list}
+
+After `f`. The files and folders under the pane's directory, found by name at any depth. The list fills while the folders are still being read, and you can type at once. The best matches come first: the whole name, then names that start with what was typed, then the rest; among these, the less deep first. The folder each one is in follows its name.
+
+Every word (split at spaces) must be in the name, ignoring case; romaji finds Japanese names too, as in `/`. A word with a `/` is looked for in the path from the directory searched: `docs/ plan` finds `plan` somewhere under a folder whose name ends in `docs`, `/docs/ plan` only under one named `docs`.
+
+| Key | Action |
+| --- | --- |
+| characters | Narrow the list down (shown in the title) |
+| `Backspace` | Take the last character back |
+| `↓` / `↑`, `Ctrl-n` / `Ctrl-p`, `Home` / `End` | Move |
+| `Enter` | Open the folder it is in, in the current pane, with the cursor on it (closes the list) |
+| `Ctrl-r` | Read the folders again, for the same words |
+| `Esc` | Back to the file list; a search still running stops |
+
+These keys cannot be changed in the config file (`f` itself can: the action is `find`).
+
+The status line counts what was looked at and what matches, and says what is missing from the list:
+
+- **Left out:** `node_modules`, `.git`, `target`; for Python `__pycache__`, `.tox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, and `.venv` / `venv` when they hold a `pyvenv.cfg`; for Julia `packages`, `artifacts`, `compiled` and `registries` of `~/.julia` (or of the depots in `JULIA_DEPOT_PATH`); on macOS `~/Library`. If the pane is inside one of them, it is searched.
+- **Hidden files** follow what the pane shows (`.`), `[startup] hide` too.
+- **Not entered:** symbolic links, other disks (volumes and shares mounted below), and on macOS folders that are only in iCloud, so that nothing is downloaded. They are listed themselves.
+- **Folders that cannot be read** are counted, and the search goes on.
+- **Limits:** a search stops at 2,000,000 entries or 100 MiB of names, and says that it is not everything. The list shows the first 1,000 matches.
+
+What was found stays in memory until you search another directory or quit; nothing is written to the disk. `f` in the same directory shows it at once, as it was then; `Ctrl-r` searches again. Local directories only: not on an ssh host or inside an archive. `kura msg` and `kura mcp` cannot use it.
 
 ## Command menu
 

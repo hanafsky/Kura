@@ -612,6 +612,7 @@ fn changing_anything_inside_is_refused_before_asking() {
         Command::PlayVideo,
         Command::CopyAtPaths,
         Command::CopyFiles,
+        Command::Find,
         Command::CommandMenu,
     ] {
         app.message = None;

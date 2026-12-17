@@ -121,7 +121,7 @@ A setting that has an environment variable is overridden by it: when the variabl
 
 ### `[search]` {#search}
 
-migemo: `/` (and the `z` list) also finds Japanese names by romaji. `kaigi` finds `かいぎ.txt` and `カイギ.md`; with [cmigemo](https://github.com/koron/cmigemo) installed (`brew install cmigemo`, `apt install cmigemo`) also `会議資料.pptx`. Hepburn and Kunrei spellings both work (`shi` / `si`, `chi` / `ti`, `tsu` / `tu`, `fu` / `hu`, `ji` / `zi`), as do `n` / `nn` for ん (one `n` also before a vowel: `konichiha` finds こんにちは), a doubled consonant for っ (`kekka`), the long vowel ー (`-`, the vowel again, or nothing: `ko-hi-`, `kouhii`, `kohi`) and a half-typed last syllable (`kaig`). Names of ASCII letters only are searched as before.
+migemo: `/` (and the `z` and `f` lists) also finds Japanese names by romaji. `kaigi` finds `かいぎ.txt` and `カイギ.md`; with [cmigemo](https://github.com/koron/cmigemo) installed (`brew install cmigemo`, `apt install cmigemo`) also `会議資料.pptx`. Hepburn and Kunrei spellings both work (`shi` / `si`, `chi` / `ti`, `tsu` / `tu`, `fu` / `hu`, `ji` / `zi`), as do `n` / `nn` for ん (one `n` also before a vowel: `konichiha` finds こんにちは), a doubled consonant for っ (`kekka`), the long vowel ー (`-`, the vowel again, or nothing: `ko-hi-`, `kouhii`, `kohi`) and a half-typed last syllable (`kaig`). Names of ASCII letters only are searched as before.
 
 | Setting | Values | Env | Effect |
 | --- | --- | --- | --- |
@@ -270,7 +270,7 @@ Press `?` to list the keys of the current mode, with the changes of the config f
 | `sort` | Sort menu (`s`) |
 | `compare` | Compare menu (`=`) |
 
-The keys of dialogs (delete confirmation, paste conflict, send target), of typing (search, rename, new folder, the zoxide list `z`) and of the key help itself cannot be changed.
+The keys of dialogs (delete confirmation, paste conflict, send target), of typing (search, rename, new folder, the zoxide list `z`, the list of `f`) and of the key help itself cannot be changed.
 
 ### Writing keys
 
@@ -360,6 +360,7 @@ Names are case-insensitive (`"Enter"`, `"CTRL-O"`). A terminal sends `Ctrl-i` as
 | `toggle_bookmarks` | Bookmarks | filer, bookmarks |
 | `remove_bookmark` | Remove the bookmark | bookmarks |
 | `zoxide` | Folders zoxide knows (`z`) | filer |
+| `find` | Find files by name under this directory (`f`) | filer |
 | `make_dir_start` | New folder | filer |
 | `undo` | Undo the last file operation (`u`) | filer |
 | `command_menu` | [External commands](#external-commands) (`:`) | filer, commands |

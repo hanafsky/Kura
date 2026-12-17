@@ -121,10 +121,16 @@ impl Search {
     /// Whether `name` matches. Names of ASCII only are matched as in the
     /// plain search.
     pub fn is_match(&self, name: &str) -> bool {
+        self.is_match_lowered(name, &name.to_lowercase())
+    }
+
+    /// [`Search::is_match`] for a caller that has `lowered`, `name` in
+    /// lower case, already.
+    pub fn is_match_lowered(&self, name: &str, lowered: &str) -> bool {
         if self.lower.is_empty() {
             return false;
         }
-        if name.to_lowercase().contains(&self.lower) {
+        if lowered.contains(&self.lower) {
             return true;
         }
         if name.is_ascii() || (!self.kana && self.regex.is_none()) {

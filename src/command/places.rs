@@ -37,6 +37,7 @@ impl App {
             Command::ToggleBookmarks if dirs => self.mode = Mode::Filer,
             Command::RemoveBookmark if dirs => self.remove_selected_bookmark(),
             Command::Zoxide if filer => self.open_zoxide(),
+            Command::Find if filer => self.open_find(),
             // Sent from outside (`kura msg`); refused (with a message) while
             // a prompt or dialog is open.
             Command::Reveal(path) if self.leave_for_external("reveal") => {
@@ -69,6 +70,13 @@ impl App {
                 return false;
             }
         }
+        self.put_cursor_on(path);
+        true
+    }
+
+    /// Put the cursor of the active pane on `path`, which is in its
+    /// folder, or say that it is not shown there.
+    pub(crate) fn put_cursor_on(&mut self, path: &Path) {
         let pane = self.current_pane_mut();
         match pane.items.iter().position(|e| e.path() == path) {
             Some(pos) => pane.selected = pos,
@@ -80,7 +88,6 @@ impl App {
                 ));
             }
         }
-        true
     }
 
     /// [`Command::ChangeDir`]: move the active pane to the directory `path`.

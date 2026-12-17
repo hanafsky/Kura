@@ -174,6 +174,7 @@ export const NOT_IN_GAME = {
     u: ["undoes the last file operation", "直前のファイル操作を取り消す"],
     H: ["lists this pane's folder history", "このペインの履歴を一覧にする"],
     z: ["lists the folders zoxide knows", "zoxide が覚えているフォルダを一覧にする"],
+    f: ["finds files by name under this folder", "このフォルダ以下のファイルを名前で探す"],
     ":": ["lists the external commands", "外部コマンドを一覧にする"],
     "+": ["marks the names matching a pattern", "パターンに合う名前に印を付ける"],
     "-": ["unmarks the names matching a pattern", "パターンに合う名前の印を外す"],
