@@ -453,3 +453,53 @@ fn the_drop_menu_refuses_kura_msg_meanwhile() {
         .is_err());
     assert!(matches!(app.mode, Mode::Drop { .. }));
 }
+
+/// Names with spaces, in text as the terminals write it, all the way to the
+/// files: one and several, copied and moved.
+#[test]
+fn names_with_spaces_are_copied_and_moved() {
+    let names = [
+        "海 と 空.jpg",
+        "全角\u{3000}と 半角.txt",
+        "Shot 10.00.00\u{202f}AM.png",
+        "末尾 ",
+        "it's a.txt",
+    ];
+    type Quote = fn(&str) -> String;
+    let styles: [(&str, Quote); 4] = [
+        ("backslashes", |p| {
+            p.replace(' ', r"\ ").replace('\'', r"\'")
+        }),
+        ("quotes", |p| format!("'{}'", p.replace('\'', r"'\''"))),
+        ("only spaces escaped", |p| p.replace(' ', r"\ ")),
+        ("as it is", str::to_string),
+    ];
+    let sets = names.iter().map(std::slice::from_ref).chain([&names[..]]);
+    for set in sets {
+        for (style, quote) in styles {
+            for choice in [DropChoice::Copy, DropChoice::Move] {
+                let (dst, _other, outside, mut app) = setup();
+                let mut text = Vec::new();
+                for name in set {
+                    let path = outside.path().join(name);
+                    fs::write(&path, name).unwrap();
+                    text.push(quote(path.to_str().unwrap()));
+                }
+                let text = text.join(" ");
+                let exists = |p: &Path| fs::symlink_metadata(p).is_ok();
+                let used = crate::drop::route_paste(&app.mode, &text, &exists, None);
+                let crate::drop::PasteUse::Drop(paths) = used else {
+                    panic!("{style}: {text:?} is {used:?}");
+                };
+                let _ = app.apply(Command::OfferDrop(paths));
+                let _ = app.apply(Command::DropChoose(choice));
+                for name in set {
+                    let got = fs::read_to_string(dst.path().join(name)).unwrap();
+                    assert_eq!(got, *name, "{style}");
+                    let left = outside.path().join(name).exists();
+                    assert_eq!(left, choice == DropChoice::Copy, "{style}: {name:?}");
+                }
+            }
+        }
+    }
+}
