@@ -1,5 +1,4 @@
-use super::narrow::MAX_ROWS;
-use super::scan::{depots, Local, Look};
+use super::scan::{depots, Folder, Local, Look};
 use super::*;
 use crate::command::Command;
 use crate::vfs::Location;
@@ -121,21 +120,26 @@ fn line(app: &App) -> String {
     app.find.line().unwrap()
 }
 
-type LookAt = Box<dyn Fn(&Path) -> Option<io::Result<Look>> + Send + Sync>;
+type LookAt = Box<dyn Fn(&Path, io::Result<Look>) -> io::Result<Look> + Send + Sync>;
 type Each<'a> = &'a mut dyn FnMut(io::Result<(OsString, bool)>) -> bool;
 type ListOf = Box<dyn Fn(&Path, Each) -> Option<io::Result<()>> + Send + Sync>;
 
-/// The local disk, but for the folders one of the two answers for.
+/// The local disk, but for what `look` makes of a folder and for the
+/// folders `list` answers for.
 struct Odd {
     look: LookAt,
     list: ListOf,
+    /// Folders that are not there can be entered: all is made up.
+    unreal: bool,
 }
 
 impl Odd {
+    /// `look` answers for some folders itself.
     fn looking(look: impl Fn(&Path) -> Option<io::Result<Look>> + Send + Sync + 'static) -> Self {
         Odd {
-            look: Box::new(look),
+            look: Box::new(move |dir, real| look(dir).unwrap_or(real)),
             list: Box::new(|_, _| None),
+            unreal: false,
         }
     }
 
@@ -143,21 +147,73 @@ impl Odd {
         list: impl Fn(&Path, Each) -> Option<io::Result<()>> + Send + Sync + 'static,
     ) -> Self {
         Odd {
-            look: Box::new(|_| None),
+            look: Box::new(|_, real| real),
             list: Box::new(list),
+            unreal: false,
         }
     }
 }
 
-impl Disk for Odd {
-    fn look(&self, dir: &Path) -> io::Result<Look> {
-        (self.look)(dir).unwrap_or_else(|| Local.look(dir))
+/// A folder of [`Odd`], which knows where it is.
+struct OddFolder {
+    odd: Arc<Odd>,
+    path: PathBuf,
+    real: Option<Box<dyn Folder>>,
+}
+
+/// [`Odd`] as a disk.
+struct OddDisk(Arc<Odd>);
+
+fn odd(odd: Odd) -> Arc<dyn Disk> {
+    Arc::new(OddDisk(Arc::new(odd)))
+}
+
+impl Disk for OddDisk {
+    fn open(&self, path: &Path) -> io::Result<Box<dyn Folder>> {
+        Ok(Box::new(OddFolder {
+            odd: Arc::clone(&self.0),
+            path: path.to_path_buf(),
+            real: Some(Local.open(path)?),
+        }))
+    }
+}
+
+fn not_there() -> io::Error {
+    io::ErrorKind::NotFound.into()
+}
+
+impl Folder for OddFolder {
+    fn look(&self) -> io::Result<Look> {
+        let real = self
+            .real
+            .as_ref()
+            .map_or_else(|| Err(not_there()), |r| r.look());
+        (self.odd.look)(&self.path, real)
     }
 
-    fn list(&self, dir: &Path, each: Each) -> io::Result<()> {
-        match (self.list)(dir, each) {
-            Some(result) => result,
-            None => Local.list(dir, each),
+    fn enter(&self, name: &OsStr) -> io::Result<Box<dyn Folder>> {
+        let real = match self.real.as_ref().map(|r| r.enter(name)) {
+            Some(Ok(real)) => Some(real),
+            _ if self.odd.unreal => None,
+            Some(Err(e)) => return Err(e),
+            None => return Err(not_there()),
+        };
+        Ok(Box::new(OddFolder {
+            odd: Arc::clone(&self.odd),
+            path: self.path.join(name),
+            real,
+        }))
+    }
+
+    fn holds(&self, name: &OsStr) -> bool {
+        self.real.as_ref().is_some_and(|r| r.holds(name))
+    }
+
+    fn list(&self, each: Each) -> io::Result<()> {
+        match ((self.odd.list)(&self.path, each), &self.real) {
+            (Some(result), _) => result,
+            (None, Some(real)) => real.list(each),
+            (None, None) => Err(not_there()),
         }
     }
 }
@@ -200,6 +256,7 @@ fn finds_what_is_deep_in_the_folder_and_goes_there() {
         "{}",
         line(&app)
     );
+    assert!(!line(&app).contains(NOT_ALL.get()), "{}", line(&app));
     let _ = app.apply(Command::Open);
     assert!(matches!(app.mode, Mode::Filer));
     let dir = root.join("a/b/c");
@@ -331,7 +388,7 @@ fn a_folder_replaced_by_a_link_meanwhile_is_not_followed() {
     let (inside, outside) = (root.join("in"), root.join("outside"));
     let mut app = app_in(&inside);
     let top = inside.clone();
-    app.find.disk = Arc::new(Odd::listing(move |dir, each| {
+    app.find.disk = odd(Odd::listing(move |dir, each| {
         if dir != top {
             return None;
         }
@@ -343,6 +400,55 @@ fn a_folder_replaced_by_a_link_meanwhile_is_not_followed() {
     }));
     find(&mut app, "");
     assert_eq!(shown(&app, &inside), ["sub"]);
+}
+
+#[test]
+fn a_folder_above_replaced_by_a_link_meanwhile_is_not_followed() {
+    let (_tmp, root) = tree(&["in/a/b/mine", "outside/b/secret"]);
+    let (inside, outside) = (root.join("in"), root.join("outside"));
+    let mut app = app_in(&inside);
+    let a = inside.join("a");
+    app.find.disk = odd(Odd::listing(move |dir, each| {
+        if dir != a {
+            return None;
+        }
+        // `a/b` is known; before it is read, `a` leads elsewhere.
+        each(Ok(("b".into(), true)));
+        fs::rename(&a, a.with_file_name("old")).unwrap();
+        std::os::unix::fs::symlink(&outside, &a).unwrap();
+        Some(Ok(()))
+    }));
+    find(&mut app, "");
+    // What was in `a/b` may be listed (a thread that has `a` open still
+    // reads the real one), what the link leads to never.
+    let names = shown(&app, &inside);
+    assert!(names.contains(&"a/b".to_string()), "{names:?}");
+    assert!(!names.iter().any(|n| n.ends_with("secret")), "{names:?}");
+    // Nor is anything read through the link in a new walk.
+    let _ = app.apply(Command::Back);
+    app.find.disk = Arc::new(Local);
+    app.find.kept = None;
+    find(&mut app, "");
+    assert_eq!(
+        sorted(shown(&app, &inside)),
+        ["a", "old", "old/b", "old/b/mine"]
+    );
+}
+
+#[test]
+fn a_folder_reached_twice_is_read_once() {
+    // As `/Users` and `/System/Volumes/Data/Users` of macOS are.
+    let (_tmp, root) = tree(&["one/x", "two/x", "three/y"]);
+    let mut app = app_in(&root);
+    let one = Local.open(&root.join("one")).unwrap().look().unwrap();
+    app.find.disk = odd(Odd::looking(move |dir| {
+        dir.ends_with("two").then_some(Ok(one))
+    }));
+    find(&mut app, "");
+    let names = shown(&app, &root);
+    let twice = names.iter().filter(|n| n.ends_with("/x")).count();
+    assert_eq!(twice, 1, "{names:?}");
+    assert_eq!(names.len(), 5, "{names:?}");
 }
 
 #[test]
@@ -507,14 +613,15 @@ fn hidden_files_follow_the_pane() {
 fn other_disks_and_folders_in_the_cloud_are_not_entered() {
     let (_tmp, root) = tree(&["mnt/far", "cloud/away", "here/near"]);
     let mut app = app_in(&root);
-    app.find.disk = Arc::new(Odd {
-        look: Box::new(|dir| {
-            let mut look = Local.look(dir).ok()?;
+    app.find.disk = odd(Odd {
+        unreal: false,
+        look: Box::new(|dir, real| {
+            let mut look = real?;
             if dir.ends_with("mnt") {
                 look.dev = look.dev.wrapping_add(1);
             }
             look.away = dir.ends_with("cloud");
-            Some(Ok(look))
+            Ok(look)
         }),
         // Read, it would be fetched.
         list: Box::new(|dir, _| {
@@ -537,10 +644,13 @@ fn other_disks_and_folders_in_the_cloud_are_not_entered() {
 fn unreadable_folders_are_counted_and_the_rest_goes_on() {
     let (_tmp, root) = tree(&["no/x", "broken/y", "bug/z", "yes/found"]);
     let mut app = app_in(&root);
-    app.find.disk = Arc::new(Odd {
-        look: Box::new(|dir| {
-            let denied = || Err(io::ErrorKind::PermissionDenied.into());
-            dir.ends_with("no").then(denied)
+    app.find.disk = odd(Odd {
+        unreal: false,
+        look: Box::new(|dir, real| {
+            if dir.ends_with("no") {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            real
         }),
         list: Box::new(|dir, each| {
             assert!(!dir.ends_with("bug"), "a bug (expected in this test)");
@@ -573,16 +683,21 @@ fn the_folder_itself_unreadable_is_an_error() {
     assert!(message(&app).ends_with(": sub"), "{}", message(&app));
 }
 
-/// Endless entries in every folder, counted.
+/// Endless entries in every folder, counted. Nothing of it is on the
+/// disk.
 fn endless() -> (Arc<AtomicUsize>, Arc<dyn Disk>) {
     let made = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&made);
+    let folders = AtomicUsize::new(0);
     let disk = Odd {
-        look: Box::new(|dir| {
-            let mut look = Local.look(Path::new("/")).ok()?;
-            // Not the mark of an environment.
-            look.is_dir = !dir.ends_with("pyvenv.cfg");
-            Some(Ok(look))
+        unreal: true,
+        // Each folder is another one of the same disk.
+        look: Box::new(move |_, _| {
+            Ok(Look {
+                dev: 0,
+                ino: folders.fetch_add(1, Ordering::SeqCst) as u64,
+                away: false,
+            })
         }),
         list: Box::new(move |_, each| loop {
             let n = count.fetch_add(1, Ordering::SeqCst);
@@ -591,7 +706,7 @@ fn endless() -> (Arc<AtomicUsize>, Arc<dyn Disk>) {
             }
         }),
     };
-    (made, Arc::new(disk))
+    (made, odd(disk))
 }
 
 #[test]
@@ -613,20 +728,26 @@ fn a_walk_stops_at_the_limits() {
         app.find.disk = disk;
         app.find.limits = limits;
         find(&mut app, "");
-        // All threads are done, not only the list.
+        // The folders have no end, the walk has: every thread is done.
         wait_for(&mut app, |app| app.find.alive.load(Ordering::SeqCst) == 0);
-        let total = app.find.list.as_ref().unwrap().matched;
-        assert!(total <= limits.entries, "{total}");
-        let names = app.find.list.as_ref().unwrap().scan.names.read().unwrap();
+        let read = made.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(made.load(Ordering::SeqCst), read);
+        // No more is kept than the limits allow.
+        let list = app.find.list.as_ref().unwrap();
+        let total = list.matched;
+        assert!(total > 0 && total <= limits.entries, "{total}");
+        let names = list.scan.names.read().unwrap();
         let bytes: usize = (0..names.len()).map(|i| names.name(i).len()).sum();
         assert!(bytes <= limits.bytes, "{bytes}");
         drop(names);
-        // Read not much more than was kept: a batch or so a thread.
-        assert!(made.load(Ordering::SeqCst) < total + 1024 * (MAX_THREADS + 1));
-        assert!(line(&app).contains("(not everything"), "{}", line(&app));
-        // The list has its own.
-        assert_eq!(rows(&app).len(), MAX_ROWS);
-        assert!(line(&app).contains("(first 1,000 shown)"), "{}", line(&app));
+        // It is said that this is not everything, which a whole walk
+        // does not say.
+        assert!(line(&app).contains(NOT_ALL.get()), "{}", line(&app));
+        // The list is shorter than what matched, and says how long.
+        let shown = rows(&app).len();
+        assert!(shown > 0 && shown < total, "{shown} of {total}");
+        assert!(line(&app).contains(&thousands(shown)), "{}", line(&app));
         // What was found is kept like that of a whole walk.
         let _ = app.apply(Command::Back);
         assert!(app.find.kept.is_some());
@@ -669,7 +790,7 @@ fn a_read_that_never_returns_holds_up_nothing() {
     let held = gate.clone();
     let stuck = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&stuck);
-    app.find.disk = Arc::new(Odd::looking(move |dir| {
+    app.find.disk = odd(Odd::looking(move |dir| {
         if dir.ends_with("dead") {
             count.fetch_add(1, Ordering::SeqCst);
             held.hold();
@@ -752,7 +873,7 @@ fn a_walk_of_another_folder_does_not_reach_the_list() {
     let gate = Gate::default();
     let held = gate.clone();
     let one = root.join("one");
-    app.find.disk = Arc::new(Odd::looking(move |dir| {
+    app.find.disk = odd(Odd::looking(move |dir| {
         if dir == one {
             held.hold();
         }

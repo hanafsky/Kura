@@ -5,18 +5,25 @@
 //!   at a time. The folders still to be read are kept as numbers, so that
 //!   memory is bounded by [`Limits`] alone.
 //! - Links are not followed, another disk is not entered, and what
-//!   [`Rules`] leaves out is not read (nor listed).
+//!   [`Rules`] leaves out is not read (nor listed). A folder is opened
+//!   from the one it is in, step by step from the one searched
+//!   ([`Trail`]), so that a folder above it replaced by a link meanwhile
+//!   leads nowhere either. A folder reached twice (a firmlink of macOS)
+//!   is read once.
 //! - A read that never comes back (a dead share) keeps its own thread
 //!   only: the others go on, and nobody waits for it. Such a thread holds
 //!   no names, so that they can be let go of meanwhile.
 //! - On macOS, folders whose contents are not on this machine (iCloud)
 //!   are left out: reading them would download them.
 
-use std::collections::VecDeque;
-use std::ffi::{OsStr, OsString};
+use std::collections::{HashSet, VecDeque};
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::File;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Duration;
@@ -50,6 +57,13 @@ const BATCH: usize = 512;
 /// stopped, should it not be told.
 const IDLE: Duration = Duration::from_millis(100);
 
+/// Folders above the one read that a thread keeps open at most.
+const TRAIL: usize = 16;
+
+/// Folders remembered at most, to read none twice; past it, the walk goes
+/// on without.
+const SEEN: usize = 1_000_000;
+
 /// The parent of what is right in the folder searched.
 const TOP: u32 = u32::MAX;
 
@@ -70,13 +84,13 @@ impl Default for Limits {
     }
 }
 
-/// What a folder is, looked at just before it is read.
+/// What an open folder is, looked at just before it is read.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
-    /// Still a folder (not a link to one).
-    pub is_dir: bool,
     /// The disk it is on.
     pub dev: u64,
+    /// Which folder of that disk it is.
+    pub ino: u64,
     /// Its contents are not on this machine: reading them would fetch
     /// them.
     pub away: bool,
@@ -84,44 +98,191 @@ pub struct Look {
 
 /// Where folders are read from (a slow or failing one in tests).
 pub trait Disk: Send + Sync {
-    /// The folder `dir` itself, not following a link.
-    fn look(&self, dir: &Path) -> io::Result<Look>;
-    /// Hand the name of each entry of `dir`, and whether it is a folder
-    /// (a link is not), to `each` until it says to stop.
-    fn list(
-        &self,
-        dir: &Path,
-        each: &mut dyn FnMut(io::Result<(OsString, bool)>) -> bool,
-    ) -> io::Result<()>;
+    /// Open the folder searched, by its real path.
+    fn open(&self, path: &Path) -> io::Result<Box<dyn Folder>>;
+}
+
+/// An open folder. What is in it is reached from it, not by a path: a
+/// folder above it may be something else by now.
+pub trait Folder {
+    fn look(&self) -> io::Result<Look>;
+    /// Open the folder `name` in it; fails for a link to one.
+    fn enter(&self, name: &OsStr) -> io::Result<Box<dyn Folder>>;
+    /// Whether there is an entry `name` in it.
+    fn holds(&self, name: &OsStr) -> bool;
+    /// Hand the name of each entry, and whether it is a folder (a link is
+    /// not), to `each` until it says to stop.
+    fn list(&self, each: &mut dyn FnMut(io::Result<(OsString, bool)>) -> bool) -> io::Result<()>;
 }
 
 /// The local disk.
 pub struct Local;
 
+/// A folder of the local disk, open.
+struct Opened(File);
+
+/// Never through a link, and not kept open in a program kura starts.
+const OPEN: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+/// `name` for the OS; a name with a NUL is none.
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+}
+
+/// The folder behind `fd`, the answer of `open` or `openat`.
+fn opened(fd: libc::c_int) -> io::Result<Box<dyn Folder>> {
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was just returned by `open` / `openat` without an
+    // error, and nothing else owns it.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    Ok(Box::new(Opened(File::from(fd))))
+}
+
 impl Disk for Local {
-    fn look(&self, dir: &Path) -> io::Result<Look> {
+    fn open(&self, path: &Path) -> io::Result<Box<dyn Folder>> {
+        let path = c_name(path.as_os_str())?;
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        opened(unsafe { libc::open(path.as_ptr(), OPEN) })
+    }
+}
+
+impl Opened {
+    /// Whether the entry `name` is a folder itself (not a link to one).
+    fn is_dir_at(&self, name: &CStr) -> bool {
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: the fd is open, `name` is NUL-terminated and `stat` is
+        // room for one `stat`, which is all the call writes.
+        let got = unsafe {
+            libc::fstatat(
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        // SAFETY: the call succeeded, so it filled `stat`.
+        got == 0 && unsafe { stat.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFDIR
+    }
+}
+
+/// A `DIR` of libc, closed when dropped (also by a panic of `each`).
+struct Stream(*mut libc::DIR);
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from `fdopendir` and is closed only
+        // here.
+        unsafe { libc::closedir(self.0) };
+    }
+}
+
+/// Forget an earlier error of this thread, so that [`read_error`] tells
+/// the end of a folder from a failure.
+fn clear_error() {
+    // SAFETY: both return the address of the calling thread's `errno`,
+    // always valid to write an integer to.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        *libc::__error() = 0;
+    }
+    // SAFETY: as above.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+}
+
+/// Why `readdir` gave nothing, if not because the folder ended.
+fn read_error() -> Option<io::Error> {
+    let known = cfg!(any(target_os = "macos", target_os = "linux"));
+    let e = io::Error::last_os_error();
+    (known && e.raw_os_error().is_some_and(|n| n != 0)).then_some(e)
+}
+
+impl Folder for Opened {
+    fn look(&self) -> io::Result<Look> {
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::symlink_metadata(dir)?;
+        let meta = self.0.metadata()?;
         Ok(Look {
-            is_dir: meta.is_dir(),
             dev: meta.dev(),
+            ino: meta.ino(),
             away: is_away(&meta),
         })
     }
 
-    fn list(
-        &self,
-        dir: &Path,
-        each: &mut dyn FnMut(io::Result<(OsString, bool)>) -> bool,
-    ) -> io::Result<()> {
-        for e in std::fs::read_dir(dir)? {
-            // `DirEntry::file_type` does not follow a link.
-            let item = e.and_then(|e| Ok((e.file_name(), e.file_type()?.is_dir())));
-            if !each(item) {
-                break;
+    fn enter(&self, name: &OsStr) -> io::Result<Box<dyn Folder>> {
+        // One step down, nothing else.
+        if name.as_bytes().contains(&b'/') || name == ".." || name == "." {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let name = c_name(name)?;
+        // SAFETY: the fd is open and `name` is a NUL-terminated string
+        // that outlives the call.
+        opened(unsafe { libc::openat(self.0.as_raw_fd(), name.as_ptr(), OPEN) })
+    }
+
+    fn holds(&self, name: &OsStr) -> bool {
+        let Ok(name) = c_name(name) else {
+            return false;
+        };
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: the fd is open, `name` is NUL-terminated and `stat` is
+        // room for one `stat`, which is all the call writes.
+        let got = unsafe {
+            libc::fstatat(
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        got == 0
+    }
+
+    fn list(&self, each: &mut dyn FnMut(io::Result<(OsString, bool)>) -> bool) -> io::Result<()> {
+        // The stream closes its fd: it gets one of its own.
+        let fd = self.0.try_clone()?.into_raw_fd();
+        // SAFETY: `fd` is an open folder that the stream owns from here.
+        let dir = unsafe { libc::fdopendir(fd) };
+        if dir.is_null() {
+            let e = io::Error::last_os_error();
+            // SAFETY: the stream was not made, so `fd` is still ours.
+            drop(unsafe { OwnedFd::from_raw_fd(fd) });
+            return Err(e);
+        }
+        let stream = Stream(dir);
+        // The two fds share where they are in the folder.
+        // SAFETY: `stream.0` is the open stream.
+        unsafe { libc::rewinddir(stream.0) };
+        loop {
+            clear_error();
+            // SAFETY: `stream.0` is the open stream; no other thread uses
+            // it.
+            let entry = unsafe { libc::readdir(stream.0) };
+            if entry.is_null() {
+                return read_error().map_or(Ok(()), Err);
+            }
+            // SAFETY: `entry` points to an entry that is valid until the
+            // next `readdir`, and its name is NUL-terminated; both are
+            // copied here.
+            let (name, kind) =
+                unsafe { (CStr::from_ptr((*entry).d_name.as_ptr()), (*entry).d_type) };
+            let bytes = name.to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            let is_dir = match kind {
+                libc::DT_DIR => true,
+                // A filesystem that does not say.
+                libc::DT_UNKNOWN => self.is_dir_at(name),
+                _ => false,
+            };
+            if !each(Ok((OsString::from_vec(bytes.to_vec()), is_dir))) {
+                return Ok(());
             }
         }
-        Ok(())
     }
 }
 
@@ -250,8 +411,15 @@ impl Rules {
         }
     }
 
-    /// Whether (and why) the entry `name` of the folder `dir` is left out.
-    fn leaves_out(&self, disk: &dyn Disk, dir: &Path, name: &OsStr, is_dir: bool) -> Option<Left> {
+    /// Whether (and why) the entry `name` of `folder`, which is at `dir`,
+    /// is left out.
+    fn leaves_out(
+        &self,
+        folder: &dyn Folder,
+        dir: &Path,
+        name: &OsStr,
+        is_dir: bool,
+    ) -> Option<Left> {
         if self.hide_dots && name.as_bytes().starts_with(b".") {
             return Some(Left::Hidden);
         }
@@ -269,7 +437,9 @@ impl Rules {
         let excluded = self.names.iter().any(is)
             || (self.venvs
                 && VENVS.iter().any(is)
-                && disk.look(&dir.join(name).join(VENV_MARK)).is_ok())
+                && folder
+                    .enter(name)
+                    .is_ok_and(|f| f.holds(OsStr::new(VENV_MARK))))
             || self
                 .paths
                 .iter()
@@ -418,6 +588,8 @@ pub struct Progress {
     pub japanese: AtomicBool,
     /// Why the folder searched could not be read.
     failed: Mutex<Option<io::Error>>,
+    /// The folders read (disk and number), to read none twice.
+    seen: Mutex<HashSet<(u64, u64)>>,
 }
 
 /// Lock `m`, also after a panic of another thread: what is in it is whole
@@ -453,7 +625,26 @@ impl Progress {
             hidden: AtomicBool::new(false),
             japanese: AtomicBool::new(false),
             failed: Mutex::new(None),
+            seen: Mutex::default(),
         }
+    }
+
+    /// Whether the folder `look` is of was not read before.
+    fn first_time(&self, look: Look) -> bool {
+        let mut seen = lock(&self.seen);
+        let folder = (look.dev, look.ino);
+        if seen.len() >= SEEN {
+            return !seen.contains(&folder);
+        }
+        seen.insert(folder)
+    }
+
+    /// No entry comes any more: tell so, and let go of what only the walk
+    /// needed.
+    fn end(&self) {
+        *lock(&self.seen) = HashSet::new();
+        self.ended.store(true, Ordering::Release);
+        self.wake.notify_all();
     }
 
     /// Whether no entry comes any more. Once it is true, every entry is
@@ -495,8 +686,7 @@ impl Progress {
             }
             if queue.busy == 0 {
                 last();
-                self.ended.store(true, Ordering::Release);
-                self.wake.notify_all();
+                self.end();
                 return None;
             }
             queue = self
@@ -611,11 +801,13 @@ fn work(progress: &Progress, names: &Weak<RwLock<Names>>, disk: &dyn Disk, first
                 .settle();
         }
     };
+    let mut trail = Trail::default();
     while let Some(dir) = progress.next(settle) {
         // A panic (a bug) leaves one folder out, not the rest.
-        let read = || read_folder(progress, names, disk, dir);
+        let read = || read_folder(progress, names, disk, &mut trail, dir);
         if catch_unwind(AssertUnwindSafe(read)).is_err() {
             add(&progress.unreadable);
+            trail = Trail::default();
         }
         add(&progress.read);
         progress.done();
@@ -625,44 +817,111 @@ fn work(progress: &Progress, names: &Weak<RwLock<Names>>, disk: &dyn Disk, first
 /// Look up the folder searched and what to leave out.
 fn prepare(wanted: &Wanted, disk: &dyn Disk) -> io::Result<Ground> {
     let real = wanted.root.canonicalize()?;
-    let dev = disk.look(&real)?.dev;
+    let dev = disk.open(&real)?.look()?.dev;
     let rules = Rules::new(wanted, &real);
     Ok(Ground { real, dev, rules })
 }
 
+/// The folders a thread has open: the one searched, and the one it read
+/// last with those above it (the next one is mostly near). A folder is
+/// only ever opened from the one it is in, so a link put in the place of
+/// one of them meanwhile is not followed.
+#[derive(Default)]
+struct Trail {
+    root: Option<Rc<dyn Folder>>,
+    /// From the folder searched down, by number.
+    open: Vec<(u32, Rc<dyn Folder>)>,
+}
+
+impl Trail {
+    /// Open the folder `steps` (numbers and names, from the one searched
+    /// at `real` down) lead to.
+    fn reach(
+        &mut self,
+        disk: &dyn Disk,
+        real: &Path,
+        steps: &[(u32, OsString)],
+    ) -> io::Result<Rc<dyn Folder>> {
+        let root = match &self.root {
+            Some(root) => Rc::clone(root),
+            None => {
+                let root: Rc<dyn Folder> = Rc::from(disk.open(real)?);
+                self.root = Some(Rc::clone(&root));
+                root
+            }
+        };
+        let open = self.open.iter().zip(steps);
+        let same = open.take_while(|((a, _), (b, _))| a == b).count();
+        self.open.truncate(same);
+        let mut at = self.open.last().map_or(root, |(_, f)| Rc::clone(f));
+        for (number, name) in steps.iter().skip(same) {
+            at = Rc::from(at.enter(name)?);
+            // Deeper ones are opened each time: the fds are bounded.
+            if self.open.len() < TRAIL {
+                self.open.push((*number, Rc::clone(&at)));
+            }
+        }
+        Ok(at)
+    }
+}
+
+/// Whether a folder could not be opened because it is none any more (a
+/// link or a file took its place).
+fn no_folder(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+}
+
 /// Read folder `dir`: its entries go to `names`, its folders to the queue.
-fn read_folder(progress: &Progress, names: &Weak<RwLock<Names>>, disk: &dyn Disk, dir: u32) {
+fn read_folder(
+    progress: &Progress,
+    names: &Weak<RwLock<Names>>,
+    disk: &dyn Disk,
+    trail: &mut Trail,
+    dir: u32,
+) {
     let Some(ground) = progress.ground.get() else {
         return;
     };
-    let path = if dir == TOP {
-        ground.real.clone()
-    } else {
+    let mut steps: Vec<(u32, OsString)> = Vec::new();
+    if dir != TOP {
         let Some(names) = names.upgrade() else {
             return;
         };
         let names = names.read().unwrap_or_else(PoisonError::into_inner);
-        ground.real.join(names.path(dir as usize))
-    };
+        let mut at = Some(dir as usize);
+        while let Some(i) = at {
+            let number = u32::try_from(i).unwrap_or(TOP);
+            steps.push((number, names.name(i).to_os_string()));
+            at = names.parent(i);
+        }
+        steps.reverse();
+    }
+    let path: PathBuf = std::iter::once(ground.real.as_os_str())
+        .chain(steps.iter().map(|(_, name)| name.as_os_str()))
+        .collect();
     let trouble = |e: io::Error| {
         if fetch_refused(&e) {
             add(&progress.away);
         } else if dir == TOP {
             progress.fail(e);
-        } else {
+        } else if !no_folder(&e) {
             add(&progress.unreadable);
         }
     };
-    match disk.look(&path) {
+    let folder = match trail.reach(disk, &ground.real, &steps) {
+        Ok(folder) => folder,
         Err(e) => return trouble(e),
-        // Replaced since it was listed, by a link maybe: not followed.
-        Ok(look) if !look.is_dir => return,
+    };
+    match folder.look() {
+        Err(e) => return trouble(e),
         Ok(look) if look.dev != ground.dev => return add(&progress.other_disks),
         Ok(look) if look.away => return add(&progress.away),
+        // Reached another way already (a firmlink, a bind mount).
+        Ok(look) if !progress.first_time(look) => return,
         Ok(_) => {}
     }
     let mut batch: Vec<(OsString, bool)> = Vec::new();
-    let listed = disk.list(&path, &mut |item| {
+    let listed = folder.list(&mut |item| {
         if progress.stopped() {
             return false;
         }
@@ -672,7 +931,7 @@ fn read_folder(progress: &Progress, names: &Weak<RwLock<Names>>, disk: &dyn Disk
             add(&progress.unreadable);
             return true;
         };
-        match ground.rules.leaves_out(disk, &path, &name, is_dir) {
+        match ground.rules.leaves_out(&*folder, &path, &name, is_dir) {
             Some(Left::Hidden) => progress.hidden.store(true, Ordering::Relaxed),
             Some(Left::Excluded) => add(&progress.excluded),
             None => batch.push((name, is_dir)),
@@ -716,14 +975,16 @@ fn hand_over(
         }
     }
     progress.found.store(kept.len(), Ordering::Relaxed);
-    drop(kept);
     if full {
+        // Kept maybe (`f` again): not with the room for more.
+        kept.settle();
+        drop(kept);
         progress.full.store(true, Ordering::Relaxed);
         progress.stop.store(true, Ordering::Relaxed);
-        progress.ended.store(true, Ordering::Release);
-        progress.wake.notify_all();
+        progress.end();
         return false;
     }
+    drop(kept);
     if !dirs.is_empty() {
         progress.enqueue(dirs);
     }

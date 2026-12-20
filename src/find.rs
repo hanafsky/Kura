@@ -45,6 +45,9 @@ const STALLED: Duration = Duration::from_secs(3);
 /// How often the count of a running walk is drawn.
 const DRAW_EVERY: Duration = Duration::from_millis(100);
 
+/// Said of a walk that a limit ended.
+const NOT_ALL: Tr = Tr::new(" (not everything: too many)", "（多すぎるので途中まで）");
+
 /// The search for files by name ([`App::find`]).
 pub struct Find {
     /// What was typed to narrow the list down.
@@ -206,7 +209,7 @@ impl Find {
             tf!("{all} looked at", "走査 {all} 件")
         };
         if p.full() {
-            line.push_str(Tr::new(" (not everything: too many)", "（多すぎるので途中まで）").get());
+            line.push_str(NOT_ALL.get());
         }
         if list.answered == self.generation {
             let n = thousands(list.matched);
@@ -444,7 +447,10 @@ impl App {
             ));
             return true;
         }
-        let far = p.found.load(Ordering::Relaxed) + p.read.load(Ordering::Relaxed);
+        let far = p
+            .found
+            .load(Ordering::Relaxed)
+            .saturating_add(p.read.load(Ordering::Relaxed));
         if far != list.progress.0 {
             list.progress = (far, now);
         }
