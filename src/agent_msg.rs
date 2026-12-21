@@ -121,6 +121,10 @@ pub fn mode_name(mode: &Mode) -> &'static str {
             kind: crate::history::DirListKind::Zoxide,
             ..
         } => "zoxide",
+        Mode::Dirs {
+            kind: crate::history::DirListKind::Find,
+            ..
+        } => "find",
         // Covered by `KeyMode::of`.
         Mode::Filer
         | Mode::Visual { .. }
@@ -299,6 +303,10 @@ impl App {
                 | Mode::ConfirmUndo { .. }
                 | Mode::ConfirmBulkRename { .. }
                 | Mode::AskEdit
+                | Mode::Dirs {
+                    kind: crate::history::DirListKind::Find,
+                    ..
+                }
         )
     }
 

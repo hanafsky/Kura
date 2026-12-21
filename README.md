@@ -10,7 +10,7 @@ A two-pane terminal file manager written in Rust, made to be used beside coding 
 
 ## Features
 
-- **Two panes, Vim-like keys:** `j` / `k` / `h` / `l`, counts (`4j`), search with romaji for Japanese names (migemo), marks by pattern, history, bookmarks, zoxide — [Basic usage](https://hanafsky.com/Kura/docs/basics/), [Keys](https://hanafsky.com/Kura/docs/keys/)
+- **Two panes, Vim-like keys:** `j` / `k` / `h` / `l`, counts (`4j`), search with romaji for Japanese names (migemo), marks by pattern, history, bookmarks, zoxide, find files by name under a folder — [Basic usage](https://hanafsky.com/Kura/docs/basics/), [Keys](https://hanafsky.com/Kura/docs/keys/)
 - **One-key copy and move** to the other pane (`c` / `m`), running in the background, with undo (`u`), bulk rename in your editor (`E`) and drag and drop — [Keys](https://hanafsky.com/Kura/docs/keys/)
 - **Previews:** highlighted source, rendered Markdown, images (Kitty / Sixel / iTerm2 graphics), videos, PDF and Office documents with page turning, full screen (`f`), and a red pen (`a`) to mark up an image for an agent — [Viewer and preview](https://hanafsky.com/Kura/docs/preview/)
 - **Git:** status marks, "changed only" (`M`), diffs (`D`), worktrees (`W`)

@@ -86,6 +86,7 @@ const FILER_KEYS: Bindings = &[
     (KeyCode::Char('b'), Command::ToggleBookmark),
     (KeyCode::Char('B'), Command::ToggleBookmarks),
     (KeyCode::Char('z'), Command::Zoxide),
+    (KeyCode::Char('f'), Command::Find),
     (KeyCode::Char(':'), Command::CommandMenu),
     (KeyCode::Char('+'), Command::MarkPattern),
     (KeyCode::Char('-'), Command::UnmarkPattern),
@@ -479,12 +480,16 @@ fn mode_command(mode: &Mode, code: KeyCode) -> Option<Command> {
             kind: DirListKind::Zoxide,
             ..
         } => zoxide_key(code, false),
+        Mode::Dirs {
+            kind: DirListKind::Find,
+            ..
+        } => find_key(code, false),
         Mode::Dirs { kind, .. } => {
             let own = match kind {
                 DirListKind::History => HISTORY_KEYS,
                 DirListKind::Bookmarks => BOOKMARK_KEYS,
                 // Handled above.
-                DirListKind::Zoxide => &[],
+                DirListKind::Zoxide | DirListKind::Find => &[],
             };
             lookup(own, code).or_else(|| lookup(DIRS_KEYS, code))
         }
@@ -602,6 +607,15 @@ fn zoxide_key(code: KeyCode, ctrl: bool) -> Option<Command> {
     }
 }
 
+/// The list of `f`: the keys of the zoxide list, and `Ctrl-r` to search
+/// again. They cannot be changed either.
+fn find_key(code: KeyCode, ctrl: bool) -> Option<Command> {
+    match code {
+        KeyCode::Char('r') if ctrl => Some(Command::Refresh),
+        _ => zoxide_key(code, ctrl),
+    }
+}
+
 /// The default keys of a mode that can be changed, as
 /// [`KeyState::translate`] reads them without a config: its table, its
 /// `Ctrl` keys, `q` where it quits and `G`. `gg` (see [`has_gg`]) and the
@@ -706,6 +720,15 @@ impl KeyState {
             self.prefix = 0;
             self.last_key_g = false;
             return zoxide_key(code, ctrl);
+        }
+        if let Mode::Dirs {
+            kind: DirListKind::Find,
+            ..
+        } = mode
+        {
+            self.prefix = 0;
+            self.last_key_g = false;
+            return find_key(code, ctrl);
         }
         // A key changed by the config file wins over every default,
         // including `q`, `gg` / `G` and the digits of a count.
@@ -869,6 +892,7 @@ fn loading(app: &App) -> bool {
         || app.background.dir_open.active()
         || app.background.dir_checks.busy(Instant::now())
         || app.background.clip_files.running
+        || app.find.busy()
         || app.agent.ade_sends.busy()
         || app.agent.worktree_agents.busy()
         || app.git_loading()
@@ -999,6 +1023,9 @@ pub fn run_app<B: Backend<Error = io::Error> + Write>(
             dirty = true;
         }
         if app.poll_git() {
+            dirty = true;
+        }
+        if app.poll_find() {
             dirty = true;
         }
         if app.poll_clip_files() {
@@ -2468,6 +2495,62 @@ mod tests {
         assert!(run_keys(&list, &[ctrl('o'), ctrl('d'), ctrl('b')]).is_empty());
         assert!(run(&list, &[KeyCode::Tab, KeyCode::PageDown]).is_empty());
         // Its keys cannot be changed.
+        assert_eq!(KeyMode::of(&list), None);
+    }
+
+    #[test]
+    fn find_list_keys() {
+        let list = Mode::Dirs {
+            kind: crate::history::DirListKind::Find,
+            items: Vec::new(),
+            selected: 0,
+        };
+        assert_eq!(run(&Mode::Filer, &[ch('f')]), [Command::Find]);
+        // Not with Ctrl (the viewer's page down).
+        assert!(run_keys(&Mode::Filer, &[ctrl('f')]).is_empty());
+        // `[keys.filer]` moves it.
+        let km = keymap(KeyMode::Filer, &[("f", "none"), ("O", "find")]);
+        assert_eq!(
+            run_with(&km, &Mode::Filer, &[key('f'), key('O')]),
+            [Command::Find]
+        );
+        // As in the zoxide list: every character is typed.
+        assert_eq!(
+            run(
+                &list,
+                &['f', 'j', 'q', '5', 'g', 'G', 'r', '/', ' '].map(ch)
+            ),
+            ['f', 'j', 'q', '5', 'g', 'G', 'r', '/', ' '].map(Command::InsertChar)
+        );
+        assert_eq!(
+            run(
+                &list,
+                &[
+                    KeyCode::Backspace,
+                    KeyCode::Down,
+                    KeyCode::Up,
+                    KeyCode::Home,
+                    KeyCode::End,
+                    KeyCode::Enter,
+                    KeyCode::Esc,
+                ]
+            ),
+            [
+                Command::DeleteChar,
+                Command::MoveDown(1),
+                Command::MoveUp(1),
+                Command::GoTop,
+                Command::GoBottom,
+                Command::Open,
+                Command::Back,
+            ]
+        );
+        // `Ctrl-r` searches again.
+        assert_eq!(
+            run_keys(&list, &[ctrl('n'), ctrl('p'), ctrl('r')]),
+            [Command::MoveDown(1), Command::MoveUp(1), Command::Refresh]
+        );
+        assert!(run_keys(&list, &[ctrl('o'), ctrl('f')]).is_empty());
         assert_eq!(KeyMode::of(&list), None);
     }
 

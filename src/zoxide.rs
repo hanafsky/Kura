@@ -272,9 +272,7 @@ mod tests {
         let homes = [PathBuf::from("/home/u")];
         let rows: Vec<DirRow> = ["/home/u/かいぎ/2024", "/home/u/メモ", "/home/u/dev"]
             .iter()
-            .map(|p| DirRow {
-                location: Location::Local(PathBuf::from(p)),
-            })
+            .map(|p| DirRow::new(Location::Local(PathBuf::from(p))))
             .collect();
         let found = |q: &str| -> Vec<PathBuf> {
             filter(&rows, &words(q, Search::kana), &homes)
@@ -336,9 +334,7 @@ mod tests {
         let homes = [PathBuf::from("/home/u")];
         let rows: Vec<DirRow> = ["/home/u/b/x", "/home/u/a", "/home/u/c/x"]
             .iter()
-            .map(|p| DirRow {
-                location: Location::Local(PathBuf::from(p)),
-            })
+            .map(|p| DirRow::new(Location::Local(PathBuf::from(p))))
             .collect();
         let paths = |q: &str| -> Vec<PathBuf> {
             filter(&rows, &plain(q), &homes)

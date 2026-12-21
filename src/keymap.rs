@@ -389,6 +389,14 @@ pub const ACTIONS: &[(&str, Command, Tr)] = &[
         ),
     ),
     (
+        "find",
+        Command::Find,
+        Tr::new(
+            "Find files by name under this folder (type to narrow down)",
+            "このフォルダ以下のファイルを名前で探す (文字を打って絞り込む)",
+        ),
+    ),
+    (
         "remove_bookmark",
         Command::RemoveBookmark,
         Tr::new("Remove the bookmark", "お気に入りから消す"),
@@ -722,9 +730,9 @@ impl KeyMode {
             | Mode::Rename { .. }
             | Mode::MakeDir { .. }
             | Mode::Pattern { .. }
-            // Typing narrows the zoxide list down: its keys are fixed.
+            // Typing narrows these lists down: their keys are fixed.
             | Mode::Dirs {
-                kind: DirListKind::Zoxide,
+                kind: DirListKind::Zoxide | DirListKind::Find,
                 ..
             }
             | Mode::Help { .. } => return None,

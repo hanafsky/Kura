@@ -35,6 +35,7 @@ impl App {
             }
             Command::Refresh if mine => self.reload_my_changes(),
             Command::Refresh if worktrees => self.reload_worktrees(),
+            Command::Refresh if self.finding() => self.find_again(),
             Command::SortConfirm => {
                 if let Mode::Sort { selected } = self.mode {
                     self.mode = Mode::Filer;

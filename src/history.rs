@@ -168,6 +168,9 @@ pub enum DirListKind {
     /// The folders zoxide knows (`z`), best first, narrowed down by
     /// typing; see [`crate::zoxide`].
     Zoxide,
+    /// What is under the active pane's folder (`f`), files too, narrowed
+    /// down by typing; see [`crate::find`].
+    Find,
 }
 
 impl DirListKind {
@@ -177,6 +180,7 @@ impl DirListKind {
             DirListKind::History => Tr::new(" History ", " 履歴 "),
             DirListKind::Bookmarks => Tr::new(" Bookmarks ", " お気に入り "),
             DirListKind::Zoxide => Tr::new(" zoxide ", " zoxide のフォルダ "),
+            DirListKind::Find => Tr::new(" Find ", " 探す "),
         }
     }
 }
@@ -186,12 +190,17 @@ impl DirListKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirRow {
     pub location: Location,
+    /// A folder (always, but in the list of `f`).
+    pub is_dir: bool,
 }
 
 impl DirRow {
     /// A row for `location`.
     pub fn new(location: Location) -> Self {
-        Self { location }
+        Self {
+            location,
+            is_dir: true,
+        }
     }
 }
 
@@ -295,6 +304,8 @@ impl App {
                     _ => None,
                 }
             }
+            // The folder searched is not in its own list.
+            DirListKind::Find => None,
         }
     }
 
@@ -320,6 +331,10 @@ impl App {
         {
             return;
         }
+        if self.finding() {
+            self.open_found();
+            return;
+        }
         let Mode::Dirs {
             kind,
             items,
@@ -342,6 +357,8 @@ impl App {
                     let _ = self.go_to_location(location);
                 }
             }
+            // Handled above.
+            DirListKind::Find => {}
         }
     }
 

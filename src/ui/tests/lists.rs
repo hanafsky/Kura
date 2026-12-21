@@ -121,6 +121,50 @@ fn the_zoxide_list_shows_what_was_typed() {
 }
 
 #[test]
+fn the_files_found_show_the_name_first_then_the_folder() {
+    use crate::history::{DirListKind, DirRow};
+    use crate::i18n::{use_lang, Lang};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = App::with_dir(
+        ratatui_image::picker::Picker::halfblocks(),
+        tmp.path().into(),
+    )
+    .unwrap();
+    app.find.query = "kaigi".into();
+    let row = |path: &str, is_dir| DirRow {
+        location: crate::vfs::Location::Local(PathBuf::from("/").join(path)),
+        is_dir,
+    };
+    let items = vec![
+        row("notes/weekly/会議メモ.md", false),
+        row("会議", true),
+        row("a/very/long/way/down/to/the/最後/会議資料.pptx", false),
+    ];
+    for (lang, title) in [(Lang::En, " Find kaigi_ "), (Lang::Ja, " 探す kaigi_ ")] {
+        let _lang = use_lang(lang);
+        let rows = dialog_rows(44, 8, |f| {
+            draw_dirs(f, f.area(), &app, DirListKind::Find, &items, 0);
+        });
+        let text = rows.join("\n");
+        assert!(rows[0].contains(title), "{text}");
+        assert!(rows[1].contains(">> 会議メモ.md  notes/weekly/"), "{text}");
+        assert!(rows[2].contains("   会議/ "), "{text}");
+        assert!(rows[3].contains("会議資料.pptx  "), "{text}");
+        assert!(rows[3].contains("/…/the/最後/"), "{text}");
+        // Too narrow for the folder: the name stays.
+        let rows = dialog_rows(20, 8, |f| {
+            draw_dirs(f, f.area(), &app, DirListKind::Find, &items, 0);
+        });
+        assert!(rows[3].contains("会議資料.pptx"), "{}", rows.join("\n"));
+        let none = dialog_rows(44, 8, |f| {
+            draw_dirs(f, f.area(), &app, DirListKind::Find, &[], 0);
+        });
+        let text = Tr::new("No matching file", "一致するファイルがない").get();
+        assert!(none[1].contains(text), "{}", none.join("\n"));
+    }
+}
+
+#[test]
 fn the_folder_lists_keep_the_last_folder_of_long_paths() {
     use crate::history::{DirListKind, DirRow};
     use crate::i18n::{use_lang, Lang};
@@ -132,15 +176,9 @@ fn the_folder_lists_keep_the_last_folder_of_long_paths() {
     .unwrap();
     let deep = PathBuf::from("/x/dev/project/src/components/widgets");
     let items = vec![
-        DirRow {
-            location: crate::vfs::Location::Local(deep.join("alpha")),
-        },
-        DirRow {
-            location: crate::vfs::Location::Local(deep.join("beta")),
-        },
-        DirRow {
-            location: crate::vfs::Location::Local(deep.join("資料").join("会議")),
-        },
+        DirRow::new(crate::vfs::Location::Local(deep.join("alpha"))),
+        DirRow::new(crate::vfs::Location::Local(deep.join("beta"))),
+        DirRow::new(crate::vfs::Location::Local(deep.join("資料").join("会議"))),
     ];
     app.background.dir_checks.learn(
         &deep.join("資料").join("会議"),

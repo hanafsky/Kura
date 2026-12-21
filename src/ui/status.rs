@@ -102,7 +102,9 @@ pub(super) fn draw_status_line(f: &mut Frame, area: Rect, app: &App) {
     // Adding up folders (`I`) first: `Esc` stops that first.
     // Reading an archive to enter it (`Esc` stops it before the rest).
     // Reading a folder to go there, likewise.
+    // Looking for files (`f`) is what its list waits for.
     let task = [
+        app.find.line(),
         app.background.archives.line(),
         app.background.dir_open.line(),
         app.background.sizes.line(),

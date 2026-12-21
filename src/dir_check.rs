@@ -373,6 +373,8 @@ struct Opening {
     /// `Ctrl-o` / `Ctrl-i` asked for it (`n` and back): if it is gone, the
     /// step is taken again without it.
     step: Option<(usize, bool)>,
+    /// The entry the cursor goes on (`f`).
+    cursor: Option<PathBuf>,
     /// An AI asked for it (`kura msg do <action>`).
     agent: Option<AgentGo>,
     name: String,
@@ -469,6 +471,31 @@ impl App {
         history: Option<usize>,
         step: Option<(usize, bool)>,
     ) {
+        self.open_later(location, history, step, None);
+    }
+
+    /// Show the folder the local `entry` is in, in the active pane, and
+    /// put the cursor on it. The folder is read in the background like
+    /// [`App::open_dir_later`], unless the pane shows it already.
+    pub fn open_entry_later(&mut self, entry: PathBuf) {
+        let Some(dir) = entry.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        let pane = self.current_pane();
+        if pane.local_dir() == Some(&*dir) && pane.items.iter().any(|e| e.path() == entry) {
+            self.put_cursor_on(&entry);
+            return;
+        }
+        self.open_later(Location::Local(dir), None, None, Some(entry));
+    }
+
+    fn open_later(
+        &mut self,
+        location: Location,
+        history: Option<usize>,
+        step: Option<(usize, bool)>,
+        cursor: Option<PathBuf>,
+    ) {
         let pane = self.current_pane();
         // The pane's own filesystem when it is local (or in a local
         // archive: the disk it is on), else the local disk.
@@ -490,6 +517,7 @@ impl App {
             fs: Arc::clone(&fs),
             history,
             step,
+            cursor,
             agent: self.background.dir_open.agent.clone(),
             name: name.clone(),
         });
@@ -637,6 +665,11 @@ impl App {
                     ));
                     return true;
                 }
+                // Looked for before the pane's filters hide it.
+                let missing = o
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|c| !entries.iter().any(|e| e.path() == c));
                 let pane = self.current_pane_mut();
                 // Moved first, so that showing it does not record it
                 // again (and drop the newer entries).
@@ -645,9 +678,18 @@ impl App {
                 }
                 // Listed now; its git status comes later.
                 pane.show_read(o.fs, o.location, entries);
+                if let Some(entry) = &o.cursor {
+                    if missing {
+                        let gone = io::Error::from(io::ErrorKind::NotFound);
+                        self.notify_error(fs_error_message(&gone, entry));
+                    } else {
+                        self.put_cursor_on(entry);
+                    }
+                }
                 // The cursor is on another entry now: the preview may
                 // show it to an AI only if it may use it, now and after
                 // the listing is read again.
+                let pane = self.current_pane_mut();
                 if let Some(agent) = &o.agent {
                     pane.agent_cursor = Some(crate::app::AgentCursor::fresh(&agent.op));
                     let _ = self.check_shown(&agent.op);

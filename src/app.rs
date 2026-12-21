@@ -1104,6 +1104,9 @@ pub struct App {
     pub draw_cache: crate::draw_cache::DrawCache,
     /// zoxide and its list (`z`), see [`crate::zoxide`].
     pub zoxide: crate::zoxide::Zoxide,
+    /// The search for files by name and its list (`f`), see
+    /// [`crate::find`].
+    pub find: crate::find::Find,
     /// Romaji search of Japanese names, see [`crate::migemo`].
     pub migemo: crate::migemo::Migemo,
     /// The pane an entry dragged with the mouse would be dropped on, shown
@@ -1214,6 +1217,7 @@ impl App {
             plan: None,
             draw_cache: crate::draw_cache::DrawCache::default(),
             zoxide: crate::zoxide::Zoxide::default(),
+            find: crate::find::Find::default(),
             migemo: crate::migemo::Migemo::default(),
             drag_hover: None,
             ask: None,
