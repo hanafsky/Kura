@@ -179,6 +179,7 @@ fn short_busy() -> Limits {
         reply: Duration::from_secs(20),
         cancel_after: Duration::from_millis(300),
         busy_after: Duration::from_millis(200),
+        ..Limits::default()
     }
 }
 
@@ -1168,35 +1169,123 @@ fn walk_in_background(fs: &SftpFs) -> std::thread::JoinHandle<crate::dir_size::W
     })
 }
 
+/// Longest a step of a test driven by hand waits before the test is
+/// given up as hung. No property is judged by it.
+const HUNG: Duration = Duration::from_secs(120);
+
+/// [`dir_server`] answering a READDIR and a STAT only when told to: each
+/// one is reported (its type, in the order they arrive) and its answer
+/// held until a `()` comes; once the sender is dropped, answered at once.
+fn stepped_dir_server(
+    batches: usize,
+    seen: std::sync::mpsc::Sender<u8>,
+    go: std::sync::mpsc::Receiver<()>,
+) -> impl FnOnce(&mut UnixStream) + Send {
+    move |s| {
+        handshake(s);
+        let mut sent = 0;
+        while let Some(p) = read_packet(s).ok().flatten() {
+            let mut c = Cursor { buf: &p };
+            let (ty, id) = (c.u8().unwrap(), c.u32().unwrap());
+            if matches!(ty, fxp::READDIR | fxp::STAT | fxp::LSTAT) {
+                let _ = seen.send(ty);
+                let _ = go.recv();
+            }
+            let reply = match ty {
+                fxp::OPENDIR => handle_reply(id, b"d"),
+                fxp::READDIR if sent >= batches => status_reply(id, status::EOF, "eof"),
+                fxp::READDIR => {
+                    sent += 1;
+                    files_reply(id, (sent - 1) * 50, 50)
+                }
+                fxp::CLOSE => status_reply(id, status::OK, ""),
+                fxp::STAT | fxp::LSTAT => dir_attrs_reply(id),
+                _ => status_reply(id, status::OP_UNSUPPORTED, "no"),
+            };
+            if s.write_all(&reply).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Wait for `cond`, which the code under test is bound to reach.
+fn wait_until(what: &str, cond: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !cond() {
+        assert!(start.elapsed() < HUNG, "hung waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Requests one after another (the event loop drawing a preview, ...) do
-/// not starve the walk, and still get through quickly: the two take turns.
+/// not starve the walk, and the walk does not starve them: the two take
+/// turns. Judged by the order the server gets their requests in, with
+/// each answer held until the other side is waiting; no clock.
 #[test]
 fn a_walk_and_requests_one_after_another_take_turns() {
-    let (fs, _) = fake(
-        dir_server(Some(Duration::from_millis(5)), 40),
-        REPLY_TIMEOUT,
-    )
-    .unwrap();
+    const BATCHES: usize = 40;
+    let (seen_tx, seen) = std::sync::mpsc::channel();
+    let (go, go_rx) = std::sync::mpsc::channel();
+    // Nothing gives up on a slow machine: every wait outlasts the test.
+    let patient = Limits {
+        reply: HUNG,
+        busy_after: HUNG,
+        walk_turn: HUNG,
+        ..Limits::default()
+    };
+    let (fs, _) = fake_with(stepped_dir_server(BATCHES, seen_tx, go_rx), patient).unwrap();
+    let next = || seen.recv_timeout(HUNG).expect("hung: no request came");
+
     let walk = walk_in_background(&fs);
-    let start = Instant::now();
-    let mut slowest = Duration::ZERO;
-    while !walk.is_finished() && start.elapsed() < Duration::from_secs(10) {
-        let t = Instant::now();
-        fs.metadata(Path::new("/x")).unwrap();
-        slowest = slowest.max(t.elapsed());
+    // Alone at first: what the walk asks about `/d` before listing it.
+    while next() != fxp::READDIR {
+        go.send(()).unwrap();
     }
-    // 40 batches of 5 ms, with a request between each: well under a second.
-    assert!(walk.is_finished(), "the walk starved");
-    assert!(
-        start.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        start.elapsed()
-    );
-    assert!(slowest < Duration::from_millis(300), "{slowest:?}");
+    let done = Arc::new(AtomicBool::new(false));
+    let requests = {
+        let (fs, done) = (fs.clone(), Arc::clone(&done));
+        std::thread::spawn(move || {
+            let mut n = 0;
+            while !done.load(Ordering::SeqCst) {
+                fs.metadata(Path::new("/x")).unwrap();
+                n += 1;
+            }
+            n
+        })
+    };
+    for batch in 0..BATCHES {
+        // The walk's READDIR is with the server; a request waits for the
+        // connection. Once answered, the walk lets the request in first.
+        wait_until("a request to wait", || {
+            fs.inner.waiting.load(Ordering::SeqCst) > 0
+        });
+        go.send(()).unwrap();
+        assert_eq!(
+            next(),
+            fxp::STAT,
+            "batch {batch}: the walk went on past a waiting request"
+        );
+        // The request is with the server; the walk waits for its turn.
+        // Once answered, the next request lets the walk go first.
+        wait_until("the walk to wait", || {
+            fs.inner.walk_turn.load(Ordering::SeqCst)
+        });
+        go.send(()).unwrap();
+        assert_eq!(
+            next(),
+            fxp::READDIR,
+            "batch {batch}: requests went on past the waiting walk"
+        );
+    }
+    // The READDIR answered with EOF: from here everything is answered.
+    drop(go);
     let crate::dir_size::Walked::Done(total) = walk.join().unwrap() else {
         panic!("not done");
     };
-    assert_eq!(total.files, 2000);
+    assert_eq!(total.files, (BATCHES * 50) as u64);
+    done.store(true, Ordering::SeqCst);
+    assert!(requests.join().unwrap() >= BATCHES);
 }
 
 /// A walk waiting for a host that stopped answering does not hold up the
