@@ -122,13 +122,15 @@ pub const BUSY: Tr = Tr::new(
 /// an ordinary upload is not refused, short of [`CANCEL_AFTER`].
 const BUSY_AFTER: Duration = Duration::from_secs(2);
 
-/// How long a connection waits: [`REPLY_TIMEOUT`], [`CANCEL_AFTER`] and
-/// [`BUSY_AFTER`] ([`Limits::default`]); the tests pass shorter ones.
+/// How long a connection waits: [`REPLY_TIMEOUT`], [`CANCEL_AFTER`],
+/// [`BUSY_AFTER`] and [`WALK_TURN`] ([`Limits::default`]); the tests pass
+/// their own.
 #[derive(Clone, Copy, Debug)]
 struct Limits {
     reply: Duration,
     cancel_after: Duration,
     busy_after: Duration,
+    walk_turn: Duration,
 }
 
 impl Default for Limits {
@@ -137,6 +139,7 @@ impl Default for Limits {
             reply: REPLY_TIMEOUT,
             cancel_after: CANCEL_AFTER,
             busy_after: BUSY_AFTER,
+            walk_turn: WALK_TURN,
         }
     }
 }
@@ -695,6 +698,9 @@ struct Inner {
     served: AtomicU64,
     /// How long a request waits for a task or a walk ([`BUSY_AFTER`]).
     busy_after: Duration,
+    /// Longest a request and a walk wait for each other's turn
+    /// ([`WALK_TURN`]).
+    turn_wait: Duration,
 }
 
 /// The connection, held for a request; says when a task's thread lets go.
@@ -766,7 +772,7 @@ impl Inner {
         // The walk of `I` took its turn after this side's last request:
         // it goes first (one batch), so that both get on.
         let start = Instant::now();
-        while self.walk_turn.load(Ordering::SeqCst) && start.elapsed() < WALK_TURN {
+        while self.walk_turn.load(Ordering::SeqCst) && start.elapsed() < self.turn_wait {
             std::thread::sleep(Duration::from_millis(1));
         }
         let mut held_since = None;
@@ -813,7 +819,7 @@ impl Inner {
         let served = self.served.load(Ordering::SeqCst);
         while self.waiting.load(Ordering::SeqCst) > 0
             && self.served.load(Ordering::SeqCst) == served
-            && start.elapsed() < WALK_TURN
+            && start.elapsed() < self.turn_wait
         {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -922,6 +928,7 @@ impl SftpFs {
                 walk_turn: AtomicBool::new(false),
                 served: AtomicU64::new(0),
                 busy_after: limits.busy_after,
+                turn_wait: limits.walk_turn,
             }),
         };
         Ok((fs, home))

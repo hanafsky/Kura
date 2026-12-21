@@ -152,17 +152,24 @@ pub fn route_paste(
 /// Terminals write the paths in different ways: escaped with backslashes
 /// (Ghostty, iTerm2, Terminal.app, WezTerm by default), quoted (kitty,
 /// WezTerm's other settings), separated by spaces or line breaks, or as
-/// `file://` URLs. Read as shell words first, then one path per line, then
-/// the whole text as one path; the first reading whose parts all exist
-/// wins. Only absolute paths and `file://` URLs count, so that ordinary
-/// words never name a file by chance.
+/// `file://` URLs. Read as shell words first, then with only the spaces
+/// escaped ([`space_escaped_words`]), then one path per line, then split
+/// where a new path starts after a space, then the whole text as one path;
+/// the first reading whose parts all exist wins. Only absolute paths and
+/// `file://` URLs count, so that ordinary words never name a file by
+/// chance.
+///
+/// A name may end in a space, so the unescaped readings are tried as
+/// written before the space around them is taken for a separator.
 pub fn dropped_paths(text: &str, exists: &dyn Fn(&Path) -> bool) -> Option<Vec<PathBuf>> {
     let whole = text.trim();
     if whole.is_empty() {
         return None;
     }
+    let starts_path = |s: &str| s.starts_with('/') || s.starts_with("file://");
     let readings = [
-        shell_words(whole),
+        shell_words(text),
+        Some(space_escaped_words(text)),
         Some(
             whole
                 .lines()
@@ -171,6 +178,9 @@ pub fn dropped_paths(text: &str, exists: &dyn Fn(&Path) -> bool) -> Option<Vec<P
                 .map(str::to_string)
                 .collect(),
         ),
+        Some(split_before(text, starts_path)),
+        Some(split_before(whole, starts_path)),
+        Some(vec![text.to_string()]),
         Some(vec![whole.to_string()]),
     ];
     readings.into_iter().flatten().find_map(|words| {
@@ -579,7 +589,7 @@ fn quoted_words(text: &str) -> Option<Vec<String>> {
                     }
                 }
             }
-            c if c.is_whitespace() => {
+            c if is_separator(c) => {
                 if in_word {
                     words.push(std::mem::take(&mut word));
                     in_word = false;
@@ -597,25 +607,38 @@ fn quoted_words(text: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// `text` split before each space that a Windows path follows (`X:\`,
-/// `X:/` or `\\`): several unquoted names with spaces in one line.
-fn split_at_windows_starts(text: &str) -> Vec<String> {
-    let starts_path = |s: &str| {
-        let b = s.as_bytes();
-        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
-            || s.starts_with(r"\\")
-    };
+/// Whether `c` separates the paths of a drop, as in a shell. Only ASCII:
+/// other spaces (the full-width U+3000, the U+202F before AM / PM in the
+/// names of macOS screenshots) are parts of names, and terminals do not
+/// escape them.
+fn is_separator(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+/// `text` split at each separator that `starts_path` holds after: several
+/// unescaped names with spaces in one line.
+fn split_before(text: &str, starts_path: impl Fn(&str) -> bool) -> Vec<String> {
     let mut words = Vec::new();
     let mut start = 0;
     for (i, c) in text.char_indices() {
         let next = i + c.len_utf8();
-        if c.is_whitespace() && starts_path(&text[next..]) {
+        if is_separator(c) && starts_path(&text[next..]) {
             words.push(text[start..i].to_string());
             start = next;
         }
     }
     words.push(text[start..].to_string());
     words
+}
+
+/// `text` split before each space that a Windows path follows (`X:\`,
+/// `X:/` or `\\`).
+fn split_at_windows_starts(text: &str) -> Vec<String> {
+    split_before(text, |s| {
+        let b = s.as_bytes();
+        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+            || s.starts_with(r"\\")
+    })
 }
 
 /// `word` without one pair of quotes around it.
@@ -692,9 +715,10 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Split `text` into words as a POSIX shell does: unquoted whitespace
-/// separates them, a backslash escapes the next character, `'…'` keeps
-/// everything and `"…"` keeps all but `\"`, `\\`, `` \` `` and `\$`.
+/// Split `text` into words as a POSIX shell does: unquoted ASCII
+/// whitespace ([`is_separator`]) separates them, a backslash escapes the
+/// next character, `'…'` keeps everything and `"…"` keeps all but `\"`,
+/// `\\`, `` \` `` and `\$`.
 /// `None` when a quote is left open or the text ends in a backslash.
 fn shell_words(text: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
@@ -733,7 +757,7 @@ fn shell_words(text: &str) -> Option<Vec<String>> {
                     }
                 }
             }
-            c if c.is_whitespace() => {
+            c if is_separator(c) => {
                 if in_word {
                     words.push(std::mem::take(&mut word));
                     in_word = false;
@@ -749,6 +773,28 @@ fn shell_words(text: &str) -> Option<Vec<String>> {
         words.push(word);
     }
     Some(words)
+}
+
+/// Split `text` at the spaces without a backslash before them, and undo
+/// only `\ `: WezTerm's default (`quote_dropped_files = "SpacesOnly"`)
+/// leaves quotes and other backslashes in a name as they are.
+fn space_escaped_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.next_if_eq(&' ').is_some() {
+            word.push(' ');
+        } else if !is_separator(c) {
+            word.push(c);
+        } else if !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 /// `paths` without repeats, in order.
@@ -826,6 +872,82 @@ mod tests {
         // WezTerm's `quote_dropped_files = "None"` with one file.
         assert_eq!(dropped_paths(A, &only(&[A])), paths(&[A]));
         assert_eq!(dropped_paths(&format!("  {A}\n"), &only(&[A])), paths(&[A]));
+    }
+
+    /// Ghostty's `Shell.escape` (Rex has the same table of characters).
+    fn ghostty(path: &str) -> String {
+        let special = "\\ ()[]{}<>\"'`!#$&;|*?\t";
+        path.chars()
+            .flat_map(|c| special.contains(c).then_some('\\').into_iter().chain([c]))
+            .collect()
+    }
+
+    /// Each of `names` alone, then all of them, written by `quote` with
+    /// `sep` between them and `end` after the last, is read back.
+    fn read_back(names: &[&str], quote: impl Fn(&str) -> String, sep: &str, end: &str) {
+        let exists = only(names);
+        let sets = names.iter().map(std::slice::from_ref).chain([names]);
+        for set in sets {
+            let quoted: Vec<String> = set.iter().map(|n| quote(n)).collect();
+            let text = quoted.join(sep) + end;
+            assert_eq!(dropped_paths(&text, &exists), paths(set), "{text:?}");
+        }
+    }
+
+    /// Spaces that terminals do not escape: full-width, and the narrow one
+    /// in the names of macOS screenshots.
+    const UNICODE_SPACES: [&str; 3] = [
+        "/Users/me/全角\u{3000}空白.txt",
+        "/Users/me/全角\u{3000}と 半角.txt",
+        "/Users/me/Screenshot 2026-12-17 at 10.00.00\u{202f}AM.png",
+    ];
+
+    #[test]
+    fn only_ascii_spaces_separate_paths() {
+        read_back(&UNICODE_SPACES, ghostty, " ", "");
+        // WSL: a Windows path and a Linux one.
+        let w = "/mnt/c/全角\u{3000}空白.txt";
+        assert_eq!(
+            windows_paths(
+                "C:\\全角\u{3000}空白.txt /tmp/plain.txt",
+                &wsl(),
+                &only(&[w, C])
+            ),
+            paths(&[w, C])
+        );
+    }
+
+    #[test]
+    fn keeps_the_spaces_at_the_end_of_a_name() {
+        let names = ["/tmp/末尾 ", "/tmp/two  ", "/tmp/wide\u{3000}"];
+        read_back(&names, ghostty, " ", "");
+        // kitty: as they are, one per line.
+        read_back(&names, str::to_string, "\n", "");
+        // Also in a folder whose name ends in one.
+        let odd = "/tmp/末尾 /a ";
+        assert_eq!(dropped_paths(odd, &only(&[odd])), paths(&[odd]));
+    }
+
+    #[test]
+    fn reads_paths_with_only_their_spaces_escaped() {
+        // WezTerm's default, "SpacesOnly", with a space after each file.
+        let names = [
+            "/tmp/it's a.txt",
+            "/tmp/say \"海 と 空\".txt",
+            r"/tmp/back\slash \ a.txt",
+            "/tmp/末尾 ",
+        ];
+        read_back(&names, |n| n.replace(' ', r"\ "), " ", " ");
+    }
+
+    #[test]
+    fn reads_several_unescaped_paths_in_one_line() {
+        // WezTerm's "None" adds a space at the end.
+        let names = [A, B, C, "/tmp/it's a.txt", UNICODE_SPACES[1]];
+        read_back(&names, str::to_string, " ", "");
+        read_back(&names, str::to_string, " ", " ");
+        // Still no drop when one of them is gone.
+        assert_eq!(dropped_paths(&format!("{A} {B}"), &only(&[A])), None);
     }
 
     #[test]
